@@ -114,6 +114,15 @@ pub trait OutboxStore: std::fmt::Debug + Send + Sync {
     ///
     /// [`RepositoryError::Unavailable`] when the storage fails.
     async fn delete_published_before(&self, before: SystemTime) -> Result<u64, RepositoryError>;
+
+    /// When the oldest row that is not published yet happened, `None` when every row is published.
+    ///
+    /// The relay reports its age as the metric `outbox_oldest_unpublished_seconds`.
+    ///
+    /// # Errors
+    ///
+    /// [`RepositoryError::Unavailable`] when the storage fails.
+    async fn oldest_unpublished_at(&self) -> Result<Option<SystemTime>, RepositoryError>;
 }
 
 #[cfg(test)]

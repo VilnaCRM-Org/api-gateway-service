@@ -20,11 +20,45 @@ async fn ping_answers_pong() {
 #[tokio::test]
 async fn an_unknown_path_is_a_404_problem() {
     let response = router()
-        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .oneshot(Request::get("/nothing").body(Body::empty()).unwrap())
         .await
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn metrics_answers_the_prometheus_text_of_the_gateway() {
+    let response = router()
+        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(
+        text.contains("# TYPE gateway_decisions_total counter"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("outbox_oldest_unpublished_seconds"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn metrics_with_another_method_is_a_405_problem() {
+    let response = router()
+        .oneshot(Request::post("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[tokio::test]
@@ -117,6 +151,20 @@ mod probes {
             String::from_utf8(body.to_vec()).unwrap(),
             content_type,
         )
+    }
+
+    #[tokio::test]
+    async fn the_metrics_are_served_beside_the_probes_whatever_their_state() {
+        let pod = pod(FakePolicyView::failing());
+
+        let (status, body, content_type) = get(&pod, "/metrics").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            content_type.as_deref(),
+            Some("text/plain; version=0.0.4; charset=utf-8")
+        );
+        assert!(body.contains("# TYPE policy_fresh gauge"), "{body}");
     }
 
     #[tokio::test]

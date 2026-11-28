@@ -78,6 +78,7 @@ use super::edge::framing::reject_ambiguous;
 use super::graphql_ws::{Handshake, SocketSettings};
 use super::listener::stale_response;
 use super::streams::{StreamHandle, Streams};
+use super::upstream::Accepted;
 use crate::http::authentication::credential;
 use crate::http::request_id::{REQUEST_ID_HEADER, sanitize_request_id};
 
@@ -363,7 +364,8 @@ impl Pipeline {
     }
 
     async fn handle(&self, request: Request) -> Response {
-        let (parts, body) = request.into_parts();
+        let (mut parts, body) = request.into_parts();
+        parts.extensions.insert(Accepted::now());
         let started = self
             .access_log
             .is_some()

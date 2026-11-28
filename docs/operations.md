@@ -15,6 +15,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [The first IAM administrator](#the-first-iam-administrator)
 - [Anonymous routes and the User service reference configuration](#anonymous-routes-and-the-user-service-reference-configuration)
 - [Logs and request ids](#logs-and-request-ids)
+- [Metrics](#metrics)
 - [Shutdown sequence](#shutdown-sequence)
 - [Toolchain update procedure](#toolchain-update-procedure)
 - [Tool-version review](#tool-version-review)
@@ -105,6 +106,8 @@ When every administrator has lost access (all of them expired, or the identities
 4. The new administrator assigns the roles of the other administrators through the API. Do not edit the tables by hand.
 
 The Schemathesis credential target `make schemathesis-iam` bootstraps the service principal `schemathesis` with `--admin-service schemathesis` in the isolated load-test environment before it runs; against a service you started yourself (`SCHEMATHESIS_URL` set) run the command there first.
+
+Every IAM operation of the OpenAPI document lists the problem responses 400, 401, 403, 413, 415, 422 and `default` with the `application/problem+json` media type and the `Problem` schema, so that Schemathesis and Spectral check the same contract. Unknown fields in a request body or query string are refused with 400 or 422 problem documents that name the offending field of the operation alone; no message names an operation of another service or tells whether one exists.
 
 ### Refused IAM requests
 
@@ -379,6 +382,48 @@ docker compose logs --no-log-prefix app | jq -c 'select(any(.spans[]?; .request_
 ```
 
 A client that reports a problem should quote the `x-request-id` of the response; the bug-report template asks for it.
+
+## Metrics
+
+Story 16.2 (NFR-20, NFR-27). Every metric is a `tracing` event that carries a `metric` field and the reading in one named field; the registry of the process folds those events into series, whatever their target and level (`LOG_LEVEL` filters the JSON log only, never a metric), and renders them in the Prometheus text format (`text/plain; version=0.0.4`):
+
+- the gateway serves the text on `GET /metrics` of the probe listener (`GATEWAY_PROBE_LISTEN`), beside `/ping` and `/internal/ready`;
+- `iam-control` serves it on `GET /metrics` of its listener, outside `/api`, so the route is in neither contract snapshot (`.github/openapi-spec/spec.yaml`, `.github/graphql-spec/spec`).
+
+Each process renders the metrics of its own plane and nothing else. A counter or histogram without labels reads zero before its first event; a gauge, and a metric with labels, has no sample before the first event that feeds it, so alert on a missing series only for the metrics that every pod reports continuously (`policy_fresh`, `policy_proof_age_seconds`). The registry keeps at most 128 label sets per metric and drops the events of any further set.
+
+A label value is a word of 1 to 64 ASCII letters, digits, `_` or `-` that is not a UUID. Any other value is rendered as `invalid`, so no credential, cookie, GraphQL document, concrete path, subject id or IP address can reach a label, whatever an event carries. A zone label has its dots replaced by underscores. The label names are `reason`, `lane`, `class`, `outcome`, `zone`, `status`, `kind`, `digest` and `derived_hash`; no other field of an event is ever rendered.
+
+| Metric | Type | Labels | Meaning | Alert |
+| --- | --- | --- | --- | --- |
+| `gateway_residence_seconds` | histogram | none | Time a request spends in the gateway itself: from the accept to the upstream write, plus from the first byte of the upstream to the last byte to the client. A response that never ends (a stream) reports nothing. | p99 above 1 ms for 10 minutes (NFR-33 target) |
+| `gateway_decisions_total` | counter | `reason` | Access decisions of the gateway. | no fixed threshold; alert on a sudden change in the share of the denial reasons |
+| `policy_applied_version` | gauge | none | The policy version of the published snapshot. | a pod behind the highest version of the fleet for longer than `FRESHNESS_HARD_BOUND` |
+| `policy_digest_info` | info (value 1) | `digest` | The digest of the published snapshot, as 32 hexadecimal characters. | pods at one `policy_applied_version` that report different digests for 1 minute |
+| `policy_derived_hash_info` | info (value 1) | `derived_hash` | The hash of the derived structures of the published snapshot. | pods at one `policy_applied_version` that report different hashes for 1 minute |
+| `policy_proof_age_seconds` | gauge | none | Age of the freshness proof of the pod. | warn above half of `FRESHNESS_HARD_BOUND`, page at `FRESHNESS_HARD_BOUND` |
+| `policy_fresh` | gauge | `reason` | 1 while the pod is fresh, 0 with the reason it is stale; only the latest reading is kept. | page when 0 for more than 30 seconds on any pod |
+| `policy_bootstrap_seconds` | gauge | none | How long the last bootstrap of the policy took. | warn above 30 seconds |
+| `token_memo_hit_ratio` | gauge | none | Share of token resolutions that the memos answered without verifying the token. | warn below 0.9 for 15 minutes |
+| `graphql_document_cache_hit_ratio` | gauge | none | Share of GraphQL document lookups that the cache answered. | warn below 0.8 for 15 minutes |
+| `streams_open` | gauge | none | Open WebSocket and SSE streams. | warn at 80% of the capacity that the load test proved |
+| `graphql_subscriptions_open` | gauge | none | Open GraphQL subscription operations. | warn at 80% of the capacity that the load test proved |
+| `rate_limit_store_degraded` | counter | `reason` | Requests decided by the local limiter because the shared store is degraded. | warn when it grows for 5 minutes |
+| `rate_limit_store_latency_seconds` | histogram | `outcome` | Latency of the calls to the rate limit store. | p99 above 5 ms for 10 minutes |
+| `access_log_audit_pending` | gauge | none | Audit records that wait for Loki. | above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` |
+| `access_log_dropped_total` | counter | `lane`, `class` | Access records that were dropped. | page on any growth of the audit lane, warn on sustained growth of the ordinary lane |
+| `upstream_rtt_seconds` | histogram | `zone` | Time from the upstream write to the response headers, by the zone of the endpoint (`unknown` when it reports none). | trend; compare the zones |
+| `upstream_cross_zone_ratio` | gauge | none | Share of the upstream attempts that went to another zone than the pod's, over the attempts whose zones are both known. | warn above 0.1 for 15 minutes |
+| `outbox_oldest_unpublished_seconds` | gauge | none | Age of the oldest outbox row that the relay has not published, sampled by the leading relay once per second; 0 when nothing waits. | warn above 5 seconds, page above 30 seconds |
+| `relay_published_offset` | gauge | none | The highest offset of the last batch that the relay published. | no advance for 60 seconds while `outbox_oldest_unpublished_seconds` is above zero |
+| `user_events_consumer_lag_seconds` | histogram | none | How long ago the User service says an applied event happened. | above 2 seconds, page above 10 seconds (NFR-19) |
+| `user_events_dead_letters_total` | counter | none | User service events that could not be decoded and were skipped. | page on any growth |
+| `revocation_propagation_seconds` | histogram | `status` | Time from the commit of a revocation to its propagation to the gateways. | p99 above 1 second (NFR-19) |
+| `anti_entropy_repairs_total` | counter | none | Records that the anti-entropy task published again, and its alerts. | warn on any growth; the alert line names the [runbook](#anti-entropy-alerts) |
+| `sync_fence_outcomes_total` | counter | `status` | Outcomes of the synchronous propagation fence. | warn when the share of statuses other than the complete one is above 1% for 15 minutes |
+| `access_log_query_seconds` | histogram | `kind`, `outcome` | Duration of the queries of the access log store. | p99 above 2 seconds for 10 minutes |
+
+Duration histograms share the buckets 0.5 ms, 1 ms, 2.5 ms, 5 ms, 10 ms, 25 ms, 50 ms, 0.1 s, 0.25 s, 0.5 s, 1 s, 2.5 s, 5 s, 10 s, 30 s, 60 s and 300 s. The gateway metrics are in the first 18 rows and the control plane metrics in the last 8. To read them locally: `curl -s http://localhost:8081/metrics` on the control plane, and the same path on the probe port of a gateway.
 
 ## Shutdown sequence
 

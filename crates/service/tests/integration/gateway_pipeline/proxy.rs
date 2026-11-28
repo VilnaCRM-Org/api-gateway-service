@@ -16,7 +16,11 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use http_body_util::BodyExt as _;
 use iam_application::{EndpointDirectory, ZoneSource};
-use iam_domain::{EndpointConditions, EndpointParts, EndpointSlice, UpstreamEndpoint, WatchTarget};
+use iam_domain::{
+    EndpointConditions, EndpointParts, EndpointSlice, UpstreamEndpoint, WatchTarget, Zone,
+};
+use service::bootstrap::gateway::metrics::Metrics;
+use service::bootstrap::gateway::probe;
 use service::bootstrap::gateway::upstream::HyperUpstreamForwarder;
 use test_support::boot_clock::FakeBootClock;
 use test_support::gateway_snapshot::{CountingPolicyView, GatewaySnapshot};
@@ -24,6 +28,8 @@ use test_support::rng::FakeRng;
 use test_support::seed::TestRng;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tower::ServiceExt as _;
+use tracing_subscriber::Registry;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::{GOOD, HOST, pipeline_over, snapshot};
 
@@ -215,4 +221,91 @@ async fn a_connect_that_never_completes_is_a_504() {
 
     assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
     drop((listener, queued));
+}
+
+/// The production forwarder of a pod in `zone-a` whose only endpoint, at `address`, is in `zone-b`.
+fn forwarder_across_zones(address: SocketAddr) -> Arc<HyperUpstreamForwarder> {
+    let directory = EndpointDirectory::new(ZoneSource {
+        peers: WatchTarget {
+            namespace: "platform".to_owned(),
+            service: "iam-gateway-peers".to_owned(),
+        },
+        pod: None,
+        explicit: Some(Zone::new("zone-a").unwrap()),
+    });
+    directory.replace(
+        &WatchTarget {
+            namespace: "platform".to_owned(),
+            service: "users-service".to_owned(),
+        },
+        vec![EndpointSlice {
+            name: "slice".to_owned(),
+            endpoints: vec![UpstreamEndpoint::new(EndpointParts {
+                address: address.ip().to_string(),
+                port: address.port(),
+                zone: Some(Zone::new("zone-b").unwrap()),
+                pod: None,
+                conditions: EndpointConditions::healthy(),
+            })],
+        }],
+    );
+    Arc::new(HyperUpstreamForwarder::new(
+        directory.view(),
+        false,
+        Arc::new(FakeRng::seeded(1)),
+    ))
+}
+
+/// The value after `prefix` on the line of the text that starts with it.
+fn number_after(text: &str, prefix: &str) -> f64 {
+    text.lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .unwrap_or_else(|| panic!("{prefix} is missing from\n{text}"))
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn proxied_requests_show_up_on_the_probe_listener_with_plausible_counts() {
+    let _recording =
+        tracing::subscriber::set_default(Registry::default().with(Metrics::global().layer()));
+    let (address, seen) = upstream_answering().await;
+    let mut rng = TestRng::from_env();
+    let view = Arc::new(CountingPolicyView::serving(snapshot(&mut rng, true)));
+    let (router, _clock, _freshness) = pipeline_over(&view, forwarder_across_zones(address), None);
+    for _ in 0..4 {
+        let response = router
+            .clone()
+            .oneshot(request(Body::empty(), None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        drop(text(response).await);
+    }
+
+    let scraped = probe::router()
+        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(scraped.status(), StatusCode::OK);
+    let metrics = text(scraped).await;
+
+    assert_eq!(seen.0.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        number_after(&metrics, "gateway_residence_seconds_count "),
+        4.0
+    );
+    assert!(number_after(&metrics, "gateway_residence_seconds_sum ") > 0.0);
+    assert_eq!(
+        number_after(&metrics, "upstream_rtt_seconds_count{zone=\"zone-b\"} "),
+        4.0
+    );
+    assert!(metrics.contains("upstream_rtt_seconds_bucket{zone=\"zone-b\",le=\"+Inf\"} 4\n"));
+    assert_eq!(number_after(&metrics, "upstream_cross_zone_ratio "), 1.0);
+    let hit_ratio = number_after(&metrics, "token_memo_hit_ratio ");
+    assert!(
+        (0.5..=1.0).contains(&hit_ratio),
+        "one verification, then the memo: {hit_ratio}"
+    );
 }

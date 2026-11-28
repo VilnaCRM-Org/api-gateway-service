@@ -16,6 +16,7 @@ use iam_application::MaintenanceSettings;
 use iam_domain::{BulkChunker, BulkPacing};
 use iam_infrastructure::BufferedRejectedAttemptLog;
 use serde_json::Value;
+use service::bootstrap::gateway::metrics::{Metrics, Plane};
 use service::bootstrap::{Adapters, event_bus, router};
 use service::cli::{Cli, Command};
 use service::config::{BulkSettings, Config};
@@ -90,6 +91,7 @@ async fn a_panic_is_one_json_line_with_the_request_id_and_a_500_problem() {
     let output = Captured::default();
     let sink = output.clone();
     telemetry::init("info", move || sink.clone()).unwrap();
+    tracing::trace!(metric = "streams_open", streams = 1_u64);
     let adapters = Adapters {
         repository: Arc::new(InMemoryExampleApiResourceRepository::new()),
         policy_epochs: Arc::new(FakePolicyEpochRepository::new()),
@@ -171,6 +173,11 @@ async fn a_panic_is_one_json_line_with_the_request_id_and_a_500_problem() {
         messages,
         ["panic", "request failed", "request completed"],
         "{captured}"
+    );
+    let text = Metrics::global().render(Plane::Gateway);
+    assert!(
+        text.contains("\nstreams_open 1\n"),
+        "the metric event reaches the registry below the level of the log: {text}"
     );
     assert!(
         lines

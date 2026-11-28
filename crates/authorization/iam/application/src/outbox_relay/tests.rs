@@ -8,6 +8,7 @@ use iam_domain::{
 };
 use shared_domain::{BoxError, Uuid};
 use test_support::clock::ManualClock;
+use test_support::log::{LogLine, LogRecorder};
 use test_support::outbox_store::{Failing, FakeOutboxStore};
 use test_support::policy_log_producer::{Answer, FakePolicyLogProducer};
 use test_support::singleton_leadership::{FakeSingletonLeadership, Step};
@@ -623,4 +624,142 @@ async fn the_checker_and_the_relay_of_different_replicas_share_the_hold() {
     assert!(leadership.topic_ahead().held);
     assert_eq!(leadership.topic_ahead().checks, 1);
     assert_eq!(rig.store.published().len(), 0);
+}
+
+fn metric_lines(recorder: &LogRecorder, metric: &str) -> Vec<LogLine> {
+    recorder
+        .lines()
+        .into_iter()
+        .filter(|line| line.field("metric") == Some(metric))
+        .collect()
+}
+
+fn seconds_before_start(seconds: u64) -> SystemTime {
+    start().checked_sub(Duration::from_secs(seconds)).unwrap()
+}
+
+#[tokio::test]
+async fn the_relay_reports_how_long_the_oldest_unpublished_row_has_waited() {
+    let rig = rig(
+        FakeOutboxStore::new()
+            .with_rows(vec![row(1)])
+            .with_oldest_unpublished(seconds_before_start(90)),
+        FakePolicyLogProducer::acknowledging(),
+        FakeTopicInspector::passing(),
+        OutboxRelaySettings::default(),
+    );
+    let (recorder, guard) = LogRecorder::install();
+
+    run(&rig).await.unwrap();
+    drop(guard);
+
+    let lines = metric_lines(&recorder, "outbox_oldest_unpublished_seconds");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].field("seconds"), Some("90.0"));
+    assert_eq!(lines[0].target, "metrics");
+}
+
+#[tokio::test]
+async fn an_outbox_without_a_waiting_row_reports_zero() {
+    let rig = simple(vec![]);
+    let (recorder, guard) = LogRecorder::install();
+
+    run(&rig).await.unwrap();
+    drop(guard);
+
+    let lines = metric_lines(&recorder, "outbox_oldest_unpublished_seconds");
+    assert_eq!(lines[0].field("seconds"), Some("0.0"));
+}
+
+#[tokio::test]
+async fn a_clock_that_stepped_back_reports_zero() {
+    let rig = rig(
+        FakeOutboxStore::new()
+            .with_oldest_unpublished(start().checked_add(Duration::from_secs(5)).unwrap()),
+        FakePolicyLogProducer::acknowledging(),
+        FakeTopicInspector::passing(),
+        OutboxRelaySettings::default(),
+    );
+    let (recorder, guard) = LogRecorder::install();
+
+    run(&rig).await.unwrap();
+    drop(guard);
+
+    let lines = metric_lines(&recorder, "outbox_oldest_unpublished_seconds");
+    assert_eq!(lines[0].field("seconds"), Some("0.0"));
+}
+
+#[tokio::test]
+async fn the_age_of_the_oldest_row_is_read_at_most_once_per_interval() {
+    let rig = simple(vec![]);
+    let (recorder, guard) = LogRecorder::install();
+
+    run(&rig).await.unwrap();
+    rig.clock.advance(Duration::from_millis(999));
+    run(&rig).await.unwrap();
+    rig.clock.advance(Duration::from_millis(1));
+    run(&rig).await.unwrap();
+    drop(guard);
+
+    assert_eq!(
+        metric_lines(&recorder, "outbox_oldest_unpublished_seconds").len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_backlog_is_logged_and_the_rows_are_still_published() {
+    let rig = rig(
+        FakeOutboxStore::new()
+            .with_rows(vec![row(1)])
+            .failing(Failing::Oldest),
+        FakePolicyLogProducer::acknowledging(),
+        FakeTopicInspector::passing(),
+        OutboxRelaySettings::default(),
+    );
+    let (recorder, guard) = LogRecorder::install();
+
+    run(&rig).await.unwrap();
+    drop(guard);
+
+    assert_eq!(rig.store.unpublished(), 0);
+    assert_eq!(
+        metric_lines(&recorder, "outbox_oldest_unpublished_seconds"),
+        Vec::new()
+    );
+    assert!(
+        recorder
+            .lines()
+            .iter()
+            .any(|line| line.message
+                == "the age of the oldest unpublished outbox row cannot be read")
+    );
+}
+
+#[tokio::test]
+async fn the_relay_reports_the_highest_offset_of_a_published_batch() {
+    let rig = simple(vec![row(1), row(2), row(3)]);
+    let (recorder, guard) = LogRecorder::install();
+
+    run(&rig).await.unwrap();
+    drop(guard);
+
+    let lines = metric_lines(&recorder, "relay_published_offset");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].field("offset"), Some("2"));
+    assert_eq!(lines[0].target, "metrics");
+}
+
+#[tokio::test]
+async fn a_batch_that_published_nothing_reports_no_offset() {
+    let rig = simple(vec![]);
+    let (recorder, guard) = LogRecorder::install();
+
+    run(&rig).await.unwrap();
+    drop(guard);
+
+    assert_eq!(
+        metric_lines(&recorder, "relay_published_offset"),
+        Vec::new()
+    );
 }

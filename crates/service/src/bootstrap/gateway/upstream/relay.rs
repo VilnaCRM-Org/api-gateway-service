@@ -11,6 +11,7 @@ use axum::body::Bytes;
 use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
 use tokio::time::{Instant, Sleep, sleep_until};
 
+use super::observe::Residence;
 use super::payload::BodyError;
 use super::registry::Permit;
 
@@ -24,16 +25,24 @@ pub(super) struct RequestTimedOut;
 pub(super) struct RelayBody {
     inner: Incoming,
     deadline: Option<Pin<Box<Sleep>>>,
+    residence: Option<Residence>,
     _permit: Permit,
 }
 
 impl RelayBody {
     /// The body of `inner`, which fails at `deadline` when there is one, and counts `permit`
-    /// against the concurrency limit of its upstream while it lives.
-    pub(super) fn new(inner: Incoming, deadline: Option<Instant>, permit: Permit) -> Self {
+    /// against the concurrency limit of its upstream while it lives. When the body ends,
+    /// `residence` reports how long the gateway held the request.
+    pub(super) fn new(
+        inner: Incoming,
+        deadline: Option<Instant>,
+        permit: Permit,
+        residence: Option<Residence>,
+    ) -> Self {
         Self {
             inner,
             deadline: deadline.map(|at| Box::pin(sleep_until(at))),
+            residence,
             _permit: permit,
         }
     }
@@ -53,9 +62,15 @@ impl HttpBody for RelayBody {
         {
             return Poll::Ready(Some(Err(RequestTimedOut.into())));
         }
-        Pin::new(&mut this.inner)
+        let polled = Pin::new(&mut this.inner)
             .poll_frame(context)
-            .map_err(BodyError::from)
+            .map_err(BodyError::from);
+        if matches!(polled, Poll::Ready(None))
+            && let Some(residence) = this.residence.take()
+        {
+            residence.finish();
+        }
+        polled
     }
 
     fn is_end_stream(&self) -> bool {

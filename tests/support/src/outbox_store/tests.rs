@@ -113,3 +113,28 @@ fn a_failing_operation_is_unavailable() {
         assert_eq!(results.iter().filter(|failed| **failed).count(), 1);
     }
 }
+
+#[test]
+fn the_oldest_unpublished_row_is_none_until_the_store_is_given_one() {
+    let at = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(5))
+        .unwrap();
+
+    let none = block_on(FakeOutboxStore::new().oldest_unpublished_at()).unwrap();
+    let given = block_on(
+        FakeOutboxStore::new()
+            .with_oldest_unpublished(at)
+            .oldest_unpublished_at(),
+    )
+    .unwrap();
+
+    assert_eq!(none, None);
+    assert_eq!(given, Some(at));
+}
+
+#[test]
+fn reading_the_oldest_unpublished_row_can_fail() {
+    let store = FakeOutboxStore::new().failing(Failing::Oldest);
+
+    assert!(block_on(store.oldest_unpublished_at()).is_err());
+}

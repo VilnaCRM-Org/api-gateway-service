@@ -65,6 +65,8 @@ use tokio::time::Instant;
 use tower::Service;
 
 use self::failure::{Classified, classify};
+pub use self::observe::Accepted;
+use self::observe::{Residence, ZoneTally};
 use self::payload::{Payload, ReplayBody};
 use self::registry::{Permit, Registry};
 use self::relay::RelayBody;
@@ -73,6 +75,7 @@ use self::stream::{guarded, opens_websocket};
 use crate::bootstrap::gateway::streams::StreamHandle;
 
 mod failure;
+mod observe;
 mod payload;
 mod registry;
 mod relay;
@@ -185,6 +188,7 @@ pub struct HyperUpstreamForwarder {
     clients: Mutex<HashMap<ClientKey, UpstreamClient>>,
     in_flight: InFlightCounts,
     registry: Arc<Registry>,
+    zones: ZoneTally,
 }
 
 /// The request as every attempt sends it, apart from its endpoint and its body.
@@ -223,6 +227,7 @@ impl HyperUpstreamForwarder {
             clients: Mutex::new(HashMap::new()),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             registry: Registry::new(),
+            zones: ZoneTally::default(),
         }
     }
 
@@ -257,6 +262,7 @@ impl HyperUpstreamForwarder {
         }
         let deadline = deadline_of(&target);
         let stream = request.extensions().get::<Arc<StreamHandle>>().cloned();
+        let accepted = request.extensions().get::<Accepted>().copied();
         let (parts, body) = request.into_parts();
         // The body is read under the deadline and before the permit is taken: a client that
         // trickles it neither holds a slot of the upstream nor outlasts the request timeout.
@@ -269,9 +275,14 @@ impl HyperUpstreamForwarder {
             template: &template,
             payload: &payload,
         };
+        let written = Instant::now();
         let attempts = self.attempts(shared);
         let answered = within(deadline, attempts).await??;
-        Ok(guarded(relayed(answered, deadline, permit), stream))
+        let residence = Residence::answered(accepted, written);
+        Ok(guarded(
+            relayed(answered, deadline, permit, residence),
+            stream,
+        ))
     }
 
     /// The first attempt and, when the rules allow it, one retry on another endpoint.
@@ -306,9 +317,13 @@ impl HyperUpstreamForwarder {
             .request(endpoint, payload.body())
             .map_err(Failure::unsent)?;
         self.registry.count_request(target);
+        self.zones
+            .attempted(self.endpoints.own_zone().as_ref(), endpoint.zone());
         let wait = Duration::from_millis(u64::from(target.headers_timeout_ms()));
+        let sent = Instant::now();
         match tokio::time::timeout(wait, self.client(target).request(request)).await {
             Ok(Ok(answered)) => {
+                observe::round_trip(endpoint.zone(), sent.elapsed());
                 self.settle(target, &key, answered.status().is_server_error());
                 Ok(answered)
             }
@@ -603,11 +618,18 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
 }
 
 /// The response of the upstream as the caller receives it: the body is relayed as it arrives,
-/// under the deadline of the request, and holds the concurrency permit until it ends.
-fn relayed(response: Answered, deadline: Option<Instant>, permit: Permit) -> Response {
+/// under the deadline of the request, and holds the concurrency permit until it ends. When it
+/// ends, the residence of the request in the gateway is reported.
+fn relayed(
+    response: Answered,
+    deadline: Option<Instant>,
+    permit: Permit,
+    residence: Option<Residence>,
+) -> Response {
     let (mut parts, body) = response.into_parts();
     strip_hop_by_hop(&mut parts.headers);
-    Response::from_parts(parts, Body::new(RelayBody::new(body, deadline, permit)))
+    let relay = RelayBody::new(body, deadline, permit, residence);
+    Response::from_parts(parts, Body::new(relay))
 }
 
 #[cfg(test)]

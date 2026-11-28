@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     KafkaTopicInspector, LeaderBatch, OutboxRow, OutboxStore, PolicyLogError, PolicyLogProducer,
-    PolicyLogRecord, PublishedRow, RelayEpoch, SingletonLeadership, SingletonTask,
+    PolicyLogRecord, PublishedRow, RelayEpoch, RepositoryError, SingletonLeadership, SingletonTask,
 };
 use shared_domain::{BoxError, Clock};
 use tokio::sync::{Notify, watch};
@@ -28,6 +28,9 @@ pub const PUBLISHED_RETENTION: Duration = Duration::from_hours(168);
 
 /// How often a leader that found nothing to do asks the database again.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How often the leader reads the age of the oldest unpublished row for its metric.
+pub const BACKLOG_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The settings of the relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +95,7 @@ pub struct OutboxRelay {
     held: Mutex<Option<RelayEpoch>>,
     judged: Mutex<Option<Judgement>>,
     cleaned: Mutex<Option<SystemTime>>,
+    sampled: Mutex<Option<SystemTime>>,
     leading: Arc<watch::Sender<bool>>,
     hold: Option<Arc<TopicAheadHold>>,
     /// The number of completed anti-entropy checks when this replica first led after it took
@@ -121,6 +125,30 @@ fn log_deleted(deleted: u64) {
     tracing::debug!(deleted, "published outbox rows deleted");
 }
 
+/// The metric event `outbox_oldest_unpublished_seconds`: how long the oldest row has waited.
+fn log_oldest_unpublished(seconds: f64) {
+    tracing::debug!(
+        target: "metrics",
+        metric = "outbox_oldest_unpublished_seconds",
+        seconds,
+    );
+}
+
+fn log_backlog_unreadable(error: &RepositoryError) {
+    tracing::warn!(error = %error, "the age of the oldest unpublished outbox row cannot be read");
+}
+
+/// The metric event `relay_published_offset`: the highest offset of the batch that was marked.
+fn log_published_offset(published: &[PublishedRow]) {
+    if let Some(offset) = published.iter().map(|row| row.offset).max() {
+        emit_published_offset(offset);
+    }
+}
+
+fn emit_published_offset(offset: i64) {
+    tracing::debug!(target: "metrics", metric = "relay_published_offset", offset);
+}
+
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -146,6 +174,7 @@ impl OutboxRelay {
             held: Mutex::new(None),
             judged: Mutex::new(None),
             cleaned: Mutex::new(None),
+            sampled: Mutex::new(None),
             leading,
             hold: None,
             checks_at_leadership: Mutex::new(None),
@@ -293,6 +322,7 @@ impl OutboxRelay {
             .store
             .mark_published(&published, epoch, self.clock.now())
             .await?;
+        log_published_offset(&published);
         Ok(())
     }
 
@@ -317,6 +347,20 @@ impl OutboxRelay {
         Ok(())
     }
 
+    /// Emits the age of the oldest unpublished row, at most once per
+    /// [`BACKLOG_SAMPLE_INTERVAL`]. A row that cannot be read is logged and never stops the relay.
+    async fn report_backlog(&self) {
+        let now = self.clock.now();
+        if sampled_recently(*locked(&self.sampled), now) {
+            return;
+        }
+        *locked(&self.sampled) = Some(now);
+        match self.ports.store.oldest_unpublished_at().await {
+            Ok(oldest) => log_oldest_unpublished(waited(now, oldest)),
+            Err(error) => log_backlog_unreadable(&error),
+        }
+    }
+
     fn cleaned_recently(&self, now: SystemTime) -> bool {
         let last = *locked(&self.cleaned);
         last.and_then(|last| now.duration_since(last).ok())
@@ -324,10 +368,24 @@ impl OutboxRelay {
     }
 }
 
+/// Whether the last sample is younger than [`BACKLOG_SAMPLE_INTERVAL`] at `now`.
+fn sampled_recently(last: Option<SystemTime>, now: SystemTime) -> bool {
+    last.and_then(|last| now.duration_since(last).ok())
+        .is_some_and(|age| age < BACKLOG_SAMPLE_INTERVAL)
+}
+
+/// The seconds from `oldest` to `now`; 0 when no row waits or the clock stepped back.
+fn waited(now: SystemTime, oldest: Option<SystemTime>) -> f64 {
+    oldest
+        .and_then(|oldest| now.duration_since(oldest).ok())
+        .map_or(0.0, |waited| waited.as_secs_f64())
+}
+
 #[async_trait::async_trait]
 impl SingletonWork for OutboxRelay {
     async fn run(&self, batch: &mut dyn LeaderBatch) -> Result<(), BoxError> {
         self.leading.send_replace(true);
+        self.report_backlog().await;
         if self.held_back(batch).await? {
             log_held_back();
             return Ok(());

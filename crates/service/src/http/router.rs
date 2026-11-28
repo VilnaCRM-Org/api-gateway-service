@@ -15,6 +15,7 @@ use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
 
+use crate::bootstrap::gateway::metrics::{self, Plane};
 use crate::config::{AppEnv, Config};
 use crate::graphql::handler::{execute, explorer};
 use crate::graphql::schema::ApiSchema;
@@ -82,6 +83,7 @@ pub fn assemble_with_iam_routes(
         .with_state(state)
         .route("/api/graphql", graphql.with_state(schema))
         .route("/ping", get(ping))
+        .route("/metrics", metrics::route(Plane::Control))
         .route("/api/docs", get(docs_page))
         .route("/api/docs/openapi.json", get(openapi_json))
         .route("/api/docs/{*file}", get(docs_asset))

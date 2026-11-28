@@ -30,6 +30,7 @@ pub mod freshness;
 pub mod graphql_ws;
 pub mod internal;
 pub mod listener;
+pub mod metrics;
 pub mod pipeline;
 pub mod policy;
 pub mod probe;

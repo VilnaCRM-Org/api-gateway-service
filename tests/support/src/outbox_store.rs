@@ -25,6 +25,8 @@ pub enum Failing {
     Mark,
     /// Deleting published rows.
     Delete,
+    /// Reading the time of the oldest unpublished row.
+    Oldest,
 }
 
 #[derive(Debug)]
@@ -34,6 +36,7 @@ struct Book {
     epoch: i64,
     takeovers: u32,
     deleted_before: Vec<SystemTime>,
+    oldest_unpublished: Option<SystemTime>,
 }
 
 /// An outbox that answers from memory with the rules of the port and records its calls.
@@ -57,6 +60,7 @@ impl FakeOutboxStore {
                 epoch: 0,
                 takeovers: 0,
                 deleted_before: Vec::new(),
+                oldest_unpublished: None,
             }),
         }
     }
@@ -65,6 +69,13 @@ impl FakeOutboxStore {
     #[must_use]
     pub fn with_rows(self, rows: Vec<OutboxRow>) -> Self {
         locked(&self.book).unpublished = rows;
+        self
+    }
+
+    /// The same store whose oldest unpublished row happened at `at`.
+    #[must_use]
+    pub fn with_oldest_unpublished(self, at: SystemTime) -> Self {
+        locked(&self.book).oldest_unpublished = Some(at);
         self
     }
 
@@ -198,6 +209,11 @@ impl OutboxStore for FakeOutboxStore {
         self.check(Failing::Delete)?;
         locked(&self.book).deleted_before.push(before);
         Ok(0)
+    }
+
+    async fn oldest_unpublished_at(&self) -> Result<Option<SystemTime>, RepositoryError> {
+        self.check(Failing::Oldest)?;
+        Ok(locked(&self.book).oldest_unpublished)
     }
 }
 

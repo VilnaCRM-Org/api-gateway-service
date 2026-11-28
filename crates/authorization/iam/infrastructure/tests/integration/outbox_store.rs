@@ -270,3 +270,46 @@ async fn a_database_that_fails_is_an_unavailable_store(pool: PgPool) {
         Err(RepositoryError::Unavailable(_))
     ));
 }
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_oldest_unpublished_row_is_the_one_that_happened_first(pool: PgPool) {
+    state_row(&pool, 1, "role/a", 1, 1).await;
+    state_row(&pool, 2, "role/b", 1, 2).await;
+    sqlx::query("UPDATE iam_outbox SET occurred_at = $1 WHERE id = $2")
+        .bind(OffsetDateTime::from_unix_timestamp(i64::try_from(NOW).unwrap()).unwrap())
+        .bind(id(1))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let store = PgOutboxStore::new(pool);
+    let first = store.oldest_unpublished_at().await.unwrap();
+    store
+        .mark_published(
+            &[published(1, 0)],
+            store.current_relay_epoch().await.unwrap(),
+            at(NOW),
+        )
+        .await
+        .unwrap();
+
+    let second = store.oldest_unpublished_at().await.unwrap();
+
+    assert_eq!(first, Some(at(NOW)));
+    assert!(second.unwrap() > at(NOW), "the second row happened later");
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn an_outbox_without_unpublished_rows_has_no_oldest_row(pool: PgPool) {
+    state_row(&pool, 1, "role/a", 1, 1).await;
+    let store = PgOutboxStore::new(pool);
+    store
+        .mark_published(
+            &[published(1, 0)],
+            store.current_relay_epoch().await.unwrap(),
+            at(NOW),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(store.oldest_unpublished_at().await.unwrap(), None);
+}

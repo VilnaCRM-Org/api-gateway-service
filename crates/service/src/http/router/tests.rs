@@ -901,3 +901,40 @@ mod iam_authentication {
         }
     }
 }
+
+#[tokio::test]
+async fn the_metrics_route_renders_the_control_plane_outside_the_api_and_the_contract() {
+    let app = router(adapters(), &config("test")).unwrap();
+
+    let metrics = send_to(&app, request(Method::GET, "/metrics", None)).await;
+    let document = send_to(&app, request(Method::GET, "/api/docs/openapi.json", None)).await;
+
+    assert_eq!(metrics.status, StatusCode::OK, "{}", metrics.body);
+    assert_eq!(
+        metrics.headers[header::CONTENT_TYPE],
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
+    assert_common_headers(&metrics, DEFAULT_CONTENT_SECURITY_POLICY, "/metrics");
+    assert!(
+        metrics
+            .body
+            .contains("# TYPE outbox_oldest_unpublished_seconds gauge")
+    );
+    assert!(!metrics.body.contains("gateway_decisions_total"));
+    assert_eq!(document.status, StatusCode::OK);
+    assert!(
+        !document.body.contains("/metrics"),
+        "the route is no part of the OpenAPI contract"
+    );
+}
+
+#[tokio::test]
+async fn the_metrics_route_takes_get_only() {
+    let answer = send("test", request(Method::POST, "/metrics", None)).await;
+
+    assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        answer.headers[header::CONTENT_TYPE],
+        "application/problem+json"
+    );
+}

@@ -9,6 +9,10 @@ use iam_domain::{
 };
 use sha2::{Digest as _, Sha256};
 
+use self::memo_tally::MemoTally;
+
+mod memo_tally;
+
 /// The single owner of the token memos.
 ///
 /// It digests the credential with SHA-256, consults the negative and positive memos, verifies on
@@ -20,6 +24,7 @@ pub struct CachingTokenRepository {
     memo: Arc<dyn TokenMemo>,
     revocations: Arc<dyn RevocationView>,
     key_set_version: AtomicU64,
+    tally: MemoTally,
 }
 
 impl CachingTokenRepository {
@@ -36,6 +41,7 @@ impl CachingTokenRepository {
             memo,
             revocations,
             key_set_version,
+            tally: MemoTally::default(),
         }
     }
 
@@ -70,8 +76,18 @@ impl CachingTokenRepository {
         Ok(identity)
     }
 
-    /// The identity from the memos, verified on a miss.
+    /// The identity from the memos, verified on a miss; the hit ratio of the memos is reported.
     async fn memoized_identity(
+        &self,
+        credential: &Credential,
+    ) -> Result<TokenIdentity, TokenRejection> {
+        self.tally.lookup();
+        let outcome = self.lookup_or_verify(credential).await;
+        self.tally.report();
+        outcome
+    }
+
+    async fn lookup_or_verify(
         &self,
         credential: &Credential,
     ) -> Result<TokenIdentity, TokenRejection> {
@@ -80,6 +96,7 @@ impl CachingTokenRepository {
             return Err(rejection);
         }
         let verify = || {
+            self.tally.miss();
             self.verifier
                 .verify(credential)
                 .map(|token| TokenIdentity::from(&token))

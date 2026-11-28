@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Seam files: changed away from the template, so the template sync must not overwrite them.
-const SEAM_FILES: [&str; 26] = [
+const SEAM_FILES: [&str; 33] = [
     ".github/workflows/tests.yml",
     "docs/operations.md",
     "docs/make-targets.md",
@@ -38,6 +38,15 @@ const SEAM_FILES: [&str; 26] = [
     "crates/service/tests/integration/support.rs",
     "crates/service/tests/integration/check_config.rs",
     "features/health_check.feature",
+    // Story 16.1: the complete list of the plan, with the configuration and the environment files that
+    // the sync would otherwise rewrite (the token flavour of the sync workflow is deleted in this service).
+    "crates/service/src/cli.rs",
+    "crates/service/src/config.rs",
+    "crates/service/src/bootstrap.rs",
+    "crates/service/src/command/gateway.rs",
+    ".env",
+    ".env.test",
+    "docs/environment.md",
 ];
 
 /// Jobs that run the integration tests against the compose `kafka` broker (Story 1.2), with the make targets

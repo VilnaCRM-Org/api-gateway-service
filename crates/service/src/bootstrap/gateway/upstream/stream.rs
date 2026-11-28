@@ -156,7 +156,7 @@ pub(super) async fn forward_upgrade(
     forwarder.registry.count_request(&target);
     let mut answered = attempt(forwarder, &target, &key, outgoing).await?;
     if answered.status() != StatusCode::SWITCHING_PROTOCOLS {
-        return Ok(relayed(answered, None, permit));
+        return Ok(relayed(answered, None, permit, None));
     }
     let upstream = hyper::upgrade::on(&mut answered);
     let (parts, _empty) = answered.into_parts();

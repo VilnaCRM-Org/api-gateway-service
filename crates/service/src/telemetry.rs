@@ -1,8 +1,12 @@
 //! Logging: the JSON subscriber and the panic hook (AD-13).
 
 use shared_domain::BoxError;
-use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
+use tracing_subscriber::{EnvFilter, Layer as _};
+
+use crate::bootstrap::gateway::metrics::Metrics;
 
 /// Writes the `panic` entry. The hook runs on the panicking thread, so the entry is written
 /// inside the request span and carries the request id.
@@ -16,7 +20,8 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
 /// outermost first, as `spans`: an entry of a nested span inside a request still carries the
 /// request span and its request id.
 ///
-/// The level filter takes `tracing_subscriber::EnvFilter` directives.
+/// The level filter takes `tracing_subscriber::EnvFilter` directives and applies to the JSON log
+/// only: the metric events of Story 16.2 reach the registry of the process at every level.
 ///
 /// # Errors
 ///
@@ -26,13 +31,16 @@ where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
     let filter = EnvFilter::try_new(directives)?;
-    tracing_subscriber::fmt()
+    let log = tracing_subscriber::fmt::layer()
         .json()
         .flatten_event(true)
         .with_current_span(true)
         .with_span_list(true)
-        .with_env_filter(filter)
         .with_writer(writer)
+        .with_filter(filter);
+    tracing_subscriber::registry()
+        .with(log)
+        .with(Metrics::global().layer())
         .try_init()?;
     std::panic::set_hook(Box::new(log_panic));
     Ok(())

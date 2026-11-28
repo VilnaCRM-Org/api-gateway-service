@@ -12,9 +12,10 @@ use iam_domain::{
 use shared_domain::Uuid;
 use sqlx::postgres::PgRow;
 use sqlx::types::Uuid as SqlUuid;
+use sqlx::types::time::OffsetDateTime;
 use sqlx::{PgConnection, Row as _};
 
-use crate::persistence::revocation::timestamp;
+use crate::persistence::revocation::{system_time, timestamp};
 
 /// Reads and marks the rows of `iam_outbox`.
 #[derive(Debug)]
@@ -57,6 +58,10 @@ const MARK_PUBLISHED: &str = "UPDATE iam_outbox
     SET published_at = $1, published_offset = marks.published_offset, relay_epoch = $2
     FROM unnest($3::uuid[], $4::bigint[]) AS marks(id, published_offset)
     WHERE iam_outbox.id = marks.id";
+
+/// When the oldest row that waits for the relay happened; `NULL` when none waits.
+const OLDEST_UNPUBLISHED: &str =
+    "SELECT MIN(occurred_at) FROM iam_outbox WHERE published_at IS NULL";
 
 const DELETE_PUBLISHED: &str =
     "DELETE FROM iam_outbox WHERE published_at IS NOT NULL AND published_at < $1";
@@ -150,6 +155,14 @@ impl PgOutboxStore {
             .await
             .map_err(unavailable)?;
         transaction.commit().await.map_err(unavailable)
+    }
+
+    async fn select_oldest_unpublished(&self) -> Result<Option<SystemTime>, RepositoryError> {
+        let oldest: Option<OffsetDateTime> = sqlx::query_scalar(OLDEST_UNPUBLISHED)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(unavailable)?;
+        Ok(oldest.map(system_time))
     }
 
     async fn remove_published(&self, before: SystemTime) -> Result<u64, RepositoryError> {
@@ -270,6 +283,10 @@ impl OutboxStore for PgOutboxStore {
 
     async fn delete_published_before(&self, before: SystemTime) -> Result<u64, RepositoryError> {
         self.remove_published(before).await
+    }
+
+    async fn oldest_unpublished_at(&self) -> Result<Option<SystemTime>, RepositoryError> {
+        self.select_oldest_unpublished().await
     }
 }
 

@@ -13,6 +13,8 @@ mod bootstrap;
 #[cfg(test)]
 mod check_config;
 #[cfg(test)]
+mod configuration;
+#[cfg(test)]
 mod decision;
 #[cfg(test)]
 mod derived_state;
@@ -42,6 +44,8 @@ mod healthcheck;
 mod iam_bootstrap;
 #[cfg(test)]
 mod maintenance;
+#[cfg(test)]
+mod metrics;
 #[cfg(test)]
 mod migrate;
 #[cfg(test)]
