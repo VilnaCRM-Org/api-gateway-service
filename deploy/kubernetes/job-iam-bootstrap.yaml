@@ -1,0 +1,57 @@
+# Creates the first administrator and seeds the routes of IAM's own management API (architecture.md section 16.3).
+# Edit --admin-user (or use --admin-service) and --iam-host for the environment, then apply the Job once.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: iam-bootstrap
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-bootstrap
+    app.kubernetes.io/component: job
+    app.kubernetes.io/part-of: iam
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: iam-bootstrap
+        app.kubernetes.io/component: job
+        app.kubernetes.io/part-of: iam
+    spec:
+      serviceAccountName: iam-job
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          image: ghcr.io/vilnacrm-org/api-gateway-service:0.1.0
+          args:
+            - iam-bootstrap
+            - --admin-user
+            - 00000000-0000-0000-0000-000000000000
+            - --iam-host
+            - iam.example.test
+          env:
+            - name: APP_ENV
+              value: prod
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: iam-control-database
+                  key: url
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

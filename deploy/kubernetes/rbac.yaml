@@ -1,0 +1,127 @@
+# ServiceAccounts and read-only RBAC (architecture.md sections 16.8 and 17.10).
+# The gateway watches EndpointSlices in the upstream namespaces and in namespace iam (for iam-gateway-peers).
+# The control plane lists the gateway pods of namespace iam for Sync-Fence. Nothing else is granted.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: iam-gateway
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-gateway
+    app.kubernetes.io/part-of: iam-gateway
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: iam-control
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-control
+    app.kubernetes.io/part-of: iam
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: iam-job
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-job
+    app.kubernetes.io/part-of: iam
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: iam-gateway-endpointslices
+  namespace: iam
+rules:
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: iam-gateway-endpointslices
+  namespace: iam
+subjects:
+  - kind: ServiceAccount
+    name: iam-gateway
+    namespace: iam
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: iam-gateway-endpointslices
+---
+# One Role and RoleBinding per upstream namespace. Add a pair for every namespace that holds an upstream Service.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: iam-gateway-endpointslices
+  namespace: user-service
+rules:
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: iam-gateway-endpointslices
+  namespace: user-service
+subjects:
+  - kind: ServiceAccount
+    name: iam-gateway
+    namespace: iam
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: iam-gateway-endpointslices
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: iam-gateway-endpointslices
+  namespace: core-service
+rules:
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: iam-gateway-endpointslices
+  namespace: core-service
+subjects:
+  - kind: ServiceAccount
+    name: iam-gateway
+    namespace: iam
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: iam-gateway-endpointslices
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: iam-control-pods
+  namespace: iam
+rules:
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: iam-control-pods
+  namespace: iam
+subjects:
+  - kind: ServiceAccount
+    name: iam-control
+    namespace: iam
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: iam-control-pods

@@ -1,0 +1,19 @@
+# /internal/freshness and /internal/policy/applied for iam-control (architecture.md section 17.2).
+apiVersion: v1
+kind: Service
+metadata:
+  name: iam-gateway-internal
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-gateway-internal
+    app.kubernetes.io/part-of: iam-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: iam-gateway
+    app.kubernetes.io/part-of: iam-gateway
+  ports:
+    - name: internal
+      port: 9090
+      targetPort: 9090
+      protocol: TCP

@@ -1,0 +1,21 @@
+# Peer checks, ready-pod counts and the gateway's own zone (architecture.md sections 17.2 and 17.6).
+# Headless, and never publishing not-ready addresses: a pod that is not ready is not a peer.
+apiVersion: v1
+kind: Service
+metadata:
+  name: iam-gateway-peers
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-gateway-peers
+    app.kubernetes.io/part-of: iam-gateway
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    app.kubernetes.io/name: iam-gateway
+    app.kubernetes.io/part-of: iam-gateway
+  ports:
+    - name: internal
+      port: 9090
+      targetPort: 9090
+      protocol: TCP

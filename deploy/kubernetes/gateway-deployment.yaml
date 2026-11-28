@@ -1,0 +1,205 @@
+# The data plane (architecture.md sections 17.1, 17.3, 17.5, 17.8 and 17.9): `service gateway` from the one image.
+# The replica count belongs to the HorizontalPodAutoscaler (6 to 9), so the field is not set here.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iam-gateway
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-gateway
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/part-of: iam-gateway
+spec:
+  minReadySeconds: 15
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 3
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: iam-gateway
+      app.kubernetes.io/part-of: iam-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: iam-gateway
+        app.kubernetes.io/component: gateway
+        app.kubernetes.io/part-of: iam-gateway
+    spec:
+      serviceAccountName: iam-gateway
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        vilnacrm.io/node-pool: iam-gateway
+      tolerations:
+        - key: vilnacrm.io/dedicated
+          operator: Equal
+          value: iam-gateway
+          effect: NoSchedule
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          minDomains: 3
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam-gateway
+          matchLabelKeys: [pod-template-hash]
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam-gateway
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: gateway
+          image: ghcr.io/vilnacrm-org/api-gateway-service:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: [gateway]
+          ports:
+            - name: https
+              containerPort: 8443
+            - name: mesh
+              containerPort: 8444
+            - name: internal
+              containerPort: 9090
+            - name: decision
+              containerPort: 9091
+            - name: probe
+              containerPort: 9092
+          env:
+            - name: APP_ENV
+              value: prod
+            - name: TOKIO_WORKER_THREADS
+              value: '2'
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: FRESHNESS_HARD_BOUND
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: FRESHNESS_HARD_BOUND
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: KAFKA_BOOTSTRAP_SERVERS
+            - name: LOKI_PUSH_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: LOKI_PUSH_URL
+            - name: GATEWAY_LISTEN
+              value: 0.0.0.0:8443
+            - name: GATEWAY_MESH_LISTEN
+              value: 0.0.0.0:8444
+            - name: GATEWAY_INTERNAL_LISTEN
+              value: 0.0.0.0:9090
+            - name: GATEWAY_DECISION_LISTEN
+              value: 0.0.0.0:9091
+            - name: GATEWAY_PROBE_LISTEN
+              value: 0.0.0.0:9092
+            - name: GATEWAY_PROXY_PROTOCOL
+              value: 'true'
+            - name: GATEWAY_TLS_CERT_FILE
+              value: /etc/service/tls/tls.crt
+            - name: GATEWAY_TLS_KEY_FILE
+              value: /etc/service/tls/tls.key
+            - name: JWT_PUBLIC_KEYS_FILE
+              value: /etc/service/jwt/jwt-public-keys.pem
+            - name: UPSTREAM_DISCOVERY
+              value: kubernetes
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: KAFKA_CONFIG_GATES
+              value: enforce
+            - name: KAFKA_CA_FILE
+              value: /etc/service/kafka-ca/ca.crt
+            - name: KAFKA_CLIENT_ID
+              value: iam-gateway
+            - name: KAFKA_SASL_USERNAME
+              value: iam-gateway
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iam-gateway
+                  key: password
+            - name: KAFKA_BOOTSTRAP_SASL_USERNAME
+              value: iam-gateway-bootstrap
+            - name: KAFKA_BOOTSTRAP_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iam-gateway-bootstrap
+                  key: password
+            - name: RATE_LIMIT_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: iam-valkey
+                  key: url
+          resources:
+            requests:
+              cpu: '1'
+              memory: 2Gi
+            limits:
+              memory: 2Gi
+          startupProbe:
+            httpGet:
+              path: /internal/startup
+              port: 9092
+            periodSeconds: 2
+            failureThreshold: 150
+          readinessProbe:
+            httpGet:
+              path: /internal/ready
+              port: 9092
+            periodSeconds: 2
+            failureThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 9092
+            periodSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: [/app/service, drain]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/service/tls
+              readOnly: true
+            - name: jwt-public-keys
+              mountPath: /etc/service/jwt
+              readOnly: true
+            - name: kafka-ca
+              mountPath: /etc/service/kafka-ca
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: iam-gateway-tls
+        - name: jwt-public-keys
+          secret:
+            secretName: iam-jwt-public-keys
+        - name: kafka-ca
+          secret:
+            secretName: iam-cluster-ca-cert

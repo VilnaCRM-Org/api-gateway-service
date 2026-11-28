@@ -1,0 +1,171 @@
+# The control plane (architecture.md sections 17.1 and 17.3): `service serve`, 2 pods with one extra during a rollout.
+# FRESHNESS_HARD_BOUND comes from the same ConfigMap key as on the gateways.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iam-control
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-control
+    app.kubernetes.io/component: control
+    app.kubernetes.io/part-of: iam
+spec:
+  replicas: 2
+  minReadySeconds: 10
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: iam-control
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: iam-control
+        app.kubernetes.io/component: control
+        app.kubernetes.io/part-of: iam
+    spec:
+      serviceAccountName: iam-control
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam-control
+      containers:
+        - name: control
+          image: ghcr.io/vilnacrm-org/api-gateway-service:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: [serve]
+          ports:
+            - name: http
+              containerPort: 8081
+          env:
+            - name: APP_ENV
+              value: prod
+            - name: APP_PORT
+              value: '8081'
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: IAM_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: FRESHNESS_HARD_BOUND
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: FRESHNESS_HARD_BOUND
+            - name: AWS_REGION
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: AWS_REGION
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: KAFKA_BOOTSTRAP_SERVERS
+            - name: LOKI_PUSH_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: LOKI_PUSH_URL
+            - name: LOKI_QUERY_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: LOKI_QUERY_URL
+            - name: SYNC_FENCE_POD_DISCOVERY
+              value: kubernetes
+            - name: GATEWAY_NAMESPACE
+              value: iam
+            - name: GATEWAY_FLEET_LABEL
+              value: app.kubernetes.io/part-of=iam-gateway
+            - name: JWT_PUBLIC_KEYS_FILE
+              value: /etc/service/jwt/jwt-public-keys.pem
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: KAFKA_CONFIG_GATES
+              value: enforce
+            - name: KAFKA_CA_FILE
+              value: /etc/service/kafka-ca/ca.crt
+            - name: KAFKA_CLIENT_ID
+              value: iam-control
+            - name: KAFKA_SASL_USERNAME
+              value: iam-control
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iam-control-kafka
+                  key: password
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: iam-control-database
+                  key: url
+            - name: ACCESS_LOG_CURSOR_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: iam-control-access-log
+                  key: cursor-key
+          resources:
+            requests:
+              cpu: '1'
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 8081
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8081
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 8081
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: jwt-public-keys
+              mountPath: /etc/service/jwt
+              readOnly: true
+            - name: kafka-ca
+              mountPath: /etc/service/kafka-ca
+              readOnly: true
+      volumes:
+        - name: jwt-public-keys
+          secret:
+            secretName: iam-jwt-public-keys
+        - name: kafka-ca
+          secret:
+            secretName: iam-cluster-ca-cert

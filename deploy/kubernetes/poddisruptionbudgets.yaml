@@ -1,0 +1,29 @@
+# Voluntary disruption limits (architecture.md section 17.8).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: iam-gateway
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-gateway
+    app.kubernetes.io/part-of: iam-gateway
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: iam-gateway
+      app.kubernetes.io/part-of: iam-gateway
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: iam-control
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-control
+    app.kubernetes.io/part-of: iam
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: iam-control
