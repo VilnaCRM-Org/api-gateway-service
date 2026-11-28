@@ -452,7 +452,7 @@ fn every_variable_accepts_a_valid_value() {
             static_pods: some("gateway-1=127.0.0.1:9090"),
             namespace: some("gateway"),
             fleet_label: some("part-of=iam-gateway"),
-            hard_bound: some("5s"),
+            hard_bound: some("12s"),
         },
         user_events: valid().user_events,
         route_configuration: valid().route_configuration,
@@ -492,7 +492,7 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.max_body_bytes, 2048);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(15));
     assert_eq!(config.sync_fence.margin, Duration::from_millis(250));
-    assert_eq!(config.sync_fence.hard_bound, Duration::from_secs(5));
+    assert_eq!(config.sync_fence.hard_bound, Duration::from_secs(12));
     assert!(matches!(
         config.sync_fence.discovery,
         PodDiscovery::Static(_)
@@ -2167,6 +2167,42 @@ fn a_transaction_timeout_outside_one_to_ten_seconds_names_its_variable(
         problems(args),
         [("KAFKA_TRANSACTION_TIMEOUT", reason.to_owned())]
     );
+}
+
+#[rstest]
+#[case::equal(Some("10s"), Some("10s"), true)]
+#[case::above(Some("10s"), Some("5s"), true)]
+#[case::the_default_timeout_above_the_shortest_bound(None, Some("3s"), true)]
+#[case::just_below(Some("10s"), Some("10001ms"), false)]
+#[case::well_below(Some("4s"), Some("5s"), false)]
+#[case::the_defaults(None, None, false)]
+fn the_transaction_timeout_must_be_shorter_than_the_hard_bound(
+    #[case] transaction: Option<&str>,
+    #[case] hard_bound: Option<&str>,
+    #[case] refused: bool,
+) {
+    let mut args = valid();
+    args.relay.transaction_timeout = transaction.and_then(some);
+    args.sync_fence.hard_bound = hard_bound.and_then(some);
+
+    let outcome = Config::from_args(args);
+
+    if refused {
+        assert_eq!(
+            outcome
+                .unwrap_err()
+                .problems()
+                .iter()
+                .map(|problem| (problem.variable, problem.reason.clone()))
+                .collect::<Vec<_>>(),
+            [(
+                "KAFKA_TRANSACTION_TIMEOUT",
+                "must be shorter than FRESHNESS_HARD_BOUND".to_owned()
+            )]
+        );
+    } else {
+        assert!(outcome.is_ok());
+    }
 }
 
 #[test]

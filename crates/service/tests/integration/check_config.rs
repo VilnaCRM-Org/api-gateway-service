@@ -1432,3 +1432,127 @@ fn a_sync_fence_setting_out_of_range_exits_2_naming_the_variable(
     assert_eq!(stdout(&output), "");
     assert_eq!(stderr(&output), expected);
 }
+
+/// The variables a valid configuration of `mode` needs on top of the helper's key file and Kafka
+/// settings: the database and the region for the control plane, the `test` environment for the
+/// gateway.
+fn mode_environment(mode: &str) -> Vec<(&'static str, &'static str)> {
+    if mode == "gateway" {
+        GATEWAY_ENVIRONMENT.to_vec()
+    } else {
+        VALID_ENVIRONMENT.to_vec()
+    }
+}
+
+#[rstest]
+#[case::empty_issuer(("JWT_ISSUER", " "), "JWT_ISSUER: must not be empty\n")]
+#[case::empty_audience(("JWT_AUDIENCE", " "), "JWT_AUDIENCE: must not be empty\n")]
+#[case::empty_caller_audience(
+    ("JWT_CALLER_AUDIENCE", " "),
+    "JWT_CALLER_AUDIENCE: must not be empty\n"
+)]
+fn an_empty_token_name_exits_2_naming_the_variable_in_both_modes(
+    #[values("gateway", "control")] mode: &str,
+    #[case] setting: (&str, &str),
+    #[case] expected: &str,
+) {
+    let scratch = Scratch::new();
+    let mut variables: Vec<(&str, &str)> = mode_environment(mode);
+    variables.push(setting);
+
+    let output = scratch.run(&["check-config", "--mode", mode], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), expected);
+}
+
+#[rstest]
+#[case::skew_above_a_minute(("JWT_CLOCK_SKEW", "61s"), "JWT_CLOCK_SKEW: ")]
+#[case::service_token_above_an_hour(
+    ("JWT_SERVICE_TOKEN_MAX_LIFETIME", "3601s"),
+    "JWT_SERVICE_TOKEN_MAX_LIFETIME: "
+)]
+#[case::service_token_above_the_token_lifetime(
+    ("JWT_SERVICE_TOKEN_MAX_LIFETIME", "901s"),
+    "JWT_SERVICE_TOKEN_MAX_LIFETIME: "
+)]
+#[case::memo_capacity_below_its_bound(("TOKEN_MEMO_CAPACITY", "999"), "TOKEN_MEMO_CAPACITY: ")]
+fn a_token_bound_violation_exits_2_naming_the_variable_in_both_modes(
+    #[values("gateway", "control")] mode: &str,
+    #[case] setting: (&str, &str),
+    #[case] expected_start: &str,
+) {
+    let scratch = Scratch::new();
+    let mut variables: Vec<(&str, &str)> = mode_environment(mode);
+    variables.push(setting);
+
+    let output = scratch.run(&["check-config", "--mode", mode], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert!(
+        stderr(&output).starts_with(expected_start),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_transaction_timeout_not_below_the_hard_bound_exits_2_in_control_mode() {
+    let scratch = Scratch::new();
+    let mut variables = mode_environment("control");
+    variables.extend([
+        ("KAFKA_TRANSACTION_TIMEOUT", "10s"),
+        ("FRESHNESS_HARD_BOUND", "10s"),
+    ]);
+
+    let output = scratch.run(&["check-config", "--mode", "control"], &variables);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "KAFKA_TRANSACTION_TIMEOUT: must be shorter than FRESHNESS_HARD_BOUND\n"
+    );
+}
+
+#[test]
+fn a_transaction_timeout_below_the_hard_bound_is_accepted_and_the_gateway_has_no_such_rule() {
+    let scratch = Scratch::new();
+    let control = scratch.run(
+        &["check-config", "--mode", "control"],
+        &[
+            VALID_ENVIRONMENT[0],
+            VALID_ENVIRONMENT[1],
+            ("KAFKA_TRANSACTION_TIMEOUT", "4s"),
+            ("FRESHNESS_HARD_BOUND", "5s"),
+        ],
+    );
+    let gateway = scratch.run(
+        &["check-config", "--mode", "gateway"],
+        &[
+            GATEWAY_ENVIRONMENT[0],
+            ("KAFKA_TRANSACTION_TIMEOUT", "10s"),
+            ("FRESHNESS_HARD_BOUND", "5s"),
+        ],
+    );
+
+    for output in [control, gateway] {
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "configuration OK\n");
+    }
+}
+
+#[test]
+fn a_valid_gateway_and_a_valid_control_configuration_both_exit_0() {
+    let scratch = Scratch::new();
+
+    for mode in ["gateway", "control"] {
+        let output = scratch.run(&["check-config", "--mode", mode], &mode_environment(mode));
+
+        assert_eq!(output.status.code(), Some(0), "{mode}");
+        assert_eq!(stdout(&output), "configuration OK\n");
+        assert_eq!(stderr(&output), "");
+    }
+}

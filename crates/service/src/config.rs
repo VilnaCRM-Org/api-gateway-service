@@ -1494,6 +1494,23 @@ impl Collector {
         }
     }
 
+    fn shorter_than(
+        &mut self,
+        variable: &'static str,
+        value: Option<Duration>,
+        other_name: &str,
+        other: Option<Duration>,
+    ) {
+        if let (Some(value), Some(other)) = (value, other)
+            && value >= other
+        {
+            self.problems.push(ConfigProblem {
+                variable,
+                reason: format!("must be shorter than {other_name}"),
+            });
+        }
+    }
+
     fn longer_than(
         &mut self,
         variable: &'static str,
@@ -1920,6 +1937,9 @@ fn maintenance_settings(
 
 /// The settings of the background tasks: the maintenance, the outbox relay and the anti-entropy
 /// task.
+///
+/// `KAFKA_TRANSACTION_TIMEOUT` must be shorter than `FRESHNESS_HARD_BOUND`: a relay transaction
+/// that outlives the hard bound would let a gateway go stale before the write it waits for lands.
 fn task_settings(
     collector: &mut Collector,
     args: &ServeArgs,
@@ -1936,6 +1956,12 @@ fn task_settings(
     let anti_entropy = anti_entropy_settings(collector, &args.anti_entropy);
     let bulk = bulk_settings(collector, &args.bulk);
     let sync_fence = sync_fence_settings(collector, args);
+    collector.shorter_than(
+        "KAFKA_TRANSACTION_TIMEOUT",
+        relay.as_ref().map(|relay| relay.transaction_timeout),
+        "FRESHNESS_HARD_BOUND",
+        sync_fence.as_ref().map(|settings| settings.hard_bound),
+    );
     Some((maintenance?, relay?, anti_entropy?, bulk?, sync_fence?))
 }
 
