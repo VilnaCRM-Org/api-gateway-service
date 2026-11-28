@@ -63,4 +63,6 @@ mod singleton_tasks;
 #[cfg(test)]
 mod support;
 #[cfg(test)]
+mod sync_fence;
+#[cfg(test)]
 mod template_seams;

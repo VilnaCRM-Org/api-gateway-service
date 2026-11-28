@@ -1,5 +1,7 @@
-//! The response headers and statuses of the IAM writes: `ETag`, `Location`, `Iam-Policy-Version`,
-//! `Iam-Policy-Offset` and `Iam-Propagation-Status` (FR-2, FR-75).
+//! The response headers and statuses of the IAM writes (FR-2, FR-75).
+//!
+//! They are `ETag`, `Location`, `Iam-Policy-Version`, `Iam-Policy-Offset`, `Iam-Propagation-Status`
+//! and, for a fenced write, `Iam-Propagation` with its pod counts.
 
 use axum::http::header::{ETAG, LOCATION};
 use axum::http::{HeaderName, StatusCode};
@@ -16,6 +18,18 @@ pub const IAM_POLICY_OFFSET: HeaderName = HeaderName::from_static("iam-policy-of
 /// The response header that names the propagation status of a write that was committed and not yet
 /// acknowledged by Kafka, next to the status 202.
 pub const IAM_PROPAGATION_STATUS: HeaderName = HeaderName::from_static("iam-propagation-status");
+
+/// The response header of a write that waited for Sync-Fence: `complete` when every gateway pod
+/// enforces the change, `bounded` when the bound passed with a pod that did not answer.
+pub const IAM_PROPAGATION: HeaderName = HeaderName::from_static("iam-propagation");
+
+/// The number of gateway pods that acknowledged a fenced write.
+pub const IAM_PROPAGATION_PODS_ACKNOWLEDGED: HeaderName =
+    HeaderName::from_static("iam-propagation-pods-acknowledged");
+
+/// The number of gateway pods that did not answer a fenced write in time.
+pub const IAM_PROPAGATION_PODS_TIMED_OUT: HeaderName =
+    HeaderName::from_static("iam-propagation-pods-timed-out");
 
 /// The headers of a write response, to return with its status and body.
 pub type WriteHeaders = AppendHeaders<Vec<(HeaderName, String)>>;
@@ -44,6 +58,18 @@ pub fn change_headers(receipt: &ChangeReceipt) -> WriteHeaders {
         Some(pending @ PropagationOutcome::CommittedPending) => {
             headers.push((IAM_PROPAGATION_STATUS, pending.status().to_owned()));
         }
+        Some(PropagationOutcome::Propagated { offset, fence }) => {
+            headers.push((IAM_POLICY_OFFSET, offset.to_string()));
+            headers.push((IAM_PROPAGATION, fence.status().as_str().to_owned()));
+            headers.push((
+                IAM_PROPAGATION_PODS_ACKNOWLEDGED,
+                fence.acknowledged().to_string(),
+            ));
+            headers.push((
+                IAM_PROPAGATION_PODS_TIMED_OUT,
+                fence.timed_out().to_string(),
+            ));
+        }
         None => {}
     }
     AppendHeaders(headers)
@@ -58,7 +84,8 @@ pub fn change_headers(receipt: &ChangeReceipt) -> WriteHeaders {
 pub const fn write_status(receipt: &ChangeReceipt, success: StatusCode) -> StatusCode {
     match receipt.propagation() {
         Some(PropagationOutcome::CommittedPending) => StatusCode::ACCEPTED,
-        Some(PropagationOutcome::Published { .. }) | None => success,
+        Some(PropagationOutcome::Published { .. } | PropagationOutcome::Propagated { .. })
+        | None => success,
     }
 }
 

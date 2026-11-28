@@ -14,12 +14,14 @@ const HEAD_OFFSET: &str = "SELECT published_offset FROM iam_outbox
     LIMIT 1";
 
 const RECORD: &str = "UPDATE iam_change_receipts
-    SET propagation_status = $2, propagation_offset = $3
+    SET propagation_status = $2, propagation_offset = $3,
+        propagation_pods_acknowledged = $4, propagation_pods_timed_out = $5
     WHERE change_id = $1";
 
 /// The stored propagation columns of one receipt.
-pub(crate) const SELECT_PROPAGATION: &str =
-    "SELECT propagation_status, propagation_offset FROM iam_change_receipts WHERE change_id = $1";
+pub(crate) const SELECT_PROPAGATION: &str = "SELECT propagation_status, propagation_offset,
+        propagation_pods_acknowledged, propagation_pods_timed_out
+    FROM iam_change_receipts WHERE change_id = $1";
 
 /// Reads the offsets that the relay stored and writes the propagation outcome of the receipts.
 #[derive(Debug)]
@@ -51,10 +53,19 @@ impl PgPropagationStore {
         change_id: ChangeId,
         outcome: PropagationOutcome,
     ) -> Result<(), RepositoryError> {
+        let pods = outcome.pods();
         let written = sqlx::query(RECORD)
             .bind(change_id.as_uuid().as_uuid())
             .bind(outcome.status())
             .bind(outcome.offset())
+            .bind(
+                pods.map(|(acknowledged, _timed_out)| {
+                    i32::try_from(acknowledged).unwrap_or(i32::MAX)
+                }),
+            )
+            .bind(
+                pods.map(|(_acknowledged, timed_out)| i32::try_from(timed_out).unwrap_or(i32::MAX)),
+            )
             .execute(&self.pool)
             .await
             .map_err(unavailable)?;

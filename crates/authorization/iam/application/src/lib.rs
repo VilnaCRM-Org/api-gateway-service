@@ -91,12 +91,16 @@ pub mod snapshot_policy_reads;
 #[cfg(test)]
 mod spec_retirement_fixtures;
 pub mod subscriber;
+pub mod sync_fence_coordinator;
+#[cfg(test)]
+mod sync_fence_fixtures;
 #[cfg(test)]
 mod upstream_fixtures;
 #[cfg(test)]
 mod user_role_fixtures;
 #[cfg(test)]
 mod user_role_permission_fixtures;
+pub mod write_mode_request;
 
 pub use access_decision_service::AccessDecisionService;
 pub use access_log::{
@@ -340,3 +344,4 @@ pub use singleton_loop::{
     SingletonLoop, SingletonWork,
 };
 pub use snapshot_policy_reads::{FreshPolicyView, SnapshotPolicyReads, SnapshotUnavailable};
+pub use sync_fence_coordinator::{SyncFenceCoordinator, SyncFencePorts, SyncFenceSettings};

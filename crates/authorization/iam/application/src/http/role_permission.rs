@@ -159,7 +159,7 @@ pub async fn list(
         ("id" = String, Path, format = Uuid, description = "Role identifier"),
         ("If-Match" = String, Header, description = "The `ETag` of the version the replacement changes, such as `\"3\"`."),
         ("Idempotency-Key" = Option<String>, Header, description = "Makes the replacement safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
-        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.")
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.")
     ),
     request_body(content = SetRolePermissionsRequest, content_type = "application/json"),
     responses(
@@ -170,7 +170,10 @@ pub async fn list(
             headers(
                 ("etag" = String, description = "The new version of the role in double quotes."),
                 ("iam-policy-version" = String, description = "The policy version that the change produced."),
-                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version; present when the change affected decisions and was acknowledged.")
+                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version; present when the change affected decisions and was acknowledged."),
+                ("iam-propagation" = String, description = "`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer."),
+                ("iam-propagation-pods-acknowledged" = String, description = "The number of gateway pods that acknowledged; present with `iam-propagation`."),
+                ("iam-propagation-pods-timed-out" = String, description = "The number of gateway pods that did not answer in time; present with `iam-propagation`.")
             )
         ),
         (

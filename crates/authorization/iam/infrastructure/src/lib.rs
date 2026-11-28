@@ -11,6 +11,8 @@ pub mod buffered_rejected_attempt_log;
 pub mod clock;
 pub mod cursor_seal;
 pub mod document_cache;
+#[cfg(test)]
+mod http_stub;
 pub mod kafka;
 pub mod kubernetes;
 pub mod peer_freshness;
@@ -19,6 +21,7 @@ pub mod policy_snapshot;
 pub mod policy_state;
 pub mod request_digest;
 pub mod rng;
+pub mod sync_fence;
 pub mod token;
 pub mod valkey_rate_limit_store;
 
@@ -38,8 +41,8 @@ pub use kafka::{
     RelayMode, SaslMechanism,
 };
 pub use kubernetes::{
-    KubernetesEndpointWatch, KubernetesSettings, KubernetesSetupError, StaticEndpointWatch,
-    StaticEndpointsError,
+    KubernetesEndpointWatch, KubernetesPodLister, KubernetesSettings, KubernetesSetupError,
+    StaticEndpointWatch, StaticEndpointsError,
 };
 pub use peer_freshness::{EmptyPeerFreshnessClient, HyperPeerFreshnessClient};
 pub use persistence::PgPolicyEpochRepository;
@@ -80,6 +83,7 @@ pub use policy_state::json_state_record_codec::JsonStateRecordCodec;
 pub use policy_state::sha256_policy_digest::Sha256PolicyDigest;
 pub use request_digest::Sha256RequestDigester;
 pub use rng::SeededRng;
+pub use sync_fence::{HyperAppliedPoller, StaticPodLister, StaticPodsError};
 pub use token::caching_token_repository::CachingTokenRepository;
 pub use token::jwt_access_token_verifier::{JwtAccessTokenVerifier, JwtSettings};
 pub use token::jwt_key_set::{JwtKeyFileError, JwtKeySet};

@@ -63,7 +63,21 @@ impl PgChangeReceiptRepository {
             .map_err(translate)?;
         let status: Option<String> = row.try_get("propagation_status").map_err(translate)?;
         let offset: Option<i64> = row.try_get("propagation_offset").map_err(translate)?;
-        Ok(status.and_then(|status| PropagationOutcome::restore(&status, offset)))
+        let acknowledged: Option<i32> = row
+            .try_get("propagation_pods_acknowledged")
+            .map_err(translate)?;
+        let timed_out: Option<i32> = row
+            .try_get("propagation_pods_timed_out")
+            .map_err(translate)?;
+        let pods = acknowledged
+            .zip(timed_out)
+            .and_then(|(acknowledged, timed_out)| {
+                Some((
+                    u32::try_from(acknowledged).ok()?,
+                    u32::try_from(timed_out).ok()?,
+                ))
+            });
+        Ok(status.and_then(|status| PropagationOutcome::restore_with_pods(&status, offset, pods)))
     }
 }
 

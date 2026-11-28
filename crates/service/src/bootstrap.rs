@@ -295,6 +295,9 @@ pub enum BootstrapError {
     /// `LOKI_TENANT_ID` cannot be a header value.
     #[error("invalid LOKI_TENANT_ID")]
     AccessLogTenant(#[from] InvalidHeaderValue),
+    /// The Kubernetes client that lists the gateway pods for Sync-Fence cannot be built.
+    #[error("the gateway pods cannot be listed through the Kubernetes API")]
+    PodDiscovery(#[from] iam_infrastructure::KubernetesSetupError),
 }
 
 /// How often the key file of `JWT_PUBLIC_KEYS_FILE` is checked for a replacement.
@@ -314,7 +317,7 @@ impl Adapters {
     pub async fn connect(config: &Config) -> Result<Self, BootstrapError> {
         let pool = connect_lazy(&config.database)?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let (unit_of_work, write_unit_of_work) = units_of_work(config, &pool, &clock);
+        let (unit_of_work, write_unit_of_work) = units_of_work(config, &pool, &clock)?;
         let access_tokens = access_token_verifier(config, Arc::clone(&clock))?;
         let access_log_query = access_log_query(&config.access_log_query, config.app_env)?;
         Ok(Self {
@@ -384,24 +387,35 @@ fn maintenance_store(config: &Config, pool: &sqlx::PgPool) -> Arc<dyn Maintenanc
     )
 }
 
-/// The unit of work over PostgreSQL and the one of the published writes that wraps it.
+/// The unit of work over PostgreSQL, and the one of the published and fenced writes.
+type UnitsOfWork = (Arc<dyn IamUnitOfWork>, Arc<dyn IamUnitOfWork>);
+
+/// The unit of work over PostgreSQL and the one of the published and fenced writes that wraps it.
+///
+/// # Errors
+///
+/// [`BootstrapError::PodDiscovery`] when the gateway pods cannot be listed through Kubernetes.
 fn units_of_work(
     config: &Config,
     pool: &sqlx::PgPool,
     clock: &Arc<dyn Clock>,
-) -> (Arc<dyn IamUnitOfWork>, Arc<dyn IamUnitOfWork>) {
+) -> Result<UnitsOfWork, BootstrapError> {
     let unit_of_work: Arc<dyn IamUnitOfWork> = Arc::new(
         PgIamUnitOfWork::new(pool.clone())
             .with_policy_topic(config.kafka.policy_topic.clone())
             .with_events_topic(config.kafka.events_topic.clone()),
     );
-    let write_unit_of_work: Arc<dyn IamUnitOfWork> = Arc::new(PublishingUnitOfWork::new(
-        Arc::clone(&unit_of_work),
-        Arc::new(PgPropagationStore::new(pool.clone())),
-        Arc::clone(clock),
-        config.relay.publish_wait_timeout,
-    ));
-    (unit_of_work, write_unit_of_work)
+    let (fence, boot_clock) = sync_fence::coordinator(config)?;
+    let write_unit_of_work: Arc<dyn IamUnitOfWork> = Arc::new(
+        PublishingUnitOfWork::new(
+            Arc::clone(&unit_of_work),
+            Arc::new(PgPropagationStore::new(pool.clone())),
+            Arc::clone(clock),
+            config.relay.publish_wait_timeout,
+        )
+        .with_sync_fence(fence, boot_clock),
+    );
+    Ok((unit_of_work, write_unit_of_work))
 }
 
 /// The production probes: PostgreSQL over `pool`, an in-process cache, the SQS client, the
@@ -1366,6 +1380,7 @@ mod administrator;
 mod anti_entropy;
 mod kafka_probe;
 mod outbox_relay;
+mod sync_fence;
 mod tasks;
 
 #[cfg(test)]

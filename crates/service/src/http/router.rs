@@ -23,6 +23,7 @@ use crate::http::authorization::require_operation;
 use crate::http::docs::{docs_asset, docs_page, openapi_json};
 use crate::http::ping::ping;
 use crate::http::request_id::{REQUEST_ID_HEADER, sanitize_request_id};
+use crate::http::write_mode::scope_write_mode;
 use crate::http::{AppState, security_headers, trace};
 use crate::openapi::{iam_api_router, template_api_router};
 
@@ -75,6 +76,7 @@ pub fn assemble_with_iam_routes(
         )
         .layer(CatchPanicLayer::custom(panic_response))
         .layer(from_fn_with_state(config.request_timeout, request_timeout))
+        .layer(from_fn(scope_write_mode))
         .layer(DefaultBodyLimit::max(config.max_body_bytes));
     rest.merge(iam)
         .with_state(state)

@@ -136,7 +136,7 @@ impl IfMatchHeader {
 /// The headers of an update: the `If-Match` version and the optional `Idempotency-Key`.
 ///
 /// A missing or unmatched `If-Match` is rejected first, as [`IfMatchHeader`] does; an invalid key
-/// next, as [`IdempotencyKeyHeader`] does, and a `Prefer` wait mode that is not delivered last, as
+/// next, as [`IdempotencyKeyHeader`] does, and an unknown `Prefer` wait mode last, as
 /// [`PreferWaitHeader`] does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionedWriteHeaders {
@@ -165,7 +165,7 @@ impl VersionedWriteHeaders {
     fn extract(parts: &Parts) -> Result<Self, Problem> {
         let IfMatchHeader(expected) = IfMatchHeader::extract(parts)?;
         let IdempotencyKeyHeader(key) = IdempotencyKeyHeader::extract(parts)?;
-        PreferWaitHeader::extract(parts)?;
+        record_requested_mode(parts)?;
         Ok(Self { expected, key })
     }
 }
@@ -175,9 +175,8 @@ pub const PREFER: HeaderName = HeaderName::from_static("prefer");
 
 /// The write mode of the `Prefer: wait=published|propagated` header of a write (FR-75).
 ///
-/// A request without the preference waits for the Kafka acknowledgement (`published`). The mode
-/// `propagated` is refused with the 422 problem that names it until the gateway pods report their
-/// versions (Story 13.4); any other value is refused with the 422 problem too.
+/// A request without the preference waits for the Kafka acknowledgement (`published`); a value
+/// other than `published` and `propagated` is refused with the 422 problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreferWaitHeader(pub WriteMode);
 
@@ -191,35 +190,58 @@ where
         parts: &mut Parts,
         _state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        std::future::ready(Self::extract(parts))
+        std::future::ready(record_requested_mode(parts).map(|mode| Self(mode.unwrap_or_default())))
     }
 }
 
-impl PreferWaitHeader {
-    /// Reads the header of the request.
-    fn extract(parts: &Parts) -> Result<Self, Problem> {
-        let requested = parts
-            .headers
-            .get_all(PREFER)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .filter_map(wait_preference)
-            .next_back();
-        let mode = match requested {
-            None => WriteMode::Published,
-            Some(text) => WriteMode::parse(&text.to_ascii_lowercase()).ok_or_else(|| {
+/// The `Prefer: wait=...` header of a write that has a default mode of its own: `None` when the
+/// request names no mode, so that the write can default to `propagated` (FR-23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreferWaitChoice(pub Option<WriteMode>);
+
+impl<S> FromRequestParts<S> for PreferWaitChoice
+where
+    S: Send + Sync,
+{
+    type Rejection = Problem;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(record_requested_mode(parts).map(Self))
+    }
+}
+
+/// The mode of the request, recorded for the write that commits it
+/// ([`crate::write_mode_request`]).
+fn record_requested_mode(parts: &Parts) -> Result<Option<WriteMode>, Problem> {
+    let mode = requested_mode(parts)?;
+    crate::write_mode_request::record(mode);
+    Ok(mode)
+}
+
+/// The mode that the last `wait=` preference of the request names, none without one.
+fn requested_mode(parts: &Parts) -> Result<Option<WriteMode>, Problem> {
+    let requested = parts
+        .headers
+        .get_all(PREFER)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(wait_preference)
+        .next_back();
+    requested
+        .map(|text| {
+            WriteMode::parse(&text.to_ascii_lowercase()).ok_or_else(|| {
                 Problem::from(IamError::invalid_property(
                     "prefer",
                     "The wait preference must be `published` or `propagated`.",
                     "write_mode",
                 ))
-            })?,
-        };
-        supported_write_mode(mode, "prefer")
-            .map(Self)
-            .map_err(Problem::from)
-    }
+            })
+        })
+        .transpose()
 }
 
 /// The value of a `wait=<value>` preference, none for any other preference.
@@ -233,27 +255,6 @@ fn wait_preference(preference: &str) -> Option<&str> {
             .trim()
             .trim_matches('"')
     })
-}
-
-/// The mode itself when the service delivers it.
-///
-/// # Errors
-///
-/// [`IamError::Invalid`] with a violation of `property` that names the mode, for a mode that is not
-/// delivered yet; REST (`prefer`) and GraphQL (`consistency`) share the refusal.
-pub fn supported_write_mode(mode: WriteMode, property: &str) -> Result<WriteMode, IamError> {
-    if mode.is_supported() {
-        Ok(mode)
-    } else {
-        Err(IamError::invalid_property(
-            property,
-            &format!(
-                "The write mode `{}` is not supported yet; use `published`.",
-                mode.as_str()
-            ),
-            "write_mode_unsupported",
-        ))
-    }
 }
 
 /// The version of a strong `ETag`, none for any other text.

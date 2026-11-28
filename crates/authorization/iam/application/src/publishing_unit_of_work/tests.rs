@@ -137,3 +137,109 @@ async fn a_refused_commit_waits_for_nothing() {
     assert!(matches!(error, iam_domain::RepositoryError::Unavailable(_)));
     assert_eq!(store.polls(), 0);
 }
+
+mod fenced {
+    use std::sync::Mutex;
+
+    use iam_domain::{ContainerState, FenceOutcome, GatewayPod};
+    use test_support::boot_clock::FakeBootClock;
+
+    use super::*;
+    use crate::sync_fence_coordinator::{SyncFenceCoordinator, SyncFencePorts, SyncFenceSettings};
+    use crate::sync_fence_fixtures::{FakeLister, FakePoller};
+    use crate::write_mode_request::{record, scoped};
+
+    fn fenced_unit(store: &Arc<FakePropagationStore>, failing_list: bool) -> PublishingUnitOfWork {
+        let boot_clock = Arc::new(FakeBootClock::new());
+        let pods = vec![GatewayPod::new(
+            "gateway-a".to_owned(),
+            Some("10.0.0.1".to_owned()),
+            9090,
+            ContainerState::Running,
+        )];
+        let coordinator = Arc::new(SyncFenceCoordinator::new(
+            SyncFencePorts {
+                pods: Arc::new(FakeLister {
+                    pods: Mutex::new(pods),
+                    failing: failing_list,
+                }),
+                poller: Arc::new(FakePoller::default()),
+                clock: Arc::<FakeBootClock>::clone(&boot_clock),
+            },
+            SyncFenceSettings {
+                hard_bound: TIMEOUT,
+                margin: Duration::from_millis(500),
+            },
+        ));
+        unit(FakeIamUnitOfWork::new(), store, &clock())
+            .with_sync_fence(coordinator, Arc::<FakeBootClock>::clone(&boot_clock))
+    }
+
+    async fn commit_requesting(
+        unit: &PublishingUnitOfWork,
+        mode: Option<WriteMode>,
+    ) -> iam_domain::ChangeReceipt {
+        scoped(async {
+            record(mode);
+            let change = iam_change(&mut TestRng::from_seed(7), DecisionEffect::Affected, 0);
+            unit.commit(change, WriteMode::Published).await.unwrap()
+        })
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_propagated_request_waits_for_the_pods_after_the_acknowledgement() {
+        let store = Arc::new(FakePropagationStore::publishing(1, 42));
+        let unit = fenced_unit(&store, false);
+
+        let receipt = commit_requesting(&unit, Some(WriteMode::Propagated)).await;
+
+        assert_eq!(
+            receipt.propagation(),
+            Some(PropagationOutcome::Propagated {
+                offset: 42,
+                fence: FenceOutcome::new(1, 0),
+            })
+        );
+        assert_eq!(store.recorded().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_without_a_mode_stays_published() {
+        let store = Arc::new(FakePropagationStore::publishing(1, 42));
+        let unit = fenced_unit(&store, false);
+
+        let receipt = commit_requesting(&unit, None).await;
+
+        assert_eq!(
+            receipt.propagation(),
+            Some(PropagationOutcome::Published { offset: 42 })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_propagated_request_without_a_fence_is_served_as_published() {
+        let store = Arc::new(FakePropagationStore::publishing(1, 42));
+        let unit = unit(FakeIamUnitOfWork::new(), &store, &clock());
+
+        let receipt = commit_requesting(&unit, Some(WriteMode::Propagated)).await;
+
+        assert_eq!(
+            receipt.propagation(),
+            Some(PropagationOutcome::Published { offset: 42 })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pod_list_that_fails_leaves_the_write_committed_pending() {
+        let store = Arc::new(FakePropagationStore::publishing(1, 42));
+        let unit = fenced_unit(&store, true);
+
+        let receipt = commit_requesting(&unit, Some(WriteMode::Propagated)).await;
+
+        assert_eq!(
+            receipt.propagation(),
+            Some(PropagationOutcome::CommittedPending)
+        );
+    }
+}

@@ -200,6 +200,9 @@ pub(crate) async fn delete_role(
     if let Some(replayed) = find_replay(state, &actor, idempotency.as_ref()).await? {
         return Ok(RoleDeletion::Committed(replayed));
     }
+    // A role deletion is revocation-class: it waits for Sync-Fence unless the request names a mode
+    // (FR-23).
+    crate::write_mode_request::record_default(iam_domain::WriteMode::Propagated);
     let change_id = ChangeId::from_uuid(state.uuid_generator.generate());
     let command = DeleteRoleCommand {
         change_id,
@@ -309,7 +312,7 @@ pub(crate) async fn list_roles(
     description = "Creates a custom role without grants at version 1 and records `iam.role.created`. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.",
     security(("bearerAuth" = [])),
     params(("Idempotency-Key" = Option<String>, Header, description = "Makes the creation safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
-        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.")),
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.")),
     request_body(content = CreateRoleRequest, content_type = "application/json"),
     responses(
         (
@@ -429,7 +432,7 @@ pub async fn get_one(
         ("id" = String, Path, format = Uuid, description = "Role identifier"),
         ("If-Match" = String, Header, description = "The `ETag` of the version the update changes, such as `\"3\"`."),
         ("Idempotency-Key" = Option<String>, Header, description = "Makes the update safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
-        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.")
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.")
     ),
     request_body(content = UpdateRoleRequest, content_type = "application/json"),
     responses(
@@ -503,7 +506,7 @@ pub async fn update(
         ("id" = String, Path, format = Uuid, description = "Role identifier"),
         ("If-Match" = String, Header, description = "The `ETag` of the version the deletion ends, such as `\"3\"`."),
         ("Idempotency-Key" = Option<String>, Header, description = "Makes the deletion safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
-        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.")
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.")
     ),
     responses(
         (
@@ -513,7 +516,10 @@ pub async fn update(
             headers(
                 ("etag" = String, description = "The final version of the role in double quotes."),
                 ("iam-policy-version" = String, description = "The policy version that the change produced."),
-                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version; present when the change affected decisions and was acknowledged.")
+                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version; present when the change affected decisions and was acknowledged."),
+                ("iam-propagation" = String, description = "`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a role deletion does unless `Prefer: wait=published` says otherwise."),
+                ("iam-propagation-pods-acknowledged" = String, description = "The number of gateway pods that acknowledged; present with `iam-propagation`."),
+                ("iam-propagation-pods-timed-out" = String, description = "The number of gateway pods that did not answer in time; present with `iam-propagation`.")
             )
         ),
         (

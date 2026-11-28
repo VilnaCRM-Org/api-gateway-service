@@ -13,7 +13,7 @@ use shared_domain::Uuid;
 
 use super::{
     CallerPrincipal, IDEMPOTENCY_KEY, IdempotencyKeyHeader, IfMatchHeader, PREFER,
-    PreferWaitHeader, VersionedWriteHeaders,
+    PreferWaitChoice, PreferWaitHeader, VersionedWriteHeaders,
 };
 use crate::principal::Principal;
 
@@ -245,6 +245,8 @@ fn the_prefer_header_is_named_like_the_specification() {
 
 #[rstest]
 #[case(&[], WriteMode::Published)]
+#[case(&[("Prefer", "wait=propagated")], WriteMode::Propagated)]
+#[case(&[("Prefer", "WAIT=PROPAGATED")], WriteMode::Propagated)]
 #[case(&[("Prefer", "wait=published")], WriteMode::Published)]
 #[case(&[("Prefer", "respond-async, wait=Published")], WriteMode::Published)]
 #[case(&[("Prefer", "return=minimal"), ("Prefer", "wait=\"published\"; x=1")], WriteMode::Published)]
@@ -267,11 +269,9 @@ async fn a_supported_wait_preference_gives_its_mode(
 }
 
 #[rstest]
-#[case("wait=propagated", "write_mode_unsupported", "propagated")]
-#[case("WAIT=PROPAGATED", "write_mode_unsupported", "propagated")]
 #[case("wait=eventually", "write_mode", "published")]
 #[tokio::test]
-async fn an_unsupported_or_unknown_wait_preference_is_a_validation_problem(
+async fn an_unknown_wait_preference_is_a_validation_problem(
     #[case] value: &str,
     #[case] code: &str,
     #[case] named: &str,
@@ -287,4 +287,52 @@ async fn an_unsupported_or_unknown_wait_preference_is_a_validation_problem(
     assert_eq!(problem.violations[0].property_path, "prefer");
     assert_eq!(problem.violations[0].code, code);
     assert!(problem.violations[0].message.contains(named));
+}
+
+#[rstest]
+#[case(&[], None)]
+#[case(&[("Prefer", "wait=published")], Some(WriteMode::Published))]
+#[case(&[("Prefer", "wait=propagated")], Some(WriteMode::Propagated))]
+#[tokio::test]
+async fn the_wait_choice_is_none_when_the_request_names_no_mode(
+    #[case] headers: &[(&str, &str)],
+    #[case] expected: Option<WriteMode>,
+) {
+    let headers: Vec<(&str, HeaderValue)> = headers
+        .iter()
+        .map(|(name, value)| (*name, text(value)))
+        .collect();
+    let mut parts = parts(&headers);
+
+    let choice = PreferWaitChoice::from_request_parts(&mut parts, &())
+        .await
+        .unwrap();
+
+    assert_eq!(choice, PreferWaitChoice(expected));
+}
+
+#[tokio::test]
+async fn the_wait_choice_refuses_an_unknown_mode() {
+    let mut parts = parts(&[("Prefer", text("wait=eventually"))]);
+
+    let problem = PreferWaitChoice::from_request_parts(&mut parts, &())
+        .await
+        .unwrap_err();
+
+    assert_eq!(problem.violations[0].code, "write_mode");
+}
+
+#[tokio::test]
+async fn the_mode_of_the_request_is_recorded_for_the_commit() {
+    let mut parts = parts(&[("Prefer", text("wait=propagated"))]);
+
+    let recorded = crate::write_mode_request::scoped(async {
+        PreferWaitHeader::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+        crate::write_mode_request::requested()
+    })
+    .await;
+
+    assert_eq!(recorded, Some(WriteMode::Propagated));
 }

@@ -37,7 +37,7 @@ const DEFAULT_WATCH_TIMEOUT: Duration = Duration::from_secs(300);
 /// The API group and version that serve `EndpointSlices`.
 const SLICES_PATH: &str = "apis/discovery.k8s.io/v1";
 
-type Connector = HttpsConnector<HttpConnector>;
+pub(super) type Connector = HttpsConnector<HttpConnector>;
 
 /// Where the adapter reaches the Kubernetes API and how it authenticates.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,7 +242,7 @@ fn managed_by_selector() -> String {
 
 /// `text` when it is a lower-case DNS label or name, so that it cannot add a path segment or a
 /// query parameter.
-fn dns_label(text: &str) -> Result<&str, &'static str> {
+pub(super) fn dns_label(text: &str) -> Result<&str, &'static str> {
     let valid = !text.is_empty()
         && text.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.')
@@ -302,7 +302,9 @@ fn complete_lines(buffer: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn tls_config(ca_file: Option<&std::path::Path>) -> Result<ClientConfig, KubernetesSetupError> {
+pub(super) fn tls_config(
+    ca_file: Option<&std::path::Path>,
+) -> Result<ClientConfig, KubernetesSetupError> {
     let mut roots = RootCertStore::empty();
     if let Some(path) = ca_file {
         let pem = std::fs::read(path)

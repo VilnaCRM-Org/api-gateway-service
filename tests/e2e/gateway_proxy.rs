@@ -183,7 +183,7 @@ fn parse_method(method: &str) -> HttpMethod {
     clippy::disallowed_methods,
     reason = "an end-to-end scenario serves its fake upstream on a free loopback port"
 )]
-async fn bound() -> TcpListener {
+pub(crate) async fn bound() -> TcpListener {
     TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a free loopback port")

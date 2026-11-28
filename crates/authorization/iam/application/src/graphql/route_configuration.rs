@@ -74,7 +74,7 @@ pub struct ApplyRouteConfigurationInput {
     pub expected_version: Option<i64>,
     /// Returns the diff and writes nothing; default `false`.
     pub dry_run: Option<bool>,
-    /// What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions.
+    /// What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes.
     pub consistency: Option<String>,
 }
 

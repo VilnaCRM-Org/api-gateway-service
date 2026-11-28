@@ -39,23 +39,21 @@ Feature: IAM roles
     And the outbox should hold 1 "iam.role.created" event
     And the audit log should hold 1 committed "role.create" record
 
-  Scenario: Waiting for the propagated mode is refused before Story 13.4 over REST and GraphQL
+  Scenario: Waiting for the propagated mode is accepted over REST and GraphQL
     Given a caller authenticated as the bootstrapped administrator
     And the Prefer header "wait=propagated"
     When POST request is sent to "/api/roles" with body:
       """
       {"name": "Billing administrator"}
       """
-    Then the response status code should be 422
-    And the response body should contain "/problems/validation-failed"
-    And the response body should contain "The write mode `propagated` is not supported yet"
+    Then the response status code should be 201
+    And the outbox should hold 1 "iam.role.created" event
     When the GraphQL operation is sent:
       """
-      mutation { createRole(input: {name: "Billing administrator", consistency: "PROPAGATED"}) { id } }
+      mutation { createRole(input: {name: "Billing operator", consistency: "PROPAGATED"}) { id } }
       """
-    Then the GraphQL error code should be "VALIDATION_FAILED"
-    And the response body should contain "The write mode `propagated` is not supported yet"
-    And the outbox should hold 0 "iam.role.created" events
+    Then the GraphQL response should have no errors
+    And the outbox should hold 2 "iam.role.created" events
 
   Scenario: A duplicate name is a conflict over REST and GraphQL
     Given a caller authenticated as the bootstrapped administrator
@@ -370,6 +368,8 @@ Feature: IAM roles
     Then the response status code should be 200
     And the response header "etag" should contain '"2"'
     And the response header "iam-policy-version" should contain "6"
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the JSON pointer "/id" should equal the seeded role
     And the JSON pointer "/revokedAssignments" should equal the number 3
     And the IAM policy version should be 6
@@ -409,10 +409,12 @@ Feature: IAM roles
     Then the response status code should be 201
     When the GraphQL operation is sent:
       """
-      mutation { deleteRole(input: {id: "{role}", expectedVersion: 1}) { id version policyVersion revokedAssignments } }
+      mutation { deleteRole(input: {id: "{role}", expectedVersion: 1}) { id version policyVersion revokedAssignments propagation { status podsAcknowledged } } }
       """
     Then the GraphQL response should have no errors
     And the JSON pointer "/data/deleteRole/id" should equal the seeded role
+    And the JSON pointer "/data/deleteRole/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/data/deleteRole/propagation/podsAcknowledged" should equal the number 2
     And the JSON pointer "/data/deleteRole/version" should equal the number 2
     And the JSON pointer "/data/deleteRole/policyVersion" should equal the number 6
     And the JSON pointer "/data/deleteRole/revokedAssignments" should equal the number 3

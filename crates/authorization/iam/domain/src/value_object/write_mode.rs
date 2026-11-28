@@ -3,8 +3,7 @@
 /// What a write waits for before it returns.
 ///
 /// `Published` returns once the relay's Kafka acknowledgement of the policy version is stored;
-/// `Propagated` additionally waits for the gateway pods and is delivered by Story 13.4, so a
-/// request for it is refused until then.
+/// `Propagated` additionally waits for the gateway pods through Sync-Fence (Story 13.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WriteMode {
     /// Wait for the Kafka acknowledgement of the version (the default).
@@ -32,12 +31,6 @@ impl WriteMode {
             "propagated" => Some(Self::Propagated),
             _ => None,
         }
-    }
-
-    /// Whether the service delivers the mode yet.
-    #[must_use]
-    pub const fn is_supported(self) -> bool {
-        matches!(self, Self::Published)
     }
 }
 

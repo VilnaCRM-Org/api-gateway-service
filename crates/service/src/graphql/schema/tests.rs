@@ -141,7 +141,7 @@ type AccessValidation {
 
 "Input of the route-configuration mutation."
 input ApplyRouteConfigurationInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "Returns the diff and writes nothing; default `false`."
   dryRun: Boolean
@@ -181,7 +181,7 @@ type ApplyRouteConfigurationPayload {
 
 "Input of the assignment mutation."
 input AssignUserRoleInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "When the assignment expires, as an RFC 3339 UTC time in the future; null for an assignment that never expires."
   expiresAt: String
@@ -312,7 +312,7 @@ input CreateGraphqlPermissionsInput {
 input CreateRatePolicyInput {
   "The number of requests allowed above the limit in a burst, from 0 to 4,294,967,295."
   burst: Int!
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "What the limit becomes without the shared counter: `divided` or `full`."
   fallback: String!
@@ -344,7 +344,7 @@ input CreateRestPermissionsInput {
 
 "Input of the role-creation mutation."
 input CreateRoleInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "What the role is for, at most 1,000 characters."
   description: String
@@ -360,7 +360,7 @@ input CreateRouteInput {
   anonymous: Boolean
   "The largest request body in bytes; default 1,048,576."
   bodyLimitBytes: Int
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The CORS policy of the route."
   cors: RouteCorsPolicyInput
@@ -400,7 +400,7 @@ input CreateUpstreamInput {
   concurrencyLimit: Int
   "The connect timeout in milliseconds; default 250."
   connectTimeoutMs: Int
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "Whether the credentials of the caller are forwarded to the upstream; default `false`."
   forwardCredentials: Boolean
@@ -426,7 +426,7 @@ input CreateUpstreamInput {
 
 "Input of the rate-policy deletion mutation."
 input DeleteRatePolicyInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The version the caller read; required, and the deletion is refused when it is not the current one."
   expectedVersion: Int
@@ -450,7 +450,7 @@ type DeleteRatePolicyPayload {
 
 "Input of the role-deletion mutation."
 input DeleteRoleInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The version the caller read; required, and the deletion is refused when it is not the current one."
   expectedVersion: Int
@@ -478,7 +478,7 @@ type DeleteRolePayload {
 
 "Input of the route-deletion mutation."
 input DeleteRouteInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The version the caller read; required, and the deletion is refused when it is not the current one."
   expectedVersion: Int
@@ -502,7 +502,7 @@ type DeleteRoutePayload {
 
 "Input of the upstream-deletion mutation."
 input DeleteUpstreamInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The version the caller read; required, and the deletion is refused when it is not the current one."
   expectedVersion: Int
@@ -864,13 +864,13 @@ type OperationWildcardGain {
 
 "What a write learned about the publication of its policy version."
 type Propagation {
-  "The number of gateway pods that applied the version; null until Story 13.4."
+  "The number of gateway pods that enforce the version, null unless the write was fenced (`COMPLETE` or `BOUNDED`)."
   podsAcknowledged: Int
-  "The number of gateway pods that did not apply the version in time; null until Story 13.4."
+  "The number of gateway pods that did not answer within the Sync-Fence bound, null unless the write was fenced (`COMPLETE` or `BOUNDED`)."
   podsTimedOut: Int
   "The policy version that the change produced."
   policyVersion: Int
-  "How far the change got: `PUBLISHED` when Kafka acknowledged the policy version, or `COMMITTED_PENDING` when the change is committed and Kafka did not acknowledge the version within the wait."
+  "How far the change got: `PUBLISHED` when Kafka acknowledged the policy version, `COMPLETE` when every gateway pod then enforced it, `BOUNDED` when the Sync-Fence bound passed with a pod that did not answer, or `COMMITTED_PENDING` when the change is committed and Kafka did not acknowledge the version within the wait."
   status: String!
 }
 
@@ -1204,7 +1204,7 @@ type RevocationPayload {
 
 "Input of the session revocation mutation."
 input RevokeSessionsInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "Makes the revocation safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
   idempotencyKey: String
@@ -1216,7 +1216,7 @@ input RevokeSessionsInput {
 
 "Input of the assignment-revocation mutation."
 input RevokeUserRoleInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The version the caller read; required, and the revocation is refused when it is not the current one."
   expectedVersion: Int
@@ -1595,7 +1595,7 @@ type SessionRevocationPage {
 
 "Input of the global token cut-off mutation."
 input SetGlobalTokenCutoffInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "Makes the write safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
   idempotencyKey: String
@@ -1603,7 +1603,7 @@ input SetGlobalTokenCutoffInput {
 
 "Input of the mutation that replaces the grants of a role."
 input SetRolePermissionsInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The version the caller read; required, and the replacement is refused when it is not the current one."
   expectedVersion: Int
@@ -1649,7 +1649,7 @@ type TokenResolution {
 input UpdateRatePolicyInput {
   "The new burst; an absent field keeps it."
   burst: Int
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The version the caller read; required, and the update is refused when it is not the current one."
   expectedVersion: Int
@@ -1671,7 +1671,7 @@ input UpdateRatePolicyInput {
 
 "Input of the role-update mutation."
 input UpdateRoleInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The new description, at most 1,000 characters; null removes it and an absent field keeps it."
   description: String
@@ -1694,7 +1694,7 @@ input UpdateRouteInput {
   anonymous: Boolean
   "The largest request body in bytes."
   bodyLimitBytes: Int
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The CORS policy of the route; null removes it."
   cors: RouteCorsPolicyInput
@@ -1738,7 +1738,7 @@ input UpdateUpstreamInput {
   concurrencyLimit: Int
   "The connect timeout in milliseconds."
   connectTimeoutMs: Int
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The version the caller read; required, and the update is refused when it is not the current one."
   expectedVersion: Int
@@ -1768,7 +1768,7 @@ input UpdateUpstreamInput {
 
 "Input of the assignment-update mutation."
 input UpdateUserRoleInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions."
+  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
   "The version the caller read; required, and the update is refused when it is not the current one."
   expectedVersion: Int

@@ -17,7 +17,7 @@ use crate::http::global_token_cutoff::set_global_token_cutoff;
 pub struct SetGlobalTokenCutoffInput {
     /// Makes the write safe to repeat for 24 hours: 1 to 255 visible ASCII characters.
     pub idempotency_key: Option<String>,
-    /// What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` is refused with `VALIDATION_FAILED` until the gateway pods report their versions.
+    /// What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes.
     pub consistency: Option<String>,
 }
 

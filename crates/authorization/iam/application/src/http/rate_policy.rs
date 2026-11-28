@@ -254,7 +254,7 @@ pub(crate) async fn list_rate_policies(
     description = "Creates a rate policy at version 1, takes the next policy version and records `iam.rate_policy.created`. The period `periodMs` is a multiple of 1,000. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.",
     security(("bearerAuth" = [])),
     params(("Idempotency-Key" = Option<String>, Header, description = "Makes the creation safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
-        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.")),
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.")),
     request_body(content = CreateRatePolicyRequest, content_type = "application/json"),
     responses(
         (
@@ -265,7 +265,10 @@ pub(crate) async fn list_rate_policies(
                 ("location" = String, description = "Path of the created rate policy."),
                 ("etag" = String, description = "The version of the rate policy in double quotes."),
                 ("iam-policy-version" = String, description = "The policy version that the change produced."),
-                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version.")
+                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version."),
+                ("iam-propagation" = String, description = "`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer."),
+                ("iam-propagation-pods-acknowledged" = String, description = "The number of gateway pods that acknowledged; present with `iam-propagation`."),
+                ("iam-propagation-pods-timed-out" = String, description = "The number of gateway pods that did not answer in time; present with `iam-propagation`.")
             )
         ),
         (
@@ -376,7 +379,7 @@ pub async fn get_one(
         ("id" = String, Path, format = Uuid, description = "Rate policy identifier"),
         ("If-Match" = String, Header, description = "The `ETag` of the version the update changes, such as `\"3\"`."),
         ("Idempotency-Key" = Option<String>, Header, description = "Makes the update safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
-        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.")
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.")
     ),
     request_body(content = UpdateRatePolicyRequest, content_type = "application/json"),
     responses(
@@ -387,7 +390,10 @@ pub async fn get_one(
             headers(
                 ("etag" = String, description = "The new version of the rate policy in double quotes."),
                 ("iam-policy-version" = String, description = "The policy version that the change produced."),
-                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version.")
+                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version."),
+                ("iam-propagation" = String, description = "`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer."),
+                ("iam-propagation-pods-acknowledged" = String, description = "The number of gateway pods that acknowledged; present with `iam-propagation`."),
+                ("iam-propagation-pods-timed-out" = String, description = "The number of gateway pods that did not answer in time; present with `iam-propagation`.")
             )
         ),
         (
@@ -454,7 +460,7 @@ pub async fn update(
         ("id" = String, Path, format = Uuid, description = "Rate policy identifier"),
         ("If-Match" = String, Header, description = "The `ETag` of the version the deletion ends, such as `\"3\"`."),
         ("Idempotency-Key" = Option<String>, Header, description = "Makes the deletion safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
-        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.")
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.")
     ),
     responses(
         (
@@ -464,7 +470,10 @@ pub async fn update(
             headers(
                 ("etag" = String, description = "The final version of the rate policy in double quotes."),
                 ("iam-policy-version" = String, description = "The policy version that the change produced."),
-                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version.")
+                ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version."),
+                ("iam-propagation" = String, description = "`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer."),
+                ("iam-propagation-pods-acknowledged" = String, description = "The number of gateway pods that acknowledged; present with `iam-propagation`."),
+                ("iam-propagation-pods-timed-out" = String, description = "The number of gateway pods that did not answer in time; present with `iam-propagation`.")
             )
         ),
         (

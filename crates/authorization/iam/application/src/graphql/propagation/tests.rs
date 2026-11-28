@@ -1,10 +1,14 @@
 use iam_domain::{
-    ActorRef, AuditTarget, ChangeId, ChangeReceipt, EntityVersion, PolicyVersion,
+    ActorRef, AuditTarget, ChangeId, ChangeReceipt, EntityVersion, FenceOutcome, PolicyVersion,
     PropagationOutcome, WriteMode,
 };
+use rstest::rstest;
 use shared_domain::Uuid;
 
-use super::{STATUS_COMMITTED_PENDING, STATUS_PUBLISHED, WriteOutcomeMapper, write_mode};
+use super::{
+    STATUS_BOUNDED, STATUS_COMMITTED_PENDING, STATUS_COMPLETE, STATUS_PUBLISHED,
+    WriteOutcomeMapper, requested_write_mode, write_mode,
+};
 
 fn receipt() -> ChangeReceipt {
     ChangeReceipt::new(
@@ -50,12 +54,35 @@ fn an_absent_consistency_is_published() {
 }
 
 #[test]
-fn the_propagated_consistency_is_refused_naming_the_mode() {
-    let problem = write_mode(Some("PROPAGATED")).unwrap_err();
+fn the_propagated_consistency_is_accepted() {
+    assert_eq!(
+        write_mode(Some("PROPAGATED")).unwrap(),
+        WriteMode::Propagated
+    );
+    assert_eq!(
+        requested_write_mode(Some("PROPAGATED")).unwrap(),
+        Some(WriteMode::Propagated)
+    );
+    assert_eq!(requested_write_mode(None).unwrap(), None);
+}
 
-    assert_eq!(problem.status, 422);
-    assert_eq!(problem.violations[0].property_path, "consistency");
-    assert!(problem.violations[0].message.contains("propagated"));
+#[rstest]
+#[case(FenceOutcome::new(2, 0), STATUS_COMPLETE, 2, 0)]
+#[case(FenceOutcome::new(1, 1), STATUS_BOUNDED, 1, 1)]
+fn a_fenced_receipt_maps_to_its_status_and_pod_counts(
+    #[case] fence: FenceOutcome,
+    #[case] status: &str,
+    #[case] acknowledged: i32,
+    #[case] timed_out: i32,
+) {
+    let fenced = receipt().with_propagation(PropagationOutcome::Propagated { offset: 3, fence });
+
+    let propagation = WriteOutcomeMapper::propagation(&fenced).unwrap();
+
+    assert_eq!(propagation.status, status);
+    assert_eq!(propagation.policy_version, Some(9));
+    assert_eq!(propagation.pods_acknowledged, Some(acknowledged));
+    assert_eq!(propagation.pods_timed_out, Some(timed_out));
 }
 
 #[test]

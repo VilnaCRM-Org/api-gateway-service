@@ -22,8 +22,6 @@ fn a_mode_round_trips_through_its_name(#[case] mode: WriteMode) {
 }
 
 #[test]
-fn only_the_published_mode_is_supported_before_story_13_4() {
-    assert!(WriteMode::Published.is_supported());
-    assert!(!WriteMode::Propagated.is_supported());
+fn the_default_mode_is_published() {
     assert_eq!(WriteMode::default(), WriteMode::Published);
 }

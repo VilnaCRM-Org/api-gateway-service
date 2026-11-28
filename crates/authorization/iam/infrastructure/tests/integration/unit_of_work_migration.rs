@@ -158,6 +158,8 @@ async fn the_idempotency_and_receipt_tables_have_their_columns(pool: PgPool) {
         ["revoked_assignments", "integer", "YES", ""],
         ["propagation_status", "text", "YES", ""],
         ["propagation_offset", "bigint", "YES", ""],
+        ["propagation_pods_acknowledged", "integer", "YES", ""],
+        ["propagation_pods_timed_out", "integer", "YES", ""],
     ];
     assert_eq!(
         keys,
@@ -239,8 +241,16 @@ async fn the_migrations_name_every_constraint_and_index(pool: PgPool) {
                 "CHECK ((propagation_offset >= 0))"
             ]),
             strings(&[
+                "iam_change_receipts_propagation_pods_check",
+                "CHECK (((propagation_status = ANY (ARRAY['propagated_complete'::text, 'propagated_bounded'::text])) = ((propagation_pods_acknowledged IS NOT NULL) AND (propagation_pods_timed_out IS NOT NULL))))"
+            ]),
+            strings(&[
+                "iam_change_receipts_propagation_pods_range_check",
+                "CHECK (((propagation_pods_acknowledged >= 0) AND (propagation_pods_timed_out >= 0)))"
+            ]),
+            strings(&[
                 "iam_change_receipts_propagation_status_check",
-                "CHECK ((propagation_status = ANY (ARRAY['published'::text, 'committed_pending_propagation'::text])))"
+                "CHECK ((propagation_status = ANY (ARRAY['published'::text, 'committed_pending_propagation'::text, 'propagated_complete'::text, 'propagated_bounded'::text])))"
             ]),
             strings(&[
                 "iam_change_receipts_revoked_assignments_check",

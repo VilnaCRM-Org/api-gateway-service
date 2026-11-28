@@ -38,6 +38,7 @@ pub mod route;
 pub mod security_audit_search;
 pub mod snapshot;
 pub mod state;
+pub mod sync_fence;
 pub mod upstream;
 pub mod user_role;
 pub mod value_object;
@@ -155,6 +156,7 @@ pub use port::access_log_query::AccessLogQuery;
 pub use port::access_log_sink::AccessLogSink;
 pub use port::access_token_verifier::AccessTokenVerifier;
 pub use port::anti_entropy_store::{AntiEntropyStore, PublishedRecord, StoredHead, WrittenKey};
+pub use port::applied_poller::{AppliedPoller, AppliedRequest, PodAnswer};
 pub use port::boot_clock::BootClock;
 pub use port::bulk_chunk_committer::{BulkChunkCommitter, ChunkCommitError, CommittedChunk};
 pub use port::bulk_operation_repository::BulkOperationRepository;
@@ -181,6 +183,7 @@ pub use port::outbox_store::{OutboxKind, OutboxRow, OutboxStore, PublishedRow, R
 pub use port::peer_freshness_client::PeerFreshnessClient;
 pub use port::peer_freshness_reader::PeerFreshnessReader;
 pub use port::permission_page_query::PermissionPageQuery;
+pub use port::pod_lister::{PodListError, PodLister};
 pub use port::policy_bootstrap_log::{FramedRecord, PolicyBootstrapLog};
 pub use port::policy_digest::PolicyDigest;
 pub use port::policy_epoch_repository::PolicyEpochRepository;
@@ -279,6 +282,7 @@ pub use state::model::{
     SessionRevocationState, StateRecord, SubjectState, UpstreamState, UserRevocationState,
 };
 pub use state::shadow::{ShadowState, ShadowVerdict};
+pub use sync_fence::{ContainerState, FenceOutcome, FencePlan, FenceStatus, GatewayPod};
 pub use upstream::event::{UpstreamCreated, UpstreamDeleted, UpstreamUpdated};
 pub use upstream::settings::{
     UpstreamFields, UpstreamProtocol, UpstreamSettings, UpstreamSettingsDraft,

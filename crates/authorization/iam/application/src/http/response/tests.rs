@@ -2,14 +2,15 @@ use axum::http::StatusCode;
 use axum::http::header::{ETAG, LOCATION};
 use axum::response::IntoResponse as _;
 use iam_domain::{
-    ActorRef, AuditTarget, ChangeId, ChangeReceipt, EntityVersion, PolicyVersion,
+    ActorRef, AuditTarget, ChangeId, ChangeReceipt, EntityVersion, FenceOutcome, PolicyVersion,
     PropagationOutcome,
 };
 use shared_domain::Uuid;
 
 use super::{
-    IAM_POLICY_OFFSET, IAM_POLICY_VERSION, IAM_PROPAGATION_STATUS, change_headers, created_headers,
-    etag, write_status,
+    IAM_POLICY_OFFSET, IAM_POLICY_VERSION, IAM_PROPAGATION, IAM_PROPAGATION_PODS_ACKNOWLEDGED,
+    IAM_PROPAGATION_PODS_TIMED_OUT, IAM_PROPAGATION_STATUS, change_headers, created_headers, etag,
+    write_status,
 };
 
 fn receipt(policy_version: Option<i64>) -> ChangeReceipt {
@@ -132,4 +133,36 @@ fn a_write_without_an_outcome_carries_no_offset_and_keeps_its_status() {
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(header(&response, &IAM_POLICY_OFFSET), Vec::<String>::new());
+}
+
+#[test]
+fn a_fenced_write_names_the_fence_and_its_pod_counts() {
+    let fenced = receipt(Some(5)).with_propagation(PropagationOutcome::Propagated {
+        offset: 31,
+        fence: FenceOutcome::new(1, 1),
+    });
+
+    let response = (
+        write_status(&fenced, StatusCode::OK),
+        change_headers(&fenced),
+    )
+        .into_response();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, &IAM_POLICY_OFFSET), ["31"]);
+    assert_eq!(header(&response, &IAM_PROPAGATION), ["bounded"]);
+    assert_eq!(header(&response, &IAM_PROPAGATION_PODS_ACKNOWLEDGED), ["1"]);
+    assert_eq!(header(&response, &IAM_PROPAGATION_PODS_TIMED_OUT), ["1"]);
+}
+
+#[test]
+fn a_fence_that_every_pod_answered_is_complete() {
+    let fenced = receipt(Some(5)).with_propagation(PropagationOutcome::Propagated {
+        offset: 31,
+        fence: FenceOutcome::new(2, 0),
+    });
+
+    let response = (StatusCode::OK, change_headers(&fenced)).into_response();
+
+    assert_eq!(header(&response, &IAM_PROPAGATION), ["complete"]);
 }

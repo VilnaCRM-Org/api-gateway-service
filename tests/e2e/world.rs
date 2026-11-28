@@ -149,6 +149,10 @@ fn base_config() -> Config {
     config.sqs.operation_timeout = Duration::from_secs(30);
     config.health_probe_timeout = Duration::from_secs(40);
     config.request_timeout = Duration::from_secs(60);
+    // Two gateway pods that acknowledge at once: a write in `propagated` mode returns `complete`
+    // with two pods acknowledged and no scenario waits for a pod that does not exist.
+    config.sync_fence.discovery =
+        service::config::PodDiscovery::Static(crate::fence_pods::lister());
     config
 }
 
