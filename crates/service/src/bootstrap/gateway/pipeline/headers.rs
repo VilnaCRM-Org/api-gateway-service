@@ -2,7 +2,8 @@
 //! caller, and what it is never told.
 //!
 //! Before a request is forwarded, every client-supplied `X-IAM-*`, `Forwarded` and `X-Forwarded-*`
-//! header is removed, and the gateway sets `X-IAM-Subject`, `X-IAM-Subject-Kind`, `X-IAM-Session`,
+//! header is removed (a name is compared after `_` is folded into `-`, as CGI-style frameworks fold
+//! it), and the gateway sets `X-IAM-Subject`, `X-IAM-Subject-Kind`, `X-IAM-Session`,
 //! `X-IAM-Policy-Version` and `X-Forwarded-For` from what it decided itself. `X-Request-Id` is the
 //! request id of the template, which the request-id layers have already set on the request.
 //!
@@ -111,8 +112,12 @@ fn strip_client_claims(headers: &mut HeaderMap) {
     }
 }
 
+/// Whether `name` claims an identity or an address. Upstream frameworks that read headers through
+/// CGI-style variables fold `_` into `-`, so `x_iam_subject` is read as `x-iam-subject` there; the
+/// spelling is judged after the same fold.
 fn is_claim(name: &str) -> bool {
-    name.starts_with("x-iam-") || name == "forwarded" || name.starts_with("x-forwarded-")
+    let folded = name.replace('_', "-");
+    folded.starts_with("x-iam-") || folded == "forwarded" || folded.starts_with("x-forwarded-")
 }
 
 fn set_principal(headers: &mut HeaderMap, propagated: &Propagated<'_>, client: Option<IpAddr>) {

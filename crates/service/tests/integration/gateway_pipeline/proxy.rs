@@ -42,6 +42,14 @@ pub(super) fn proxy_over(
     address: SocketAddr,
     state: GatewaySnapshot,
 ) -> (Router, Arc<FakeBootClock>) {
+    let forwarder = forwarder_to(address);
+    let view = Arc::new(CountingPolicyView::serving(state));
+    let (router, clock, _freshness) = pipeline_over(&view, forwarder, None);
+    (router, clock)
+}
+
+/// The production forwarder, whose upstream `users` has one endpoint at `address`.
+pub(super) fn forwarder_to(address: SocketAddr) -> Arc<HyperUpstreamForwarder> {
     let directory = EndpointDirectory::new(ZoneSource {
         peers: WatchTarget {
             namespace: "platform".to_owned(),
@@ -66,14 +74,11 @@ pub(super) fn proxy_over(
             })],
         }],
     );
-    let forwarder = Arc::new(HyperUpstreamForwarder::new(
+    Arc::new(HyperUpstreamForwarder::new(
         directory.view(),
         true,
         Arc::new(FakeRng::seeded(1)),
-    ));
-    let view = Arc::new(CountingPolicyView::serving(state));
-    let (router, clock, _freshness) = pipeline_over(&view, forwarder, None);
-    (router, clock)
+    ))
 }
 
 #[expect(

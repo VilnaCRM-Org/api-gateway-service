@@ -128,6 +128,41 @@ fn forged_claims_never_survive_and_the_gateway_values_replace_them() {
 }
 
 #[test]
+fn a_claim_spelled_with_underscores_never_survives_either() {
+    let mut parts = parts(
+        &[
+            ("x_iam_subject", "forged"),
+            ("x-iam_session", "forged"),
+            ("x_forwarded_for", "6.6.6.6"),
+            ("x-other_name", "kept"),
+        ],
+        Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))),
+    );
+
+    rewritten(&mut parts, &user(), false);
+
+    assert_eq!(parts.headers.get("x_iam_subject"), None);
+    assert_eq!(parts.headers.get("x_forwarded_for"), None);
+    assert_eq!(text(&parts, "x-iam-subject"), Some(USER));
+    assert_eq!(text(&parts, "x-iam-session"), Some("session-1"));
+    assert_eq!(text(&parts, "x-forwarded-for"), Some("203.0.113.9"));
+    assert_eq!(text(&parts, "x-other_name"), Some("kept"));
+}
+
+#[test]
+fn an_anonymous_request_loses_a_claim_spelled_with_underscores_too() {
+    let mut parts = parts(
+        &[("x_iam_subject", "forged"), ("x_iam_anything", "forged")],
+        None,
+    );
+
+    rewrite_anonymous(&mut parts, false);
+
+    assert_eq!(parts.headers.get("x_iam_subject"), None);
+    assert_eq!(parts.headers.get("x_iam_anything"), None);
+}
+
+#[test]
 fn a_forged_forwarded_for_is_dropped_when_the_client_address_is_unknown() {
     let mut parts = parts(&[("x-forwarded-for", "6.6.6.6")], None);
 

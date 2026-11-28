@@ -28,7 +28,7 @@ use iam_infrastructure::{
     SnapshotRevocationView, TokenMemoSettings,
 };
 use rstest::rstest;
-use service::bootstrap::gateway::pipeline::{Pipeline, UnauditedCommands, router};
+use service::bootstrap::gateway::pipeline::{Forwarder, Pipeline, UnauditedCommands, router};
 use shared_domain::{Clock, CommandBus, Uuid};
 use test_support::boot_clock::FakeBootClock;
 use test_support::clock::FixedClock;
@@ -130,7 +130,7 @@ fn orders() -> Vec<CatalogueEntryState> {
 
 /// A snapshot with the GraphQL routes `POST /api/graphql` (64 KiB) and `POST /iam/graphql` (6 MiB)
 /// of the service `orders`, where `USER` holds `grants`.
-fn snapshot(grants: &[&str]) -> GatewaySnapshot {
+pub(super) fn snapshot(grants: &[&str]) -> GatewaySnapshot {
     let mut rng = TestRng::from_env();
     let users = UpstreamState::of(upstream(&mut rng, "users", "users").parts());
     let role = RoleId::parse(ROLE).unwrap();
@@ -193,9 +193,26 @@ fn gateway(grants: &[&str]) -> Gateway {
 }
 
 fn gateway_with(grants: &[&str], budget: ParseBudgetSettings) -> Gateway {
-    let view = Arc::new(CountingPolicyView::serving(snapshot(grants)));
     let upstream = Arc::new(Upstream::default());
     let sites = Arc::new(Sites::default());
+    let observer: Arc<dyn ParseObserver> = Arc::<Sites>::clone(&sites);
+    let forwarder = Arc::<Upstream>::clone(&upstream);
+    Gateway {
+        router: router_over(grants, forwarder, budget, Some(observer)),
+        upstream,
+        sites,
+    }
+}
+
+/// The router of a pipeline over the snapshot of `grants` that hands authorized requests to
+/// `forwarder`, with the GraphQL analyzer reporting every parse to `observer` when there is one.
+pub(super) fn router_over(
+    grants: &[&str],
+    forwarder: Arc<Forwarder>,
+    budget: ParseBudgetSettings,
+    observer: Option<Arc<dyn ParseObserver>>,
+) -> Router {
+    let view = Arc::new(CountingPolicyView::serving(snapshot(grants)));
     let boot = Arc::new(FakeBootClock::starting_at(BootInstant::from_elapsed(
         Duration::from_secs(100),
     )));
@@ -229,8 +246,11 @@ fn gateway_with(grants: &[&str], budget: ParseBudgetSettings) -> Gateway {
         capacity_bytes: 1 << 20,
         time_to_idle: Duration::from_mins(1),
     }));
-    let observer = Arc::<Sites>::clone(&sites);
-    let analyzer = GraphQlRequestAnalyzer::new(cache, budget).with_observer(observer);
+    let analyzer = GraphQlRequestAnalyzer::new(cache, budget);
+    let analyzer = match observer {
+        Some(observer) => analyzer.with_observer(observer),
+        None => analyzer,
+    };
     let authorizer = RequestAuthorizer::new(
         token_port,
         clock,
@@ -238,13 +258,13 @@ fn gateway_with(grants: &[&str], budget: ParseBudgetSettings) -> Gateway {
         commands,
     )
     .with_graphql(Arc::new(analyzer));
-    let forwarder = Arc::<Upstream>::clone(&upstream);
-    let pipeline = Pipeline::new(policy, freshness, tokens, Arc::new(authorizer), forwarder);
-    Gateway {
-        router: router(pipeline),
-        upstream,
-        sites,
-    }
+    router(Pipeline::new(
+        policy,
+        freshness,
+        tokens,
+        Arc::new(authorizer),
+        forwarder,
+    ))
 }
 
 fn envelope(document: &str) -> String {

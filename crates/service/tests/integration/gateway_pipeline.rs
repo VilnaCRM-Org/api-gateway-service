@@ -48,6 +48,7 @@ mod graphql;
 mod headers;
 mod mesh;
 mod proxy;
+mod smuggling;
 
 const HOST: &str = "api.example.test";
 const USER: &str = "3d9b7c1e-5a2f-4e8d-b6c0-9f1e2d3c4b5a";
