@@ -110,6 +110,8 @@ fn documents_exactly_the_twenty_four_operations() {
             "post /api/openapi-specs/{id}/permissions",
             "post /api/openapi-specs/{id}/retirement",
             "post /api/policy-resyncs",
+            "get /api/policy-status",
+            "get /api/policy-versions/{version}/propagation",
             "get /api/rate-policies",
             "post /api/rate-policies",
             "get /api/rate-policies/{id}",
@@ -731,7 +733,7 @@ fn the_graphql_activation_documents_its_responses_headers_and_schemas() {
         .iter()
         .filter_map(|parameter| parameter["name"].as_str())
         .collect();
-    assert_eq!(names, ["id", "Idempotency-Key"]);
+    assert_eq!(names, ["id", "Idempotency-Key", "Prefer"]);
     let request = &json["components"]["schemas"]["CreateGraphQlPermissionsRequest"];
     assert_eq!(request["additionalProperties"], false);
     assert!(request["properties"]["renames"].is_object());
@@ -779,7 +781,7 @@ fn the_rest_activation_documents_its_responses_headers_and_schemas() {
         .iter()
         .filter_map(|parameter| parameter["name"].as_str())
         .collect();
-    assert_eq!(names, ["id", "Idempotency-Key"]);
+    assert_eq!(names, ["id", "Idempotency-Key", "Prefer"]);
     let request = &json["components"]["schemas"]["CreateRestPermissionsRequest"];
     assert_eq!(request["additionalProperties"], false);
     assert!(request["properties"]["renames"].is_object());
@@ -832,7 +834,7 @@ fn the_retirements_document_their_responses_headers_and_schemas(
         .iter()
         .filter_map(|parameter| parameter["name"].as_str())
         .collect();
-    assert_eq!(names, ["id", "Idempotency-Key"]);
+    assert_eq!(names, ["id", "Idempotency-Key", "Prefer"]);
     let request = &json["components"]["schemas"]["RetireSpecRequest"];
     assert_eq!(request["additionalProperties"], false);
     assert!(request["properties"]["confirmOrphans"].is_object());
@@ -933,7 +935,7 @@ fn the_revocation_writes_document_their_responses_headers_and_schemas() {
             .iter()
             .filter_map(|parameter| parameter["name"].as_str())
             .collect();
-        assert_eq!(names, ["Idempotency-Key"]);
+        assert_eq!(names, ["Idempotency-Key", "Prefer"]);
     }
     let request = &json["components"]["schemas"]["RevokeSessionsRequest"];
     assert_eq!(request["additionalProperties"], false);
@@ -1403,6 +1405,9 @@ fn defines_exactly_the_documented_schemas() {
             "OperationFlagDowngrade",
             "OperationFlags",
             "OperationWildcardGain",
+            "PodPolicyStatus",
+            "PolicyStatus",
+            "PolicyVersionPropagation",
             "Problem",
             "RatePolicy",
             "RatePolicyPage",
@@ -2302,4 +2307,94 @@ fn the_route_configuration_replacement_documents_its_preconditions_and_statuses(
             "{member}"
         );
     }
+}
+
+#[test]
+fn documents_the_policy_status_and_the_propagation_wait_with_the_bearer_requirement() {
+    let json = json_document();
+    let cases = [
+        (
+            "/api/policy-status",
+            "api_policy_status_get",
+            "PolicyStatus",
+            ["200", "401", "403", "503", "default"].as_slice(),
+        ),
+        (
+            "/api/policy-versions/{version}/propagation",
+            "api_policy_versions_version_propagation_get",
+            "PolicyVersionPropagation",
+            ["200", "400", "401", "403", "422", "503", "default"].as_slice(),
+        ),
+    ];
+
+    for (path, operation_id, schema, statuses) in cases {
+        let operation = &json["paths"][path]["get"];
+        assert_eq!(operation["operationId"], operation_id);
+        assert_eq!(operation["tags"], json!(["iam"]), "{operation_id}");
+        assert_eq!(
+            operation["security"],
+            json!([{ "bearerAuth": [] }]),
+            "{operation_id}"
+        );
+        let mut documented: Vec<&str> = operation["responses"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        documented.sort_unstable();
+        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            format!("#/components/schemas/{schema}"),
+            "{operation_id}"
+        );
+    }
+}
+
+#[test]
+fn the_policy_status_schemas_name_the_members_of_fr_82_and_fr_83() {
+    let json = json_document();
+    let schemas = &json["components"]["schemas"];
+
+    for (schema, members) in [
+        (
+            "PolicyStatus",
+            [
+                "committedVersion",
+                "publishedVersion",
+                "publishedOffset",
+                "logEpoch",
+                "outboxAgeMs",
+                "userEventsConsumerLagMs",
+                "pods",
+            ]
+            .as_slice(),
+        ),
+        (
+            "PodPolicyStatus",
+            ["name", "appliedVersion", "proofAgeMs"].as_slice(),
+        ),
+        (
+            "PolicyVersionPropagation",
+            [
+                "policyVersion",
+                "status",
+                "podsAcknowledged",
+                "podsTimedOut",
+            ]
+            .as_slice(),
+        ),
+    ] {
+        for member in members {
+            assert!(
+                schemas[schema]["properties"][member].is_object(),
+                "{schema}.{member}"
+            );
+        }
+    }
+    let parameters =
+        &json["paths"]["/api/policy-versions/{version}/propagation"]["get"]["parameters"];
+    assert_eq!(parameters[0]["name"], "version");
+    assert_eq!(parameters[0]["in"], "path");
 }

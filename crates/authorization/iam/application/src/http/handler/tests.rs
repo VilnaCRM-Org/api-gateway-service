@@ -23,7 +23,7 @@ use crate::principal::Principal;
 use crate::query::resolve_subject_token::{ResolveSubjectTokenQuery, TokenResolution};
 
 /// The extractor types a handler of this module may take.
-const ALLOWED_EXTRACTORS: [&str; 11] = [
+const ALLOWED_EXTRACTORS: [&str; 12] = [
     "State<IamState>",
     "CallerPrincipal",
     "ApiPath<",
@@ -31,6 +31,7 @@ const ALLOWED_EXTRACTORS: [&str; 11] = [
     "ValidatedJson<",
     "ApiJson<",
     "IdempotencyKeyHeader",
+    "IdempotentWriteHeaders",
     "IfMatchHeader",
     "VersionedWriteHeaders",
     "PreferWaitHeader",
@@ -198,6 +199,10 @@ fn handlers_use_only_the_problem_aware_extractors() {
             vec!["list", "get_one", "user_cutoff", "global_cutoff"],
         ),
         (include_str!("../policy_resync.rs"), vec!["create"]),
+        (
+            include_str!("../policy_status.rs"),
+            vec!["get_status", "get_propagation"],
+        ),
     ];
 
     for (source, expected) in sources {

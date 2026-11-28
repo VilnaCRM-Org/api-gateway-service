@@ -227,3 +227,12 @@ impl Rig {
         self.clock.now()
     }
 }
+
+#[tokio::test]
+async fn the_coordinator_hands_out_the_pod_list_it_counts_with() {
+    let rig = rig(running_pods(), false);
+
+    let listed = rig.coordinator.pods().list().await.unwrap();
+
+    assert_eq!(listed.len(), 2);
+}

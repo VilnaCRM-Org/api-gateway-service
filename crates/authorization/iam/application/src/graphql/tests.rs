@@ -26,6 +26,7 @@ use crate::query::resolve_subject_token::{ResolveSubjectTokenQuery, TokenResolut
 
 mod access_decisions;
 mod decision_query;
+mod policy_status;
 mod revocation_reads;
 mod role_deletion;
 mod roles;

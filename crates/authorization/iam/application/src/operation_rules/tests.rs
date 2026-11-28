@@ -370,6 +370,41 @@ fn the_policy_resync_needs_the_reserved_key_and_no_catalogue_key_on_both_interfa
 }
 
 #[test]
+fn the_policy_propagation_reads_need_their_catalogue_key_on_both_interfaces() {
+    let rest = [
+        ("/api/policy-status", "policy_status.read"),
+        (
+            "/api/policy-versions/{version}/propagation",
+            "policy_version_propagation.read",
+        ),
+    ];
+    let graphql = [
+        ("Query.policyStatus", "policy_status.read"),
+        (
+            "Query.policyVersionPropagation",
+            "policy_version_propagation.read",
+        ),
+    ];
+
+    let rules = rest
+        .iter()
+        .map(|(path, action)| {
+            let rule = OperationRules::find("GET", path).unwrap();
+            (rule.action, rule.requirement, *action)
+        })
+        .chain(graphql.iter().map(|(field, action)| {
+            let rule = OperationRules::find_graphql(field).unwrap();
+            (rule.action, rule.requirement, *action)
+        }));
+
+    for (found, requirement, action) in rules {
+        assert_eq!(found, action);
+        assert_eq!(requirement, Requirement::Catalogue);
+        assert!(requirement.needs_catalogue());
+    }
+}
+
+#[test]
 fn the_revocation_writes_need_their_reserved_key_and_no_catalogue_key_on_both_interfaces() {
     const SESSIONS: &[&str] = &[REVOKE_SESSIONS];
     const GLOBAL: &[&str] = &[REVOKE_GLOBAL];

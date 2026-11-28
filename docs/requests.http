@@ -1221,3 +1221,30 @@ Content-Type: application/json
   "query": "query ($id: ID!) { accessDecision(id: $id) { id occurredAt status decision reason subjectId policyVersion } }",
   "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe" }
 }
+
+### Read the propagation status of the policy over REST: committedVersion, publishedVersion and publishedOffset, logEpoch, outboxAgeMs (age of the oldest outbox row Kafka has not acknowledged), userEventsConsumerLagMs and per gateway pod its appliedVersion and proofAgeMs; 503 when the Kafka metadata or the pod list cannot be read; the caller needs the catalogue key of the operation
+GET {{baseUrl}}/api/policy-status
+Authorization: Bearer <caller token>
+
+### Read the propagation status of the policy over GraphQL: the same members; SERVICE_UNAVAILABLE, UNAUTHENTICATED and FORBIDDEN are the error codes
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "{ policyStatus { committedVersion publishedVersion publishedOffset logEpoch outboxAgeMs userEventsConsumerLagMs pods { name appliedVersion proofAgeMs } } }"
+}
+
+### Wait for a published policy version to reach the gateway pods over REST: complete with the pod counts, or bounded after FRESHNESS_HARD_BOUND plus SYNC_FENCE_MARGIN; 422 for a version that is not published yet; 503 when the pods cannot be listed
+GET {{baseUrl}}/api/policy-versions/42/propagation
+Authorization: Bearer <caller token>
+
+### Wait for a published policy version to reach the gateway pods over GraphQL: COMPLETE or BOUNDED with the pod counts; VALIDATION_FAILED for a version that is not published yet
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($version: Int!) { policyVersionPropagation(policyVersion: $version) { policyVersion status podsAcknowledged podsTimedOut } }",
+  "variables": { "version": 42 }
+}

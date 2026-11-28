@@ -683,3 +683,14 @@ fn a_failure_of_the_access_log_store_is_a_gateway_timeout_or_unavailable_problem
     assert!(problem.detail.is_some());
     assert_eq!(recorder.lines().len(), 0);
 }
+
+#[test]
+fn an_unreadable_propagation_state_is_the_503_problem_with_its_message() {
+    let problem = Problem::from(IamError::PropagationUnavailable);
+
+    assert_eq!(problem.status, 503);
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some("The policy propagation state is unavailable.")
+    );
+}

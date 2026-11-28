@@ -141,7 +141,7 @@ type AccessValidation {
 
 "Input of the route-configuration mutation."
 input ApplyRouteConfigurationInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
+  "What the write waits for: `PROPAGATED` (the default of a set whose diff deletes a route, clears `anonymous` or moves `enforcement` from `audit` to `enforce`) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of any other set."
   consistency: String
   "Returns the diff and writes nothing; default `false`."
   dryRun: Boolean
@@ -243,7 +243,7 @@ type BulkOperation {
   kind: String!
   "The policy version of the last committed chunk; null before the first chunk."
   lastVersion: Int
-  "The propagation of a revocation-class bulk operation; null until the chunks of such an operation are fenced by the pods' acknowledgements."
+  "The propagation of a revocation-class bulk operation: how Sync-Fence ended for the last chunk that was fenced, with the pod counts; null until a chunk is fenced and for an operation whose chunks are never fenced, such as a catalogue operation that only adds grants."
   propagation: BulkOperationPropagation
   "Who asked for the change."
   requester: String!
@@ -274,7 +274,7 @@ type BulkOperationPropagation {
   podsTimedOut: Int!
   "The policy version the status is about."
   policyVersion: Int!
-  "`pending`, `acknowledged` or `timed_out`."
+  "`COMPLETE` when every gateway pod enforces the version, `BOUNDED` when the Sync-Fence bound passed with a pod that did not answer."
   status: String!
 }
 
@@ -300,6 +300,8 @@ input CreateGraphqlPermissionsInput {
   confirmFlagDowngrade: Boolean! = false
   "Accepts that grants of keys that leave the catalogue become inactive; without it, an activation that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED`."
   confirmOrphans: Boolean! = false
+  "What the write waits for: `PROPAGATED` (the default of an activation that orphans grants) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of an activation that orphans nothing."
+  consistency: String
   "The version to activate."
   id: ID!
   "Makes the activation safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
@@ -334,6 +336,8 @@ input CreateRestPermissionsInput {
   confirmFlagDowngrade: Boolean! = false
   "Accepts that grants of keys that leave the catalogue become inactive; without it, an activation that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED`."
   confirmOrphans: Boolean! = false
+  "What the write waits for: `PROPAGATED` (the default of an activation that orphans grants) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of an activation that orphans nothing."
+  consistency: String
   "The version to activate."
   id: ID!
   "Makes the activation safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
@@ -450,7 +454,7 @@ type DeleteRatePolicyPayload {
 
 "Input of the role-deletion mutation."
 input DeleteRoleInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
+  "What the write waits for: `PROPAGATED` (the default of a role deletion, which revokes every assignment of the role) waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version."
   consistency: String
   "The version the caller read; required, and the deletion is refused when it is not the current one."
   expectedVersion: Int
@@ -478,7 +482,7 @@ type DeleteRolePayload {
 
 "Input of the route-deletion mutation."
 input DeleteRouteInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
+  "What the write waits for: `PROPAGATED` (the default of a deletion, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version."
   consistency: String
   "The version the caller read; required, and the deletion is refused when it is not the current one."
   expectedVersion: Int
@@ -634,6 +638,8 @@ type GraphqlPermissionsActivation {
   id: ID!
   "The policy version that the activation produced; for a version that was active already, the current policy version."
   policyVersion: Int!
+  "What the write learned about the publication of its policy version: `PUBLISHED` when Kafka acknowledged it, `COMPLETE` when every gateway pod then enforced it, `BOUNDED` when the Sync-Fence bound passed with a pod that did not answer, or `COMMITTED_PENDING` when Kafka did not acknowledge it within the wait; null for a version that was active already."
+  propagation: Propagation
   "The service the schema belongs to."
   service: String!
   "`active`."
@@ -862,6 +868,46 @@ type OperationWildcardGain {
   role: String!
 }
 
+"What one gateway pod reported."
+type PodPolicyStatus {
+  "The policy version the pod enforces; null while it holds no snapshot or did not answer."
+  appliedVersion: Int
+  "The name of the pod."
+  name: String!
+  "The age of the pod's freshness proof in milliseconds; null while it holds none or the pod did not answer."
+  proofAgeMs: Int
+}
+
+"How far the policy travelled."
+type PolicyStatus {
+  "The policy version of the system of record."
+  committedVersion: Int!
+  "The epoch of the policy log."
+  logEpoch: Int!
+  "The age in milliseconds of the oldest outbox row that Kafka did not acknowledge; 0 when every row is published."
+  outboxAgeMs: Int!
+  "The gateway pods with the version each enforces and the age of its proof."
+  pods: [PodPolicyStatus!]!
+  "The offset of the published version's `__head` record in the state topic; null while there is none."
+  publishedOffset: Int
+  "The newest policy version that Kafka acknowledged; null while there is none."
+  publishedVersion: Int
+  "How far in milliseconds the consumer of the User service events is behind; 0 when it is not behind."
+  userEventsConsumerLagMs: Int!
+}
+
+"How far a published policy version travelled."
+type PolicyVersionPropagation {
+  "The number of gateway pods that enforce the version."
+  podsAcknowledged: Int!
+  "The number of gateway pods that did not answer within the bound."
+  podsTimedOut: Int!
+  "The policy version that was waited for."
+  policyVersion: Int!
+  "`COMPLETE` when every gateway pod enforces the version, `BOUNDED` when the Sync-Fence bound passed with a pod that did not answer."
+  status: String!
+}
+
 "What a write learned about the publication of its policy version."
 type Propagation {
   "The number of gateway pods that enforce the version, null unless the write was fenced (`COMPLETE` or `BOUNDED`)."
@@ -940,6 +986,10 @@ type Query {
     "Page size, from 1 to 100."
     first: Int = 30
   ): OpenapiSpecPage!
+  "Retrieves the propagation status of the policy: the committed version, the published version and offset, the log epoch, the age of the oldest unpublished outbox row, the User service consumer lag and the version each gateway pod enforces with the age of its proof. Fails with `SERVICE_UNAVAILABLE` when the Kafka metadata or the gateway pods cannot be read."
+  policyStatus: PolicyStatus!
+  "Waits for a published policy version to reach the gateway pods and returns `COMPLETE` or `BOUNDED` with the pod counts; a version that is not published yet fails with `VALIDATION_FAILED`."
+  policyVersionPropagation(policyVersion: Int!): PolicyVersionPropagation!
   "Retrieves one page of rate policies in a stable order."
   ratePolicies(
     "The nextCursor of the previous page."
@@ -1158,6 +1208,8 @@ type RestPermissionsActivation {
   id: ID!
   "The policy version that the activation produced; for a version that was active already, the current policy version."
   policyVersion: Int!
+  "What the write learned about the publication of its policy version: `PUBLISHED` when Kafka acknowledged it, `COMPLETE` when every gateway pod then enforced it, `BOUNDED` when the Sync-Fence bound passed with a pod that did not answer, or `COMMITTED_PENDING` when Kafka did not acknowledge it within the wait; null for a version that was active already."
+  propagation: Propagation
   "The service the document belongs to."
   service: String!
   "`active`."
@@ -1176,6 +1228,8 @@ input ResyncPolicyInput {
 input RetireGraphqlSpecInput {
   "Accepts that grants of keys that leave the catalogue become inactive; without it, a retirement that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED`."
   confirmOrphans: Boolean! = false
+  "What the write waits for: `PROPAGATED` (the default of a retirement that orphans grants) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of a retirement that orphans nothing."
+  consistency: String
   "The version to retire."
   id: ID!
   "Makes the retirement safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
@@ -1186,6 +1240,8 @@ input RetireGraphqlSpecInput {
 input RetireOpenapiSpecInput {
   "Accepts that grants of keys that leave the catalogue become inactive; without it, a retirement that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED`."
   confirmOrphans: Boolean! = false
+  "What the write waits for: `PROPAGATED` (the default of a retirement that orphans grants) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of a retirement that orphans nothing."
+  consistency: String
   "The version to retire."
   id: ID!
   "Makes the retirement safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
@@ -1204,7 +1260,7 @@ type RevocationPayload {
 
 "Input of the session revocation mutation."
 input RevokeSessionsInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
+  "What the write waits for: `PROPAGATED` (the default of a session revocation or token cut-off, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version."
   consistency: String
   "Makes the revocation safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
   idempotencyKey: String
@@ -1216,7 +1272,7 @@ input RevokeSessionsInput {
 
 "Input of the assignment-revocation mutation."
 input RevokeUserRoleInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
+  "What the write waits for: `PROPAGATED` (the default of a revocation, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version."
   consistency: String
   "The version the caller read; required, and the revocation is refused when it is not the current one."
   expectedVersion: Int
@@ -1595,7 +1651,7 @@ type SessionRevocationPage {
 
 "Input of the global token cut-off mutation."
 input SetGlobalTokenCutoffInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
+  "What the write waits for: `PROPAGATED` (the default of the global cut-off, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version."
   consistency: String
   "Makes the write safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
   idempotencyKey: String
@@ -1603,7 +1659,7 @@ input SetGlobalTokenCutoffInput {
 
 "Input of the mutation that replaces the grants of a role."
 input SetRolePermissionsInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
+  "What the write waits for: `PROPAGATED` (the default of a replacement that removes at least one key) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of a replacement that only adds keys."
   consistency: String
   "The version the caller read; required, and the replacement is refused when it is not the current one."
   expectedVersion: Int
@@ -1621,6 +1677,8 @@ type SpecRetirement {
   id: ID!
   "The policy version that the retirement produced."
   policyVersion: Int!
+  "What the write learned about the publication of its policy version: `PUBLISHED` when Kafka acknowledged it, `COMPLETE` when every gateway pod then enforced it, `BOUNDED` when the Sync-Fence bound passed with a pod that did not answer, or `COMMITTED_PENDING` when Kafka did not acknowledge it within the wait."
+  propagation: Propagation
   "The service the specification belongs to."
   service: String!
   "`retired`."
@@ -1694,7 +1752,7 @@ input UpdateRouteInput {
   anonymous: Boolean
   "The largest request body in bytes."
   bodyLimitBytes: Int
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
+  "What the write waits for: `PROPAGATED` (the default of an update that clears `anonymous` or moves `enforcement` from `audit` to `enforce`) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of any other update."
   consistency: String
   "The CORS policy of the route; null removes it."
   cors: RouteCorsPolicyInput
@@ -1768,7 +1826,7 @@ input UpdateUpstreamInput {
 
 "Input of the assignment-update mutation."
 input UpdateUserRoleInput {
-  "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
+  "What the write waits for: `PROPAGATED` (the default of an update that sets an expiry or shortens it) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of an update that extends or clears the expiry."
   consistency: String
   "The version the caller read; required, and the update is refused when it is not the current one."
   expectedVersion: Int
@@ -2296,6 +2354,26 @@ async fn the_access_decision_queries_are_merged_into_the_query_root_and_need_an_
         assert_eq!(
             error_code(&response),
             Some(async_graphql::Value::String("UNAUTHENTICATED".to_owned()))
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_policy_status_queries_are_merged_into_the_query_root_and_need_an_authenticated_caller()
+{
+    let schema: ApiSchema = builder().data(iam_state()).finish();
+    let queries = [
+        "{ policyStatus { committedVersion pods { name } } }",
+        "{ policyVersionPropagation(policyVersion: 4) { status podsAcknowledged } }",
+    ];
+
+    for query in queries {
+        let response = schema.execute(Request::new(query)).await;
+
+        assert_eq!(
+            error_code(&response),
+            Some(async_graphql::Value::String("UNAUTHENTICATED".to_owned())),
+            "{query}"
         );
     }
 }

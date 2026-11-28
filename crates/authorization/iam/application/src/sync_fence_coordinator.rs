@@ -78,6 +78,13 @@ impl SyncFenceCoordinator {
         }
     }
 
+    /// The pod list the coordinator counts the fleet with, for the readers that list the same
+    /// pods.
+    #[must_use]
+    pub fn pods(&self) -> Arc<dyn PodLister> {
+        Arc::clone(&self.ports.pods)
+    }
+
     /// Waits until every gateway pod enforces `version` or the bound passed since `t_ack`.
     ///
     /// `offset` is the offset of the version's `__head` record, which a bootstrapping pod compares

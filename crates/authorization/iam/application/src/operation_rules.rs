@@ -309,6 +309,16 @@ const GRAPHQL_RULES: &[GraphQlRule] = &[
         "access_log.list",
         Requirement::Reserved(&[AUDIT_READ]),
     ),
+    field(
+        "Query.policyStatus",
+        "policy_status.read",
+        Requirement::Catalogue,
+    ),
+    field(
+        "Query.policyVersionPropagation",
+        "policy_version_propagation.read",
+        Requirement::Catalogue,
+    ),
     field("Mutation.createRole", "role.create", Requirement::Catalogue),
     field("Mutation.updateRole", "role.update", Requirement::Catalogue),
     field("Mutation.deleteRole", "role.delete", Requirement::Catalogue),
@@ -480,6 +490,18 @@ const RULES: &[OperationRule] = &[
         HttpMethod::Get,
         "/api/users/{userId}/role-permissions",
         "user_role_permission.list",
+        Requirement::Catalogue,
+    ),
+    row(
+        HttpMethod::Get,
+        "/api/policy-status",
+        "policy_status.read",
+        Requirement::Catalogue,
+    ),
+    row(
+        HttpMethod::Get,
+        "/api/policy-versions/{version}/propagation",
+        "policy_version_propagation.read",
         Requirement::Catalogue,
     ),
     row(

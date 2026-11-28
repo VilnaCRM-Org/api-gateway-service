@@ -234,7 +234,13 @@ fn the_router_documents_the_role_operations_under_the_iam_tag_behind_the_bearer_
     );
     assert!(document.paths.paths["/access-decisions"].get.is_some());
     assert!(document.paths.paths["/access-decisions/{id}"].get.is_some());
-    assert_eq!(document.paths.paths.len(), 37);
+    assert!(document.paths.paths["/policy-status"].get.is_some());
+    assert!(
+        document.paths.paths["/policy-versions/{version}/propagation"]
+            .get
+            .is_some()
+    );
+    assert_eq!(document.paths.paths.len(), 39);
 }
 
 #[test]

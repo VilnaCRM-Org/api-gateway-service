@@ -59,3 +59,19 @@ fn the_verdict_follows_the_pods_that_timed_out(
     assert_eq!(outcome.acknowledged(), acknowledged);
     assert_eq!(outcome.timed_out(), timed_out);
 }
+
+#[test]
+fn a_pod_with_an_address_is_an_endpoint_of_its_internal_listener() {
+    let endpoint = pod("a", ContainerState::Running).endpoint().unwrap();
+
+    assert_eq!(endpoint.address(), "10.0.0.1");
+    assert_eq!(endpoint.port(), 9090);
+    assert_eq!(endpoint.pod(), Some("a"));
+}
+
+#[test]
+fn a_pod_without_an_address_is_no_endpoint() {
+    let pending = GatewayPod::new("p".to_owned(), None, 9090, ContainerState::NotStarted);
+
+    assert!(pending.endpoint().is_none());
+}

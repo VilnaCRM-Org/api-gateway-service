@@ -18,6 +18,8 @@ pub mod get_openapi_spec;
 pub mod get_openapi_spec_diff;
 pub mod get_openapi_specs;
 pub mod get_policy_epoch;
+pub mod get_policy_status;
+pub mod get_policy_version_propagation;
 pub mod get_rate_policy;
 pub mod get_rest_permission;
 pub mod get_rest_permissions;

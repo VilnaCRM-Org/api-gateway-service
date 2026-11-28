@@ -19,6 +19,7 @@ pub mod graphql_permission;
 pub mod graphql_spec;
 pub mod openapi_spec;
 pub mod policy_resync;
+pub mod policy_status;
 pub mod propagation;
 pub mod rate_policy;
 pub mod rest_activation;
@@ -88,6 +89,10 @@ use openapi_spec::{
     load_openapi_spec_field, openapi_spec_field, openapi_specs_field,
 };
 use policy_resync::{ResyncPolicyInput, resync_policy_field};
+use policy_status::{
+    PolicyStatusObject, PolicyVersionPropagationObject, policy_status_field,
+    policy_version_propagation_field,
+};
 use rate_policy::{
     CreateRatePolicyInput, DeleteRatePolicyInput, DeleteRatePolicyPayload, RatePolicyObject,
     RatePolicyPageObject, UpdateRatePolicyInput, create_rate_policy_field,
@@ -832,6 +837,24 @@ impl IamQuery {
         filter: Option<SecurityAuditEventFilterInput>,
     ) -> async_graphql::Result<SecurityAuditEventPageObject> {
         security_audit_events_field(ctx, first, after, filter.unwrap_or_default())
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Retrieves the propagation status of the policy: the committed version, the published version and offset, the log epoch, the age of the oldest unpublished outbox row, the User service consumer lag and the version each gateway pod enforces with the age of its proof. Fails with `SERVICE_UNAVAILABLE` when the Kafka metadata or the gateway pods cannot be read.
+    async fn policy_status(&self, ctx: &Context<'_>) -> async_graphql::Result<PolicyStatusObject> {
+        policy_status_field(ctx)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Waits for a published policy version to reach the gateway pods and returns `COMPLETE` or `BOUNDED` with the pod counts; a version that is not published yet fails with `VALIDATION_FAILED`.
+    async fn policy_version_propagation(
+        &self,
+        ctx: &Context<'_>,
+        policy_version: i64,
+    ) -> async_graphql::Result<PolicyVersionPropagationObject> {
+        policy_version_propagation_field(ctx, policy_version)
             .await
             .map_err(iam_problem_to_graphql_error)
     }

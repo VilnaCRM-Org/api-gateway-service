@@ -14,6 +14,7 @@ pub mod handler;
 pub mod openapi_document_parser;
 pub mod openapi_spec;
 pub mod policy_resync;
+pub mod policy_status;
 pub mod rate_policy;
 pub mod response;
 pub mod rest_activation;
@@ -77,6 +78,7 @@ where
         .merge(rate_policy_router())
         .merge(bulk_operation_router())
         .merge(policy_resync_router())
+        .merge(policy_status_router())
         .merge(revocation_router())
         .merge(upstream_router())
         .merge(route_router())
@@ -234,6 +236,17 @@ where
     IamState: FromRef<S>,
 {
     OpenApiRouter::new().routes(routes!(policy_resync::create))
+}
+
+/// The routes of the policy status and the propagation wait, merged into [`router`].
+fn policy_status_router<S>() -> OpenApiRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+    IamState: FromRef<S>,
+{
+    OpenApiRouter::new()
+        .routes(routes!(policy_status::get_status))
+        .routes(routes!(policy_status::get_propagation))
 }
 
 /// The routes that revoke sessions, set the global token cut-off and read both, merged into

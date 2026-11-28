@@ -133,6 +133,10 @@ pub(crate) struct AppWorld {
     pub(crate) streams_plan: Option<StreamsPlan>,
     /// The in-process streaming gateway with its fake upstream, built at the first stream.
     pub(crate) streams: Option<StreamsHarness>,
+    /// Whether the scenario runs without the outbox relay, so that no version is published.
+    relay_stopped: bool,
+    /// The address of the second gateway pod of the scenario when it never answers.
+    paused_pod: Option<std::net::SocketAddr>,
 }
 
 /// The configuration as the binary reads it from the environment.
@@ -1108,6 +1112,7 @@ impl AppWorld {
                 .into_iter()
                 .filter(|singleton| {
                     matches!(singleton.name(), "outbox-relay" | "bulk-operation-runner")
+                        && !(self.relay_stopped && singleton.name() == "outbox-relay")
                 })
                 .collect(),
         );
@@ -1164,7 +1169,22 @@ impl AppWorld {
         if let Some(path) = &self.key_file {
             config.tokens.public_keys_file.clone_from(path);
         }
+        if let Some(paused) = self.paused_pod {
+            config.sync_fence.discovery = service::config::PodDiscovery::Static(
+                crate::fence_pods::lister_with_paused_pod(paused),
+            );
+        }
         config
+    }
+
+    /// Runs the scenario without the outbox relay: a write commits and nothing publishes it.
+    pub(crate) fn stop_relay(&mut self) {
+        self.relay_stopped = true;
+    }
+
+    /// Makes the second gateway pod of the scenario accept connections and never answer.
+    pub(crate) async fn pause_second_pod(&mut self) {
+        self.paused_pod = Some(crate::fence_pods::paused_pod().await);
     }
 
     /// Reads the IAM policy epoch of the scenario database through the production wiring.
@@ -1186,7 +1206,7 @@ impl AppWorld {
         content_type: Option<&str>,
         body: &str,
     ) {
-        let config = self.config().await;
+        let config = Box::pin(self.config()).await;
         let mut adapters = Adapters::connect(&config).await.expect("production wiring");
         if let Some(buffer) = &self.rejected_attempts {
             adapters.rejected_attempts = Arc::clone(buffer);

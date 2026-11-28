@@ -17,6 +17,7 @@ mod iam_logs;
 mod iam_notifications;
 mod iam_openapi_specs;
 mod iam_operations;
+mod iam_policy_status;
 mod iam_rate_policies;
 mod iam_rest_activation;
 mod iam_revocation_reads;

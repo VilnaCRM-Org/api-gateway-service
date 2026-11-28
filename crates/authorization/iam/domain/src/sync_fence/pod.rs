@@ -1,5 +1,7 @@
 //! A gateway pod as the pod list shows it, and the counting rules of Sync-Fence.
 
+use crate::endpoint::{EndpointConditions, EndpointParts, UpstreamEndpoint};
+
 /// The state of the gateway container of a pod.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerState {
@@ -62,6 +64,19 @@ impl GatewayPod {
     #[must_use]
     pub const fn gateway(&self) -> ContainerState {
         self.gateway
+    }
+
+    /// The internal listener of the pod as an endpoint, none while the pod has no address.
+    #[must_use]
+    pub fn endpoint(&self) -> Option<UpstreamEndpoint> {
+        let address = self.address.clone()?;
+        Some(UpstreamEndpoint::new(EndpointParts {
+            address,
+            port: self.port,
+            zone: None,
+            pod: Some(self.name.clone()),
+            conditions: EndpointConditions::healthy(),
+        }))
     }
 
     /// Whether the pod must be polled: only a pod whose gateway container runs can still decide

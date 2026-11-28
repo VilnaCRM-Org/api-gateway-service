@@ -39,6 +39,7 @@ pub mod policy_tail_log;
 pub mod policy_view;
 pub mod probe;
 pub mod propagation_store;
+pub mod publication_reader;
 pub mod rate_limit_store;
 pub mod rate_policy;
 pub mod ready_peers;
@@ -60,6 +61,7 @@ pub mod token_lifetime_floor;
 pub mod topic_inspector;
 pub mod unit_of_work;
 pub mod upstream;
+pub mod user_event_lag;
 pub mod user_role;
 
 /// Runs a future that completes without waiting for anything, such as the doubles of this crate.

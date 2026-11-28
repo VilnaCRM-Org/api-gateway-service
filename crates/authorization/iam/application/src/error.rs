@@ -130,6 +130,10 @@ pub enum IamError {
     /// The access log store refused the connection or answered with an error.
     #[error("The access log store is unavailable.")]
     AccessLogUnavailable,
+    /// The Kafka metadata or the gateway pod list that a policy status or a propagation wait
+    /// reads cannot be read.
+    #[error("The policy propagation state is unavailable.")]
+    PropagationUnavailable,
     /// The storage failed.
     #[error("the IAM storage is unavailable")]
     Storage(#[source] BoxError),
@@ -401,7 +405,9 @@ impl From<IamError> for Problem {
             IamError::NotFound => StatusCode::NOT_FOUND,
             IamError::Conflict => StatusCode::CONFLICT,
             IamError::AccessLogTimeout => StatusCode::GATEWAY_TIMEOUT,
-            IamError::AccessLogUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            IamError::AccessLogUnavailable | IamError::PropagationUnavailable => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             IamError::IdempotencyMismatch => StatusCode::UNPROCESSABLE_ENTITY,
             IamError::PreconditionRequired => StatusCode::PRECONDITION_REQUIRED,
             IamError::PreconditionFailed => StatusCode::PRECONDITION_FAILED,

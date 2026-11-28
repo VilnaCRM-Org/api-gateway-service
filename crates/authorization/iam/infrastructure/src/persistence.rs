@@ -20,6 +20,7 @@ pub mod outbox_store;
 pub mod policy_read;
 pub mod policy_state_inventory;
 pub mod propagation_store;
+pub mod publication_reader;
 pub mod rate_policy;
 pub mod rest_permission;
 pub mod revocation;
