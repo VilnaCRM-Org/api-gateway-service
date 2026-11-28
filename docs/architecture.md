@@ -77,6 +77,7 @@ Sockets are opened by a short list of owners, each with an item-level `#[expect(
 | `crates/service/src/command/serve.rs` | the listening socket of `service serve` |
 | `crates/service/src/command/gateway.rs` | the five listening sockets of `service gateway` (`bind`) |
 | `crates/service/src/command/healthcheck.rs` | the loopback connection of the liveness probe |
+| `crates/service/src/command/drain.rs` | the loopback connection of the preStop drain call (Story 15.2) |
 | integration tests (`crates/service/tests/integration/`) | the sockets their subject talks to |
 
 ### East-west path (Story 10.13)

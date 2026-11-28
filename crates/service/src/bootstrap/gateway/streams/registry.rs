@@ -29,18 +29,20 @@ pub enum CloseReason {
     Fenced,
     /// No traffic for `STREAM_IDLE_TIMEOUT`.
     Idle,
+    /// The pod shuts down and retires its streams (Story 15.2).
+    GoingAway,
 }
 
 impl CloseReason {
     /// The WebSocket close code of the reason: 1008 (policy violation) for a token or a policy
     /// that ended, 1013 (try again later) for a pod that may not serve, 1001 (going away) for an
-    /// idle stream.
+    /// idle stream and for a pod that shuts down.
     #[must_use]
     pub const fn code(self) -> u16 {
         match self {
             Self::TokenExpired | Self::Revoked => 1008,
             Self::Fenced => 1013,
-            Self::Idle => 1001,
+            Self::Idle | Self::GoingAway => 1001,
         }
     }
 
@@ -52,6 +54,7 @@ impl CloseReason {
             Self::Revoked => "revoked",
             Self::Fenced => "fenced",
             Self::Idle => "idle",
+            Self::GoingAway => "going_away",
         }
     }
 }
@@ -488,6 +491,18 @@ impl StreamRegistry {
             log_closed(&entry.record, reason);
             entry.close.send_replace(Some(reason));
         }
+    }
+
+    /// The ids of the open streams and sockets, without the operations of GraphQL sockets: the
+    /// socket that carries an operation ends it.
+    #[must_use]
+    pub fn connections(&self) -> Vec<u64> {
+        locked(&self.state)
+            .entries
+            .iter()
+            .filter(|(_id, entry)| !entry.operation)
+            .map(|(id, _entry)| *id)
+            .collect()
     }
 
     /// Closes every open stream for `reason`.

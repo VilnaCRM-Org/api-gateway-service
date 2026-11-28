@@ -387,3 +387,74 @@ fn a_cap_too_large_to_add_to_the_clock_leaves_the_token_expiry() {
 
     assert_eq!(streams.expiry_of(Some(after(900))), Some(after(900)));
 }
+
+/// Draws the numbers it was given, then zero.
+#[derive(Debug)]
+struct Draws(std::sync::Mutex<std::vec::IntoIter<u64>>);
+
+impl Draws {
+    fn of(draws: Vec<u64>) -> Self {
+        Self(std::sync::Mutex::new(draws.into_iter()))
+    }
+}
+
+impl Rng for Draws {
+    fn next_u64(&self) -> u64 {
+        self.0.lock().unwrap().next().unwrap_or(0)
+    }
+}
+
+#[test]
+fn an_offset_stays_within_the_spread_and_the_draw_picks_it() {
+    let spread = Duration::from_secs(5);
+
+    assert_eq!(offset_within(spread, 0), Duration::ZERO);
+    assert_eq!(offset_within(spread, 1_234), Duration::from_millis(1_234));
+    assert_eq!(offset_within(spread, 5_000), spread);
+    assert_eq!(offset_within(spread, 5_001), Duration::ZERO);
+    assert_eq!(offset_within(Duration::ZERO, u64::MAX), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retiring_closes_each_stream_with_going_away_at_the_moment_the_rng_draws() {
+    let streams = streams();
+    let early = open(&streams, "user-1").unwrap();
+    let late = open(&streams, "user-2").unwrap();
+    let start = Instant::now();
+    let rng = Draws::of(vec![4_000, 1_000]);
+
+    let retiring = streams.retire(&rng, Duration::from_secs(5));
+    let (reason_early, reason_late, ()) = tokio::join!(
+        async {
+            let reason = early.closed().await;
+            (reason, Instant::now().duration_since(start))
+        },
+        async {
+            let reason = late.closed().await;
+            (reason, Instant::now().duration_since(start))
+        },
+        retiring
+    );
+
+    assert_eq!(
+        reason_early,
+        (CloseReason::GoingAway, Duration::from_secs(4))
+    );
+    assert_eq!(
+        reason_late,
+        (CloseReason::GoingAway, Duration::from_secs(1))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn retiring_a_pod_without_streams_returns_at_once() {
+    let streams = streams();
+    let start = Instant::now();
+
+    streams
+        .retire(&Draws::of(Vec::new()), Duration::from_secs(5))
+        .await;
+
+    assert_eq!(Instant::now().duration_since(start), Duration::ZERO);
+    assert!(streams.registry().is_empty());
+}

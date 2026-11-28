@@ -22,9 +22,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use iam_application::{FreshnessState, OpenStreams, ReevaluationBoard, StreamScope};
-use iam_domain::{PolicyVersion, PolicyView};
+use iam_domain::{PolicyVersion, PolicyView, Rng};
 use shared_domain::Clock;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 pub use self::registry::{
     Activity, CloseReason, Grant, StreamHandle, StreamRecord, StreamRegistry, SubjectAtCap, Watched,
@@ -42,6 +43,12 @@ pub const SCAN_INTERVAL: Duration = Duration::from_millis(100);
 /// Completes when the stop flag is set or its sender is gone.
 async fn stopped(shutdown: &mut watch::Receiver<bool>) {
     drop(shutdown.wait_for(|stopping| *stopping).await);
+}
+
+/// The moment inside `spread` that `draw` picks, to the millisecond.
+fn offset_within(spread: Duration, draw: u64) -> Duration {
+    let millis = u64::try_from(spread.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(draw.checked_rem(millis.saturating_add(1)).unwrap_or(0))
 }
 
 /// The numbers of the streams.
@@ -218,6 +225,26 @@ impl Streams {
     /// every stream whose token expired, that went idle or whose assignment expiry passed.
     pub async fn scan(&self, fence: &dyn StreamFence) {
         scan::run(self, fence).await;
+    }
+
+    /// Retires every stream and socket of the pod for shutdown (Story 15.2): each is closed with
+    /// `GoingAway` (WebSocket 1001, SSE ended, a GraphQL socket and its subscriptions completed)
+    /// at a moment that `rng` draws within `spread`, so that the clients do not reconnect at once.
+    /// Returns when the last one is closed.
+    pub async fn retire(&self, rng: &dyn Rng, spread: Duration) {
+        let mut due: Vec<(Duration, u64)> = self
+            .registry
+            .connections()
+            .into_iter()
+            .map(|id| (offset_within(spread, rng.next_u64()), id))
+            .collect();
+        due.sort_unstable();
+        let start = Instant::now();
+        for (offset, id) in due {
+            let at = start.checked_add(offset).unwrap_or(start);
+            tokio::time::sleep_until(at).await;
+            self.registry.close(id, CloseReason::GoingAway);
+        }
     }
 
     /// Scans the registry every [`SCAN_INTERVAL`] until the stop flag is set.

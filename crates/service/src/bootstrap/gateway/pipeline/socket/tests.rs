@@ -25,6 +25,7 @@ fn a_revoked_connection_is_closed_with_4403_and_any_other_reason_keeps_its_code(
     assert_eq!(close_code(CloseReason::TokenExpired), 1008);
     assert_eq!(close_code(CloseReason::Fenced), 1013);
     assert_eq!(close_code(CloseReason::Idle), 1001);
+    assert_eq!(close_code(CloseReason::GoingAway), 1001);
 }
 
 #[test]

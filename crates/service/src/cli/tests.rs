@@ -309,6 +309,44 @@ fn healthcheck_takes_a_port_and_a_host() {
     assert_eq!(args.host.as_deref(), Some("10.0.3.7"));
 }
 
+#[test]
+fn drain_takes_the_probe_listener_and_the_propagation_delay() {
+    let cli = parse(&[
+        "drain",
+        "--gateway-probe-listen",
+        "0.0.0.0:9100",
+        "--drain-propagation-delay",
+        "3s",
+    ])
+    .unwrap();
+
+    let Command::Drain(args) = cli.command else {
+        panic!("expected drain");
+    };
+    assert_eq!(args.probe_listen.as_deref(), Some("0.0.0.0:9100"));
+    assert_eq!(args.drain_propagation_delay.as_deref(), Some("3s"));
+}
+
+#[test]
+fn the_drain_settings_are_bound_to_their_variables() {
+    let command = Cli::command();
+    let drain = command.find_subcommand("drain").unwrap();
+
+    let listen = drain
+        .get_arguments()
+        .find(|argument| argument.get_id() == "probe_listen")
+        .unwrap();
+    let delay = drain
+        .get_arguments()
+        .find(|argument| argument.get_id() == "drain_propagation_delay")
+        .unwrap();
+
+    assert_eq!(listen.get_env().unwrap(), "GATEWAY_PROBE_LISTEN");
+    assert!(listen.is_hide_env_values_set());
+    assert_eq!(delay.get_env().unwrap(), "DRAIN_PROPAGATION_DELAY");
+    assert!(delay.is_hide_env_values_set());
+}
+
 #[rstest]
 #[case(&["frobnicate"], ErrorKind::InvalidSubcommand)]
 #[case(&["serve", "--frobnicate"], ErrorKind::UnknownArgument)]
@@ -402,6 +440,7 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "KAFKA_SASL_USERNAME",
         "KAFKA_SECURITY_PROTOCOL",
         "KAFKA_TRANSACTION_TIMEOUT",
+        "POD_NAME",
         "POLICY_TOPIC",
         "PUBLISH_WAIT_TIMEOUT",
         "ANTI_ENTROPY_HEAD_INTERVAL",
@@ -428,6 +467,8 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "SQS_OPERATION_TIMEOUT",
         "TOKEN_MEMO_CAPACITY",
         "TOKEN_MEMO_MAX_TTL",
+        "USER_EVENTS_CONSUMER_GROUP",
+        "USER_EVENTS_TOPIC",
     ];
     expected.sort_unstable();
     assert_eq!(variables, expected);

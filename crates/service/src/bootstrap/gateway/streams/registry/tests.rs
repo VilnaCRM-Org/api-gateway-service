@@ -161,6 +161,7 @@ fn each_close_reason_has_its_websocket_code_and_name() {
         CloseReason::Revoked,
         CloseReason::Fenced,
         CloseReason::Idle,
+        CloseReason::GoingAway,
     ]
     .into_iter()
     .map(|reason| (reason.code(), reason.label()))
@@ -173,8 +174,22 @@ fn each_close_reason_has_its_websocket_code_and_name() {
             (1008, "revoked"),
             (1013, "fenced"),
             (1001, "idle"),
+            (1001, "going_away"),
         ]
     );
+}
+
+#[test]
+fn the_connections_leave_out_the_operations_of_graphql_sockets() {
+    let registry = StreamRegistry::new(4);
+    let stream = registry
+        .open(record(Some("user-1"), None), grant())
+        .unwrap();
+    let _operation = registry.open_operation(record(Some("user-1"), None), grant());
+    let other = registry.open(record(None, None), grant()).unwrap();
+
+    assert_eq!(registry.len(), 3);
+    assert_eq!(registry.connections(), vec![stream.id(), other.id()]);
 }
 
 #[tokio::test(start_paused = true)]

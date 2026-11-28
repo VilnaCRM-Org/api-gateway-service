@@ -64,6 +64,9 @@ pub enum NotReady {
     /// The pod is stale while its peers are fresh: it left the load balancer.
     #[error("the pod is stale while its peers are fresh")]
     StaleAgainstPeers,
+    /// The pod drains before it stops (Story 15.2).
+    #[error("the pod is draining")]
+    Draining,
 }
 
 /// The facts of the start of a pod, written by the composition root and read by the probes.
@@ -220,6 +223,9 @@ impl PodProbes {
             return Err(NotReady::NoSnapshot);
         }
         if let Some(gate) = &self.peer_readiness {
+            if gate.is_draining() {
+                return Err(NotReady::Draining);
+            }
             return if gate.is_ready() {
                 Ok(())
             } else {

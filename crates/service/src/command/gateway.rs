@@ -1,6 +1,10 @@
 //! `service gateway`: binds the public, east-west, internal, decision and probe listeners, serves until SIGTERM or
 //! SIGINT and drains (ADR 0015).
 //!
+//! On shutdown the listeners stop accepting and send `GOAWAY`, the requests in flight finish within
+//! `SHUTDOWN_GRACE_PERIOD`, and the streams close with 1001 or end, jittered over 5 seconds through
+//! the `Rng` port (Story 15.2).
+//!
 //! The data plane needs no database: nothing here opens a PostgreSQL pool. Every line it writes is
 //! one JSON log entry on standard output (NFR31).
 
@@ -13,9 +17,9 @@ use axum::Router;
 use axum::serve::Listener;
 use iam_application::{
     AppliedPoll, AppliedPollSettings, EndpointReadyPeers, OpenStreams, PodProbes,
-    ReadYourWritesBarrier, StreamReauthorizer,
+    ReadYourWritesBarrier, ReadinessGate, StreamReauthorizer,
 };
-use iam_domain::{PolicyView, ReadyPeers};
+use iam_domain::{PolicyView, ReadyPeers, Rng};
 use rustls::ServerConfig;
 use shared_domain::{BoxError, Clock};
 use tokio::net::TcpListener;
@@ -27,6 +31,7 @@ use super::serve::{
     FORCED_EXIT_LIMIT, Shutdown, Signals, log_forced, log_signal, log_stopped, mode, stopped,
 };
 use crate::bootstrap::gateway::decision::{self, DecisionPorts};
+use crate::bootstrap::gateway::drain::{Drain, retire_spread, with_drain};
 use crate::bootstrap::gateway::edge::{Edge, EdgeLimits};
 use crate::bootstrap::gateway::endpoints;
 use crate::bootstrap::gateway::graphql_ws::SocketSettings;
@@ -95,6 +100,23 @@ where
         axum::serve(listener, router)
             .with_graceful_shutdown(stopped(stopping))
             .await
+    })
+}
+
+/// Serves the probe listener with the address of each peer, which `/internal/drain` reads to
+/// admit loopback peers only (Story 15.2).
+fn spawn_probe_server(
+    listener: TcpListener,
+    router: Router,
+    stopping: watch::Receiver<bool>,
+) -> Server {
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(stopped(stopping))
+        .await
     })
 }
 
@@ -374,13 +396,49 @@ fn spawn_stream_reauthorizer(
     });
 }
 
+/// What the running gateway holds besides its tasks: the listeners and the open streams, which the
+/// shutdown retires.
+struct Started {
+    servers: Vec<Server>,
+    streams: Arc<Streams>,
+}
+
+/// The readiness gate of the pod: the one of the peer comparison when there is one, so that the
+/// drain overrides it, and a gate of its own otherwise.
+fn readiness_gate(policy: &policy::PolicyAdapters) -> Arc<ReadinessGate> {
+    policy.readiness.as_ref().map_or_else(
+        || Arc::new(ReadinessGate::new()),
+        |readiness| Arc::clone(&readiness.gate),
+    )
+}
+
+/// The registry of the open streams of the pod, with the tasks that scan it and that decide its
+/// streams again.
+fn open_streams(
+    config: &GatewayConfig,
+    adapters: &GatewayAdapters,
+    tasks: &mut TaskSupervisor,
+) -> Arc<Streams> {
+    let streams = Streams::bounded(
+        StreamSettings {
+            idle_timeout: config.stream_idle_timeout,
+            per_subject: EdgeLimits::default().connections_per_subject,
+        },
+        config.stream_max_lifetime,
+        Arc::clone(&adapters.clock),
+    );
+    spawn_stream_watch(tasks, &streams, &adapters.policy);
+    spawn_stream_reauthorizer(tasks, &streams, &adapters.policy);
+    streams
+}
+
 fn start_servers(
     config: &GatewayConfig,
     sockets: Sockets,
     adapters: &GatewayAdapters,
     tasks: &mut TaskSupervisor,
     stopping: &watch::Receiver<bool>,
-) -> Result<Vec<Server>, BoxError> {
+) -> Result<Started, BoxError> {
     let policy = &adapters.policy;
     let forwarder = HyperUpstreamForwarder::new(
         adapters.endpoints.directory.view(),
@@ -393,21 +451,12 @@ fn start_servers(
         adapters.endpoints.directory.view(),
         endpoints::peers_target(config),
     ));
-    let streams = Streams::bounded(
-        StreamSettings {
-            idle_timeout: config.stream_idle_timeout,
-            per_subject: EdgeLimits::default().connections_per_subject,
-        },
-        config.stream_max_lifetime,
-        Arc::clone(&adapters.clock),
-    );
-    spawn_stream_watch(tasks, &streams, policy);
-    spawn_stream_reauthorizer(tasks, &streams, policy);
+    let streams = open_streams(config, adapters, tasks);
     let ports = PublicPorts {
         forwarder,
         access_log,
         peers,
-        streams,
+        streams: Arc::clone(&streams),
     };
     let ProxyRouters {
         public: public_router,
@@ -416,20 +465,24 @@ fn start_servers(
     let internal_router = internal_router(config, policy);
     let decision_router = decision_router(config, policy, Arc::clone(&adapters.clock))?;
     let tls = tls_config(config.tls.as_ref(), tasks)?;
-    let signals = ConnectionSignals::new(
+    let gate = readiness_gate(policy);
+    let drain = Drain::new(
+        Arc::clone(&gate),
+        config.drain_propagation_delay,
         stopping.clone(),
-        policy
-            .readiness
-            .as_ref()
-            .map(|readiness| readiness.gate.shedding()),
     );
+    let signals = ConnectionSignals::new(stopping.clone(), Some(gate.shedding()));
     let mesh = start_proxy(sockets.mesh, tls.clone(), mesh_router, signals.clone())?;
     let edge = public_edge(config, adapters);
     let public = start_edge_proxy(sockets.public, tls, public_router, signals, edge)?;
     let internal = spawn_server(sockets.internal, internal_router, stopping.clone());
-    let probe = spawn_server(sockets.probe, probe_router(policy), stopping.clone());
+    let probe_router = with_drain(probe_router(policy), drain);
+    let probe = spawn_probe_server(sockets.probe, probe_router, stopping.clone());
     let decision = spawn_server(sockets.decision, decision_router, stopping.clone());
-    Ok(vec![public, mesh, internal, probe, decision])
+    Ok(Started {
+        servers: vec![public, mesh, internal, probe, decision],
+        streams,
+    })
 }
 
 /// The addresses the sockets are bound to.
@@ -533,7 +586,8 @@ async fn gateway(config: &GatewayConfig) -> Result<Shutdown, BoxError> {
     let death = policy::start_policy(&adapters.policy, &mut tasks)?;
     let sockets = bind_all(config).await?;
     let bound = sockets.addresses()?;
-    let servers = start_servers(config, sockets, &adapters, &mut tasks, &stopping)?;
+    let Started { servers, streams } =
+        start_servers(config, sockets, &adapters, &mut tasks, &stopping)?;
     log_listening(config, &bound);
     let outcome = tokio::select! {
         received = signals.received() => {
@@ -543,7 +597,12 @@ async fn gateway(config: &GatewayConfig) -> Result<Shutdown, BoxError> {
         () = apply_thread_died(death) => Err(ApplyThreadDied),
     };
     stop.send_replace(true);
-    let shutdown = drain(servers, tasks, config.shutdown_grace_period).await;
+    let grace = config.shutdown_grace_period;
+    let rng: &dyn Rng = adapters.rng.as_ref();
+    let (shutdown, ()) = tokio::join!(
+        drain(servers, tasks, grace),
+        streams.retire(rng, retire_spread(grace))
+    );
     adapters.access_log.finish();
     outcome.map(|()| shutdown).map_err(BoxError::from)
 }

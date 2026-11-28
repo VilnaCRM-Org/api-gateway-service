@@ -271,6 +271,23 @@ fn with_peer_readiness_a_stale_pod_stays_ready_until_the_gate_fails_it() {
 }
 
 #[test]
+fn a_draining_pod_is_not_ready_but_stays_started() {
+    use crate::peer_readiness::ReadinessGate;
+
+    let pod = bootstrapped();
+    prove(&pod);
+    let gate = Arc::new(ReadinessGate::new());
+    let probes = pod.probes.with_peer_readiness(Arc::clone(&gate));
+    assert_eq!(probes.ready(), Ok(()));
+
+    gate.begin_drain();
+
+    assert_eq!(probes.ready(), Err(NotReady::Draining));
+    assert_eq!(probes.startup(), Ok(()));
+    assert_eq!(NotReady::Draining.to_string(), "the pod is draining");
+}
+
+#[test]
 fn with_peer_readiness_the_conditions_of_the_start_still_apply() {
     use crate::peer_readiness::ReadinessGate;
 

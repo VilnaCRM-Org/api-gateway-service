@@ -599,3 +599,145 @@ async fn the_stream_scan_starts_only_on_a_pod_with_a_freshness_state() {
     stop.send_replace(true);
     assert_eq!(tasks.stop(GRACE).await, TaskStop::Drained);
 }
+
+async fn raw_get_path(address: SocketAddr, path: &str) -> String {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test talks to the listener it started"
+    )]
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+#[tokio::test]
+async fn the_probe_server_lets_a_loopback_peer_drain_the_pod_and_ends_on_the_stop_flag() {
+    let (stop, stopping) = watch::channel(false);
+    let socket = bind(loopback()).await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let gate = Arc::new(ReadinessGate::new());
+    let drain = Drain::new(
+        Arc::clone(&gate),
+        Duration::from_millis(20),
+        stopping.clone(),
+    );
+    let router = with_drain(probe::router(), drain);
+    let server = spawn_probe_server(socket, router, stopping);
+
+    let answer = raw_get_path(address, "/internal/drain").await;
+    let ping = raw_get_path(address, "/ping").await;
+    stop.send_replace(true);
+
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.ends_with("drained"), "{answer}");
+    assert!(ping.starts_with("HTTP/1.1 200"), "{ping}");
+    assert!(gate.is_draining());
+    assert!(!gate.is_ready());
+    assert!(server.await.unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn a_pod_without_peer_readiness_gets_a_gate_of_its_own_that_the_drain_can_flip() {
+    use test_support::boot_clock::FakeBootClock;
+    use test_support::policy_bootstrap_log::FakePolicyBootstrapLog;
+
+    let bare = policy::PolicyAdapters::with(
+        Arc::new(FakePolicyBootstrapLog::with(Vec::new())),
+        Arc::new(FakeBootClock::new()),
+    );
+
+    let first = readiness_gate(&bare);
+    let second = readiness_gate(&bare);
+    first.begin_drain();
+
+    assert!(first.is_draining());
+    assert!(!second.is_draining());
+}
+
+#[tokio::test]
+async fn a_pod_with_peer_readiness_drains_through_the_gate_of_the_comparison() {
+    use iam_application::{EndpointDirectory, ZoneSource};
+    use iam_domain::WatchTarget;
+    use test_support::boot_clock::FakeBootClock;
+    use test_support::peer_freshness_reader::FakePeerFreshnessReader;
+    use test_support::policy_bootstrap_log::FakePolicyBootstrapLog;
+    use test_support::rng::FakeRng;
+
+    use crate::bootstrap::gateway::readiness::ReadinessAdapters;
+
+    let peers = WatchTarget {
+        namespace: "iam".to_owned(),
+        service: "iam-gateway-peers".to_owned(),
+    };
+    let directory = EndpointDirectory::new(ZoneSource {
+        peers: peers.clone(),
+        pod: None,
+        explicit: None,
+    });
+    let readiness = ReadinessAdapters::with(
+        &config_on(loopback()),
+        &directory,
+        peers,
+        Arc::new(FakePeerFreshnessReader::new()),
+        Arc::new(FakeRng::seeded(1)),
+    );
+    let comparison = Arc::clone(&readiness.gate);
+    let policy = policy::PolicyAdapters::with(
+        Arc::new(FakePolicyBootstrapLog::with(Vec::new())),
+        Arc::new(FakeBootClock::new()),
+    )
+    .comparing(readiness);
+
+    readiness_gate(&policy).begin_drain();
+
+    assert!(comparison.is_draining());
+    comparison.set_ready(true);
+    assert!(!comparison.is_ready());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_shutdown_retires_the_open_streams_while_the_servers_drain() {
+    use crate::bootstrap::gateway::streams::{CloseReason, Grant, StreamRecord};
+    use iam_domain::HttpMethod;
+    use test_support::rng::FakeRng;
+
+    let clock: Arc<dyn Clock> = Arc::new(shared_infrastructure::clock::SystemClock);
+    let streams = streams_over(&clock);
+    let handle = streams
+        .registry()
+        .open(
+            StreamRecord {
+                subject: Some("user-1".to_owned()),
+                session: None,
+                required_keys: Vec::new(),
+                scope: "global".to_owned(),
+                token_expires_at: None,
+                assignment_expires_at: None,
+                version: 1,
+                route: None,
+                service: None,
+            },
+            Grant {
+                principal: None,
+                host: "api.example.test".to_owned(),
+                method: HttpMethod::Get,
+                path: "/events".to_owned(),
+                operation: None,
+            },
+        )
+        .unwrap();
+    let rng = FakeRng::seeded(7);
+
+    let (reason, ()) = tokio::join!(
+        handle.closed(),
+        streams.retire(&rng, retire_spread(Duration::from_secs(20)))
+    );
+
+    assert_eq!(reason, CloseReason::GoingAway);
+    assert!(streams.registry().is_empty());
+}

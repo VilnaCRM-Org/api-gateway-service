@@ -56,7 +56,7 @@ const fn reachable(address: IpAddr) -> IpAddr {
 
 /// The address the probe listener of the gateway accepts connections on: `GATEWAY_PROBE_LISTEN`
 /// (`0.0.0.0:9092` when absent) with an unspecified host replaced by the loopback address.
-fn gateway_target(listen: Option<&str>) -> Option<SocketAddr> {
+pub(super) fn gateway_target(listen: Option<&str>) -> Option<SocketAddr> {
     let address = listen.map_or_else(
         || {
             Some(SocketAddr::new(

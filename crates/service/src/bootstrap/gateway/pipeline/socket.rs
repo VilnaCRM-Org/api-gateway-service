@@ -849,7 +849,10 @@ impl Serving<'_> {
 const fn close_code(reason: CloseReason) -> u16 {
     match reason {
         CloseReason::Revoked => CLOSE_FORBIDDEN,
-        CloseReason::TokenExpired | CloseReason::Fenced | CloseReason::Idle => reason.code(),
+        CloseReason::TokenExpired
+        | CloseReason::Fenced
+        | CloseReason::Idle
+        | CloseReason::GoingAway => reason.code(),
     }
 }
 

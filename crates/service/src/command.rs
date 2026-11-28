@@ -13,6 +13,7 @@ use crate::graphql::schema;
 use crate::openapi;
 
 pub mod check_config;
+pub mod drain;
 pub mod export;
 pub mod gateway;
 pub mod healthcheck;
@@ -38,6 +39,7 @@ pub fn run(command: Command, stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
             export::run(|| Ok::<_, Infallible>(schema::sdl()), &args, stdout, stderr)
         }
         Command::Healthcheck(args) => healthcheck::run(&args),
+        Command::Drain(args) => drain::run(&args, stderr),
         Command::IamBootstrap(args) => iam_bootstrap::run(args, stdout, stderr),
     }
 }
