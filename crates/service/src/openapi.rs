@@ -2,6 +2,8 @@
 
 use axum::extract::DefaultBodyLimit;
 use shared_domain::BoxError;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::response::{Response, Responses};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 use utoipa_axum::router::OpenApiRouter;
@@ -112,10 +114,91 @@ pub fn iam_api_router() -> OpenApiRouter<AppState> {
         .merge(specifications)
 }
 
-/// The document.
+/// The document, with the problem responses that every IAM operation owes its callers (NFR-7).
 #[must_use]
 pub fn document() -> utoipa::openapi::OpenApi {
-    api_router().into_openapi()
+    let mut document = api_router().into_openapi();
+    complete_problem_responses(&mut document);
+    document
+}
+
+/// The problem responses that every operation tagged [`IAM_TAG`] documents, as the status key, the
+/// description and whether the response carries the `Bearer` challenge.
+const PROBLEM_RESPONSES: [(&str, &str, bool); 7] = [
+    ("400", "Invalid input.", false),
+    ("401", "The caller presented no valid bearer token.", true),
+    (
+        "403",
+        "The caller's token does not carry the catalogue key of the operation.",
+        false,
+    ),
+    ("413", "Request body too large.", false),
+    ("415", "Unsupported media type.", false),
+    ("422", "Validation failed.", false),
+    ("default", "Problem response.", false),
+];
+
+/// One problem response of [`PROBLEM_RESPONSES`] as a `utoipa` response object.
+fn problem_response(description: &str, challenge: bool) -> Option<RefOr<Response>> {
+    let headers = if challenge {
+        serde_json::json!({
+            "www-authenticate": {
+                "schema": { "type": "string" },
+                "description": "The `Bearer` challenge."
+            }
+        })
+    } else {
+        serde_json::json!({})
+    };
+    serde_json::from_value(serde_json::json!({
+        "description": description,
+        "headers": headers,
+        "content": {
+            "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/Problem" }
+            }
+        }
+    }))
+    .ok()
+}
+
+/// Adds the problem responses that an operation tagged [`IAM_TAG`] does not document yet, so that
+/// every IAM operation lists 400, 401, 403, 413, 415, 422 and `default` with the `Problem` schema.
+/// A response an operation documents itself is kept as it is.
+fn complete_problem_responses(document: &mut utoipa::openapi::OpenApi) {
+    for item in document.paths.paths.values_mut() {
+        let operations = [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.options,
+            &mut item.head,
+            &mut item.patch,
+            &mut item.trace,
+        ];
+        for operation in operations.into_iter().flatten() {
+            let tagged = operation
+                .tags
+                .as_ref()
+                .is_some_and(|tags| tags.iter().any(|tag| tag == IAM_TAG));
+            if tagged {
+                add_problem_responses(&mut operation.responses);
+            }
+        }
+    }
+}
+
+/// Inserts every response of [`PROBLEM_RESPONSES`] that `responses` lacks.
+fn add_problem_responses(responses: &mut Responses) {
+    for (status, description, challenge) in PROBLEM_RESPONSES {
+        if let Some(response) = problem_response(description, challenge) {
+            responses
+                .responses
+                .entry(status.to_owned())
+                .or_insert(response);
+        }
+    }
 }
 
 /// The document as YAML.

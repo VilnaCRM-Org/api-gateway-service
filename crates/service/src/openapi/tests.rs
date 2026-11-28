@@ -3,9 +3,23 @@ use rstest::rstest;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::graphql::schema::sdl as graphql_sdl;
 
 fn json_document() -> Value {
     serde_json::to_value(document()).unwrap()
+}
+
+/// The statuses an IAM operation documents when it itself documents `statuses`: those and the
+/// problem responses of every IAM operation, sorted like the keys of a document.
+fn with_problem_statuses<'a>(statuses: &[&'a str]) -> Vec<&'a str> {
+    let mut all = statuses.to_vec();
+    for status in ["400", "401", "403", "413", "415", "422", "default"] {
+        if !all.contains(&status) {
+            all.push(status);
+        }
+    }
+    all.sort_unstable();
+    all
 }
 
 #[rstest]
@@ -305,7 +319,11 @@ fn documents_the_role_operations_with_the_bearer_requirement_and_the_iam_tag() {
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         for status in statuses.iter().filter(|status| !status.starts_with('2')) {
             assert_eq!(
                 operation["responses"][status]["content"]["application/problem+json"]["schema"]["$ref"],
@@ -401,7 +419,11 @@ fn documents_the_rate_policy_operations_with_the_bearer_requirement_and_the_iam_
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         for status in statuses.iter().filter(|status| !status.starts_with('2')) {
             assert_eq!(
                 operation["responses"][status]["content"]["application/problem+json"]["schema"]["$ref"],
@@ -561,7 +583,11 @@ fn documents_the_graphql_specification_reads_with_the_bearer_requirement_and_the
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         assert_eq!(
             operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"], schema,
             "{operation_id}"
@@ -603,7 +629,11 @@ fn documents_the_graphql_permission_reads_with_the_bearer_requirement_and_the_ia
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         assert_eq!(
             operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"], schema,
             "{operation_id}"
@@ -664,7 +694,11 @@ fn documents_the_rest_permission_reads_with_the_bearer_requirement_and_the_iam_t
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         assert_eq!(
             operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"], schema,
             "{operation_id}"
@@ -712,7 +746,7 @@ fn the_graphql_activation_documents_its_responses_headers_and_schemas() {
     assert_eq!(
         documented,
         [
-            "200", "201", "400", "401", "404", "409", "413", "415", "422", "default"
+            "200", "201", "400", "401", "403", "404", "409", "413", "415", "422", "default"
         ]
     );
     assert_eq!(
@@ -760,7 +794,7 @@ fn the_rest_activation_documents_its_responses_headers_and_schemas() {
     assert_eq!(
         documented,
         [
-            "200", "201", "400", "401", "404", "409", "413", "415", "422", "default"
+            "200", "201", "400", "401", "403", "404", "409", "413", "415", "422", "default"
         ]
     );
     assert_eq!(
@@ -1155,7 +1189,11 @@ fn documents_the_assignment_operations_with_the_bearer_requirement_and_the_iam_t
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         for status in statuses.iter().filter(|status| !status.starts_with('2')) {
             assert_eq!(
                 operation["responses"][status]["content"]["application/problem+json"]["schema"]["$ref"],
@@ -1630,7 +1668,10 @@ fn the_effective_permissions_document_their_parameters_responses_and_schemas() {
         .map(String::as_str)
         .collect();
     statuses.sort_unstable();
-    assert_eq!(statuses, ["200", "400", "401", "403", "422", "default"]);
+    assert_eq!(
+        statuses,
+        ["200", "400", "401", "403", "413", "415", "422", "default"]
+    );
     let mut parameters: Vec<(&str, &str)> = operation["parameters"]
         .as_array()
         .unwrap()
@@ -1808,7 +1849,11 @@ fn documents_the_upstream_operations_with_the_bearer_requirement_and_the_iam_tag
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         for status in statuses.iter().filter(|status| !status.starts_with('2')) {
             assert_eq!(
                 operation["responses"][status]["content"]["application/problem+json"]["schema"]["$ref"],
@@ -1898,7 +1943,11 @@ fn documents_the_security_audit_reads_with_the_bearer_requirement_and_the_iam_ta
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         assert_eq!(
             operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
             format!("#/components/schemas/{schema}"),
@@ -1953,7 +2002,11 @@ fn documents_the_revocation_reads_with_the_bearer_requirement_and_the_iam_tag() 
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         assert_eq!(
             operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
             format!("#/components/schemas/{schema}"),
@@ -2085,7 +2138,11 @@ fn documents_the_access_decision_reads_with_the_bearer_requirement_and_the_iam_t
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         assert_eq!(
             operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
             format!("#/components/schemas/{schema}"),
@@ -2343,7 +2400,11 @@ fn documents_the_policy_status_and_the_propagation_wait_with_the_bearer_requirem
             .map(String::as_str)
             .collect();
         documented.sort_unstable();
-        assert_eq!(documented, statuses, "{operation_id}");
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
         assert_eq!(
             operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
             format!("#/components/schemas/{schema}"),
@@ -2397,4 +2458,423 @@ fn the_policy_status_schemas_name_the_members_of_fr_82_and_fr_83() {
         &json["paths"]["/api/policy-versions/{version}/propagation"]["get"]["parameters"];
     assert_eq!(parameters[0]["name"], "version");
     assert_eq!(parameters[0]["in"], "path");
+}
+
+#[test]
+fn every_iam_operation_documents_the_problem_responses() {
+    let json = json_document();
+    let mut checked = 0_usize;
+    for (path, item) in json["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            if operation["tags"] != json!(["iam"]) {
+                continue;
+            }
+            checked += 1;
+            for status in ["400", "401", "403", "413", "415", "422", "default"] {
+                assert_eq!(
+                    operation["responses"][status]["content"]["application/problem+json"]["schema"]
+                        ["$ref"],
+                    "#/components/schemas/Problem",
+                    "{method} {path} {status}"
+                );
+            }
+            assert_eq!(
+                operation["responses"]["401"]["headers"]["www-authenticate"]["description"],
+                "The `Bearer` challenge.",
+                "{method} {path}"
+            );
+        }
+    }
+    assert_eq!(checked, 65);
+}
+
+#[test]
+fn the_template_operations_keep_the_responses_they_document() {
+    let json = json_document();
+    let statuses = |path: &str, method: &str| {
+        let mut documented: Vec<&str> = json["paths"][path][method]["responses"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        documented.sort_unstable();
+        documented
+    };
+
+    assert_eq!(statuses("/api/health", "get"), ["204", "500", "default"]);
+    assert_eq!(
+        statuses("/api/example_api_resources/{id}", "get"),
+        ["200", "400", "404", "default"]
+    );
+}
+
+#[test]
+fn the_problem_responses_keep_what_an_operation_documents_itself() {
+    let json = json_document();
+    let validate = &json["paths"]["/api/access-validations"]["post"]["responses"];
+
+    assert_eq!(
+        validate["403"]["description"],
+        "The caller may not validate access."
+    );
+    let completed = &json["paths"]["/api/roles"]["get"]["responses"]["403"];
+    assert_eq!(
+        completed["description"],
+        "The caller's token does not carry the catalogue key of the operation."
+    );
+}
+
+#[test]
+fn a_response_that_cannot_be_built_is_never_added() {
+    let mut responses = Responses::new();
+    add_problem_responses(&mut responses);
+
+    assert_eq!(responses.responses.len(), PROBLEM_RESPONSES.len());
+    assert!(problem_response("Invalid input.", false).is_some());
+}
+
+/// The fields of the object type `name` in the SDL, from the lines that hold two spaces of
+/// indentation and a field name.
+fn fields_of(sdl: &str, name: &str) -> Vec<String> {
+    let header = format!("type {name} {{");
+    let mut fields = Vec::new();
+    let mut inside = false;
+    for line in sdl.lines() {
+        if line == header {
+            inside = true;
+        } else if inside && line == "}" {
+            break;
+        } else if inside && line.starts_with("  ") && !line.starts_with("   ") {
+            let field: String = line
+                .trim_start()
+                .chars()
+                .take_while(|character| character.is_alphanumeric() || *character == '_')
+                .collect();
+            if !field.is_empty() {
+                fields.push(field);
+            }
+        }
+    }
+    fields
+}
+
+/// One row of the API Surface Summary: the capability, its REST operations and its GraphQL
+/// operations as `Type.field`.
+type CapabilityRow = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+const CAPABILITIES: [CapabilityRow; 48] = [
+    (
+        "Validate access",
+        &["post /api/access-validations"],
+        &["Query.validateAccess"],
+    ),
+    (
+        "Validate access, batch",
+        &["post /api/access-validations/batch"],
+        &["Query.validateAccessBatch"],
+    ),
+    (
+        "Resolve token",
+        &["post /api/token-resolutions"],
+        &["Query.resolveToken"],
+    ),
+    (
+        "Create role",
+        &["post /api/roles"],
+        &["Mutation.createRole"],
+    ),
+    (
+        "Get role, list roles",
+        &["get /api/roles/{id}", "get /api/roles"],
+        &["Query.role", "Query.roles"],
+    ),
+    (
+        "Update role",
+        &["patch /api/roles/{id}"],
+        &["Mutation.updateRole"],
+    ),
+    (
+        "Delete role",
+        &["delete /api/roles/{id}"],
+        &["Mutation.deleteRole"],
+    ),
+    (
+        "Get, set role grants",
+        &[
+            "get /api/roles/{id}/permissions",
+            "put /api/roles/{id}/permissions",
+        ],
+        &["Role.permissions", "Mutation.setRolePermissions"],
+    ),
+    (
+        "Assign role",
+        &["post /api/user-roles"],
+        &["Mutation.assignUserRole"],
+    ),
+    (
+        "Get, list assignments",
+        &["get /api/user-roles/{id}", "get /api/user-roles"],
+        &["Query.userRole", "Query.userRoles"],
+    ),
+    (
+        "Update assignment",
+        &["patch /api/user-roles/{id}"],
+        &["Mutation.updateUserRole"],
+    ),
+    (
+        "Revoke assignment",
+        &["delete /api/user-roles/{id}"],
+        &["Mutation.revokeUserRole"],
+    ),
+    (
+        "Load GraphQL spec",
+        &["post /api/graphql-specs"],
+        &["Mutation.loadGraphqlSpec"],
+    ),
+    (
+        "Get GraphQL specs and diff",
+        &[
+            "get /api/graphql-specs",
+            "get /api/graphql-specs/{id}",
+            "get /api/graphql-specs/{id}/diff",
+        ],
+        &[
+            "Query.graphqlSpecs",
+            "Query.graphqlSpec",
+            "GraphqlSpec.diff",
+        ],
+    ),
+    (
+        "Create GraphQL permissions",
+        &["post /api/graphql-specs/{id}/permissions"],
+        &["Mutation.createGraphqlPermissions"],
+    ),
+    (
+        "Get GraphQL permissions",
+        &[
+            "get /api/graphql-permissions",
+            "get /api/graphql-permissions/{id}",
+        ],
+        &["Query.graphqlPermissions", "Query.graphqlPermission"],
+    ),
+    (
+        "Load OpenAPI spec",
+        &["post /api/openapi-specs"],
+        &["Mutation.loadOpenapiSpec"],
+    ),
+    (
+        "Get OpenAPI specs and diff",
+        &[
+            "get /api/openapi-specs",
+            "get /api/openapi-specs/{id}",
+            "get /api/openapi-specs/{id}/diff",
+        ],
+        &[
+            "Query.openapiSpecs",
+            "Query.openapiSpec",
+            "OpenApiSpec.diff",
+        ],
+    ),
+    (
+        "Create REST permissions",
+        &["post /api/openapi-specs/{id}/permissions"],
+        &["Mutation.createRestPermissions"],
+    ),
+    (
+        "Get REST permissions",
+        &[
+            "get /api/rest-permissions",
+            "get /api/rest-permissions/{id}",
+        ],
+        &["Query.restPermissions", "Query.restPermission"],
+    ),
+    (
+        "Retire spec version",
+        &[
+            "post /api/graphql-specs/{id}/retirement",
+            "post /api/openapi-specs/{id}/retirement",
+        ],
+        &["Mutation.retireGraphqlSpec", "Mutation.retireOpenapiSpec"],
+    ),
+    (
+        "Effective permissions",
+        &["get /api/users/{userId}/role-permissions"],
+        &["Query.userRolePermissions"],
+    ),
+    (
+        "Create upstream",
+        &["post /api/upstreams"],
+        &["Mutation.createUpstream"],
+    ),
+    (
+        "Get, list upstreams",
+        &["get /api/upstreams/{id}", "get /api/upstreams"],
+        &["Query.upstream", "Query.upstreams"],
+    ),
+    (
+        "Update upstream",
+        &["patch /api/upstreams/{id}"],
+        &["Mutation.updateUpstream"],
+    ),
+    (
+        "Delete upstream",
+        &["delete /api/upstreams/{id}"],
+        &["Mutation.deleteUpstream"],
+    ),
+    (
+        "Create route",
+        &["post /api/routes"],
+        &["Mutation.createRoute"],
+    ),
+    (
+        "Get, list routes",
+        &["get /api/routes/{id}", "get /api/routes"],
+        &["Query.route", "Query.routes"],
+    ),
+    (
+        "Update route",
+        &["patch /api/routes/{id}"],
+        &["Mutation.updateRoute"],
+    ),
+    (
+        "Delete route",
+        &["delete /api/routes/{id}"],
+        &["Mutation.deleteRoute"],
+    ),
+    (
+        "Get route configuration",
+        &["get /api/route-configurations/{host}"],
+        &["Query.routeConfiguration"],
+    ),
+    (
+        "Apply route configuration",
+        &["put /api/route-configurations/{host}"],
+        &["Mutation.applyRouteConfiguration"],
+    ),
+    (
+        "Create rate policy",
+        &["post /api/rate-policies"],
+        &["Mutation.createRatePolicy"],
+    ),
+    (
+        "Get, list rate policies",
+        &["get /api/rate-policies/{id}", "get /api/rate-policies"],
+        &["Query.ratePolicy", "Query.ratePolicies"],
+    ),
+    (
+        "Update rate policy",
+        &["patch /api/rate-policies/{id}"],
+        &["Mutation.updateRatePolicy"],
+    ),
+    (
+        "Delete rate policy",
+        &["delete /api/rate-policies/{id}"],
+        &["Mutation.deleteRatePolicy"],
+    ),
+    (
+        "Revoke sessions",
+        &["post /api/session-revocations"],
+        &["Mutation.revokeSessions"],
+    ),
+    (
+        "Set global token cut-off",
+        &["post /api/global-token-cutoffs"],
+        &["Mutation.setGlobalTokenCutoff"],
+    ),
+    (
+        "Get, list session revocations",
+        &[
+            "get /api/session-revocations/{id}",
+            "get /api/session-revocations",
+        ],
+        &["Query.sessionRevocation", "Query.sessionRevocations"],
+    ),
+    (
+        "Get user token cut-off",
+        &["get /api/users/{userId}/token-cutoff"],
+        &["Query.userTokenCutoff"],
+    ),
+    (
+        "Get global token cut-off",
+        &["get /api/global-token-cutoffs/current"],
+        &["Query.globalTokenCutoff"],
+    ),
+    (
+        "Policy propagation status",
+        &["get /api/policy-status"],
+        &["Query.policyStatus"],
+    ),
+    (
+        "Wait for a policy version to propagate",
+        &["get /api/policy-versions/{version}/propagation"],
+        &["Query.policyVersionPropagation"],
+    ),
+    (
+        "Resync policy state",
+        &["post /api/policy-resyncs"],
+        &["Mutation.resyncPolicy"],
+    ),
+    (
+        "Get, list bulk operations",
+        &["get /api/bulk-operations/{id}", "get /api/bulk-operations"],
+        &["Query.bulkOperation", "Query.bulkOperations"],
+    ),
+    (
+        "Query access decisions",
+        &[
+            "get /api/access-decisions",
+            "get /api/access-decisions/{id}",
+        ],
+        &["Query.accessDecisions", "Query.accessDecision"],
+    ),
+    (
+        "Query security audit",
+        &[
+            "get /api/security-audit-events",
+            "get /api/security-audit-events/{id}",
+        ],
+        &["Query.securityAuditEvents", "Query.securityAuditEvent"],
+    ),
+    (
+        "Verify audit chain",
+        &["get /api/security-audit-events/chain-verification"],
+        &["Query.securityAuditChainVerification"],
+    ),
+];
+
+#[test]
+fn every_capability_of_the_api_surface_summary_has_its_rest_and_its_graphql_operation() {
+    let json = json_document();
+    let sdl = graphql_sdl();
+    for (capability, rest, graphql) in CAPABILITIES {
+        assert!(!rest.is_empty() && !graphql.is_empty(), "{capability}");
+        for operation in rest {
+            let (method, path) = operation.split_once(' ').unwrap();
+            assert!(
+                json["paths"][path][method].is_object(),
+                "{capability}: {operation}"
+            );
+        }
+        for coordinate in graphql {
+            let (type_name, field) = coordinate.split_once('.').unwrap();
+            assert!(
+                fields_of(&sdl, type_name).iter().any(|name| name == field),
+                "{capability}: {coordinate}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_fields_of_a_type_are_read_from_the_two_space_lines_of_its_block() {
+    let sdl = "type A {\n  \"text\"\n  first(\n    \"arg\"\n    after: String\n  ): Int\n  second_one: String\n}\ntype B {\n  other: Int\n}";
+
+    assert_eq!(fields_of(sdl, "A"), ["first", "second_one"]);
+    assert_eq!(fields_of(sdl, "B"), ["other"]);
+    assert_eq!(fields_of(sdl, "C"), Vec::<String>::new());
 }
