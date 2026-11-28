@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use super::access::Observed;
-use super::{Matched, Pipeline, Refusal, permitted, route_of};
+use super::{Identified, Matched, Pipeline, Refusal, permitted, route_of};
 use axum::body::{Body, Bytes};
 use axum::http::header::{ALLOW, CONTENT_TYPE};
 use axum::http::request::Parts;
@@ -49,7 +49,7 @@ pub(super) async fn identify(
     matched: &Matched<'_>,
     body: Body,
     seen: &mut Observed,
-) -> Result<(Option<Principal>, Body), Refusal> {
+) -> Result<Identified, Refusal> {
     let Matched {
         parts,
         route,
@@ -65,8 +65,12 @@ pub(super) async fn identify(
         &principal,
     )
     .await?;
-    let body = authorize(pipeline, matched, &principal, body, seen).await?;
-    Ok((Some(principal), body))
+    let (body, operation) = authorize(pipeline, matched, &principal, body, seen).await?;
+    Ok(Identified {
+        principal: Some(principal),
+        body,
+        operation,
+    })
 }
 
 async fn authorize(
@@ -75,7 +79,7 @@ async fn authorize(
     principal: &Principal,
     body: Body,
     seen: &mut Observed,
-) -> Result<Body, Refusal> {
+) -> Result<(Body, Option<Arc<GraphQlOperation>>), Refusal> {
     content_type(&matched.parts.headers)?;
     let bytes = buffer(body, matched.route.fields.body_limit().bytes()).await?;
     let operations = decode(&bytes)?;
@@ -87,9 +91,23 @@ async fn authorize(
         GraphQlAuthorization::RateLimited => Err(Refusal::RateLimited(BUDGET_RETRY_SECONDS)),
         GraphQlAuthorization::Decided(traced) => {
             admit(traced, seen)?;
-            Ok(Body::from(bytes))
+            let operation = streamed(matched.route, operations);
+            Ok((Body::from(bytes), operation))
         }
     }
+}
+
+/// The operation a request on a route flagged `streaming` opens its stream with, which the registry
+/// decides again (Story 11.4): GraphQL over SSE carries one operation in its opening request. A
+/// route that opens no stream, and a batch, which is no stream, keep none.
+fn streamed(
+    route: &RouteState,
+    mut operations: Vec<GraphQlOperation>,
+) -> Option<Arc<GraphQlOperation>> {
+    if !route.fields.flags().streaming() || operations.len() != 1 {
+        return None;
+    }
+    operations.pop().map(Arc::new)
 }
 
 /// Records what the decision knows and turns a refusal of it into the refusal of the request.

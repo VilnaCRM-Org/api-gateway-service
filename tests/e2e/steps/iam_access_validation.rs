@@ -341,7 +341,7 @@ async fn batch_of_mixed_checks(world: &mut AppWorld) {
         check("not-a-token", "billing", "GET", "/invoices/42", "batch-5"),
         check("{token}", "shipping", "GET", "/parcels", "batch-6"),
     ];
-    send_batch(world, &checks).await;
+    Box::pin(send_batch(world, &checks)).await;
 }
 
 #[when(expr = "a batch of {int} checks is sent over REST and GraphQL")]
@@ -357,7 +357,7 @@ async fn batch_of_many_checks(world: &mut AppWorld, count: u32) {
             )
         })
         .collect();
-    send_batch(world, &checks).await;
+    Box::pin(send_batch(world, &checks)).await;
 }
 
 #[when(
@@ -380,7 +380,7 @@ async fn batch_of_two_credentials(world: &mut AppWorld, count: u32) {
             )
         })
         .collect();
-    send_batch(world, &checks).await;
+    Box::pin(send_batch(world, &checks)).await;
 }
 
 #[then(

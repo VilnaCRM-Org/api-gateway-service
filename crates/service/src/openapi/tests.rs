@@ -1193,6 +1193,9 @@ fn the_assignment_creation_documents_its_request_headers_and_schemas() {
             "etag",
             "iam-policy-offset",
             "iam-policy-version",
+            "iam-propagation",
+            "iam-propagation-pods-acknowledged",
+            "iam-propagation-pods-timed-out",
             "location"
         ]
     );

@@ -57,8 +57,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::from_fn;
 use axum::response::{IntoResponse as _, Response};
 use iam_application::{
-    Authorization, BarrierVerdict, FreshnessState, Principal, RateLimitGate, ReadYourWritesBarrier,
-    RequestAuthorizer, RouteRequest, TracedAuthorization,
+    Authorization, BarrierVerdict, FreshnessState, GraphQlOperation, Principal, RateLimitGate,
+    ReadYourWritesBarrier, RequestAuthorizer, RouteRequest, TracedAuthorization,
 };
 use iam_domain::{
     CallerTokenRule, Decision, DecisionReason, ForwardError, HttpMethod, NormalizedPath,
@@ -263,6 +263,15 @@ struct Admitted {
     socket: Option<Handshake>,
 }
 
+/// What the identification of a request leaves: the caller, the body to forward and, on a GraphQL
+/// route flagged `streaming`, the one operation the request opens its stream with (Story 11.4).
+#[derive(Debug)]
+struct Identified {
+    principal: Option<Principal>,
+    body: Body,
+    operation: Option<Arc<GraphQlOperation>>,
+}
+
 /// What a request matched: its parts, its route and the request the decision reads.
 #[derive(Debug, Clone, Copy)]
 struct Matched<'request> {
@@ -457,8 +466,8 @@ impl Pipeline {
             route,
             request: &request,
         };
-        let (principal, body) = self.principal_and_body(&matched, body, seen).await?;
-        self.assemble(&matched, &path, (principal, body), seen)
+        let identified = self.principal_and_body(&matched, body, seen).await?;
+        self.assemble(&matched, &path, identified, seen)
     }
 
     /// What the forwarder needs: the target of the route, the URI that was authorized and, on a
@@ -467,9 +476,14 @@ impl Pipeline {
         &self,
         matched: &Matched<'_>,
         path: &NormalizedPath,
-        (principal, body): (Option<Principal>, Body),
+        identified: Identified,
         seen: &Observed,
     ) -> Result<Admitted, Refusal> {
+        let Identified {
+            principal,
+            body,
+            operation,
+        } = identified;
         let Matched {
             parts,
             route,
@@ -487,6 +501,7 @@ impl Pipeline {
                 snapshot,
                 principal: principal.as_ref(),
                 key: seen.required_key(),
+                operation,
             },
         )?;
         Ok(Admitted {
@@ -508,7 +523,7 @@ impl Pipeline {
         matched: &Matched<'_>,
         body: Body,
         seen: &mut Observed,
-    ) -> Result<(Option<Principal>, Body), Refusal> {
+    ) -> Result<Identified, Refusal> {
         let flags = matched.route.fields.flags();
         if flags.graphql() && !flags.anonymous() {
             return graphql::identify(self, matched, body, seen).await;
@@ -516,7 +531,11 @@ impl Pipeline {
         let principal = self
             .identify(matched.parts, matched.route, matched.request, seen)
             .await?;
-        Ok((principal, body))
+        Ok(Identified {
+            principal,
+            body,
+            operation: None,
+        })
     }
 
     /// Steps 5 to 7 of the pipeline for a matched route: authentication, the policies that count by

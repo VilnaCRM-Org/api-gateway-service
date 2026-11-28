@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::http::request::Parts;
 use iam_application::{
-    Authorization, OperationVerdict, Principal, RequestAuthorizer, RouteRequest,
+    Authorization, GraphQlOperation, OperationVerdict, Principal, RequestAuthorizer, RouteRequest,
     SubscriptionAuthorizer,
 };
 use iam_domain::{
@@ -37,13 +37,15 @@ use crate::bootstrap::gateway::streams::{
 };
 
 /// What registers a stream: the request, the route it matched and what decided it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Opening<'request> {
     pub(super) parts: &'request Parts,
     pub(super) route: &'request RouteState,
     pub(super) snapshot: &'request Arc<dyn PolicySnapshot>,
     pub(super) principal: Option<&'request Principal>,
     pub(super) key: Option<&'request str>,
+    /// The operation of a GraphQL-over-SSE request (Story 11.4), decided again with the stream.
+    pub(super) operation: Option<Arc<GraphQlOperation>>,
 }
 
 /// Registers the stream of a request on a route flagged `streaming`; any other request opens no
@@ -59,7 +61,7 @@ pub(super) fn register(
     let Some(streams) = streams.filter(|_| opening.route.fields.flags().streaming()) else {
         return Ok(None);
     };
-    let record = record_of(opening, streams.now());
+    let record = record_of(opening, streams);
     let handle = streams
         .registry()
         .open(record, grant_of(opening))
@@ -92,7 +94,8 @@ fn holding(mut handle: StreamHandle, parts: &Parts) -> StreamHandle {
     handle
 }
 
-fn record_of(opening: &Opening<'_>, now: SystemTime) -> StreamRecord {
+fn record_of(opening: &Opening<'_>, streams: &Streams) -> StreamRecord {
+    let now = streams.now();
     let principal = opening.principal;
     StreamRecord {
         subject: principal.map(|principal| principal.subject().to_string()),
@@ -101,7 +104,7 @@ fn record_of(opening: &Opening<'_>, now: SystemTime) -> StreamRecord {
             .map(|session| session.as_str().to_owned()),
         required_keys: opening.key.map(str::to_owned).into_iter().collect(),
         scope: "global".to_owned(),
-        token_expires_at: principal.map(Principal::expires_at),
+        token_expires_at: streams.expiry_of(principal.map(Principal::expires_at)),
         assignment_expires_at: principal
             .and_then(|principal| earliest_expiry(opening.snapshot, principal, now)),
         version: opening.snapshot.version().value(),
@@ -116,7 +119,7 @@ fn grant_of(opening: &Opening<'_>) -> Grant {
         host: host_of(opening.parts).unwrap_or_default(),
         method: HttpMethod::parse(opening.parts.method.as_str()).unwrap_or(HttpMethod::Get),
         path: opening.parts.uri.path().to_owned(),
-        operation: None,
+        operation: opening.operation.clone(),
     }
 }
 

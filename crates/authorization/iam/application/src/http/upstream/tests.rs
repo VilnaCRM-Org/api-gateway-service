@@ -213,15 +213,14 @@ async fn a_receipt_that_was_not_acknowledged_in_time_is_202_with_its_status() {
 }
 
 #[tokio::test]
-async fn waiting_for_the_propagated_mode_is_the_422_problem_naming_the_mode() {
+async fn waiting_for_the_propagated_mode_is_accepted_and_dispatches_the_command() {
     let (app, commands, _queries, _asked) = app(Answers::default());
 
-    let (status, _headers, body) =
+    let (status, _headers, _body) =
         answer(app, post(&[("prefer", "wait=propagated")], CREATE_BODY)).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["violations"][0]["propertyPath"], json!("prefer"));
-    assert_eq!(commands.dispatched(), Vec::<&str>::new());
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(commands.dispatched(), ["CreateUpstreamCommand"]);
 }
 
 #[tokio::test]

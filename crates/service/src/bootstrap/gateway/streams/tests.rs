@@ -334,3 +334,56 @@ async fn the_streams_of_a_scope_come_from_the_registry() {
         vec![first.id(), second.id()]
     );
 }
+
+fn bounded_by(lifetime: Duration) -> Arc<Streams> {
+    Streams::bounded(
+        StreamSettings {
+            idle_timeout: Duration::from_mins(5),
+            per_subject: 2,
+        },
+        lifetime,
+        Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+    )
+}
+
+fn after(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(seconds))
+        .unwrap()
+}
+
+#[test]
+fn a_stream_ends_at_the_lifetime_cap_when_its_token_lives_longer() {
+    let streams = bounded_by(Duration::from_hours(1));
+
+    assert_eq!(streams.expiry_of(Some(after(7_200))), Some(after(3_600)));
+}
+
+#[test]
+fn a_stream_ends_at_its_token_expiry_when_that_comes_before_the_cap() {
+    let streams = bounded_by(Duration::from_hours(1));
+
+    assert_eq!(streams.expiry_of(Some(after(900))), Some(after(900)));
+}
+
+#[test]
+fn a_stream_without_a_token_ends_at_the_lifetime_cap() {
+    let streams = bounded_by(Duration::from_hours(1));
+
+    assert_eq!(streams.expiry_of(None), Some(after(3_600)));
+}
+
+#[test]
+fn streams_without_a_cap_end_at_their_token_expiry() {
+    let streams = streams();
+
+    assert_eq!(streams.expiry_of(Some(after(900))), Some(after(900)));
+    assert_eq!(streams.expiry_of(None), None);
+}
+
+#[test]
+fn a_cap_too_large_to_add_to_the_clock_leaves_the_token_expiry() {
+    let streams = bounded_by(Duration::MAX);
+
+    assert_eq!(streams.expiry_of(Some(after(900))), Some(after(900)));
+}

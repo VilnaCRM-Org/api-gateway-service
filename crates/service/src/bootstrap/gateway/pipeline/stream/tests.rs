@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use axum::http::Request;
-use iam_application::{GraphQlRequestAnalyzer, ParseBudgetSettings};
+use iam_application::{GraphQlOperation, GraphQlRequestAnalyzer, ParseBudgetSettings};
 use iam_domain::{
     AccessToken, AccessTokenParts, AssignmentScope, CatalogueEntryState, CompiledRoleSet,
     EnforcementMode, GlobalRevocationState, GrantStatus, HttpMethod, PermissionGrant,
@@ -154,6 +154,7 @@ fn opening<'a>(
         snapshot,
         principal,
         key: Some("rest:users:GET /api/stream"),
+        operation: None,
     }
 }
 
@@ -233,6 +234,72 @@ fn the_grant_names_the_host_the_method_and_the_path_to_decide_again() {
     assert_eq!(grant.method, HttpMethod::Get);
     assert_eq!(grant.path, "/api/stream");
     assert!(grant.principal.is_some());
+}
+
+#[test]
+fn the_grant_carries_the_operation_of_a_graphql_sse_request() {
+    let (snapshot, route) = snapshot_of(Vec::new(), true);
+    let request = parts(None);
+    let caller = principal();
+    let operation = Arc::new(GraphQlOperation {
+        document: "subscription { orderUpdated }".to_owned(),
+        operation_name: None,
+    });
+
+    let grant = grant_of(&Opening {
+        operation: Some(Arc::clone(&operation)),
+        ..opening(&request, &route, &snapshot, Some(&caller))
+    });
+
+    assert_eq!(grant.operation, Some(operation));
+}
+
+#[test]
+fn a_stream_registered_under_a_lifetime_cap_ends_at_the_cap_or_at_its_token_expiry() {
+    let (snapshot, route) = snapshot_of(Vec::new(), true);
+    let request = parts(None);
+    let caller = principal();
+    for (cap, expected) in [(300, NOW + 300), (3_600, NOW + 900)] {
+        let streams = Streams::bounded(
+            StreamSettings {
+                idle_timeout: Duration::from_mins(5),
+                per_subject: 4,
+            },
+            Duration::from_secs(cap),
+            Arc::new(FixedClock::at(at(NOW))),
+        );
+
+        let handle = register(
+            Some(&streams),
+            &opening(&request, &route, &snapshot, Some(&caller)),
+        )
+        .unwrap()
+        .unwrap();
+
+        let record = streams.registry().record(handle.id()).unwrap();
+        assert_eq!(record.token_expires_at, Some(at(expected)));
+    }
+}
+
+#[test]
+fn an_anonymous_stream_under_a_lifetime_cap_ends_at_the_cap() {
+    let (snapshot, route) = snapshot_of(Vec::new(), true);
+    let request = parts(None);
+    let streams = Streams::bounded(
+        StreamSettings {
+            idle_timeout: Duration::from_mins(5),
+            per_subject: 4,
+        },
+        Duration::from_hours(1),
+        Arc::new(FixedClock::at(at(NOW))),
+    );
+
+    let handle = register(Some(&streams), &opening(&request, &route, &snapshot, None))
+        .unwrap()
+        .unwrap();
+
+    let record = streams.registry().record(handle.id()).unwrap();
+    assert_eq!(record.token_expires_at, Some(at(NOW + 3_600)));
 }
 
 #[test]

@@ -64,6 +64,7 @@ const QUIET: Duration = Duration::from_millis(400);
 
 const ROUTE_KEY: &str = "rest:orders:GET /graphql";
 const LEDGER_KEY: &str = "rest:orders:GET /ledger";
+const SSE_ROUTE: &str = "rest:orders:POST /sse";
 const ORDER_UPDATED: &str = "gql:orders:Subscription.orderUpdated";
 const PAYMENT_UPDATED: &str = "gql:orders:Subscription.paymentUpdated";
 const CANCEL: &str = "gql:orders:Mutation.cancel";
@@ -72,6 +73,8 @@ const AUDITED_UPDATED: &str = "gql:orders:Subscription.auditedUpdated";
 
 const TRANSPORT: &str = "graphql-transport-ws";
 const LEGACY: &str = "graphql-ws";
+
+mod smuggling;
 
 /// A subject of the scenarios: how long its token lives, the keys its role grants for good and
 /// the keys that a second role grants until `expiring_seconds` after the start.
@@ -86,7 +89,7 @@ struct Subject {
 const ERIN: Subject = Subject {
     name: "erin",
     token_seconds: 900,
-    grants: &[ROUTE_KEY, LEDGER_KEY, ORDER_UPDATED],
+    grants: &[ROUTE_KEY, LEDGER_KEY, SSE_ROUTE, ORDER_UPDATED],
     expiring: &[],
     expiring_seconds: 0,
 };
@@ -169,6 +172,8 @@ fn index_of(name: &str) -> usize {
 struct Seen {
     connections: AtomicUsize,
     messages: Mutex<Vec<Value>>,
+    /// The documents of the GraphQL-over-SSE requests the upstream took.
+    events: Mutex<Vec<String>>,
 }
 
 impl Seen {
@@ -188,6 +193,13 @@ impl Seen {
 
     fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
+    }
+
+    fn event_requests(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -270,8 +282,31 @@ fn replies_to(message: &Value) -> (Vec<Message>, bool) {
     }
 }
 
+/// Answers a GraphQL-over-SSE request with one event and keeps the stream open until the gateway
+/// hangs up.
+async fn stream_events(mut stream: TcpStream, head: &str, seen: &Seen) {
+    let length: usize = header_of(head, "content-length")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
+    let mut body = vec![0_u8; length];
+    stream.read_exact(&mut body).await.unwrap();
+    let request: Value = serde_json::from_slice(&body).unwrap();
+    seen.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(request["query"].as_str().unwrap_or_default().to_owned());
+    let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                  Transfer-Encoding: chunked\r\n\r\nd\r\ndata: hello\n\n\r\n";
+    stream.write_all(answer.as_bytes()).await.unwrap();
+    let mut byte = [0_u8; 1];
+    while stream.read(&mut byte).await.is_ok_and(|read| read > 0) {}
+}
+
 async fn converse(mut stream: TcpStream, seen: Arc<Seen>) {
     let head = read_head(&mut stream).await;
+    if head.starts_with("POST ") {
+        return stream_events(stream, &head, &seen).await;
+    }
     seen.connections.fetch_add(1, Ordering::SeqCst);
     let mut key = header_of(&head, "sec-websocket-key").unwrap().to_owned();
     if header_of(&head, "x-upstream-mode") == Some("bad-accept") {
@@ -336,6 +371,7 @@ fn snapshot_at<'grants>(
             vec![
                 CatalogueEntryState::untyped(ROUTE_KEY.to_owned(), [false, false]),
                 CatalogueEntryState::untyped(LEDGER_KEY.to_owned(), [false, false]),
+                CatalogueEntryState::untyped(SSE_ROUTE.to_owned(), [false, false]),
                 field(ORDER_UPDATED),
                 field(PAYMENT_UPDATED),
                 field(CANCEL),
@@ -355,6 +391,9 @@ fn snapshot_at<'grants>(
         draft.flags = flags;
         snapshot = snapshot.with_route(RouteState::of(route(&mut rng, &draft).parts()));
     }
+    let mut sse = route_draft(HOST, "/sse", &[HttpMethod::Post], "orders", orders.id);
+    sse.flags = flags;
+    snapshot = snapshot.with_route(RouteState::of(route(&mut rng, &sse).parts()));
     for (index, subject) in SUBJECTS.iter().enumerate() {
         let mut held = Vec::new();
         for (number, (keys, expires)) in [
@@ -449,6 +488,10 @@ struct Options {
     budget: ParseBudgetSettings,
     /// The capacity of the audit lane when the gateway runs audit-or-deny.
     audit_capacity: Option<usize>,
+    /// How many operations one socket holds open.
+    max_subscriptions: usize,
+    /// `STREAM_MAX_LIFETIME`, when the scenario bounds it.
+    max_lifetime: Option<Duration>,
 }
 
 impl Options {
@@ -457,6 +500,8 @@ impl Options {
             init_timeout,
             budget: ParseBudgetSettings::default(),
             audit_capacity: None,
+            max_subscriptions: SocketSettings::default().max_subscriptions,
+            max_lifetime: None,
         }
     }
 }
@@ -505,18 +550,20 @@ impl Harness {
         let clock = Arc::new(ManualClock::at(at(NOW)));
         let moving = Arc::new(Moving(Mutex::new(Arc::new(snapshot()))));
         let view: Arc<dyn PolicyView> = Arc::<Moving>::clone(&moving);
-        let streams = Streams::new(
-            StreamSettings {
-                idle_timeout: Duration::from_mins(5),
-                per_subject: 8,
-            },
-            Arc::<ManualClock>::clone(&clock),
+        let settings = StreamSettings {
+            idle_timeout: Duration::from_mins(5),
+            per_subject: 8,
+        };
+        let streams = options.max_lifetime.map_or_else(
+            || Streams::new(settings, Arc::<ManualClock>::clone(&clock)),
+            |lifetime| Streams::bounded(settings, lifetime, Arc::<ManualClock>::clone(&clock)),
         );
         let policy_clock: Arc<dyn Clock> = Arc::<ManualClock>::clone(&clock);
         let pipeline = pipeline_over(&view, &freshness, &policy_clock, forwarder, options)
             .with_streams(Arc::clone(&streams))
             .with_graphql_ws(SocketSettings {
                 init_timeout: options.init_timeout,
+                max_subscriptions: options.max_subscriptions,
             });
         let served = pipeline.clone();
         let (stop, stopping) = watch::channel(false);
@@ -611,6 +658,28 @@ impl Harness {
 
     async fn socket(&self, protocol: &str, subject: Option<&str>) -> Socket {
         self.connect("/graphql", protocol, subject).await.unwrap()
+    }
+
+    /// Sends a GraphQL-over-SSE request on `/sse` with the token of `subject`, when there is one,
+    /// and `Connection: close` so that the end of the stream is the end of the connection.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "an integration test connects to the gateway it started on loopback"
+    )]
+    async fn sse(&self, method: &str, subject: Option<&str>, document: &str) -> TcpStream {
+        let body = json!({ "query": document }).to_string();
+        let authorization = subject
+            .map(|subject| format!("Authorization: Bearer {subject}.token.value\r\n"))
+            .unwrap_or_default();
+        let request = format!(
+            "{method} /sse HTTP/1.1\r\nHost: {HOST}\r\n{authorization}\
+             Content-Type: application/json\r\nAccept: text/event-stream\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(self.address).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream
     }
 
     /// A socket that is initialised and acknowledged.
@@ -1289,6 +1358,197 @@ async fn an_operation_over_the_parse_budget_is_answered_rate_limited() {
     let error = socket.next_text().await;
     assert_eq!(error["id"], "2");
     assert_eq!(error_code(&error), "RATE_LIMITED");
+}
+
+#[tokio::test]
+async fn an_operation_above_the_socket_limit_is_answered_for_its_id_and_not_forwarded() {
+    let harness = Harness::start_with(Options {
+        max_subscriptions: 2,
+        ..Options::timeout(BOUND)
+    })
+    .await;
+    for protocol in [TRANSPORT, LEGACY] {
+        let mut socket = harness.acknowledged(protocol, "erin").await;
+        socket.operation(protocol, "1", ORDER_DOCUMENT).await;
+        socket.operation(protocol, "2", ORDER_DOCUMENT).await;
+        wait_for(|| harness.streams.registry().operations() == 2).await;
+
+        socket.operation(protocol, "3", ORDER_DOCUMENT).await;
+
+        let error = socket.next_text().await;
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["id"], "3");
+        assert_eq!(error_code(&error), "TOO_MANY_OPERATIONS");
+        if protocol == TRANSPORT {
+            socket.still_open().await;
+        }
+        assert_eq!(harness.streams.registry().operations(), 2);
+        drop(socket);
+        wait_for(|| harness.streams.registry().operations() == 0).await;
+    }
+
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(harness.seen.of_type("subscribe").len(), 2);
+    assert_eq!(harness.seen.of_type("start").len(), 2);
+}
+
+#[tokio::test]
+async fn a_slot_freed_by_a_completed_operation_takes_the_next_one() {
+    let harness = Harness::start_with(Options {
+        max_subscriptions: 1,
+        ..Options::timeout(BOUND)
+    })
+    .await;
+    let mut socket = harness.acknowledged(TRANSPORT, "erin").await;
+    socket.operation(TRANSPORT, "1", ORDER_DOCUMENT).await;
+    wait_for(|| harness.streams.registry().operations() == 1).await;
+
+    socket.send(&json!({ "id": "1", "type": "complete" })).await;
+    wait_for(|| harness.streams.registry().operations() == 0).await;
+    socket.operation(TRANSPORT, "2", ORDER_DOCUMENT).await;
+
+    wait_for(|| harness.seen.of_type("subscribe").len() == 2).await;
+    assert_eq!(harness.streams.registry().operations(), 1);
+}
+
+#[tokio::test]
+async fn a_socket_closes_at_the_lifetime_cap_when_its_token_lives_longer() {
+    let harness = Harness::start_with(Options {
+        max_lifetime: Some(Duration::from_secs(300)),
+        ..Options::timeout(BOUND)
+    })
+    .await;
+    let mut socket = harness.acknowledged(TRANSPORT, "erin").await;
+    socket.operation(TRANSPORT, "1", ORDER_DOCUMENT).await;
+    wait_for(|| harness.streams.registry().operations() == 1).await;
+
+    harness.clock.advance(Duration::from_secs(299));
+    socket.still_open().await;
+    harness.clock.advance(Duration::from_secs(1));
+
+    assert_eq!(socket.closed_with().await, 1008);
+    wait_for(|| harness.streams.registry().is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_socket_closes_at_its_token_expiry_when_that_comes_before_the_cap() {
+    let harness = Harness::start_with(Options {
+        max_lifetime: Some(Duration::from_hours(1)),
+        ..Options::timeout(BOUND)
+    })
+    .await;
+    let mut socket = harness.acknowledged(TRANSPORT, "erin").await;
+
+    harness.clock.advance(Duration::from_secs(899));
+    socket.still_open().await;
+    harness.clock.advance(Duration::from_secs(1));
+
+    assert_eq!(socket.closed_with().await, 1008);
+}
+
+fn status_of(head: &str) -> u16 {
+    head.split_whitespace()
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .unwrap()
+}
+
+/// Reads until the gateway ended the response and hung up.
+async fn the_event_stream_ended(stream: &mut TcpStream) {
+    tokio::time::timeout(BOUND, async {
+        let mut rest = Vec::new();
+        stream.read_to_end(&mut rest).await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_graphql_sse_request_for_a_field_the_subject_may_not_read_is_403_and_opens_no_stream() {
+    let harness = Harness::start(BOUND).await;
+    let mut refused = harness.sse("POST", Some("erin"), PAYMENT_DOCUMENT).await;
+    let mut anonymous = harness.sse("POST", None, ORDER_DOCUMENT).await;
+
+    assert_eq!(status_of(&read_head(&mut refused).await), 403);
+    assert_eq!(status_of(&read_head(&mut anonymous).await), 401);
+
+    tokio::time::sleep(QUIET).await;
+    assert!(harness.streams.registry().is_empty());
+    assert_eq!(harness.seen.event_requests(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_allowed_graphql_sse_request_opens_a_stream_that_the_registry_holds() {
+    let harness = Harness::start(BOUND).await;
+
+    let mut stream = harness.sse("POST", Some("erin"), ORDER_DOCUMENT).await;
+
+    let head = read_head(&mut stream).await;
+    assert_eq!(status_of(&head), 200);
+    assert!(head.to_ascii_lowercase().contains("text/event-stream"));
+    wait_for(|| harness.streams.registry().len() == 1).await;
+    assert_eq!(harness.seen.event_requests(), vec![ORDER_DOCUMENT]);
+}
+
+#[tokio::test]
+async fn a_graphql_sse_stream_ends_when_its_subject_loses_the_key_of_the_field() {
+    let harness = Harness::start(BOUND).await;
+    let mut stream = harness.sse("POST", Some("erin"), ORDER_DOCUMENT).await;
+    assert_eq!(status_of(&read_head(&mut stream).await), 200);
+    wait_for(|| harness.streams.registry().len() == 1).await;
+    let without_field = snapshot_at(8, |subject| {
+        if subject.name == "erin" {
+            &[ROUTE_KEY, LEDGER_KEY, SSE_ROUTE]
+        } else {
+            subject.grants
+        }
+    });
+
+    harness
+        .apply(
+            without_field,
+            &[format!("subject/user/{}", user_id(index_of("erin")))],
+        )
+        .await;
+
+    the_event_stream_ended(&mut stream).await;
+    wait_for(|| harness.streams.registry().is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_graphql_sse_stream_closes_at_the_lifetime_cap_or_at_the_token_expiry() {
+    for (cap, closes_after) in [(300, 300), (3_600, 900)] {
+        let harness = Harness::start_with(Options {
+            max_lifetime: Some(Duration::from_secs(cap)),
+            ..Options::timeout(BOUND)
+        })
+        .await;
+        let mut stream = harness.sse("POST", Some("erin"), ORDER_DOCUMENT).await;
+        assert_eq!(status_of(&read_head(&mut stream).await), 200);
+        wait_for(|| harness.streams.registry().len() == 1).await;
+
+        harness.clock.advance(Duration::from_secs(closes_after - 1));
+        tokio::time::sleep(QUIET).await;
+        assert_eq!(harness.streams.registry().len(), 1);
+        harness.clock.advance(Duration::from_secs(1));
+
+        the_event_stream_ended(&mut stream).await;
+        wait_for(|| harness.streams.registry().is_empty()).await;
+    }
+}
+
+#[tokio::test]
+async fn a_graphql_sse_reservation_with_put_is_405_and_reserves_no_stream() {
+    let harness = Harness::start(BOUND).await;
+    let mut reservation = harness.sse("PUT", Some("erin"), ORDER_DOCUMENT).await;
+
+    let head = read_head(&mut reservation).await;
+
+    assert_eq!(status_of(&head), 405);
+    assert_eq!(header_of(&head, "allow"), Some("POST"));
+    tokio::time::sleep(QUIET).await;
+    assert!(harness.streams.registry().is_empty());
+    assert_eq!(harness.seen.event_requests(), Vec::<String>::new());
 }
 
 #[tokio::test]

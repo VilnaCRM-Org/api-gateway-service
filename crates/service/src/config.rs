@@ -38,9 +38,11 @@ use crate::cli::{
 
 mod access_log_query;
 mod audit_lane;
+mod sync_fence;
 
 use self::access_log_query::access_log_query_settings;
 use self::audit_lane::lane_bounds;
+use self::sync_fence::sync_fence_settings;
 
 pub use access_log_query::{
     AccessLogQuerySettings, CursorKey, DEFAULT_LOKI_QUERY_URL, DEFAULT_MAX_RANGE, DEFAULT_TIMEOUT,
@@ -49,6 +51,10 @@ pub use access_log_query::{
 pub use audit_lane::{
     AuditLaneSettings, DEFAULT_LOKI_PUSH_URL, DEFAULT_LOKI_TENANT_ID, DEFAULT_MAX_PENDING,
     env_label,
+};
+pub use sync_fence::{
+    DEFAULT_GATEWAY_FLEET_LABEL, DEFAULT_GATEWAY_NAMESPACE, DEFAULT_SYNC_FENCE_MARGIN,
+    PodDiscovery, SyncFenceSettings,
 };
 
 /// The largest accepted `JWT_CLOCK_SKEW`.
@@ -146,6 +152,9 @@ pub struct Config {
     /// `ACCESS_LOG_QUERY_TIMEOUT`: how access decisions are read from Loki and what bounds a
     /// query (Story 14.3).
     pub access_log_query: AccessLogQuerySettings,
+    /// `SYNC_FENCE_MARGIN`, `SYNC_FENCE_POD_DISCOVERY` and what the chosen discovery needs: how
+    /// a write in `propagated` mode waits for the gateway pods (Story 13.4).
+    pub sync_fence: SyncFenceSettings,
 }
 
 /// The settings of the bulk operation runner.
@@ -238,6 +247,7 @@ impl Config {
                 route_configuration_max_routes: limits.route_configuration_max_routes,
                 iam_namespace,
                 access_log_query,
+                sync_fence: tasks.4,
             }),
             _ => Err(ConfigErrors(collector.problems)),
         }
@@ -354,6 +364,12 @@ pub struct GatewayConfig {
     /// `STREAM_IDLE_TIMEOUT`: how long a WebSocket or SSE stream may carry no traffic before the
     /// gateway closes it (Story 11.1).
     pub stream_idle_timeout: Duration,
+    /// `STREAM_MAX_LIFETIME`: the longest a stream lives; it closes at the earlier of this and
+    /// its token expiry (Story 11.4).
+    pub stream_max_lifetime: Duration,
+    /// `GRAPHQL_WS_MAX_SUBSCRIPTIONS`: how many operations one GraphQL subscription socket holds
+    /// open; one more is answered with an `error` for its id (Story 11.4).
+    pub graphql_ws_max_subscriptions: usize,
     /// `GRAPHQL_WS_INIT_TIMEOUT`: how long a client of a GraphQL subscription socket may take to
     /// send `connection_init` before the gateway closes it with 4408 (Story 11.3).
     pub graphql_ws_init_timeout: Duration,
@@ -431,6 +447,8 @@ impl GatewayConfig {
                 rate_limit,
                 ryw_max_wait: tail.waits.ryw_max_wait,
                 stream_idle_timeout: tail.waits.stream_idle_timeout,
+                stream_max_lifetime: tail.waits.stream_limits.max_lifetime,
+                graphql_ws_max_subscriptions: tail.waits.stream_limits.max_subscriptions,
                 graphql_ws_init_timeout: tail.waits.graphql_ws_init_timeout,
                 applied_poll_max_concurrent: tail.waits.applied_poll_max_concurrent,
                 proxy_protocol: listeners.proxy_protocol,
@@ -551,8 +569,36 @@ struct TailSettings {
 struct Waits {
     ryw_max_wait: Duration,
     stream_idle_timeout: Duration,
+    stream_limits: StreamLimits,
     graphql_ws_init_timeout: Duration,
     applied_poll_max_concurrent: usize,
+}
+
+/// The bounds of a stream: how long it lives and how many operations a GraphQL socket holds.
+struct StreamLimits {
+    max_lifetime: Duration,
+    max_subscriptions: usize,
+}
+
+/// `STREAM_MAX_LIFETIME` (1h, positive) and `GRAPHQL_WS_MAX_SUBSCRIPTIONS` (100, from 1 to
+/// 10000).
+fn stream_limits(collector: &mut Collector, args: &GatewayArgs) -> Option<StreamLimits> {
+    let max_lifetime = collector.collect(
+        "STREAM_MAX_LIFETIME",
+        positive_duration(args.stream_max_lifetime.as_deref(), Duration::from_hours(1)),
+    );
+    let max_subscriptions = collector.collect(
+        "GRAPHQL_WS_MAX_SUBSCRIPTIONS",
+        bounded(
+            args.graphql_ws_max_subscriptions.as_deref(),
+            100_usize,
+            1..=MAX_WS_SUBSCRIPTIONS,
+        ),
+    );
+    Some(StreamLimits {
+        max_lifetime: max_lifetime?,
+        max_subscriptions: max_subscriptions?,
+    })
 }
 
 /// `RYW_MAX_WAIT` (1s) and `STREAM_IDLE_TIMEOUT` (5m), both positive, and
@@ -584,6 +630,7 @@ fn waits(collector: &mut Collector, args: &GatewayArgs) -> Option<Waits> {
     Some(Waits {
         ryw_max_wait: ryw_max_wait?,
         stream_idle_timeout: stream_idle_timeout?,
+        stream_limits: stream_limits(collector, args)?,
         graphql_ws_init_timeout: graphql_ws_init_timeout?,
         applied_poll_max_concurrent: applied_poll_max_concurrent?,
     })
@@ -721,6 +768,9 @@ const MAX_AZ_FLOOR: usize = 8;
 
 /// The largest accepted `APPLIED_POLL_MAX_CONCURRENT`.
 const MAX_APPLIED_POLLS: usize = 100_000;
+
+/// The most operations one GraphQL subscription socket may be configured to hold.
+const MAX_WS_SUBSCRIPTIONS: usize = 10_000;
 
 /// The largest accepted `GRAPHQL_PARSE_MISSES_PER_SECOND`.
 const MAX_PARSE_MISSES: u32 = 100_000;
@@ -1817,12 +1867,14 @@ fn task_settings(
     RelaySettings,
     AntiEntropySettings,
     BulkSettings,
+    SyncFenceSettings,
 )> {
     let maintenance = maintenance_settings(collector, &args.maintenance);
     let relay = relay_settings(collector, &args.relay, database_url_fallback);
     let anti_entropy = anti_entropy_settings(collector, &args.anti_entropy);
     let bulk = bulk_settings(collector, &args.bulk);
-    Some((maintenance?, relay?, anti_entropy?, bulk?))
+    let sync_fence = sync_fence_settings(collector, args);
+    Some((maintenance?, relay?, anti_entropy?, bulk?, sync_fence?))
 }
 
 /// `ANTI_ENTROPY_HEAD_INTERVAL` and `ANTI_ENTROPY_FULL_INTERVAL`: two positive durations, the full

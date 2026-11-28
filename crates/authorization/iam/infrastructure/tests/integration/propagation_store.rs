@@ -2,9 +2,9 @@
 //! outcome that a change receipt keeps and a replay reads back.
 
 use iam_domain::{
-    ChangeReceiptRepository as _, DecisionEffect, IamUnitOfWork as _, OutboxStore as _,
-    PolicyVersion, PropagationOutcome, PropagationStore as _, PublishedRow, RepositoryError,
-    WriteMode,
+    ChangeReceiptRepository as _, DecisionEffect, FenceOutcome, IamUnitOfWork as _,
+    OutboxStore as _, PolicyVersion, PropagationOutcome, PropagationStore as _, PublishedRow,
+    RepositoryError, WriteMode,
 };
 use iam_infrastructure::{
     PgChangeReceiptRepository, PgIamUnitOfWork, PgOutboxStore, PgPropagationStore,
@@ -110,6 +110,32 @@ async fn a_recorded_outcome_is_read_back_with_the_receipt(pool: PgPool) {
             .propagation(),
         Some(PropagationOutcome::CommittedPending)
     );
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_fenced_outcome_is_read_back_with_its_pod_counts(pool: PgPool) {
+    let change = iam_change(&mut TestRng::from_env(), DecisionEffect::Affected, 2);
+    let receipt = PgIamUnitOfWork::new(pool.clone())
+        .commit(change, WriteMode::Published)
+        .await
+        .unwrap();
+    let store = PgPropagationStore::new(pool.clone());
+    let receipts = PgChangeReceiptRepository::new(pool);
+
+    for fence in [FenceOutcome::new(2, 0), FenceOutcome::new(1, 1)] {
+        let outcome = PropagationOutcome::Propagated { offset: 9, fence };
+
+        store.record(receipt.change_id(), outcome).await.unwrap();
+
+        assert_eq!(
+            receipts
+                .find(receipt.change_id())
+                .await
+                .unwrap()
+                .propagation(),
+            Some(outcome)
+        );
+    }
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]

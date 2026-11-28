@@ -691,6 +691,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:
@@ -2171,7 +2183,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -2199,6 +2211,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
             location:
               schema:
                 type: string
@@ -2373,7 +2397,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -2395,6 +2419,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:
@@ -2503,7 +2539,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -2531,6 +2567,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:
@@ -2874,7 +2922,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -3068,7 +3116,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -3090,6 +3138,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a role deletion does unless `Prefer: wait=published` says otherwise.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:
@@ -3208,7 +3268,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -3418,7 +3478,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -3446,6 +3506,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:
@@ -3626,7 +3698,7 @@ paths:
           type: string
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -3661,6 +3733,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced; absent for a dry run and for a set that changes nothing.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:
@@ -3856,7 +3940,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -3884,6 +3968,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
             location:
               schema:
                 type: string
@@ -4070,7 +4166,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -4107,6 +4203,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
         '400':
           description: Invalid identifier.
           content:
@@ -4198,7 +4306,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -4226,6 +4334,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:
@@ -4694,6 +4814,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:
@@ -4986,7 +5118,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -5014,6 +5146,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
             location:
               schema:
                 type: string
@@ -5200,7 +5344,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -5237,6 +5381,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
         '400':
           description: Invalid identifier.
           content:
@@ -5328,7 +5484,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -5356,6 +5512,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:
@@ -5566,7 +5734,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -5594,6 +5762,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
             location:
               schema:
                 type: string
@@ -5768,7 +5948,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -5805,6 +5985,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
         '400':
           description: Invalid identifier.
           content:
@@ -5884,7 +6076,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` is refused with 422 until the gateway pods report their versions.'
+        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
         required: false
         schema:
           type:
@@ -5912,6 +6104,18 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+            iam-propagation-pods-acknowledged:
+              schema:
+                type: string
+              description: The number of gateway pods that acknowledged; present with `iam-propagation`.
+            iam-propagation-pods-timed-out:
+              schema:
+                type: string
+              description: The number of gateway pods that did not answer in time; present with `iam-propagation`.
           content:
             application/json:
               schema:

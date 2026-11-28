@@ -60,3 +60,16 @@ Feature: Streams through the gateway
     And the stream registry should hold 0 streams of the subject "alice"
     And the re-evaluation of the revoked version should have finished
     And a frame sent over the WebSocket of "bob" should come back unchanged
+
+  Scenario: A GraphQL subscription over SSE is completed when the role behind it is revoked, and a field the subject never held is refused
+    Given a streaming gateway with a WebSocket route and an SSE route
+    And the streaming subject "alice" holds the stream keys without expiry
+    And the streaming subject "bob" holds the stream keys without expiry
+    When the streaming subject "alice" subscribes to the order updates over SSE
+    And the streaming subject "bob" subscribes to the payment updates over SSE
+    Then the answer status of the subscription of "alice" should be 200
+    And the answer status of the subscription of "bob" should be 403
+    When the stream keys of the streaming subject "alice" are revoked
+    Then the subscription of "alice" should be completed
+    And the stream registry should hold 0 streams of the subject "alice"
+    And the re-evaluation of the revoked version should have finished

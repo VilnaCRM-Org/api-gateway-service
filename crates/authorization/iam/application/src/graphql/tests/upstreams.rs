@@ -293,21 +293,16 @@ async fn an_invalid_input_is_a_validation_failure_naming_the_property(
 }
 
 #[tokio::test]
-async fn an_invalid_idempotency_key_or_consistency_is_a_validation_failure() {
+async fn an_invalid_idempotency_key_is_a_validation_failure() {
     let (state, commands, ..) = scenario(Answers::default());
     let schema = schema(Some(state));
     let mut bad_key = created();
     bad_key["input"]["idempotencyKey"] = json!("");
-    let mut propagated = created();
-    propagated["input"]["consistency"] = json!("PROPAGATED");
 
     let key = run(&schema, Caller::Valid, &create_mutation(), bad_key).await;
-    let mode = run(&schema, Caller::Valid, &create_mutation(), propagated).await;
 
     assert_eq!(error_code(&key), Some(code_of("VALIDATION_FAILED")));
     assert_eq!(violation_paths(&key), ["\"idempotencyKey\""]);
-    assert_eq!(error_code(&mode), Some(code_of("VALIDATION_FAILED")));
-    assert_eq!(violation_paths(&mode), ["\"consistency\""]);
     assert_eq!(commands.dispatched(), Vec::<&str>::new());
 }
 
@@ -565,10 +560,6 @@ async fn every_member_of_an_update_reaches_the_patch() {
     json!({ "id": UPSTREAM, "expectedVersion": 1, "idempotencyKey": "" }),
     "VALIDATION_FAILED"
 )]
-#[case::consistency(
-    json!({ "id": UPSTREAM, "expectedVersion": 1, "consistency": "PROPAGATED" }),
-    "VALIDATION_FAILED"
-)]
 #[tokio::test]
 async fn an_invalid_update_input_fails_before_the_command(
     #[case] input: serde_json::Value,
@@ -653,10 +644,6 @@ async fn a_deleted_upstream_reports_its_final_version_and_dispatches_the_command
 #[case::id(json!({ "id": "nope", "expectedVersion": 1 }), "VALIDATION_FAILED")]
 #[case::key(
     json!({ "id": UPSTREAM, "expectedVersion": 1, "idempotencyKey": "" }),
-    "VALIDATION_FAILED"
-)]
-#[case::consistency(
-    json!({ "id": UPSTREAM, "expectedVersion": 1, "consistency": "PROPAGATED" }),
     "VALIDATION_FAILED"
 )]
 #[tokio::test]

@@ -9,7 +9,7 @@
 //! The registry never trusts the opening decision for good. [`Streams::scan`] runs on a short tick
 //! and closes a stream when
 //!
-//! - its token expired (WebSocket 1008, SSE ended);
+//! - its token expired, or it lived `STREAM_MAX_LIFETIME` (WebSocket 1008, SSE ended);
 //! - it carried no traffic for `STREAM_IDLE_TIMEOUT` (WebSocket 1001);
 //! - the earliest expiry of the assignments that authorized it passed and the stream, decided
 //!   again on the current snapshot with the decision rule of the pipeline, is denied (1008). An
@@ -107,6 +107,7 @@ impl StreamFence for PodFence {
 pub struct Streams {
     registry: Arc<StreamRegistry>,
     idle_timeout: Duration,
+    max_lifetime: Option<Duration>,
     clock: Arc<dyn Clock>,
     decider: OnceLock<Arc<dyn Redecision>>,
 }
@@ -118,9 +119,41 @@ impl Streams {
         Arc::new(Self {
             registry: StreamRegistry::new(settings.per_subject),
             idle_timeout: settings.idle_timeout,
+            max_lifetime: None,
             clock,
             decider: OnceLock::new(),
         })
+    }
+
+    /// The streams of a pod with `settings`, none of which lives longer than `max_lifetime`
+    /// (`STREAM_MAX_LIFETIME`, Story 11.4), judged on `clock`.
+    #[must_use]
+    pub fn bounded(
+        settings: StreamSettings,
+        max_lifetime: Duration,
+        clock: Arc<dyn Clock>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            registry: StreamRegistry::new(settings.per_subject),
+            idle_timeout: settings.idle_timeout,
+            max_lifetime: Some(max_lifetime),
+            clock,
+            decider: OnceLock::new(),
+        })
+    }
+
+    /// When a stream opened now ends: the earlier of the token expiry `token` and the lifetime cap
+    /// (`min(token exp, STREAM_MAX_LIFETIME)`). A stream without a token ends at the cap; without
+    /// a cap the token expiry stands.
+    #[must_use]
+    pub fn expiry_of(&self, token: Option<SystemTime>) -> Option<SystemTime> {
+        let capped = self
+            .max_lifetime
+            .and_then(|lifetime| self.clock.now().checked_add(lifetime));
+        match (token, capped) {
+            (Some(token), Some(capped)) => Some(token.min(capped)),
+            (token, capped) => token.or(capped),
+        }
     }
 
     /// The registry of the open streams.

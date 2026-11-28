@@ -289,7 +289,7 @@ async fn a_write_that_does_not_affect_decisions_carries_no_offset_and_does_not_w
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
-async fn a_request_for_the_propagated_mode_is_refused_with_422_naming_the_mode(pool: PgPool) {
+async fn a_request_for_the_propagated_mode_is_accepted_and_creates_the_role(pool: PgPool) {
     let key = TestKey::generate();
     let clock = Arc::new(ManualClock::at(at(NOW)));
     let app = app(&pool, "publish-wait-propagated", &key, &clock).await;
@@ -304,7 +304,6 @@ async fn a_request_for_the_propagated_mode_is_refused_with_422_naming_the_mode(p
     )
     .await;
 
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(reply.body.to_string().contains("propagated"));
-    assert_eq!(count(&pool, CREATED_ROLES).await, 0);
+    assert_eq!(reply.status, StatusCode::CREATED);
+    assert_eq!(count(&pool, CREATED_ROLES).await, 1);
 }

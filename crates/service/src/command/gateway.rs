@@ -219,6 +219,7 @@ fn proxy_routers(
         .with_streams(ports.streams)
         .with_graphql_ws(SocketSettings {
             init_timeout: config.graphql_ws_init_timeout,
+            max_subscriptions: config.graphql_ws_max_subscriptions,
         });
     let mesh = pipeline
         .clone()
@@ -392,11 +393,12 @@ fn start_servers(
         adapters.endpoints.directory.view(),
         endpoints::peers_target(config),
     ));
-    let streams = Streams::new(
+    let streams = Streams::bounded(
         StreamSettings {
             idle_timeout: config.stream_idle_timeout,
             per_subject: EdgeLimits::default().connections_per_subject,
         },
+        config.stream_max_lifetime,
         Arc::clone(&adapters.clock),
     );
     spawn_stream_watch(tasks, &streams, policy);

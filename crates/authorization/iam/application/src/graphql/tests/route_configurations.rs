@@ -342,10 +342,6 @@ async fn an_application_without_an_authenticated_caller_is_unauthenticated(#[cas
     }] } }),
     "VALIDATION_FAILED"
 )]
-#[case::mode(
-    json!({ "input": { "host": HOST, "expectedVersion": 1, "routes": [], "consistency": "PROPAGATED" } }),
-    "VALIDATION_FAILED"
-)]
 #[tokio::test]
 async fn an_input_that_cannot_be_read_is_refused_before_anything_is_asked(
     #[case] variables: serde_json::Value,

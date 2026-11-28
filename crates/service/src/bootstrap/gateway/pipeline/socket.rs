@@ -67,8 +67,8 @@ use super::{
 use crate::bootstrap::gateway::graphql_ws::{
     self, CLOSE_DUPLICATE_ID, CLOSE_FORBIDDEN, CLOSE_INIT_TIMEOUT, CLOSE_INVALID_MESSAGE,
     CLOSE_TOO_MANY, CLOSE_UNAUTHORIZED, CLOSE_UNAVAILABLE, CODE_BAD_REQUEST, CODE_FORBIDDEN,
-    CODE_RATE_LIMITED, CODE_UNAVAILABLE, ClientMessage, Handshake, Protocol, ServerEvent,
-    Unacceptable,
+    CODE_RATE_LIMITED, CODE_TOO_MANY_OPERATIONS, CODE_UNAVAILABLE, ClientMessage, Handshake,
+    Protocol, ServerEvent, Unacceptable,
 };
 use crate::bootstrap::gateway::streams::{CloseReason, Grant, StreamHandle, StreamRecord, Streams};
 use crate::bootstrap::gateway::upstream::{Tunnel, TunnelSlot, tunnel};
@@ -348,6 +348,7 @@ impl Session {
         let streams = self.pipeline.streams.as_ref().ok_or(UNAVAILABLE)?;
         let record = StreamRecord {
             required_keys: traced.trace.permission_key.into_iter().collect(),
+            token_expires_at: streams.expiry_of(Some(principal.expires_at())),
             ..record_of(&principal, &snapshot, route, streams)
         };
         Ok(Admission {
@@ -792,6 +793,15 @@ impl Serving<'_> {
                 return send(client, error).await;
             }
         };
+        if self.operations.len() >= self.session.pipeline.sockets.max_subscriptions {
+            let error = graphql_ws::error_message(
+                protocol,
+                &id,
+                CODE_TOO_MANY_OPERATIONS,
+                "The socket holds the most operations it may.",
+            );
+            return send(client, error).await;
+        }
         match self.session.decide(&self.admission, operation).await {
             Ok(registration) => {
                 let (record, grant) = *registration;

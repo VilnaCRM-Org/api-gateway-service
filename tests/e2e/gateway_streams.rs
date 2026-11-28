@@ -11,20 +11,22 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use iam_application::{
-    EndpointDirectory, FreshnessState, ReevaluationBoard, RequestAuthorizer, StreamReauthorizer,
-    ZoneSource,
+    EndpointDirectory, FreshnessState, GraphQlRequestAnalyzer, ParseBudgetSettings,
+    ReevaluationBoard, RequestAuthorizer, StreamReauthorizer, ZoneSource,
 };
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
     AccessToken, AccessTokenParts, AccessTokenVerifier, AssignmentScope, AssignmentState,
-    BootClock as _, BootInstant, CatalogueEntryState, CompiledRoleSet, EndpointConditions,
-    EndpointParts, EndpointSlice, FreshnessRule, GrantStatus, HttpMethod, PermissionGrant,
-    PolicyChange, PolicySnapshot, PolicyTouch, PolicyVersion, PolicyView, RevocationView, RoleId,
-    RouteFlag, RouteFlags, RouteState, ServiceName, SessionId, StateKey, SubjectId, SubjectRef,
-    TokenId, TokenMemo, TokenRepository, UpstreamEndpoint, UpstreamState, WatchTarget,
+    BootClock as _, BootInstant, CatalogueEntryState, CompiledRoleSet, DocumentCache,
+    EndpointConditions, EndpointParts, EndpointSlice, FreshnessRule, GrantStatus, HttpMethod,
+    PermissionGrant, PolicyChange, PolicySnapshot, PolicyTouch, PolicyVersion, PolicyView,
+    RevocationView, RoleId, RouteFlag, RouteFlags, RouteState, ServiceName, SessionId, StateKey,
+    SubjectId, SubjectRef, TokenId, TokenMemo, TokenRepository, UpstreamEndpoint, UpstreamState,
+    WatchTarget,
 };
 use iam_infrastructure::{
-    CachingTokenRepository, MokaTokenMemo, SnapshotRevocationView, TokenMemoSettings,
+    CachingTokenRepository, DocumentCacheSettings, MokaDocumentCache, MokaTokenMemo,
+    SnapshotRevocationView, TokenMemoSettings,
 };
 use service::bootstrap::gateway::pipeline::{Forwarder, Pipeline, UnauditedCommands, router};
 use service::bootstrap::gateway::streams::{PodFence, StreamSettings, Streams, close_frame};
@@ -55,6 +57,13 @@ const BOUND: Duration = Duration::from_secs(10);
 const HOST: &str = "api.example.test";
 const WS_KEY: &str = "rest:streams:GET /ws";
 const EVENTS_KEY: &str = "rest:streams:GET /events";
+/// The GraphQL-over-SSE route (Story 11.4) and the two subscription fields behind it, of which the
+/// subjects of the scenarios hold the first only.
+const GRAPHQL_KEY: &str = "rest:streams:POST /graphql";
+const ORDER_FIELD: &str = "gql:streams:Subscription.orderUpdated";
+const PAYMENT_FIELD: &str = "gql:streams:Subscription.paymentUpdated";
+pub(crate) const ORDER_DOCUMENT: &str = "subscription { orderUpdated }";
+pub(crate) const PAYMENT_DOCUMENT: &str = "subscription { paymentUpdated }";
 
 /// What a scenario describes before the first stream: the subjects and the assignments that grant
 /// them the keys of the two streaming routes (`None` never expires).
@@ -140,9 +149,16 @@ fn snapshot(plan: &StreamsPlan, version: i64) -> GatewaySnapshot {
     let mut rng = TestRng::from_env();
     let streams = UpstreamState::of(upstream(&mut rng, "streams", "streams").parts());
     let flags = RouteFlags::default().with(RouteFlag::Streaming, true);
-    let entries = [WS_KEY, EVENTS_KEY]
+    let mut entries = [WS_KEY, EVENTS_KEY, GRAPHQL_KEY]
         .map(|key| CatalogueEntryState::untyped(key.to_owned(), [false, false]))
         .to_vec();
+    entries.extend([ORDER_FIELD, PAYMENT_FIELD].map(|key| CatalogueEntryState {
+        key: key.to_owned(),
+        sensitive: false,
+        audit_always: false,
+        return_type: Some("String".to_owned()),
+        possible_types: Vec::new(),
+    }));
     let mut snapshot = GatewaySnapshot::at(PolicyVersion::new(version).expect("a version"))
         .with_upstream(streams.clone())
         .with_catalogue(
@@ -154,6 +170,9 @@ fn snapshot(plan: &StreamsPlan, version: i64) -> GatewaySnapshot {
         draft.flags = flags;
         snapshot = snapshot.with_route(RouteState::of(route(&mut rng, &draft).parts()));
     }
+    let mut graphql = route_draft(HOST, "/graphql", &[HttpMethod::Post], "streams", streams.id);
+    graphql.flags = flags.with(RouteFlag::Graphql, true);
+    snapshot = snapshot.with_route(RouteState::of(route(&mut rng, &graphql).parts()));
     for (index, (_, held)) in plan.subjects.iter().enumerate() {
         snapshot = with_subject(snapshot, index, held);
     }
@@ -173,7 +192,7 @@ impl PolicyView for Moving {
 }
 
 fn with_subject(snapshot: GatewaySnapshot, index: usize, held: &[Option<u64>]) -> GatewaySnapshot {
-    let grants = [WS_KEY, EVENTS_KEY].map(|key| {
+    let grants = [WS_KEY, EVENTS_KEY, GRAPHQL_KEY, ORDER_FIELD].map(|key| {
         (
             PermissionGrant::parse(key).expect("a permission key"),
             GrantStatus::Active,
@@ -306,12 +325,18 @@ fn pipeline_over(
     let tokens = Arc::new(CachingTokenRepository::new(verifier, memo, revocations));
     let token_port: Arc<dyn TokenRepository> = Arc::<CachingTokenRepository>::clone(&tokens);
     let commands: Arc<dyn CommandBus> = Arc::new(UnauditedCommands);
+    let cache: Arc<dyn DocumentCache> = Arc::new(MokaDocumentCache::new(DocumentCacheSettings {
+        capacity_bytes: 1 << 20,
+        time_to_idle: Duration::from_mins(1),
+    }));
+    let analyzer = GraphQlRequestAnalyzer::new(cache, ParseBudgetSettings::default());
     let authorizer = RequestAuthorizer::new(
         token_port,
         Arc::clone(clock),
         Arc::new(SequenceUuidGenerator::starting_at(1)),
         commands,
-    );
+    )
+    .with_graphql(Arc::new(analyzer));
     Pipeline::new(
         Arc::clone(view),
         Arc::clone(freshness),
@@ -442,6 +467,50 @@ impl StreamsHarness {
         let key = connection_key(name, kind);
         self.answers.insert(key.clone(), status);
         self.sockets.insert(key, socket);
+    }
+
+    /// Opens a GraphQL-over-SSE stream for `name` with `document` (Story 11.4) and keeps the
+    /// connection and the status of the answer.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "an end-to-end scenario connects to the gateway it started on loopback"
+    )]
+    pub(crate) async fn subscribe(&mut self, name: &str, document: &str) {
+        let body = format!("{{\"query\":\"{document}\"}}");
+        let request = format!(
+            "POST /graphql HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: Bearer {name}.token.value\r\n\
+             Content-Type: application/json\r\nAccept: text/event-stream\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut socket = TcpStream::connect(self.address)
+            .await
+            .expect("the gateway accepts");
+        socket
+            .write_all(request.as_bytes())
+            .await
+            .expect("the request is written");
+        let head = read_head(&mut socket).await;
+        let status = head
+            .split(' ')
+            .nth(1)
+            .and_then(|status| status.parse().ok())
+            .expect("a status line");
+        let key = connection_key(Some(name), "graphql");
+        self.answers.insert(key.clone(), status);
+        self.sockets.insert(key, socket);
+    }
+
+    /// The status with which the gateway answered the subscription of `name`.
+    pub(crate) fn subscription_answer(&self, name: &str) -> u16 {
+        self.answer(Some(name), "graphql")
+    }
+
+    /// Reads the subscription of `name` to its end and expects the chunked body to be complete:
+    /// the gateway completed it.
+    pub(crate) async fn expect_subscription_completed(&mut self, name: &str) {
+        let rest = self.read_to_end(name, "graphql").await;
+        assert!(rest.ends_with(b"0\r\n\r\n"), "the body ended: {rest:?}");
     }
 
     /// The status with which the gateway answered the opening request of that connection.

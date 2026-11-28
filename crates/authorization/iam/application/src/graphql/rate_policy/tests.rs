@@ -127,14 +127,14 @@ async fn a_key_that_names_no_kind_is_a_validation_failure_and_dispatches_nothing
 }
 
 #[tokio::test]
-async fn the_propagated_consistency_is_refused_before_anything_is_dispatched() {
+async fn the_propagated_consistency_is_accepted_and_dispatched() {
     let mut variables = creation();
     variables["input"]["consistency"] = json!("PROPAGATED");
 
     let (response, asked) = run(Answers::default(), Caller::Valid, CREATE, variables).await;
 
-    assert_eq!(error_code(&response), Some(code_of("VALIDATION_FAILED")));
-    assert!(recorded(&asked.commands).is_empty());
+    assert_eq!(error_code(&response), None);
+    assert_eq!(recorded(&asked.commands).len(), 1);
 }
 
 #[tokio::test]

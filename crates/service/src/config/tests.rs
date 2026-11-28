@@ -4,7 +4,7 @@ use rstest::rstest;
 use test_support::access_token::DEVELOPMENT_PUBLIC_KEYS_FILE;
 
 use super::*;
-use crate::cli::{AccessLogQueryArgs, RouteConfigurationArgs};
+use crate::cli::{AccessLogQueryArgs, RouteConfigurationArgs, SyncFenceArgs};
 
 mod access_log;
 mod access_log_query;
@@ -446,6 +446,14 @@ fn every_variable_accepts_a_valid_value() {
         relay: valid().relay,
         anti_entropy: valid().anti_entropy,
         bulk: valid().bulk,
+        sync_fence: SyncFenceArgs {
+            margin: some("250ms"),
+            pod_discovery: some("static"),
+            static_pods: some("gateway-1=127.0.0.1:9090"),
+            namespace: some("gateway"),
+            fleet_label: some("part-of=iam-gateway"),
+            hard_bound: some("5s"),
+        },
         route_configuration: valid().route_configuration,
         iam_namespace: some("iam"),
         access_log_query: AccessLogQueryArgs {
@@ -482,6 +490,12 @@ fn every_variable_accepts_a_valid_value() {
     assert_eq!(config.request_timeout, Duration::from_secs(60));
     assert_eq!(config.max_body_bytes, 2048);
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(15));
+    assert_eq!(config.sync_fence.margin, Duration::from_millis(250));
+    assert_eq!(config.sync_fence.hard_bound, Duration::from_secs(5));
+    assert!(matches!(
+        config.sync_fence.discovery,
+        PodDiscovery::Static(_)
+    ));
 }
 
 #[rstest]
@@ -1090,7 +1104,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 59] = [
+const FIELDS: [(&str, Mutator, &str); 65] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -1357,6 +1371,39 @@ const FIELDS: [(&str, Mutator, &str); 59] = [
         "ACCESS_LOG_CURSOR_KEY",
         |a| a.access_log_query.cursor_key = some("short"),
         "ACCESS_LOG_CURSOR_KEY",
+    ),
+    (
+        "SYNC_FENCE_MARGIN",
+        |a| a.sync_fence.margin = some("x"),
+        "SYNC_FENCE_MARGIN",
+    ),
+    (
+        "SYNC_FENCE_POD_DISCOVERY",
+        |a| a.sync_fence.pod_discovery = some("x"),
+        "SYNC_FENCE_POD_DISCOVERY",
+    ),
+    (
+        "SYNC_FENCE_STATIC_PODS",
+        |a| {
+            a.sync_fence.pod_discovery = some("static");
+            a.sync_fence.static_pods = some("");
+        },
+        "SYNC_FENCE_STATIC_PODS",
+    ),
+    (
+        "GATEWAY_NAMESPACE",
+        |a| a.sync_fence.namespace = some("Not Valid"),
+        "GATEWAY_NAMESPACE",
+    ),
+    (
+        "GATEWAY_FLEET_LABEL",
+        |a| a.sync_fence.fleet_label = some("x"),
+        "GATEWAY_FLEET_LABEL",
+    ),
+    (
+        "FRESHNESS_HARD_BOUND",
+        |a| a.sync_fence.hard_bound = some("x"),
+        "FRESHNESS_HARD_BOUND",
     ),
 ];
 
@@ -2571,6 +2618,71 @@ fn a_stream_idle_timeout_that_is_not_a_positive_duration_names_its_variable(#[ca
     args.stream_idle_timeout = some(raw);
 
     assert_eq!(gateway_variables(&args), vec!["STREAM_IDLE_TIMEOUT"]);
+}
+
+#[test]
+fn the_stream_max_lifetime_defaults_to_one_hour() {
+    let config = GatewayConfig::from_args(&valid_gateway()).unwrap();
+
+    assert_eq!(config.stream_max_lifetime, Duration::from_hours(1));
+}
+
+#[test]
+fn a_stream_max_lifetime_is_taken_as_given() {
+    let mut args = valid_gateway();
+    args.stream_max_lifetime = some("15m");
+
+    let config = GatewayConfig::from_args(&args).unwrap();
+
+    assert_eq!(config.stream_max_lifetime, Duration::from_mins(15));
+}
+
+#[rstest]
+#[case("0s")]
+#[case("forever")]
+fn a_stream_max_lifetime_that_is_not_a_positive_duration_names_its_variable(#[case] raw: &str) {
+    let mut args = valid_gateway();
+    args.stream_max_lifetime = some(raw);
+
+    assert_eq!(gateway_variables(&args), vec!["STREAM_MAX_LIFETIME"]);
+}
+
+#[test]
+fn the_graphql_ws_subscription_limit_defaults_to_100() {
+    let config = GatewayConfig::from_args(&valid_gateway()).unwrap();
+
+    assert_eq!(config.graphql_ws_max_subscriptions, 100);
+}
+
+#[rstest]
+#[case("1", 1)]
+#[case("25", 25)]
+#[case("10000", 10_000)]
+fn a_graphql_ws_subscription_limit_in_range_is_taken_as_given(
+    #[case] raw: &str,
+    #[case] expected: usize,
+) {
+    let mut args = valid_gateway();
+    args.graphql_ws_max_subscriptions = some(raw);
+
+    let config = GatewayConfig::from_args(&args).unwrap();
+
+    assert_eq!(config.graphql_ws_max_subscriptions, expected);
+}
+
+#[rstest]
+#[case("0")]
+#[case("10001")]
+#[case("-1")]
+#[case("many")]
+fn a_graphql_ws_subscription_limit_out_of_range_names_its_variable(#[case] raw: &str) {
+    let mut args = valid_gateway();
+    args.graphql_ws_max_subscriptions = some(raw);
+
+    assert_eq!(
+        gateway_variables(&args),
+        vec!["GRAPHQL_WS_MAX_SUBSCRIPTIONS"]
+    );
 }
 
 #[test]

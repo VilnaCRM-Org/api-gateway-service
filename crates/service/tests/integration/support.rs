@@ -185,6 +185,10 @@ pub(crate) fn stack_with(database_url: &str) -> Vec<(&'static str, String)> {
         ("SQS_OPERATION_TIMEOUT", "30s".to_owned()),
         ("HEALTH_PROBE_TIMEOUT", "40s".to_owned()),
         ("HTTP_REQUEST_TIMEOUT", "60s".to_owned()),
+        // No cluster to list the gateway pods of: a fixed list keeps the start-up log to the
+        // entries of the service itself.
+        ("SYNC_FENCE_POD_DISCOVERY", "static".to_owned()),
+        ("SYNC_FENCE_STATIC_PODS", "gateway-1=127.0.0.1:1".to_owned()),
     ]
 }
 

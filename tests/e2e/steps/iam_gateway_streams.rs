@@ -77,6 +77,24 @@ async fn anonymous_opens_websocket(world: &mut AppWorld) {
     world.started_streams().await.open(None, "ws").await;
 }
 
+#[when(expr = "the streaming subject {string} subscribes to the order updates over SSE")]
+async fn subject_subscribes_to_orders(world: &mut AppWorld, name: String) {
+    world
+        .started_streams()
+        .await
+        .subscribe(&name, crate::gateway_streams::ORDER_DOCUMENT)
+        .await;
+}
+
+#[when(expr = "the streaming subject {string} subscribes to the payment updates over SSE")]
+async fn subject_subscribes_to_payments(world: &mut AppWorld, name: String) {
+    world
+        .started_streams()
+        .await
+        .subscribe(&name, crate::gateway_streams::PAYMENT_DOCUMENT)
+        .await;
+}
+
 #[when(expr = "the stream keys of the streaming subject {string} are revoked")]
 async fn keys_revoked(world: &mut AppWorld, name: String) {
     world.started_streams().await.revoke_keys(&name).await;
@@ -108,6 +126,21 @@ async fn events_status(world: &mut AppWorld, name: String, status: u16) {
 async fn anonymous_status(world: &mut AppWorld, status: u16) {
     let gateway = world.started_streams().await;
     assert_eq!(gateway.answer(None, "ws"), status);
+}
+
+#[then(expr = "the answer status of the subscription of {string} should be {int}")]
+async fn subscription_status(world: &mut AppWorld, name: String, status: u16) {
+    let gateway = world.started_streams().await;
+    assert_eq!(gateway.subscription_answer(&name), status);
+}
+
+#[then(expr = "the subscription of {string} should be completed")]
+async fn subscription_completed(world: &mut AppWorld, name: String) {
+    world
+        .started_streams()
+        .await
+        .expect_subscription_completed(&name)
+        .await;
 }
 
 #[then(expr = "a frame sent over the WebSocket of {string} should come back unchanged")]

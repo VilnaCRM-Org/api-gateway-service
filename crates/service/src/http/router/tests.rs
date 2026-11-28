@@ -635,6 +635,7 @@ fn handlers_use_only_the_problem_aware_extractors() {
             "http/authentication.rs".to_owned(),
             "http/authorization.rs".to_owned(),
             "http/request_id.rs".to_owned(),
+            "http/write_mode.rs".to_owned(),
         ])
         .collect();
     expected.sort_unstable();

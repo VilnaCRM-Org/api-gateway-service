@@ -878,6 +878,22 @@ fn the_same_configuration_in_control_mode_names_the_database() {
     ("STREAM_IDLE_TIMEOUT", "never"),
     "STREAM_IDLE_TIMEOUT: must be a duration such as 500ms, 2s or 1m\n"
 )]
+#[case::zero_stream_max_lifetime(
+    ("STREAM_MAX_LIFETIME", "0s"),
+    "STREAM_MAX_LIFETIME: must be a positive duration such as 10m or 90d\n"
+)]
+#[case::unparsable_stream_max_lifetime(
+    ("STREAM_MAX_LIFETIME", "forever"),
+    "STREAM_MAX_LIFETIME: must be a duration such as 500ms, 2s or 1m\n"
+)]
+#[case::zero_graphql_ws_max_subscriptions(
+    ("GRAPHQL_WS_MAX_SUBSCRIPTIONS", "0"),
+    "GRAPHQL_WS_MAX_SUBSCRIPTIONS: must be an integer from 1 to 10000\n"
+)]
+#[case::unparsable_graphql_ws_max_subscriptions(
+    ("GRAPHQL_WS_MAX_SUBSCRIPTIONS", "many"),
+    "GRAPHQL_WS_MAX_SUBSCRIPTIONS: must be an integer from 1 to 10000\n"
+)]
 #[case::zero_graphql_ws_init_timeout(
     ("GRAPHQL_WS_INIT_TIMEOUT", "0s"),
     "GRAPHQL_WS_INIT_TIMEOUT: must be a positive duration such as 10m or 90d\n"
@@ -1341,6 +1357,75 @@ fn an_audit_lane_setting_out_of_range_exits_2_naming_the_variable(
     let output = scratch.run(
         &["check-config", "--mode", "gateway"],
         &[GATEWAY_ENVIRONMENT[0], setting],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), expected);
+}
+
+#[test]
+fn static_pod_discovery_without_static_pods_exits_2_naming_the_variable() {
+    let scratch = Scratch::new();
+
+    let output = scratch.run(
+        &["check-config", "--mode", "control"],
+        &[
+            VALID_ENVIRONMENT[0],
+            VALID_ENVIRONMENT[1],
+            ("SYNC_FENCE_POD_DISCOVERY", "static"),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "SYNC_FENCE_STATIC_PODS: is required when SYNC_FENCE_POD_DISCOVERY is static\n"
+    );
+}
+
+#[test]
+fn static_pod_discovery_with_static_pods_is_accepted() {
+    let scratch = Scratch::new();
+
+    let output = scratch.run(
+        &["check-config", "--mode", "control"],
+        &[
+            VALID_ENVIRONMENT[0],
+            VALID_ENVIRONMENT[1],
+            ("SYNC_FENCE_POD_DISCOVERY", "static"),
+            ("SYNC_FENCE_STATIC_PODS", "gateway-1=127.0.0.1:9090"),
+            ("SYNC_FENCE_MARGIN", "250ms"),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "configuration OK\n");
+}
+
+#[rstest]
+#[case::unknown_discovery(
+    ("SYNC_FENCE_POD_DISCOVERY", "dns"),
+    "SYNC_FENCE_POD_DISCOVERY: must be `kubernetes` or `static`\n"
+)]
+#[case::zero_margin(
+    ("SYNC_FENCE_MARGIN", "0s"),
+    "SYNC_FENCE_MARGIN: must be a positive duration such as 500ms or 1s\n"
+)]
+#[case::bad_namespace(
+    ("GATEWAY_NAMESPACE", "Not A Namespace"),
+    "GATEWAY_NAMESPACE: must be a Kubernetes namespace name such as iam\n"
+)]
+fn a_sync_fence_setting_out_of_range_exits_2_naming_the_variable(
+    #[case] setting: (&str, &str),
+    #[case] expected: &str,
+) {
+    let scratch = Scratch::new();
+
+    let output = scratch.run(
+        &["check-config", "--mode", "control"],
+        &[VALID_ENVIRONMENT[0], VALID_ENVIRONMENT[1], setting],
     );
 
     assert_eq!(output.status.code(), Some(2));

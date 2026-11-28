@@ -82,9 +82,7 @@ async fn put_for_the_upstream(world: &mut AppWorld, step: &Step, path: String, u
         .as_deref()
         .expect("the step has a doc string");
     let body = text.replace(UPSTREAM_TOKEN, &upstream_id(world, &upstream).await);
-    world
-        .send_verbatim("PUT", &path, Some("application/json"), &body)
-        .await;
+    Box::pin(world.send_verbatim("PUT", &path, Some("application/json"), &body)).await;
 }
 
 #[when(
@@ -105,9 +103,7 @@ async fn graphql_against_the_stored_set(
         .replace(UPSTREAM_TOKEN, &upstream_id(world, &upstream).await)
         .replace(VERSION_TOKEN, &version.to_string());
     let body = json!({ "query": query }).to_string();
-    world
-        .send_verbatim("POST", "/api/graphql", Some("application/json"), &body)
-        .await;
+    Box::pin(world.send_verbatim("POST", "/api/graphql", Some("application/json"), &body)).await;
 }
 
 #[when(expr = "{int} generated routes are put to {string} for the upstream {string}")]
@@ -242,14 +238,13 @@ async fn reference_configuration_dry_run(
     upstream: String,
 ) {
     let body = reference_text(&file).replace(UPSTREAM_TOKEN, &upstream_id(world, &upstream).await);
-    world
-        .send_verbatim(
-            "PUT",
-            &format!("{path}?dryRun=true"),
-            Some("application/json"),
-            &body,
-        )
-        .await;
+    Box::pin(world.send_verbatim(
+        "PUT",
+        &format!("{path}?dryRun=true"),
+        Some("application/json"),
+        &body,
+    ))
+    .await;
 }
 
 #[then(

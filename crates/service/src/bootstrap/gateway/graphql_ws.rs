@@ -38,12 +38,15 @@ pub struct SocketSettings {
     /// `GRAPHQL_WS_INIT_TIMEOUT`: how long a client may take to send `connection_init`, and how
     /// long the upstream may take to answer it.
     pub init_timeout: Duration,
+    /// `GRAPHQL_WS_MAX_SUBSCRIPTIONS`: how many operations one socket holds open at once.
+    pub max_subscriptions: usize,
 }
 
 impl SocketSettings {
-    /// The default settings: 5 seconds.
+    /// The default settings: 5 seconds for `connection_init` and 100 open operations.
     pub const DEFAULT: Self = Self {
         init_timeout: Duration::from_secs(5),
+        max_subscriptions: 100,
     };
 }
 
@@ -83,6 +86,9 @@ pub const CODE_FORBIDDEN: &str = "FORBIDDEN";
 
 /// The `extensions.code` of an operation that the envelope rules refuse.
 pub const CODE_BAD_REQUEST: &str = "BAD_REQUEST";
+
+/// The `extensions.code` of an operation that would exceed the operations a socket may hold.
+pub const CODE_TOO_MANY_OPERATIONS: &str = "TOO_MANY_OPERATIONS";
 
 /// The `extensions.code` of an operation whose decision could not be made.
 pub const CODE_UNAVAILABLE: &str = "SERVICE_UNAVAILABLE";

@@ -192,6 +192,9 @@ pub struct ServeArgs {
     /// Settings of the bulk operation runner.
     #[command(flatten)]
     pub bulk: BulkArgs,
+    /// Settings of the Sync-Fence coordinator.
+    #[command(flatten)]
+    pub sync_fence: SyncFenceArgs,
     /// Settings of the declarative route configuration.
     #[command(flatten)]
     pub route_configuration: RouteConfigurationArgs,
@@ -202,6 +205,57 @@ pub struct ServeArgs {
     /// of the gateway shares with them.
     #[command(flatten)]
     pub access_log_query: AccessLogQueryArgs,
+}
+
+/// Settings of the Sync-Fence coordinator of `serve` (Story 13.4).
+#[derive(Debug, Clone, Default, Args)]
+pub struct SyncFenceArgs {
+    /// Added to the hard bound to give the instant at which a write in `propagated` mode returns
+    /// `bounded`, a positive duration of at most 30s (default `500ms`).
+    #[arg(
+        long = "sync-fence-margin",
+        env = "SYNC_FENCE_MARGIN",
+        hide_env_values = true
+    )]
+    pub margin: Option<String>,
+    /// How the gateway pods are found: `kubernetes` (default) or `static`.
+    #[arg(
+        long = "sync-fence-pod-discovery",
+        env = "SYNC_FENCE_POD_DISCOVERY",
+        hide_env_values = true
+    )]
+    pub pod_discovery: Option<String>,
+    /// The pods of `static` discovery, comma-separated `name=host:port` entries (required with
+    /// `static`).
+    #[arg(
+        long = "sync-fence-static-pods",
+        env = "SYNC_FENCE_STATIC_PODS",
+        hide_env_values = true
+    )]
+    pub static_pods: Option<String>,
+    /// The namespace of the gateway pods in `kubernetes` discovery (default `iam`).
+    #[arg(
+        long = "gateway-namespace",
+        env = "GATEWAY_NAMESPACE",
+        hide_env_values = true
+    )]
+    pub namespace: Option<String>,
+    /// The label `key=value` that every gateway pod carries, listed in `kubernetes` discovery
+    /// (default `app.kubernetes.io/part-of=iam-gateway`).
+    #[arg(
+        long = "gateway-fleet-label",
+        env = "GATEWAY_FLEET_LABEL",
+        hide_env_values = true
+    )]
+    pub fleet_label: Option<String>,
+    /// The `T_hard` of `iam-control` (default `15s`, from `3s` to `30s`); the coordinator waits for
+    /// the highest one a gateway pod reports. The gateway reads the same variable.
+    #[arg(
+        long = "sync-fence-hard-bound",
+        env = "FRESHNESS_HARD_BOUND",
+        hide_env_values = true
+    )]
+    pub hard_bound: Option<String>,
 }
 
 /// Settings of the access decision queries of `serve`, and `LOKI_TENANT_ID`, which `gateway` reads
@@ -519,6 +573,22 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub stream_idle_timeout: Option<String>,
+    /// The longest a WebSocket or SSE stream lives, whatever its token says (default `1h`,
+    /// positive).
+    #[arg(
+        long = "stream-max-lifetime",
+        env = "STREAM_MAX_LIFETIME",
+        hide_env_values = true
+    )]
+    pub stream_max_lifetime: Option<String>,
+    /// How many operations one GraphQL subscription socket holds open (default `100`, from `1` to
+    /// `10000`).
+    #[arg(
+        long = "graphql-ws-max-subscriptions",
+        env = "GRAPHQL_WS_MAX_SUBSCRIPTIONS",
+        hide_env_values = true
+    )]
+    pub graphql_ws_max_subscriptions: Option<String>,
     /// How long a client of a GraphQL subscription socket may take to send `connection_init`
     /// (default `5s`, positive).
     #[arg(
