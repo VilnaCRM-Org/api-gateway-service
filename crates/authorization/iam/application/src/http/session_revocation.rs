@@ -14,7 +14,7 @@ use iam_domain::{ChangeId, ChangeReceipt, IdempotencyKey, IdempotencyRequest};
 use shared_application::http::{Problem, ValidatedJson};
 
 use super::IamState;
-use super::extract::{CallerPrincipal, IdempotencyKeyHeader};
+use super::extract::{CallerPrincipal, IdempotencyKeyHeader, PreferWaitHeader};
 use super::response::{WriteHeaders, change_headers, write_status};
 use super::user_role::find_replay;
 use crate::command::revoke_sessions::RevokeSessionsCommand;
@@ -76,7 +76,8 @@ pub(crate) async fn revoke_sessions(
     description = "Revokes the listed sessions of the user: a revocation record and its state record `revocation/session/<sid>` are written with `source = operator`, the revoker and the instant after which they may be pruned, the next policy version is committed, and `iam.session.revoked` and an audit record are written in the same transaction. An empty or missing `sessionIds` sets the cut-off of every token of the user to the commit time plus 2 seconds instead and records `iam.user_tokens.cut_off`. The operation needs the reserved key `iam:revoke:sessions`. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.",
     security(("bearerAuth" = [])),
     params(
-        ("Idempotency-Key" = Option<String>, Header, description = "Makes the revocation safe to repeat for 24 hours; 1 to 255 visible ASCII characters.")
+        ("Idempotency-Key" = Option<String>, Header, description = "Makes the revocation safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=propagated` (the default of a session revocation or token cut-off, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version.")
     ),
     request_body(content = RevokeSessionsRequest, content_type = "application/json"),
     responses(
@@ -88,7 +89,7 @@ pub(crate) async fn revoke_sessions(
                 ("etag" = String, description = "The version of the change record in double quotes."),
                 ("iam-policy-version" = String, description = "The policy version that the change produced."),
                 ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version; present when the change was acknowledged."),
-                ("iam-propagation" = String, description = "`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer."),
+                ("iam-propagation" = String, description = "`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a session revocation or token cut-off does unless `Prefer: wait=published` says otherwise."),
                 ("iam-propagation-pods-acknowledged" = String, description = "The number of gateway pods that acknowledged; present with `iam-propagation`."),
                 ("iam-propagation-pods-timed-out" = String, description = "The number of gateway pods that did not answer in time; present with `iam-propagation`.")
             )
@@ -122,6 +123,7 @@ pub async fn create(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
     IdempotencyKeyHeader(key): IdempotencyKeyHeader,
+    PreferWaitHeader(_mode): PreferWaitHeader,
     ValidatedJson(body): ValidatedJson<RevokeSessionsRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<RevocationResultResponse>), Problem> {
     let receipt = revoke_sessions(&state, &caller, key, &body).await?;

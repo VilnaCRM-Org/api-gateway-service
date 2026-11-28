@@ -654,3 +654,57 @@ async fn services_of_removed_and_changed_routes_are_all_guarded_once() {
         })
     );
 }
+
+#[tokio::test]
+async fn a_set_that_deletes_a_route_defaults_to_the_propagated_mode() {
+    let stored = stored_pair();
+    let world = world_with(stored.clone());
+
+    handler(&world, 1_000)
+        .handle(command(vec![draft("/b")], current(&stored)))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        world.unit_of_work.modes(),
+        [iam_domain::WriteMode::Propagated]
+    );
+}
+
+#[tokio::test]
+async fn a_set_that_clears_anonymous_defaults_to_the_propagated_mode() {
+    let mut open = draft("/a");
+    open.flags = RouteFlags::default().with(RouteFlag::Anonymous, true);
+    let mut stored_open = route_at(numbered_id(1), "/a", GET, 3);
+    stored_open.fields = iam_domain::RouteFields::new(&open).unwrap();
+    let stored = vec![stored_open];
+    let world = world_with(stored.clone());
+
+    handler(&world, 1_000)
+        .handle(command(vec![draft("/a")], current(&stored)))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        world.unit_of_work.modes(),
+        [iam_domain::WriteMode::Propagated]
+    );
+}
+
+#[tokio::test]
+async fn a_set_that_only_adds_or_sets_anonymous_stays_in_the_published_mode() {
+    let stored = vec![route_at(numbered_id(1), "/a", GET, 3)];
+    let world = world_with(stored.clone());
+    let mut open = draft("/a");
+    open.flags = RouteFlags::default().with(RouteFlag::Anonymous, true);
+
+    handler(&world, 1_000)
+        .handle(command(vec![open, draft("/c")], current(&stored)))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        world.unit_of_work.modes(),
+        [iam_domain::WriteMode::Published]
+    );
+}

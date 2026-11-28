@@ -14,7 +14,7 @@ use iam_domain::{
     IdempotencyRequest, OrphanPolicy, PermissionCatalogue, PermissionFlags, PermissionKey,
     PermissionKeyKind, PermissionsOrphaned, PolicyVersion, SecurityAuditEvent,
     SecurityAuditEventId, SecurityAuditEventParts, ServiceName, SpecId, SpecStatus, SpecTransition,
-    SystemComponent,
+    SystemComponent, WriteMode,
 };
 use shared_domain::UuidGenerator;
 
@@ -71,6 +71,14 @@ pub(crate) struct Retirement {
 pub(crate) struct RetirementPlan {
     pub(crate) activation: CatalogueActivation,
     pub(crate) statement: CatalogueStatement,
+}
+
+impl RetirementPlan {
+    /// The mode the retirement defaults to: `propagated` when it orphans grants, which takes
+    /// rights away (FR-36, FR-38), `published` when no grant loses its key.
+    pub(crate) const fn mode(&self) -> WriteMode {
+        WriteMode::revoking(!self.activation.orphaned_grants.is_empty())
+    }
 }
 
 /// Decides what the retirement does to the catalogue.

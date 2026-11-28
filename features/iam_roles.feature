@@ -603,6 +603,7 @@ Feature: IAM roles
     Then the response status code should be 200
     And the response header "etag" should contain '"2"'
     And the response header "iam-policy-version" should be present
+    And the response header "iam-policy-offset" should be present
     And the JSON pointer "/roleId" should equal the seeded role
     And the JSON pointer "/version" should equal the number 2
     And the JSON array at "/permissions" should have 3 items
@@ -659,9 +660,11 @@ Feature: IAM roles
     Then the response status code should be 201
     When the GraphQL operation is sent:
       """
-      mutation { setRolePermissions(input: {id: "{role}", expectedVersion: 1, keys: ["gql:billing:Query.invoices", "rest:orders:*"]}) { id version grantCount permissions { key kind service active wildcard } } }
+      mutation { setRolePermissions(input: {id: "{role}", expectedVersion: 1, keys: ["gql:billing:Query.invoices", "rest:orders:*"]}) { id version grantCount propagation { status podsAcknowledged } permissions { key kind service active wildcard } } }
       """
     Then the GraphQL response should have no errors
+    And the JSON pointer "/data/setRolePermissions/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/data/setRolePermissions/propagation/podsAcknowledged" should equal the number 2
     And the JSON pointer "/data/setRolePermissions/version" should equal the number 2
     And the JSON pointer "/data/setRolePermissions/grantCount" should equal the number 2
     And the JSON array at "/data/setRolePermissions/permissions" should have 2 items

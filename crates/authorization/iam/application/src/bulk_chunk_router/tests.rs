@@ -44,6 +44,7 @@ impl BulkChunkCommitter for Counting {
         Ok(CommittedChunk {
             records: 1,
             version: PolicyVersion::new(self.version).unwrap(),
+            fence: None,
         })
     }
 }

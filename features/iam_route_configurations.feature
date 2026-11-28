@@ -24,6 +24,8 @@ Feature: IAM route configurations
     Then the response status code should be 200
     And the response header "etag" should be present
     And the response header "iam-policy-version" should be present
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the JSON boolean at "/dryRun" should be false
     And the JSON boolean at "/revocation" should be true
     And the JSON pointer "/added/0/pathPattern" should equal "/c"
@@ -45,10 +47,12 @@ Feature: IAM route configurations
     And a route exists on host "app.example.test" with pattern "/b" and methods "GET" for the upstream "core"
     When the GraphQL operation is sent for the upstream "core" against the stored set of the host "app.example.test":
       """
-      mutation { applyRouteConfiguration(input: {host: "app.example.test", expectedVersion: VERSION, routes: [{methods: ["GET"], pathPattern: "/b", service: "core", upstreamId: "UPSTREAM", requestTimeoutMs: 5000}, {methods: ["GET"], pathPattern: "/c", service: "core", upstreamId: "UPSTREAM"}]}) { dryRun version routeCount revocation added { pathPattern } changed { pathPattern changedFields } removed { pathPattern } propagation { status } } }
+      mutation { applyRouteConfiguration(input: {host: "app.example.test", expectedVersion: VERSION, routes: [{methods: ["GET"], pathPattern: "/b", service: "core", upstreamId: "UPSTREAM", requestTimeoutMs: 5000}, {methods: ["GET"], pathPattern: "/c", service: "core", upstreamId: "UPSTREAM"}]}) { dryRun version routeCount revocation added { pathPattern } changed { pathPattern changedFields } removed { pathPattern } propagation { status podsAcknowledged } } }
       """
     Then the response status code should be 200
     And the GraphQL response should have no errors
+    And the JSON pointer "/data/applyRouteConfiguration/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/data/applyRouteConfiguration/propagation/podsAcknowledged" should equal the number 2
     And the JSON boolean at "/data/applyRouteConfiguration/dryRun" should be false
     And the JSON pointer "/data/applyRouteConfiguration/added/0/pathPattern" should equal "/c"
     And the JSON pointer "/data/applyRouteConfiguration/changed/0/pathPattern" should equal "/b"

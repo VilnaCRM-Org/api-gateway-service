@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use iam_domain::{
     BulkChunkCommitter, BulkOperation, BulkOperationRepository, BulkPacing, BulkStamp,
-    ChunkCommitError, LeaderBatch, SingletonLeadership, SingletonTask,
+    ChunkCommitError, FenceOutcome, LeaderBatch, RepositoryError, SingletonLeadership,
+    SingletonTask,
 };
 use shared_domain::{BoxError, Clock, UuidGenerator};
 
@@ -102,12 +103,32 @@ impl BulkOperationRunner {
             .commit_next_chunk(operation, stamp)
             .await
         {
-            Ok(chunk) => Ok(Some(chunk.records)),
+            Ok(chunk) => {
+                self.remember_fence(operation, chunk.fence).await;
+                Ok(Some(chunk.records))
+            }
             Err(ChunkCommitError::Permanent(reason)) => {
                 self.fail(operation, &reason).await?;
                 Ok(None)
             }
             Err(unavailable @ ChunkCommitError::Unavailable(_)) => Err(Box::new(unavailable)),
+        }
+    }
+
+    /// Stores how Sync-Fence ended for the chunk that was just committed, so that the operation
+    /// reports the outcome of its last fenced version (FR-84). A chunk that is committed does not
+    /// fail because its outcome could not be stored; the next fenced chunk stores its own.
+    async fn remember_fence(&self, operation: &BulkOperation, fence: Option<FenceOutcome>) {
+        let Some(outcome) = fence else {
+            return;
+        };
+        if let Err(error) = self
+            .ports
+            .operations
+            .record_propagation(operation.parts().id, outcome)
+            .await
+        {
+            log_not_stored(&error);
         }
     }
 
@@ -118,6 +139,11 @@ impl BulkOperationRunner {
         self.ports.operations.save(&failed).await?;
         Ok(())
     }
+}
+
+/// Logs that the propagation outcome of a committed chunk could not be stored.
+fn log_not_stored(error: &RepositoryError) {
+    tracing::warn!(%error, "the propagation outcome of a bulk chunk was not stored");
 }
 
 #[async_trait::async_trait]

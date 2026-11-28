@@ -198,3 +198,63 @@ async fn a_failing_repository_rolls_the_batch_back() {
 
     assert_eq!(result.outcome, BatchOutcome::RolledBack);
 }
+
+async fn fenced_harness(
+    held: &[BulkOperation],
+    operations: FakeBulkOperationRepository,
+) -> Harness {
+    let operations = Arc::new(operations);
+    for operation in held {
+        iam_domain::BulkOperationRepository::insert(operations.as_ref(), operation)
+            .await
+            .unwrap();
+    }
+    let committer = Arc::new(
+        FakeChunkCommitter::new(Arc::clone(&operations), ChunkBehaviour::Commit(1_000), 1)
+            .fenced(iam_domain::FenceOutcome::new(2, 0)),
+    );
+    Harness {
+        operations,
+        committer,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_operation_keeps_the_outcome_of_the_last_fenced_chunk() {
+    let harness = fenced_harness(&[pending(1, 2_500)], FakeBulkOperationRepository::new()).await;
+
+    let result = harness.batch(2_000).await;
+
+    assert_eq!(result.outcome, BatchOutcome::Committed);
+    let operation = &harness.operations.snapshot()[0];
+    assert_eq!(operation.status, BulkStatus::Completed);
+    assert_eq!(
+        operation.propagation,
+        Some(iam_domain::FenceOutcome::new(2, 0))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn chunks_that_were_not_fenced_leave_the_propagation_null() {
+    let harness = Harness::new(&[pending(1, 2_500)], ChunkBehaviour::Commit(1_000));
+
+    harness.batch(2_000).await;
+
+    assert_eq!(harness.operations.snapshot()[0].propagation, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outcome_that_cannot_be_stored_does_not_stop_the_operation() {
+    let harness = fenced_harness(
+        &[pending(1, 2_500)],
+        FakeBulkOperationRepository::new().with_failing_propagation(),
+    )
+    .await;
+
+    let result = harness.batch(2_000).await;
+
+    assert_eq!(result.outcome, BatchOutcome::Committed);
+    let operation = &harness.operations.snapshot()[0];
+    assert_eq!(operation.status, BulkStatus::Completed);
+    assert_eq!(operation.propagation, None);
+}

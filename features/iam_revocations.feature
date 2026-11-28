@@ -11,6 +11,8 @@ Feature: IAM revocations
       {"userId": "0190f2a8-7b3c-7d4e-8f10-1234567890ab", "sessionIds": ["e2e-revoked-1"]}
       """
     Then the response status code should be 201
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the JSON pointer "/policyVersion" should be present
     And the JSON pointer "/id" should be present
     And the outbox should hold 1 "iam.session.revoked" event
@@ -46,10 +48,12 @@ Feature: IAM revocations
     And a subject token of a user in session "e2e-revoked-3"
     When the GraphQL operation is sent:
       """
-      mutation { revokeSessions(input: {userId: "0190f2a8-7b3c-7d4e-8f10-1234567890ab", sessionIds: ["e2e-revoked-3"]}) { id policyVersion } }
+      mutation { revokeSessions(input: {userId: "0190f2a8-7b3c-7d4e-8f10-1234567890ab", sessionIds: ["e2e-revoked-3"]}) { id policyVersion propagation { status podsAcknowledged } } }
       """
     Then the GraphQL response should have no errors
     And the JSON pointer "/data/revokeSessions/policyVersion" should be present
+    And the JSON pointer "/data/revokeSessions/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/data/revokeSessions/propagation/podsAcknowledged" should equal the number 2
     And the outbox should hold 1 "iam.session.revoked" event
     And the audit log should hold 1 committed "session.revoke" record
 
@@ -70,6 +74,8 @@ Feature: IAM revocations
       {}
       """
     Then the response status code should be 201
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the JSON pointer "/policyVersion" should be present
     And the outbox should hold 1 "iam.global_tokens.cut_off" event
     And the audit log should hold 1 committed "global_tokens.cut_off" record
@@ -84,9 +90,11 @@ Feature: IAM revocations
     Given a caller authenticated as the bootstrapped administrator
     When the GraphQL operation is sent:
       """
-      mutation { setGlobalTokenCutoff(input: {}) { id policyVersion } }
+      mutation { setGlobalTokenCutoff(input: {}) { id policyVersion propagation { status podsAcknowledged } } }
       """
     Then the GraphQL response should have no errors
+    And the JSON pointer "/data/setGlobalTokenCutoff/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/data/setGlobalTokenCutoff/propagation/podsAcknowledged" should equal the number 2
     And the JSON pointer "/data/setGlobalTokenCutoff/policyVersion" should be present
     And the outbox should hold 1 "iam.global_tokens.cut_off" event
     And the audit log should hold 1 committed "global_tokens.cut_off" record

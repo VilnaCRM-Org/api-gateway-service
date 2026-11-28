@@ -506,7 +506,7 @@ pub async fn update(
         ("id" = String, Path, format = Uuid, description = "Role identifier"),
         ("If-Match" = String, Header, description = "The `ETag` of the version the deletion ends, such as `\"3\"`."),
         ("Idempotency-Key" = Option<String>, Header, description = "Makes the deletion safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
-        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.")
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=propagated` (the default of a role deletion, which revokes every assignment of the role) waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version.")
     ),
     responses(
         (

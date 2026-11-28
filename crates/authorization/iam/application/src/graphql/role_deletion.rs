@@ -22,7 +22,7 @@ pub struct DeleteRoleInput {
     pub expected_version: Option<i64>,
     /// Makes the deletion safe to repeat for 24 hours: 1 to 255 visible ASCII characters.
     pub idempotency_key: Option<String>,
-    /// What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes.
+    /// What the write waits for: `PROPAGATED` (the default of a role deletion, which revokes every assignment of the role) waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version.
     pub consistency: Option<String>,
 }
 

@@ -51,28 +51,38 @@ pub fn change_headers(receipt: &ChangeReceipt) -> WriteHeaders {
     if let Some(version) = receipt.policy_version() {
         headers.push((IAM_POLICY_VERSION, version.value().to_string()));
     }
-    match receipt.propagation() {
+    headers.extend(propagation_headers(receipt.propagation()));
+    AppendHeaders(headers)
+}
+
+/// The headers that report what a write learned about the publication of its policy version.
+///
+/// They are the stored offset of a published one, the status of a committed one that Kafka did
+/// not acknowledge, and the fence and its pod counts of a fenced one; none when the write waited
+/// for nothing.
+#[must_use]
+pub fn propagation_headers(outcome: Option<PropagationOutcome>) -> Vec<(HeaderName, String)> {
+    match outcome {
         Some(PropagationOutcome::Published { offset }) => {
-            headers.push((IAM_POLICY_OFFSET, offset.to_string()));
+            vec![(IAM_POLICY_OFFSET, offset.to_string())]
         }
         Some(pending @ PropagationOutcome::CommittedPending) => {
-            headers.push((IAM_PROPAGATION_STATUS, pending.status().to_owned()));
+            vec![(IAM_PROPAGATION_STATUS, pending.status().to_owned())]
         }
-        Some(PropagationOutcome::Propagated { offset, fence }) => {
-            headers.push((IAM_POLICY_OFFSET, offset.to_string()));
-            headers.push((IAM_PROPAGATION, fence.status().as_str().to_owned()));
-            headers.push((
+        Some(PropagationOutcome::Propagated { offset, fence }) => vec![
+            (IAM_POLICY_OFFSET, offset.to_string()),
+            (IAM_PROPAGATION, fence.status().as_str().to_owned()),
+            (
                 IAM_PROPAGATION_PODS_ACKNOWLEDGED,
                 fence.acknowledged().to_string(),
-            ));
-            headers.push((
+            ),
+            (
                 IAM_PROPAGATION_PODS_TIMED_OUT,
                 fence.timed_out().to_string(),
-            ));
-        }
-        None => {}
+            ),
+        ],
+        None => Vec::new(),
     }
-    AppendHeaders(headers)
 }
 
 /// The status of a write response.

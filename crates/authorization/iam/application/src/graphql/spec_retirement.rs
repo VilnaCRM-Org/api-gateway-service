@@ -8,6 +8,7 @@ use async_graphql::{Context, ID, InputObject, SimpleObject};
 use shared_application::http::Problem;
 use validator::Validate as _;
 
+use super::propagation::{PropagationObject, WriteOutcomeMapper, write_mode};
 use super::{idempotency_key, require_caller, state};
 use crate::http::graphql_spec::parse_spec_id;
 use crate::http::spec_retirement::dto::{RetireSpecRequest, SpecRetirementResponse};
@@ -24,6 +25,8 @@ pub struct RetireGraphQlSpecInput {
     pub confirm_orphans: bool,
     /// Makes the retirement safe to repeat for 24 hours: 1 to 255 visible ASCII characters.
     pub idempotency_key: Option<String>,
+    /// What the write waits for: `PROPAGATED` (the default of a retirement that orphans grants) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of a retirement that orphans nothing.
+    pub consistency: Option<String>,
 }
 
 /// Input of the mutation that retires an `OpenAPI` specification version.
@@ -37,6 +40,8 @@ pub struct RetireOpenApiSpecInput {
     pub confirm_orphans: bool,
     /// Makes the retirement safe to repeat for 24 hours: 1 to 255 visible ASCII characters.
     pub idempotency_key: Option<String>,
+    /// What the write waits for: `PROPAGATED` (the default of a retirement that orphans grants) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of a retirement that orphans nothing.
+    pub consistency: Option<String>,
 }
 
 /// The result of a retirement.
@@ -51,6 +56,8 @@ pub struct SpecRetirementObject {
     pub status: String,
     /// The policy version that the retirement produced.
     pub policy_version: i64,
+    /// What the write learned about the publication of its policy version: `PUBLISHED` when Kafka acknowledged it, `COMPLETE` when every gateway pod then enforced it, `BOUNDED` when the Sync-Fence bound passed with a pod that did not answer, or `COMMITTED_PENDING` when Kafka did not acknowledge it within the wait.
+    pub propagation: Option<PropagationObject>,
 }
 
 impl From<SpecRetirementResponse> for SpecRetirementObject {
@@ -60,13 +67,17 @@ impl From<SpecRetirementResponse> for SpecRetirementObject {
             service: response.service,
             status: response.status,
             policy_version: response.policy_version,
+            propagation: None,
         }
     }
 }
 
 /// The object of a retirement that the use-case call produced.
 fn object_of(retirement: &SpecRetirement) -> SpecRetirementObject {
-    SpecRetirementObject::from(SpecRetirementResponse::from(retirement))
+    let mut object = SpecRetirementObject::from(SpecRetirementResponse::from(retirement));
+    object.propagation =
+        WriteOutcomeMapper::of(retirement.propagation, Some(retirement.policy_version));
+    object
 }
 
 /// Retires a GraphQL specification version as the caller of the request.
@@ -77,6 +88,7 @@ pub(super) async fn retire_graphql_spec_field(
     let caller = require_caller(ctx)?;
     let id = parse_spec_id(input.id.as_str())?;
     let key = idempotency_key(input.idempotency_key.as_deref())?;
+    write_mode(input.consistency.as_deref())?;
     let request = RetireSpecRequest {
         confirm_orphans: input.confirm_orphans,
     };
@@ -93,6 +105,7 @@ pub(super) async fn retire_openapi_spec_field(
     let caller = require_caller(ctx)?;
     let id = parse_spec_id(input.id.as_str())?;
     let key = idempotency_key(input.idempotency_key.as_deref())?;
+    write_mode(input.consistency.as_deref())?;
     let request = RetireSpecRequest {
         confirm_orphans: input.confirm_orphans,
     };

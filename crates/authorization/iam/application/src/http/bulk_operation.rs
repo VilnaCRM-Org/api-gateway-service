@@ -72,7 +72,7 @@ pub(crate) async fn list_bulk_operations(
     operation_id = "api_bulk_operations_id_get",
     tag = "iam",
     summary = "Retrieves a bulk operation.",
-    description = "Returns the bulk operation with the identifier: its kind, status, applied and total records, the policy versions of its first and last chunk, its requester and, for a failed operation, its error. `propagation` is `null` until the chunks of a revocation-class operation are fenced by the pods' acknowledgements.",
+    description = "Returns the bulk operation with the identifier: its kind, status, applied and total records, the policy versions of its first and last chunk, its requester and, for a failed operation, its error. `propagation` reports how Sync-Fence ended for the last fenced chunk of a revocation-class operation, such as a role deletion (`status` `COMPLETE` or `BOUNDED`, the policy version and the pod counts), and is `null` until a chunk is fenced and for an operation that only adds grants.",
     security(("bearerAuth" = [])),
     params(("id" = String, Path, format = Uuid, description = "Bulk operation identifier")),
     responses(

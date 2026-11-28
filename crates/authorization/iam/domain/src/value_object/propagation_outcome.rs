@@ -68,6 +68,15 @@ impl PropagationOutcome {
         }
     }
 
+    /// How Sync-Fence ended, for an outcome that was fenced; none for one that was not.
+    #[must_use]
+    pub const fn fence(self) -> Option<FenceOutcome> {
+        match self {
+            Self::Propagated { fence, .. } => Some(fence),
+            Self::Published { .. } | Self::CommittedPending => None,
+        }
+    }
+
     /// Rebuilds an outcome from its stored status and offset; none for an unknown status, a
     /// published status without an offset, and a propagated status (use
     /// [`Self::restore_with_pods`]).

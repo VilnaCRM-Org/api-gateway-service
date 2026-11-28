@@ -14,7 +14,7 @@ use iam_domain::{ChangeId, ChangeReceipt, IdempotencyKey, IdempotencyRequest};
 use shared_application::http::{Problem, ValidatedJson};
 
 use super::IamState;
-use super::extract::{CallerPrincipal, IdempotencyKeyHeader};
+use super::extract::{CallerPrincipal, IdempotencyKeyHeader, PreferWaitHeader};
 use super::response::{WriteHeaders, change_headers, write_status};
 use super::session_revocation::dto::RevocationResultResponse;
 use super::user_role::find_replay;
@@ -75,7 +75,8 @@ pub(crate) async fn set_global_token_cutoff(
     description = "Refuses every token issued before the commit time plus 2 seconds, for an emergency key compromise: the cut-off row and its state record `revocation/global` are written, the next policy version is committed, and `iam.global_tokens.cut_off` and an audit record are written in the same transaction. A cut-off never moves back. The operation needs the reserved key `iam:revoke:global`. The body is an empty object. A repeated `Idempotency-Key` within 24 hours returns the original result.",
     security(("bearerAuth" = [])),
     params(
-        ("Idempotency-Key" = Option<String>, Header, description = "Makes the write safe to repeat for 24 hours; 1 to 255 visible ASCII characters.")
+        ("Idempotency-Key" = Option<String>, Header, description = "Makes the write safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=propagated` (the default of the global cut-off, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version.")
     ),
     request_body(content = SetGlobalTokenCutoffRequest, content_type = "application/json"),
     responses(
@@ -87,7 +88,7 @@ pub(crate) async fn set_global_token_cutoff(
                 ("etag" = String, description = "The version of the change record in double quotes."),
                 ("iam-policy-version" = String, description = "The policy version that the change produced."),
                 ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version; present when the change was acknowledged."),
-                ("iam-propagation" = String, description = "`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer."),
+                ("iam-propagation" = String, description = "`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which the global cut-off does unless `Prefer: wait=published` says otherwise."),
                 ("iam-propagation-pods-acknowledged" = String, description = "The number of gateway pods that acknowledged; present with `iam-propagation`."),
                 ("iam-propagation-pods-timed-out" = String, description = "The number of gateway pods that did not answer in time; present with `iam-propagation`.")
             )
@@ -121,6 +122,7 @@ pub async fn create(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
     IdempotencyKeyHeader(key): IdempotencyKeyHeader,
+    PreferWaitHeader(_mode): PreferWaitHeader,
     ValidatedJson(_body): ValidatedJson<SetGlobalTokenCutoffRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<RevocationResultResponse>), Problem> {
     let receipt = set_global_token_cutoff(&state, &caller, key).await?;

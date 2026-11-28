@@ -53,6 +53,7 @@ pub(crate) fn operation() -> BulkOperationParts {
         last_version: None,
         requester: ActorRef::User(Uuid::parse(USER).unwrap()),
         error: None,
+        propagation: None,
         created_at: at,
         updated_at: at,
     }

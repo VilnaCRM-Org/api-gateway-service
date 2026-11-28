@@ -3,6 +3,7 @@
 use shared_domain::BoxError;
 
 use crate::bulk_operation::{BulkOperation, BulkStamp};
+use crate::sync_fence::FenceOutcome;
 use crate::value_object::policy_version::PolicyVersion;
 
 /// One committed chunk.
@@ -12,6 +13,9 @@ pub struct CommittedChunk {
     pub records: u64,
     /// The policy version that the chunk took.
     pub version: PolicyVersion,
+    /// How Sync-Fence ended for the chunk: none for a chunk that was not fenced, because its kind
+    /// only adds or republishes, or because its version was not published (FR-84).
+    pub fence: Option<FenceOutcome>,
 }
 
 /// A chunk that was not committed.

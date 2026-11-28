@@ -242,6 +242,7 @@ async fn a_draft_is_activated_with_the_keys_of_its_operations_as_one_change() {
     assert_eq!(statement.deactivated, Vec::<PermissionKey>::new());
     assert_eq!(statement.orphaned, Vec::<iam_domain::OrphanedGrant>::new());
     assert_eq!(event_types(&unit_of_work), ["iam.rest_permissions.created"]);
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Published]);
 }
 
 #[tokio::test]
@@ -475,6 +476,7 @@ async fn a_confirmed_orphaning_activation_orphans_the_grants_and_records_both_ev
         event_types(&unit_of_work),
         ["iam.rest_permissions.created", "iam.permissions.orphaned"]
     );
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Propagated]);
 }
 
 #[tokio::test]

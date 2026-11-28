@@ -61,6 +61,7 @@ pub(crate) fn operation(id: u64, status: BulkStatus, applied: u64) -> BulkOperat
         last_version: started.then(|| PolicyVersion::new(5).unwrap()),
         requester: ActorRef::parse(REQUESTER).unwrap(),
         error: None,
+        propagation: None,
         created_at: at,
         updated_at: at,
     }

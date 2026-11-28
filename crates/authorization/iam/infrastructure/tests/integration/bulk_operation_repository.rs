@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     ActorRef, BulkKind, BulkOperation, BulkOperationId, BulkOperationRepository as _, BulkStamp,
-    BulkStatus, PolicyVersion, RepositoryError, SystemComponent,
+    BulkStatus, FenceOutcome, PolicyVersion, RepositoryError, SystemComponent,
 };
 use iam_infrastructure::PgBulkOperationRepository;
 use shared_domain::Uuid;
@@ -55,6 +55,50 @@ async fn a_stored_operation_is_read_back_and_its_progress_saved(pool: PgPool) {
     assert_eq!(stored.parts(), operation.parts());
     assert_eq!(stored.parts().status, BulkStatus::Running);
     assert_eq!(repository.find(id(2)).await.unwrap().map(|_op| ()), None);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_outcome_of_the_last_fenced_chunk_is_stored_and_replaced_without_touching_the_progress(
+    pool: PgPool,
+) {
+    let repository = PgBulkOperationRepository::new(pool);
+    let mut operation = pending(1, 2_500);
+    repository.insert(&operation).await.unwrap();
+    operation
+        .record_chunk(1_000, PolicyVersion::new(5).unwrap(), stamp(1))
+        .unwrap();
+    repository.save(&operation).await.unwrap();
+    assert_eq!(
+        repository
+            .find(id(1))
+            .await
+            .unwrap()
+            .unwrap()
+            .parts()
+            .propagation,
+        None
+    );
+
+    repository
+        .record_propagation(id(1), FenceOutcome::new(2, 0))
+        .await
+        .unwrap();
+    let complete = repository.find(id(1)).await.unwrap().unwrap();
+    repository
+        .record_propagation(id(1), FenceOutcome::new(1, 1))
+        .await
+        .unwrap();
+    let bounded = repository.find(id(1)).await.unwrap().unwrap();
+
+    assert_eq!(complete.parts().propagation, Some(FenceOutcome::new(2, 0)));
+    assert_eq!(bounded.parts().propagation, Some(FenceOutcome::new(1, 1)));
+    assert_eq!(bounded.parts().applied_records, 1_000);
+    assert_eq!(bounded.parts().status, BulkStatus::Running);
+    let unknown = repository
+        .record_propagation(id(2), FenceOutcome::new(2, 0))
+        .await
+        .unwrap_err();
+    assert!(matches!(unknown, RepositoryError::NotFound));
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]

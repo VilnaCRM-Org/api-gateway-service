@@ -130,6 +130,7 @@ pub fn audit_parts(change: &IamChange) -> SecurityAuditEventParts {
 struct Committed {
     version: i64,
     changes: Vec<IamChange>,
+    modes: Vec<WriteMode>,
 }
 
 impl Committed {
@@ -203,6 +204,19 @@ impl FakeIamUnitOfWork {
         })
     }
 
+    /// The write mode that each committed change was handed with, oldest first: what the handler
+    /// asks for when the request names no mode.
+    #[must_use]
+    pub fn modes(&self) -> Vec<WriteMode> {
+        self.committed.as_ref().map_or_else(Vec::new, |committed| {
+            committed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .modes
+                .clone()
+        })
+    }
+
     /// The current policy version; 0 for the failing unit of work.
     #[must_use]
     pub fn policy_version(&self) -> i64 {
@@ -226,16 +240,17 @@ impl IamUnitOfWork for FakeIamUnitOfWork {
     async fn commit(
         &self,
         change: IamChange,
-        _write_mode: WriteMode,
+        write_mode: WriteMode,
     ) -> Result<ChangeReceipt, RepositoryError> {
         let committed = self
             .committed
             .as_ref()
             .ok_or_else(|| RepositoryError::Unavailable("in-memory unit of work failure".into()))?;
-        committed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .apply(change)
+        let mut state = committed.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipt = state.apply(change)?;
+        state.modes.push(write_mode);
+        drop(state);
+        Ok(receipt)
     }
 }
 

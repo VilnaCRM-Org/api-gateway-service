@@ -12,6 +12,7 @@ use shared_domain::{AggregateRoot, RecordedEvents, Uuid};
 use crate::entity::aggregate_event::{Enveloper, envelope_as, envelopes_of};
 use crate::entity::event_envelope::EventEnvelope;
 use crate::error::InvalidEventEnvelope;
+use crate::sync_fence::FenceOutcome;
 use crate::value_object::actor_ref::ActorRef;
 use crate::value_object::identifier::BulkOperationId;
 use crate::value_object::policy_version::PolicyVersion;
@@ -171,6 +172,9 @@ pub struct BulkOperationParts {
     pub requester: ActorRef,
     /// Why the operation failed.
     pub error: Option<String>,
+    /// How Sync-Fence ended for the last chunk that was fenced, with the pod counts; none while no
+    /// chunk was fenced, and for an operation whose chunks are never fenced (FR-84).
+    pub propagation: Option<FenceOutcome>,
     /// When the operation was recorded.
     pub created_at: SystemTime,
     /// When the operation last changed.
@@ -211,6 +215,7 @@ impl BulkOperation {
             last_version: None,
             requester,
             error: None,
+            propagation: None,
             created_at: at,
             updated_at: at,
         }))
@@ -294,6 +299,11 @@ impl BulkOperation {
             self.parts.status = BulkStatus::Running;
         }
         Ok(())
+    }
+
+    /// Records how Sync-Fence ended for the last chunk that was fenced; a later chunk replaces it.
+    pub const fn record_propagation(&mut self, outcome: FenceOutcome) {
+        self.parts.propagation = Some(outcome);
     }
 
     /// Marks the operation failed with a one-line `reason`, cut to 500 characters.

@@ -249,6 +249,7 @@ async fn an_active_version_is_retired_and_its_entries_are_deactivated_as_one_cha
     );
     assert_eq!(statement.orphaned.len(), 0);
     assert_eq!(event_types(&unit_of_work), ["iam.openapi_spec.retired"]);
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Published]);
 }
 
 #[tokio::test]
@@ -334,6 +335,7 @@ async fn a_confirmed_retirement_orphans_the_grants_and_records_both_events() {
         event_types(&unit_of_work),
         ["iam.openapi_spec.retired", "iam.permissions.orphaned"]
     );
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Propagated]);
 }
 
 #[tokio::test]

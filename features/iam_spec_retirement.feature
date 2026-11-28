@@ -43,6 +43,8 @@ Feature: IAM specification retirement
       """
     Then the response status code should be 200
     And the response header "iam-policy-version" should contain "5"
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the JSON pointer "/service" should equal "billing"
     And the JSON pointer "/status" should equal "retired"
     And the JSON pointer "/policyVersion" should equal the number 5
@@ -93,9 +95,11 @@ Feature: IAM specification retirement
     Then the response status code should be 409
     When the GraphQL operation is sent:
       """
-      mutation { retireGraphqlSpec(input: {id: "{id}", confirmOrphans: true}) { id service status policyVersion } }
+      mutation { retireGraphqlSpec(input: {id: "{id}", confirmOrphans: true}) { id service status policyVersion propagation { status podsAcknowledged } } }
       """
     Then the GraphQL response should have no errors
+    And the JSON pointer "/data/retireGraphqlSpec/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/data/retireGraphqlSpec/propagation/podsAcknowledged" should equal the number 2
     And the JSON pointer "/data/retireGraphqlSpec/service" should equal "billing"
     And the JSON pointer "/data/retireGraphqlSpec/status" should equal "retired"
     And the JSON pointer "/data/retireGraphqlSpec/policyVersion" should equal the number 5
@@ -143,6 +147,8 @@ Feature: IAM specification retirement
       """
     Then the response status code should be 200
     And the response header "iam-policy-version" should contain "5"
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the JSON pointer "/service" should equal "billing"
     And the JSON pointer "/status" should equal "retired"
     And the JSON pointer "/policyVersion" should equal the number 5
@@ -182,9 +188,11 @@ Feature: IAM specification retirement
     Then the GraphQL error code should be "ORPHAN_CONFIRMATION_REQUIRED"
     When the GraphQL operation is sent:
       """
-      mutation { retireOpenapiSpec(input: {id: "{id}", confirmOrphans: true}) { id service status policyVersion } }
+      mutation { retireOpenapiSpec(input: {id: "{id}", confirmOrphans: true}) { id service status policyVersion propagation { status podsAcknowledged } } }
       """
     Then the GraphQL response should have no errors
+    And the JSON pointer "/data/retireOpenapiSpec/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/data/retireOpenapiSpec/propagation/podsAcknowledged" should equal the number 2
     And the JSON pointer "/data/retireOpenapiSpec/status" should equal "retired"
     And the JSON pointer "/data/retireOpenapiSpec/policyVersion" should equal the number 5
     And the seeded role should hold 1 orphaned grant

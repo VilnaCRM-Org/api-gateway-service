@@ -121,7 +121,7 @@ impl DeleteRoleCommandHandler {
             Assignments::Within(assignments) => {
                 let change = self.change_of(role, assignments, command)?;
                 self.unit_of_work
-                    .commit(change, iam_domain::WriteMode::Published)
+                    .commit(change, iam_domain::WriteMode::Propagated)
                     .await?;
                 Ok(())
             }

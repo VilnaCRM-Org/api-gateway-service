@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iam_domain::{
-    ActorRef, AuditAction, AuditOutcome, AuditSummary, AuditTarget, ChangeId, ChangeStatement,
-    DecisionEffect, EntityVersion, GuardCheck, IamChange, IamChangeParts, IamUnitOfWork,
-    IdempotencyRequest, SecurityAuditEvent, SecurityAuditEventId, SecurityAuditEventParts,
-    UserRole, UserRoleId, UserRoleParts, UserRoleRepository, UserRoleStamp, UserRoleStatement,
+    ActorRef, AssignmentExpiry, AuditAction, AuditOutcome, AuditSummary, AuditTarget, ChangeId,
+    ChangeStatement, DecisionEffect, EntityVersion, GuardCheck, IamChange, IamChangeParts,
+    IamUnitOfWork, IdempotencyRequest, SecurityAuditEvent, SecurityAuditEventId,
+    SecurityAuditEventParts, UserRole, UserRoleId, UserRoleParts, UserRoleRepository,
+    UserRoleStamp, UserRoleStatement,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
@@ -87,14 +88,18 @@ impl UpdateUserRoleCommandHandler {
             .ok_or(IamError::NotFound)?;
         let before = user_role.parts().clone();
         let (expires_at, actor) = (command.expires_at, command.actor.clone());
+        // An expiry that is newly set or shortened takes a right away sooner, so it is
+        // revocation-class and waits for Sync-Fence unless the request names a mode (FR-28).
+        let mode = iam_domain::WriteMode::revoking(shortens(
+            before.expires_at.map(AssignmentExpiry::at),
+            expires_at,
+        ));
         let change = self.change_of(user_role, command)?;
         let _admission = self
             .safeguard
             .admit_expiry(&before, expires_at, &actor)
             .await?;
-        self.unit_of_work
-            .commit(change, iam_domain::WriteMode::Published)
-            .await?;
+        self.unit_of_work.commit(change, mode).await?;
         Ok(())
     }
 
@@ -173,6 +178,16 @@ fn summary_of(user_role: &UserRoleParts) -> String {
         |expiry| humantime::format_rfc3339_micros(expiry.at()).to_string(),
     );
     format!("expiresAt={expiry} version={}", user_role.version.value())
+}
+
+/// Whether the expiry `after` ends the assignment sooner than `before`: it is newly set, or it
+/// lies earlier. Clearing the expiry, or moving it later, grants more time and revokes nothing.
+fn shortens(before: Option<SystemTime>, after: Option<SystemTime>) -> bool {
+    match (before, after) {
+        (_, None) => false,
+        (None, Some(_after)) => true,
+        (Some(before), Some(after)) => after < before,
+    }
 }
 
 #[async_trait::async_trait]

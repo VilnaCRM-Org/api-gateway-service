@@ -98,6 +98,41 @@ fn invalid(error: InvalidIamValue) -> Problem {
     }])
 }
 
+/// The headers of a write that has no `If-Match`: the optional `Idempotency-Key` and the optional
+/// `Prefer: wait=` preference of a write that has a default mode of its own.
+///
+/// An invalid key is rejected first, as [`IdempotencyKeyHeader`] does, and an unknown `Prefer`
+/// wait mode next, as [`PreferWaitHeader`] does; the mode the request names is recorded for the
+/// unit of work, and none when it names none, so that the write falls back to its default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotentWriteHeaders {
+    /// The idempotency key, when the request carries one.
+    pub key: Option<IdempotencyKey>,
+}
+
+impl<S> FromRequestParts<S> for IdempotentWriteHeaders
+where
+    S: Send + Sync,
+{
+    type Rejection = Problem;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(Self::extract(parts))
+    }
+}
+
+impl IdempotentWriteHeaders {
+    /// Reads both headers of the request.
+    fn extract(parts: &Parts) -> Result<Self, Problem> {
+        let IdempotencyKeyHeader(key) = IdempotencyKeyHeader::extract(parts)?;
+        record_requested_mode(parts)?;
+        Ok(Self { key })
+    }
+}
+
 /// The `If-Match` header of an update or a delete.
 ///
 /// It holds the entity version of the `ETag` the client read. A request without the header is rejected with the 428 problem

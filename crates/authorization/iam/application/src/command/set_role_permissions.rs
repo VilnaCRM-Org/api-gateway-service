@@ -116,10 +116,16 @@ impl SetRolePermissionsCommandHandler {
             return Err(IamError::Forbidden);
         }
         let grants = self.checked_grants(&command.keys).await?;
+        // A replacement that removes a key is revocation-class and waits for Sync-Fence unless the
+        // request names a mode (FR-24).
+        let mode = iam_domain::WriteMode::revoking(
+            role.parts()
+                .grants
+                .iter()
+                .any(|grant| !grants.contains(grant)),
+        );
         let change = self.change_of(role, grants, command)?;
-        self.unit_of_work
-            .commit(change, iam_domain::WriteMode::Published)
-            .await?;
+        self.unit_of_work.commit(change, mode).await?;
         Ok(())
     }
 

@@ -447,6 +447,8 @@ Feature: IAM role assignments
     Then the response status code should be 200
     And the response header "etag" should contain '"2"'
     And the response header "iam-policy-version" should contain "4"
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the JSON pointer "/expiresAt" should equal "2099-01-01T00:00:00.000000Z"
     And the JSON pointer "/version" should equal the number 2
     Given the If-Match header is the ETag of the last response
@@ -455,6 +457,8 @@ Feature: IAM role assignments
       {"expiresAt": "2098-01-01T00:00:00Z"}
       """
     Then the response status code should be 200
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the JSON pointer "/expiresAt" should equal "2098-01-01T00:00:00.000000Z"
     And the JSON pointer "/version" should equal the number 3
     Given the If-Match header is the ETag of the last response
@@ -463,6 +467,7 @@ Feature: IAM role assignments
       {"expiresAt": null}
       """
     Then the response status code should be 200
+    And the response header "iam-policy-offset" should be present
     And the JSON pointer "/expiresAt" should be absent
     And the JSON pointer "/version" should equal the number 4
     And the IAM policy version should be 6
@@ -563,6 +568,8 @@ Feature: IAM role assignments
     When DELETE request is sent to "/api/user-roles/{id}"
     Then the response status code should be 204
     And the response header "iam-policy-version" should contain "4"
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the IAM policy version should be 4
     And the store should hold 0 assignments of subject kind "user"
     And the outbox should hold 1 "iam.user_role.revoked" event
@@ -584,11 +591,13 @@ Feature: IAM role assignments
     Then the response status code should be 201
     When the GraphQL operation is sent:
       """
-      mutation { revokeUserRole(input: {id: "{id}", expectedVersion: 1}) { id version policyVersion } }
+      mutation { revokeUserRole(input: {id: "{id}", expectedVersion: 1}) { id version policyVersion propagation { status podsAcknowledged } } }
       """
     Then the GraphQL response should have no errors
     And the JSON pointer "/data/revokeUserRole/id" should be present
     And the JSON pointer "/data/revokeUserRole/version" should equal the number 2
+    And the JSON pointer "/data/revokeUserRole/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/data/revokeUserRole/propagation/podsAcknowledged" should equal the number 2
     And the JSON pointer "/data/revokeUserRole/policyVersion" should equal the number 4
     And the IAM policy version should be 4
     And the store should hold 0 assignments of subject kind "user"

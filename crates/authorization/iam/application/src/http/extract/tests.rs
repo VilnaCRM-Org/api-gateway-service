@@ -12,8 +12,8 @@ use shared_application::http::{TYPE_BLANK, TYPE_VALIDATION_FAILED, Violation};
 use shared_domain::Uuid;
 
 use super::{
-    CallerPrincipal, IDEMPOTENCY_KEY, IdempotencyKeyHeader, IfMatchHeader, PREFER,
-    PreferWaitChoice, PreferWaitHeader, VersionedWriteHeaders,
+    CallerPrincipal, IDEMPOTENCY_KEY, IdempotencyKeyHeader, IdempotentWriteHeaders, IfMatchHeader,
+    PREFER, PreferWaitChoice, PreferWaitHeader, VersionedWriteHeaders,
 };
 use crate::principal::Principal;
 
@@ -335,4 +335,55 @@ async fn the_mode_of_the_request_is_recorded_for_the_commit() {
     .await;
 
     assert_eq!(recorded, Some(WriteMode::Propagated));
+}
+
+#[tokio::test]
+async fn the_idempotent_write_headers_carry_the_key_and_record_the_requested_mode() {
+    let mut named = parts(&[
+        ("Idempotency-Key", text("retire-1")),
+        ("Prefer", text("wait=published")),
+    ]);
+    let mut unnamed = parts(&[]);
+
+    let (headers, recorded) = crate::write_mode_request::scoped(async {
+        let headers = IdempotentWriteHeaders::from_request_parts(&mut named, &())
+            .await
+            .unwrap();
+        (headers, crate::write_mode_request::requested())
+    })
+    .await;
+    let without = crate::write_mode_request::scoped(async {
+        let headers = IdempotentWriteHeaders::from_request_parts(&mut unnamed, &())
+            .await
+            .unwrap();
+        (headers, crate::write_mode_request::requested())
+    })
+    .await;
+
+    assert_eq!(headers.key, Some(IdempotencyKey::new("retire-1").unwrap()));
+    assert_eq!(recorded, Some(WriteMode::Published));
+    assert_eq!(without.0.key, None);
+    assert_eq!(without.1, None);
+}
+
+#[tokio::test]
+async fn the_idempotent_write_headers_refuse_an_invalid_key() {
+    let mut parts = parts(&[("Idempotency-Key", text("not valid"))]);
+
+    let problem = IdempotentWriteHeaders::from_request_parts(&mut parts, &())
+        .await
+        .unwrap_err();
+
+    assert_eq!(problem.status, 422);
+}
+
+#[tokio::test]
+async fn the_idempotent_write_headers_refuse_an_unknown_mode() {
+    let mut parts = parts(&[("Prefer", text("wait=never"))]);
+
+    let problem = IdempotentWriteHeaders::from_request_parts(&mut parts, &())
+        .await
+        .unwrap_err();
+
+    assert_eq!(problem.violations[0].code, "write_mode");
 }

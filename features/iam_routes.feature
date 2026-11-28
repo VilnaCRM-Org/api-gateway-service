@@ -207,6 +207,7 @@ Feature: IAM routes
       """
     Then the response status code should be 200
     And the response header "etag" should contain '"2"'
+    And the response header "iam-policy-offset" should be present
     And the JSON pointer "/requestTimeoutMs" should equal the number 5000
     And the JSON pointer "/idleTimeoutMs" should equal the number 60000
     And the JSON pointer "/version" should equal the number 2
@@ -220,6 +221,8 @@ Feature: IAM routes
     And the If-Match header '"1"'
     When DELETE request is sent to "/api/routes/{id}"
     Then the response status code should be 204
+    And the response header "iam-propagation" should contain "complete"
+    And the response header "iam-propagation-pods-acknowledged" should contain "2"
     And the routes of the host "app.example.test" should number 0
     And the state record of the remembered route should be a tombstone
     And the outbox should hold 1 "iam.route.deleted" event

@@ -90,9 +90,11 @@ impl DeleteRouteCommandHandler {
             .await?
             .ok_or(IamError::NotFound)?;
         let change = self.change_of(route, command)?;
+        // A deleted route takes access away, so the write waits for Sync-Fence unless the request
+        // names a mode (FR-57).
         self.ports
             .unit_of_work
-            .commit(change, WriteMode::Published)
+            .commit(change, WriteMode::Propagated)
             .await?;
         Ok(())
     }

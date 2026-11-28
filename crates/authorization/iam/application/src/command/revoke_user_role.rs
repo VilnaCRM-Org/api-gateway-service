@@ -104,8 +104,10 @@ impl RevokeUserRoleCommandHandler {
         let actor = command.actor.clone();
         let change = self.change_of(user_role, role.parts().name.clone(), command)?;
         let _admission = self.safeguard.admit_revocation(&before, &actor).await?;
+        // A revoked assignment removes a right, so the write waits for Sync-Fence unless the
+        // request names a mode (FR-29).
         self.unit_of_work
-            .commit(change, iam_domain::WriteMode::Published)
+            .commit(change, iam_domain::WriteMode::Propagated)
             .await?;
         Ok(())
     }

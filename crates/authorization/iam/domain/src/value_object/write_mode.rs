@@ -14,6 +14,18 @@ pub enum WriteMode {
 }
 
 impl WriteMode {
+    /// The default mode of a write: `Propagated` when it removes a right, so that no revocation
+    /// returns while a gateway pod can still allow the removed right (FR-75), `Published` for any
+    /// other write. A mode the request names wins over this default.
+    #[must_use]
+    pub const fn revoking(removes_a_right: bool) -> Self {
+        if removes_a_right {
+            Self::Propagated
+        } else {
+            Self::Published
+        }
+    }
+
     /// The lower-case name of the mode, as the `Prefer` header writes it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

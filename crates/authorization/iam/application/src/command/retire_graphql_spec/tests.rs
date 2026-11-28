@@ -262,6 +262,7 @@ async fn an_active_version_is_retired_and_its_entries_are_deactivated_as_one_cha
     assert_eq!(statement.reflagged.len(), 0);
     assert_eq!(statement.reactivated.len(), 0);
     assert_eq!(statement.orphaned.len(), 0);
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Published]);
     assert_eq!(statement.renames.len(), 0);
     assert_eq!(event_types(&unit_of_work), ["iam.graphql_spec.retired"]);
 }
@@ -378,6 +379,7 @@ async fn a_confirmed_retirement_orphans_the_grants_and_records_both_events() {
         event_types(&unit_of_work),
         ["iam.graphql_spec.retired", "iam.permissions.orphaned"]
     );
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Propagated]);
     let audit = unit_of_work.committed()[0].parts().audit.clone();
     assert_eq!(
         audit.parts().after.as_ref().unwrap().as_str(),

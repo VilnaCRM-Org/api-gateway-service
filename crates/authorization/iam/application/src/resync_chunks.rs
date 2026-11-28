@@ -83,7 +83,11 @@ impl ResyncChunkCommitter {
             )
             .await
             .map_err(unavailable)?;
-        Ok(CommittedChunk { records, version })
+        Ok(CommittedChunk {
+            records,
+            version,
+            fence: None,
+        })
     }
 
     /// The change of one chunk: the republication of `entries`, the progress of the operation and

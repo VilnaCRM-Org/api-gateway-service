@@ -2,6 +2,7 @@
 
 use crate::bulk_operation::BulkOperation;
 use crate::port::RepositoryError;
+use crate::sync_fence::FenceOutcome;
 use crate::value_object::identifier::BulkOperationId;
 
 /// Stores bulk operations and their progress.
@@ -22,6 +23,19 @@ pub trait BulkOperationRepository: std::fmt::Debug + Send + Sync {
     /// [`RepositoryError::NotFound`] for an unknown id and [`RepositoryError::Unavailable`] when
     /// the storage fails.
     async fn save(&self, operation: &BulkOperation) -> Result<(), RepositoryError>;
+
+    /// Stores how Sync-Fence ended for the last fenced chunk of the operation `id`, replacing the
+    /// outcome of an earlier chunk and leaving the progress as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`RepositoryError::NotFound`] for an unknown id and [`RepositoryError::Unavailable`] when
+    /// the storage fails.
+    async fn record_propagation(
+        &self,
+        id: BulkOperationId,
+        outcome: FenceOutcome,
+    ) -> Result<(), RepositoryError>;
 
     /// The operation with `id`, or `None`.
     ///

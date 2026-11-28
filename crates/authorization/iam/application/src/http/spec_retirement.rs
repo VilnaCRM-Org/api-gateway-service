@@ -11,15 +11,18 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::AppendHeaders;
-use iam_domain::{ChangeId, ChangeReceipt, IdempotencyKey, IdempotencyRequest, SpecId, SpecStatus};
+use iam_domain::{
+    ChangeId, ChangeReceipt, IdempotencyKey, IdempotencyRequest, PropagationOutcome, SpecId,
+    SpecStatus,
+};
 use shared_application::http::{ApiPath, Problem, ValidatedJson};
 
 use super::IamState;
-use super::extract::{CallerPrincipal, IdempotencyKeyHeader};
+use super::extract::{CallerPrincipal, IdempotentWriteHeaders};
 use super::graphql_activation::current_policy_version;
 use super::graphql_spec::{find_graphql_spec, parse_spec_id};
 use super::openapi_spec::find_openapi_spec;
-use super::response::{IAM_POLICY_VERSION, WriteHeaders};
+use super::response::{IAM_POLICY_VERSION, WriteHeaders, propagation_headers};
 use super::user_role::find_replay;
 use crate::command::retire_graphql_spec::RetireGraphQlSpecCommand;
 use crate::command::retire_openapi_spec::RetireOpenApiSpecCommand;
@@ -56,6 +59,8 @@ pub(crate) struct SpecRetirement {
     pub service: String,
     /// The policy version the retirement produced.
     pub policy_version: i64,
+    /// What the retirement learned about the publication of its policy version.
+    pub propagation: Option<PropagationOutcome>,
 }
 
 impl From<&SpecRetirement> for SpecRetirementResponse {
@@ -199,15 +204,16 @@ async fn committed(
         spec_id,
         service,
         policy_version,
+        propagation: receipt.propagation(),
     })
 }
 
-/// The headers of a retirement: the policy version it produced.
+/// The headers of a retirement: the policy version it produced and what it learned about the
+/// publication of that version.
 fn retirement_headers(retirement: &SpecRetirement) -> WriteHeaders {
-    AppendHeaders(vec![(
-        IAM_POLICY_VERSION,
-        retirement.policy_version.to_string(),
-    )])
+    let mut headers = vec![(IAM_POLICY_VERSION, retirement.policy_version.to_string())];
+    headers.extend(propagation_headers(retirement.propagation));
+    AppendHeaders(headers)
 }
 
 /// Retires a GraphQL specification version.
@@ -227,7 +233,8 @@ fn retirement_headers(retirement: &SpecRetirement) -> WriteHeaders {
     security(("bearerAuth" = [])),
     params(
         ("id" = String, Path, format = Uuid, description = "Version identifier"),
-        ("Idempotency-Key" = Option<String>, Header, description = "Makes the retirement safe to repeat for 24 hours; 1 to 255 visible ASCII characters.")
+        ("Idempotency-Key" = Option<String>, Header, description = "Makes the retirement safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=propagated` (the default of a retirement that orphans grants) waits until every gateway pod enforces the change or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of a retirement that orphans nothing.")
     ),
     request_body(content = RetireSpecRequest, content_type = "application/json"),
     responses(
@@ -235,7 +242,10 @@ fn retirement_headers(retirement: &SpecRetirement) -> WriteHeaders {
             status = 200,
             description = "The version was retired.",
             body = SpecRetirementResponse,
-            headers(("iam-policy-version" = String, description = "The policy version that the change produced."))
+            headers(
+                ("iam-policy-version" = String, description = "The policy version that the change produced."),
+                ("iam-propagation" = String, description = "`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a retirement that orphans grants does unless `Prefer: wait=published` says otherwise.")
+            )
         ),
         (status = 400, description = "Invalid input.", body = Problem, content_type = "application/problem+json"),
         (
@@ -257,7 +267,7 @@ fn retirement_headers(retirement: &SpecRetirement) -> WriteHeaders {
 pub async fn retire_graphql(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    IdempotencyKeyHeader(key): IdempotencyKeyHeader,
+    IdempotentWriteHeaders { key }: IdempotentWriteHeaders,
     ApiPath(id): ApiPath<String>,
     ValidatedJson(body): ValidatedJson<RetireSpecRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<SpecRetirementResponse>), Problem> {
@@ -287,7 +297,8 @@ pub async fn retire_graphql(
     security(("bearerAuth" = [])),
     params(
         ("id" = String, Path, format = Uuid, description = "Version identifier"),
-        ("Idempotency-Key" = Option<String>, Header, description = "Makes the retirement safe to repeat for 24 hours; 1 to 255 visible ASCII characters.")
+        ("Idempotency-Key" = Option<String>, Header, description = "Makes the retirement safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=propagated` (the default of a retirement that orphans grants) waits until every gateway pod enforces the change or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of a retirement that orphans nothing.")
     ),
     request_body(content = RetireSpecRequest, content_type = "application/json"),
     responses(
@@ -295,7 +306,10 @@ pub async fn retire_graphql(
             status = 200,
             description = "The version was retired.",
             body = SpecRetirementResponse,
-            headers(("iam-policy-version" = String, description = "The policy version that the change produced."))
+            headers(
+                ("iam-policy-version" = String, description = "The policy version that the change produced."),
+                ("iam-propagation" = String, description = "`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a retirement that orphans grants does unless `Prefer: wait=published` says otherwise.")
+            )
         ),
         (status = 400, description = "Invalid input.", body = Problem, content_type = "application/problem+json"),
         (
@@ -317,7 +331,7 @@ pub async fn retire_graphql(
 pub async fn retire_openapi(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    IdempotencyKeyHeader(key): IdempotencyKeyHeader,
+    IdempotentWriteHeaders { key }: IdempotentWriteHeaders,
     ApiPath(id): ApiPath<String>,
     ValidatedJson(body): ValidatedJson<RetireSpecRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<SpecRetirementResponse>), Problem> {

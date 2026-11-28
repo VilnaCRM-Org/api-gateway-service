@@ -111,10 +111,11 @@ impl CreateRestPermissionsCommandHandler {
         }
         let epoch = self.reads.policy_epochs.current().await?;
         let plan = self.plan(&spec, &command).await?;
+        // An activation that orphans grants takes rights away, so it waits for Sync-Fence unless
+        // the request names a mode (FR-32).
+        let mode = iam_domain::WriteMode::revoking(!plan.activation.orphaned_grants.is_empty());
         let change = self.change_of(command, plan, epoch.version(), now)?;
-        self.unit_of_work
-            .commit(change, iam_domain::WriteMode::Published)
-            .await?;
+        self.unit_of_work.commit(change, mode).await?;
         Ok(())
     }
 

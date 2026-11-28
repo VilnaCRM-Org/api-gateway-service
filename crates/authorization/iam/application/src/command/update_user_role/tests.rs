@@ -410,3 +410,25 @@ async fn an_expiry_change_asks_for_the_escalation_check_of_the_stored_subject_an
         })
     );
 }
+
+#[rstest::rstest]
+#[case::newly_set(None, Some(later()), iam_domain::WriteMode::Propagated)]
+#[case::shortened(Some(later()), Some(at().checked_add(Duration::from_secs(60)).unwrap()), iam_domain::WriteMode::Propagated)]
+#[case::extended(Some(at().checked_add(Duration::from_secs(60)).unwrap()), Some(later()), iam_domain::WriteMode::Published)]
+#[case::unchanged(Some(later()), Some(later()), iam_domain::WriteMode::Published)]
+#[case::cleared(Some(later()), None, iam_domain::WriteMode::Published)]
+#[tokio::test]
+async fn an_expiry_that_is_newly_set_or_shortened_defaults_to_the_propagated_mode(
+    #[case] stored_expiry: Option<SystemTime>,
+    #[case] new_expiry: Option<SystemTime>,
+    #[case] expected: iam_domain::WriteMode,
+) {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+
+    handler(holding(stored_expiry), &unit_of_work)
+        .handle(command(new_expiry))
+        .await
+        .unwrap();
+
+    assert_eq!(unit_of_work.modes(), [expected]);
+}

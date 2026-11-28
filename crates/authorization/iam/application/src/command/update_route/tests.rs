@@ -423,3 +423,81 @@ async fn a_route_cannot_be_moved_onto_the_host_of_the_seeded_iam_routes() {
     assert!(matches!(error, IamError::SystemEntry), "{error:?}");
     assert_eq!(world.unit_of_work.committed(), Vec::new());
 }
+
+/// The stored route that `route(3)` is, but served without authentication and in audit mode.
+fn open_audited_route() -> iam_domain::RouteParts {
+    let mut draft = test_support::route::route_draft(
+        crate::route_fixtures::HOST,
+        "/api/orders/{id}",
+        &[HttpMethod::Get],
+        "core",
+        upstream_id(),
+    );
+    draft.flags = iam_domain::RouteFlags::default().with(iam_domain::RouteFlag::Anonymous, true);
+    draft.enforcement = EnforcementMode::Audit;
+    let mut stored = route(3);
+    stored.fields = iam_domain::RouteFields::new(&draft).unwrap();
+    stored
+}
+
+async fn mode_of(stored: iam_domain::RouteParts, patch: RoutePatch) -> iam_domain::WriteMode {
+    let world = route_world(Stores {
+        routes: vec![stored],
+        ..Stores::default()
+    });
+
+    handler(&world).handle(command(3, patch)).await.unwrap();
+
+    let modes = world.unit_of_work.modes();
+    let [mode] = modes.as_slice() else {
+        panic!("one commit expected: {modes:?}");
+    };
+    *mode
+}
+
+#[tokio::test]
+async fn clearing_anonymous_defaults_to_the_propagated_mode() {
+    let patch = RoutePatch {
+        anonymous: Some(false),
+        ..RoutePatch::default()
+    };
+
+    assert_eq!(
+        mode_of(open_audited_route(), patch).await,
+        iam_domain::WriteMode::Propagated
+    );
+}
+
+#[tokio::test]
+async fn moving_enforcement_from_audit_to_enforce_defaults_to_the_propagated_mode() {
+    let patch = RoutePatch {
+        enforcement: Some(EnforcementMode::Enforce),
+        ..RoutePatch::default()
+    };
+
+    assert_eq!(
+        mode_of(open_audited_route(), patch).await,
+        iam_domain::WriteMode::Propagated
+    );
+}
+
+#[tokio::test]
+async fn setting_anonymous_and_changing_other_members_stay_in_the_published_mode() {
+    let anonymous = RoutePatch {
+        anonymous: Some(true),
+        ..RoutePatch::default()
+    };
+    let timeout = RoutePatch {
+        request_timeout_ms: Some(5_000),
+        ..RoutePatch::default()
+    };
+
+    assert_eq!(
+        mode_of(route(3), anonymous).await,
+        iam_domain::WriteMode::Published
+    );
+    assert_eq!(
+        mode_of(open_audited_route(), timeout).await,
+        iam_domain::WriteMode::Published
+    );
+}

@@ -1,6 +1,6 @@
 //! Wire shapes of the bulk operations.
 
-use iam_domain::{BulkOperationId, BulkOperationParts, PolicyVersion};
+use iam_domain::{BulkOperationId, BulkOperationParts, FenceOutcome, FenceStatus, PolicyVersion};
 use serde::{Deserialize, Serialize};
 use shared_application::http::Violation;
 use utoipa::{IntoParams, ToSchema};
@@ -10,14 +10,21 @@ use crate::error::IamError;
 use crate::http::dto::DEFAULT_PAGE_SIZE;
 use crate::query::list_bulk_operations::{BulkOperationPage, ListBulkOperationsQuery};
 
+/// The `status` of a fenced version that every gateway pod enforces.
+pub const PROPAGATION_COMPLETE: &str = "COMPLETE";
+
+/// The `status` of a fenced version whose Sync-Fence bound passed with a pod that did not answer.
+pub const PROPAGATION_BOUNDED: &str = "BOUNDED";
+
 /// How far the gateway pods have acknowledged the policy versions of a revocation-class bulk
 /// operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(as = BulkOperationPropagation)]
 pub struct BulkPropagationResponse {
-    /// `pending`, `acknowledged` or `timed_out`.
-    #[schema(example = "acknowledged")]
+    /// `COMPLETE` when every gateway pod enforces the version, `BOUNDED` when the Sync-Fence bound
+    /// passed with a pod that did not answer.
+    #[schema(example = "COMPLETE")]
     pub status: String,
     /// The policy version the status is about.
     #[schema(minimum = 0)]
@@ -28,6 +35,22 @@ pub struct BulkPropagationResponse {
     /// How many gateway pods did not acknowledge it in time.
     #[schema(minimum = 0)]
     pub pods_timed_out: i64,
+}
+
+impl BulkPropagationResponse {
+    /// The propagation of the last fenced chunk, which took `version`.
+    fn of(fence: FenceOutcome, version: PolicyVersion) -> Self {
+        let status = match fence.status() {
+            FenceStatus::Complete => PROPAGATION_COMPLETE,
+            FenceStatus::Bounded => PROPAGATION_BOUNDED,
+        };
+        Self {
+            status: status.to_owned(),
+            policy_version: version.value(),
+            pods_acknowledged: i64::from(fence.acknowledged()),
+            pods_timed_out: i64::from(fence.timed_out()),
+        }
+    }
 }
 
 /// A bulk operation: a large change that the runner commits in chunks.
@@ -65,8 +88,10 @@ pub struct BulkOperationResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(max_length = 500)]
     pub error: Option<String>,
-    /// The propagation of a revocation-class bulk operation; `null` until the chunks of such an
-    /// operation are fenced by the pods' acknowledgements.
+    /// The propagation of a revocation-class bulk operation: how Sync-Fence ended for the last
+    /// chunk that was fenced, with the pod counts; `null` until a chunk is fenced and for an
+    /// operation whose chunks are never fenced, such as a catalogue operation that only adds
+    /// grants.
     pub propagation: Option<BulkPropagationResponse>,
     /// When the operation was recorded, as an RFC 3339 UTC time.
     #[schema(format = DateTime, example = "2027-01-15T08:00:00.000000Z")]
@@ -83,6 +108,10 @@ fn wire_count(value: u64) -> i64 {
 
 impl From<BulkOperationParts> for BulkOperationResponse {
     fn from(parts: BulkOperationParts) -> Self {
+        let propagation = parts
+            .propagation
+            .zip(parts.last_version)
+            .map(|(fence, version)| BulkPropagationResponse::of(fence, version));
         Self {
             id: parts.id.to_string(),
             kind: parts.kind.as_str().to_owned(),
@@ -93,7 +122,7 @@ impl From<BulkOperationParts> for BulkOperationResponse {
             last_version: parts.last_version.map(PolicyVersion::value),
             requester: parts.requester.to_string(),
             error: parts.error,
-            propagation: None,
+            propagation,
             created_at: humantime::format_rfc3339_micros(parts.created_at).to_string(),
             updated_at: humantime::format_rfc3339_micros(parts.updated_at).to_string(),
         }

@@ -9,6 +9,7 @@ use shared_application::http::Problem;
 use validator::Validate as _;
 
 use super::graphql_activation::KeyRenameInput;
+use super::propagation::{PropagationObject, WriteOutcomeMapper, write_mode};
 use super::{idempotency_key, require_caller, state};
 use crate::http::graphql_activation::dto::KeyRenameDto;
 use crate::http::graphql_spec::parse_spec_id;
@@ -34,6 +35,8 @@ pub struct CreateRestPermissionsInput {
     pub renames: Vec<KeyRenameInput>,
     /// Makes the activation safe to repeat for 24 hours: 1 to 255 visible ASCII characters.
     pub idempotency_key: Option<String>,
+    /// What the write waits for: `PROPAGATED` (the default of an activation that orphans grants) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `PUBLISHED` returns once Kafka acknowledged the policy version, and is the default of an activation that orphans nothing.
+    pub consistency: Option<String>,
 }
 
 /// The result of an activation.
@@ -50,6 +53,8 @@ pub struct RestPermissionsActivationObject {
     pub created_keys: Vec<String>,
     /// The policy version that the activation produced; for a version that was active already, the current policy version.
     pub policy_version: i64,
+    /// What the write learned about the publication of its policy version: `PUBLISHED` when Kafka acknowledged it, `COMPLETE` when every gateway pod then enforced it, `BOUNDED` when the Sync-Fence bound passed with a pod that did not answer, or `COMMITTED_PENDING` when Kafka did not acknowledge it within the wait; null for a version that was active already.
+    pub propagation: Option<PropagationObject>,
 }
 
 impl From<RestPermissionsActivationResponse> for RestPermissionsActivationObject {
@@ -60,6 +65,7 @@ impl From<RestPermissionsActivationResponse> for RestPermissionsActivationObject
             status: response.status,
             created_keys: response.created_keys,
             policy_version: response.policy_version,
+            propagation: None,
         }
     }
 }
@@ -89,12 +95,15 @@ pub(super) async fn create_rest_permissions_field(
     let caller = require_caller(ctx)?;
     let id = parse_spec_id(input.id.as_str())?;
     let key = idempotency_key(input.idempotency_key.as_deref())?;
+    write_mode(input.consistency.as_deref())?;
     let request = CreateRestPermissionsRequest::from(input);
     request.validate()?;
     let activation = create_rest_permissions(state(ctx)?, caller, key, id, &request).await?;
-    Ok(RestPermissionsActivationObject::from(
-        RestPermissionsActivationResponse::from(&activation),
-    ))
+    let mut object =
+        RestPermissionsActivationObject::from(RestPermissionsActivationResponse::from(&activation));
+    object.propagation =
+        WriteOutcomeMapper::of(activation.propagation, Some(activation.policy_version));
+    Ok(object)
 }
 
 #[cfg(test)]

@@ -6,8 +6,9 @@ use std::time::SystemTime;
 use iam_domain::{
     ActorRef, AnonymousRouteGuard, ChangeId, CorsDraft, CorsPolicy, DecisionEffect,
     EnforcementMode, EntityVersion, GuardCheck, HttpMethod, IamChange, IamChangeParts,
-    IdempotencyRequest, RatePolicyId, RetryPolicy, Route, RouteDraft, RouteFields, RouteFlag,
-    RouteId, RouteParts, RouteScopeGuard, RouteStamp, RouteStatement, UpstreamId, WriteMode,
+    IdempotencyRequest, RatePolicyId, RetryPolicy, Route, RouteChangeClass, RouteDraft,
+    RouteFields, RouteFlag, RouteId, RouteParts, RouteScopeGuard, RouteStamp, RouteStatement,
+    UpstreamId, WriteMode,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
@@ -188,20 +189,19 @@ impl UpdateRouteCommandHandler {
             .find_by_id(command.route_id)
             .await?
             .ok_or(IamError::NotFound)?;
-        let change = self.change_of(route, command).await?;
-        self.ports
-            .unit_of_work
-            .commit(change, WriteMode::Published)
-            .await?;
+        let (change, mode) = self.change_of(route, command).await?;
+        self.ports.unit_of_work.commit(change, mode).await?;
         Ok(())
     }
 
-    /// The change that updates the route, after the checks that need the stores.
+    /// The change that updates the route, after the checks that need the stores, and the mode the
+    /// write defaults to: `propagated` when the update clears `anonymous` or moves `enforcement`
+    /// from `audit` to `enforce`, which takes access away (FR-57), `published` otherwise.
     async fn change_of(
         &self,
         mut route: Route,
         command: UpdateRouteCommand,
-    ) -> Result<IamChange, IamError> {
+    ) -> Result<(IamChange, WriteMode), IamError> {
         let now = self.clock.now();
         let before = route.parts().clone();
         if RouteScopeGuard::check_changeable(before.fields.service(), before.system).is_err() {
@@ -215,7 +215,7 @@ impl UpdateRouteCommandHandler {
             actor: command.actor.clone(),
             occurred_at: now,
         };
-        route.update(Some(command.expected), fields, stamp)?;
+        let class = route.update(Some(command.expected), fields, stamp)?;
         let refusal = SystemEntryRefusal {
             action: AUDIT_ACTION,
             kind: AUDIT_KIND,
@@ -237,10 +237,14 @@ impl UpdateRouteCommandHandler {
         self.ports.admit_table(route.parts()).await?;
         let services = services_of(before.fields.service(), &after_service);
         let change = self.record(route, &before, command, now)?;
-        Ok(change.with_guard(GuardCheck::Route {
-            services,
-            anonymous_key,
-        }))
+        let mode = WriteMode::revoking(class == RouteChangeClass::Revocation);
+        Ok((
+            change.with_guard(GuardCheck::Route {
+                services,
+                anonymous_key,
+            }),
+            mode,
+        ))
     }
 
     /// The change of the checked route: the update, the event and the audit record.

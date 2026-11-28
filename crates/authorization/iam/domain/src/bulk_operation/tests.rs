@@ -7,6 +7,7 @@ use super::{
     BulkKind, BulkOperation, BulkOperationParts, BulkOperationRefused, BulkStamp, BulkStatus,
     InvalidBulkOperation,
 };
+use crate::sync_fence::FenceOutcome;
 use crate::value_object::actor_ref::{ActorRef, SystemComponent};
 use crate::value_object::event_data::EventValue;
 use crate::value_object::identifier::BulkOperationId;
@@ -55,6 +56,7 @@ fn a_pending_operation_has_applied_nothing() {
     assert_eq!(parts.applied_records, 0);
     assert_eq!(parts.first_version, None);
     assert_eq!(parts.last_version, None);
+    assert_eq!(parts.propagation, None);
     assert_eq!(parts.kind, BulkKind::RoleDeletion);
     assert_eq!(operation.remaining_records(), 2_500);
 }
@@ -174,6 +176,7 @@ fn stored(applied: u64, first: Option<i64>, last: Option<i64>) -> BulkOperationP
         last_version: last.map(version),
         requester: actor(),
         error: None,
+        propagation: None,
         created_at: at(0),
         updated_at: at(1),
     }
@@ -243,4 +246,20 @@ fn statuses_round_trip_through_their_text(
 fn unknown_texts_are_refused() {
     assert_eq!(BulkKind::parse("bulk"), Err(InvalidBulkOperation::Kind));
     assert_eq!(BulkStatus::parse("done"), Err(InvalidBulkOperation::Status));
+}
+
+#[test]
+fn the_propagation_of_the_last_fenced_chunk_replaces_the_one_before() {
+    let mut operation = pending(2_500);
+    operation
+        .record_chunk(1_000, version(11), stamp(1))
+        .unwrap();
+
+    operation.record_propagation(FenceOutcome::new(2, 0));
+    assert_eq!(operation.parts().propagation, Some(FenceOutcome::new(2, 0)));
+    operation.record_propagation(FenceOutcome::new(1, 1));
+
+    assert_eq!(operation.parts().propagation, Some(FenceOutcome::new(1, 1)));
+    assert_eq!(operation.parts().applied_records, 1_000);
+    assert_eq!(operation.parts().status, BulkStatus::Running);
 }

@@ -265,7 +265,7 @@ pub async fn get_one(
     params(
         ("host" = String, Path, description = "The lower-case DNS name of the host"),
         ("If-Match" = String, Header, description = "The `ETag` of the set the replacement changes, as the retrieval returned it."),
-        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes."),
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=propagated` (the default of a set whose diff deletes a route, clears `anonymous` or moves `enforcement` from `audit` to `enforce`) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of any other set."),
         ApplyRouteConfigurationParams
     ),
     request_body(content = ApplyRouteConfigurationRequest, content_type = "application/json"),
@@ -278,7 +278,7 @@ pub async fn get_one(
                 ("etag" = String, description = "The version of the set in double quotes."),
                 ("iam-policy-version" = String, description = "The policy version that the change produced; absent for a dry run and for a set that changes nothing."),
                 ("iam-policy-offset" = String, description = "The offset at which Kafka stored the `__head` record of the policy version; present when the change was acknowledged."),
-                ("iam-propagation" = String, description = "`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer."),
+                ("iam-propagation" = String, description = "`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a set whose diff deletes a route, clears `anonymous` or moves `enforcement` from `audit` to `enforce` does unless `Prefer: wait=published` says otherwise."),
                 ("iam-propagation-pods-acknowledged" = String, description = "The number of gateway pods that acknowledged; present with `iam-propagation`."),
                 ("iam-propagation-pods-timed-out" = String, description = "The number of gateway pods that did not answer in time; present with `iam-propagation`.")
             )

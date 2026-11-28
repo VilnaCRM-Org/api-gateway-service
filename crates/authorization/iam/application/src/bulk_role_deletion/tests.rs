@@ -3,9 +3,10 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     ActorRef, AssignmentScope, BulkChunkCommitter as _, BulkChunker, BulkKind, BulkOperation,
-    BulkOperationId, BulkStamp, BulkStatus, ChangeStatement, ChunkCommitError, EntityVersion,
-    IamChange, PermissionGrantSet, PolicyEpochRepository, RoleId, RoleKind, RoleName, RoleParts,
-    SubjectRef, UserRoleId, UserRoleParts,
+    BulkOperationId, BulkStamp, BulkStatus, ChangeReceipt, ChangeStatement, ChunkCommitError,
+    EntityVersion, FenceOutcome, IamChange, IamUnitOfWork, PermissionGrantSet,
+    PolicyEpochRepository, PropagationOutcome, RepositoryError, RoleId, RoleKind, RoleName,
+    RoleParts, SubjectRef, UserRoleId, UserRoleParts, WriteMode,
 };
 use shared_domain::Uuid;
 use test_support::bulk_operation::FakeBulkRoleTargetStore;
@@ -122,6 +123,32 @@ impl Doubles {
             RoleDeletionChunkCommitter::new(ports, chunker),
             unit_of_work,
         )
+    }
+}
+
+/// A unit of work that answers like the publishing one with Sync-Fence: a chunk committed in
+/// `propagated` mode gets the fence outcome on its receipt.
+#[derive(Debug)]
+struct FencingUnitOfWork {
+    inner: Arc<FakeIamUnitOfWork>,
+    outcome: FenceOutcome,
+}
+
+#[async_trait::async_trait]
+impl IamUnitOfWork for FencingUnitOfWork {
+    async fn commit(
+        &self,
+        change: IamChange,
+        write_mode: WriteMode,
+    ) -> Result<ChangeReceipt, RepositoryError> {
+        let receipt = self.inner.commit(change, write_mode).await?;
+        if write_mode == WriteMode::Propagated {
+            return Ok(receipt.with_propagation(PropagationOutcome::Propagated {
+                offset: 7,
+                fence: self.outcome,
+            }));
+        }
+        Ok(receipt)
     }
 }
 
@@ -339,4 +366,46 @@ async fn a_policy_version_that_cannot_grow_is_a_permanent_failure_and_commits_no
 
     assert!(matches!(error, ChunkCommitError::Permanent(_)));
     assert_eq!(unit_of_work.committed(), Vec::<IamChange>::new());
+}
+
+#[tokio::test]
+async fn a_chunk_commits_in_the_propagated_mode_and_reports_the_fence_of_its_version() {
+    let doubles = Doubles::standard(3);
+    let inner = Arc::clone(&doubles.unit_of_work);
+    let policy_epochs: Arc<dyn PolicyEpochRepository> = Arc::new(doubles.policy_epochs);
+    let ports = RoleDeletionPorts {
+        roles: Arc::new(FakeRoleRepository::holding(doubles.roles)),
+        user_roles: Arc::new(FakeUserRoleRepository::holding(
+            (1..=doubles.assignments).map(assignment).collect(),
+        )),
+        targets: Arc::new(doubles.targets),
+        policy_epochs,
+        unit_of_work: Arc::new(FencingUnitOfWork {
+            inner: Arc::clone(&inner),
+            outcome: FenceOutcome::new(2, 0),
+        }),
+        ids: Arc::new(SequenceUuidGenerator::starting_at(1)),
+    };
+    let committer = RoleDeletionChunkCommitter::new(ports, BulkChunker::new(2).unwrap());
+
+    let chunk = committer
+        .commit_next_chunk(&operation(4), stamp())
+        .await
+        .unwrap();
+
+    assert_eq!(chunk.fence, Some(FenceOutcome::new(2, 0)));
+    assert_eq!(inner.modes(), [WriteMode::Propagated]);
+}
+
+#[tokio::test]
+async fn a_chunk_whose_receipt_carries_no_fence_reports_none() {
+    let (committer, unit_of_work) = Doubles::standard(3).committer(2);
+
+    let chunk = committer
+        .commit_next_chunk(&operation(4), stamp())
+        .await
+        .unwrap();
+
+    assert_eq!(chunk.fence, None);
+    assert_eq!(unit_of_work.modes(), [WriteMode::Propagated]);
 }

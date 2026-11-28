@@ -382,3 +382,12 @@ async fn a_revocation_asks_for_the_escalation_check_of_the_stored_subject_and_ro
         })
     );
 }
+
+#[tokio::test]
+async fn a_revocation_defaults_to_the_propagated_mode() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+
+    standard(&unit_of_work).handle(command()).await.unwrap();
+
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Propagated]);
+}

@@ -162,3 +162,15 @@ async fn another_route_stays_untouched() {
 
     assert!(matches!(error, IamError::NotFound));
 }
+
+#[tokio::test]
+async fn a_deletion_defaults_to_the_propagated_mode() {
+    let world = world(route(3));
+
+    world.handler.handle(command(3)).await.unwrap();
+
+    assert_eq!(
+        world.unit_of_work.modes(),
+        [iam_domain::WriteMode::Propagated]
+    );
+}

@@ -22,7 +22,7 @@ use crate::http::dto::DEFAULT_PAGE_SIZE;
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 #[graphql(name = "BulkOperationPropagation")]
 pub struct BulkPropagationObject {
-    /// `pending`, `acknowledged` or `timed_out`.
+    /// `COMPLETE` when every gateway pod enforces the version, `BOUNDED` when the Sync-Fence bound passed with a pod that did not answer.
     pub status: String,
     /// The policy version the status is about.
     pub policy_version: i64,
@@ -65,7 +65,7 @@ pub struct BulkOperationObject {
     pub requester: String,
     /// Why the operation failed; null otherwise.
     pub error: Option<String>,
-    /// The propagation of a revocation-class bulk operation; null until the chunks of such an operation are fenced by the pods' acknowledgements.
+    /// The propagation of a revocation-class bulk operation: how Sync-Fence ended for the last chunk that was fenced, with the pod counts; null until a chunk is fenced and for an operation whose chunks are never fenced, such as a catalogue operation that only adds grants.
     pub propagation: Option<BulkPropagationObject>,
     /// When the operation was recorded, as an RFC 3339 UTC time.
     pub created_at: String,

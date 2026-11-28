@@ -7,7 +7,8 @@ use std::time::SystemTime;
 
 use iam_domain::{
     ActorRef, BulkKind, BulkOperation, BulkOperationId, BulkOperationParts,
-    BulkOperationRepository, BulkProgressStatement, BulkStatus, PolicyVersion, RepositoryError,
+    BulkOperationRepository, BulkProgressStatement, BulkStatus, FenceOutcome, FenceStatus,
+    PolicyVersion, RepositoryError,
 };
 use shared_domain::Uuid;
 use sqlx::PgConnection;
@@ -22,7 +23,8 @@ macro_rules! select {
     ($tail:literal) => {
         concat!(
             "SELECT id, kind, status, total_records, applied_records, first_version, last_version,
-                requester, error, created_at, updated_at
+                requester, error, propagation_status, propagation_pods_acknowledged,
+                propagation_pods_timed_out, created_at, updated_at
             FROM iam_bulk_operations ",
             $tail
         )
@@ -41,6 +43,17 @@ const UPDATE: &str = "UPDATE iam_bulk_operations
 const UPDATE_PROGRESS: &str = "UPDATE iam_bulk_operations
     SET status = $2, applied_records = $3, first_version = $4, last_version = $5, updated_at = $6
     WHERE id = $1 AND applied_records = $7 AND status IN ('pending', 'running')";
+
+const UPDATE_PROPAGATION: &str = "UPDATE iam_bulk_operations
+    SET propagation_status = $2, propagation_pods_acknowledged = $3,
+        propagation_pods_timed_out = $4
+    WHERE id = $1";
+
+/// The stored status of a fenced version that every gateway pod acknowledged.
+const PROPAGATION_COMPLETE: &str = "complete";
+
+/// The stored status of a fenced version whose bound passed with a pod that did not answer.
+const PROPAGATION_BOUNDED: &str = "bounded";
 
 /// Stores the progress of a bulk operation inside the transaction of a chunk's change.
 ///
@@ -108,6 +121,9 @@ struct BulkOperationRow {
     last_version: Option<i64>,
     requester: String,
     error: Option<String>,
+    propagation_status: Option<String>,
+    propagation_pods_acknowledged: Option<i32>,
+    propagation_pods_timed_out: Option<i32>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
 }
@@ -155,6 +171,26 @@ impl PgBulkOperationRepository {
             .bind(parts.last_version.map(PolicyVersion::value))
             .bind(parts.error.as_deref())
             .bind(OffsetDateTime::from(parts.updated_at))
+            .execute(&self.pool)
+            .await
+            .map_err(translate)?;
+        updated(done.rows_affected()).map_err(|_conflict| RepositoryError::NotFound)
+    }
+
+    async fn update_propagation(
+        &self,
+        id: BulkOperationId,
+        outcome: FenceOutcome,
+    ) -> Result<(), RepositoryError> {
+        let status = match outcome.status() {
+            FenceStatus::Complete => PROPAGATION_COMPLETE,
+            FenceStatus::Bounded => PROPAGATION_BOUNDED,
+        };
+        let done = sqlx::query(UPDATE_PROPAGATION)
+            .bind(id.as_uuid().as_uuid())
+            .bind(status)
+            .bind(pod_count(outcome.acknowledged())?)
+            .bind(pod_count(outcome.timed_out())?)
             .execute(&self.pool)
             .await
             .map_err(translate)?;
@@ -211,6 +247,40 @@ fn records(value: i64) -> Result<u64, RepositoryError> {
     u64::try_from(value).map_err(|_error| unusable_field("records"))
 }
 
+/// A pod count as the stored `INTEGER`; a count above its range is unusable data.
+fn pod_count(value: u32) -> Result<i32, RepositoryError> {
+    i32::try_from(value).map_err(|_error| unusable_field("pods"))
+}
+
+/// The fence outcome of the stored columns: none when no chunk was fenced; a status that
+/// contradicts the pod counts, a negative count or a partial set of columns is unusable data.
+fn propagation(row: &BulkOperationRow) -> Result<Option<FenceOutcome>, RepositoryError> {
+    let columns = (
+        row.propagation_status.as_deref(),
+        row.propagation_pods_acknowledged,
+        row.propagation_pods_timed_out,
+    );
+    match columns {
+        (None, None, None) => Ok(None),
+        (Some(status), Some(acknowledged), Some(timed_out)) => {
+            let outcome = FenceOutcome::new(
+                u32::try_from(acknowledged).map_err(|_error| unusable_field("pods"))?,
+                u32::try_from(timed_out).map_err(|_error| unusable_field("pods"))?,
+            );
+            let stored = match outcome.status() {
+                FenceStatus::Complete => PROPAGATION_COMPLETE,
+                FenceStatus::Bounded => PROPAGATION_BOUNDED,
+            };
+            if status == stored {
+                Ok(Some(outcome))
+            } else {
+                Err(unusable_field("propagation"))
+            }
+        }
+        _ => Err(unusable_field("propagation")),
+    }
+}
+
 /// A stored version; a negative one is unusable data.
 fn version(value: Option<i64>) -> Result<Option<PolicyVersion>, RepositoryError> {
     value
@@ -220,6 +290,7 @@ fn version(value: Option<i64>) -> Result<Option<PolicyVersion>, RepositoryError>
 
 /// Rebuilds the operation of a stored row; a value the domain refuses is unusable data.
 fn restore(row: BulkOperationRow) -> Result<BulkOperation, RepositoryError> {
+    let propagation = propagation(&row)?;
     BulkOperation::restore(BulkOperationParts {
         id: BulkOperationId::from_uuid(Uuid::from_uuid(row.id)),
         kind: BulkKind::parse(&row.kind).map_err(unusable_value)?,
@@ -230,6 +301,7 @@ fn restore(row: BulkOperationRow) -> Result<BulkOperation, RepositoryError> {
         last_version: version(row.last_version)?,
         requester: ActorRef::parse(&row.requester).map_err(unusable_value)?,
         error: row.error,
+        propagation,
         created_at: SystemTime::from(row.created_at),
         updated_at: SystemTime::from(row.updated_at),
     })
@@ -244,6 +316,14 @@ impl BulkOperationRepository for PgBulkOperationRepository {
 
     async fn save(&self, operation: &BulkOperation) -> Result<(), RepositoryError> {
         self.update_row(operation).await
+    }
+
+    async fn record_propagation(
+        &self,
+        id: BulkOperationId,
+        outcome: FenceOutcome,
+    ) -> Result<(), RepositoryError> {
+        self.update_propagation(id, outcome).await
     }
 
     async fn find(&self, id: BulkOperationId) -> Result<Option<BulkOperation>, RepositoryError> {

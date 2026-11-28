@@ -96,11 +96,12 @@ impl ApplyRouteConfigurationCommandHandler {
         if plan.diff.is_empty() {
             return Ok(());
         }
+        // A set whose diff deletes a route, clears `anonymous` or moves `enforcement` from `audit`
+        // to `enforce` takes access away, so it waits for Sync-Fence unless the request names a
+        // mode (FR-58).
+        let mode = WriteMode::revoking(plan.diff.class() == RouteChangeClass::Revocation);
         let change = self.change_of(plan, command.change_id, &command.actor, now)?;
-        self.ports
-            .unit_of_work
-            .commit(change, WriteMode::Published)
-            .await?;
+        self.ports.unit_of_work.commit(change, mode).await?;
         Ok(())
     }
 

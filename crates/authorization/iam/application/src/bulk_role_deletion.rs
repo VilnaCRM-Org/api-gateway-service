@@ -15,8 +15,8 @@ use iam_domain::{
     BulkChunker, BulkOperation, BulkProgressStatement, BulkRoleTargetStore, BulkStamp, ChangeId,
     ChangeStatement, ChunkCommitError, CommittedChunk, DecisionEffect, EntityVersion,
     EventEnvelope, IamChange, IamChangeParts, IamUnitOfWork, PolicyEpochRepository, PolicyVersion,
-    Role, RoleRepository, RoleStamp, RoleStatement, SecurityAuditEvent, SecurityAuditEventId,
-    SecurityAuditEventParts, UserRole, UserRoleRepository, WriteMode,
+    PropagationOutcome, Role, RoleRepository, RoleStamp, RoleStatement, SecurityAuditEvent,
+    SecurityAuditEventId, SecurityAuditEventParts, UserRole, UserRoleRepository, WriteMode,
 };
 use shared_domain::UuidGenerator;
 
@@ -88,15 +88,23 @@ impl RoleDeletionChunkCommitter {
         let step = self.step_of(operation, &role, stamp.occurred_at).await?;
         let chunk = self.chunk_of(operation, role, step, (stamp, version))?;
         let records = chunk.records;
-        self.ports
+        // Every chunk of a role deletion is revoke-type, so it waits for Sync-Fence before the
+        // runner commits the next one (FR-84).
+        let receipt = self
+            .ports
             .unit_of_work
             .commit(
                 chunk.change.expecting_policy_version(locked),
-                WriteMode::Published,
+                WriteMode::Propagated,
             )
             .await
             .map_err(unavailable)?;
-        Ok(CommittedChunk { records, version })
+        let fence = receipt.propagation().and_then(PropagationOutcome::fence);
+        Ok(CommittedChunk {
+            records,
+            version,
+            fence,
+        })
     }
 
     /// The role that the operation deletes.

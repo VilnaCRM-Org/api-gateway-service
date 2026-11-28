@@ -620,3 +620,38 @@ async fn the_replacement_asks_for_the_escalation_check_of_the_added_grants_only(
         ]))
     );
 }
+
+#[tokio::test]
+async fn a_replacement_that_removes_a_key_defaults_to_the_propagated_mode() {
+    let (handler, unit_of_work) = World::new().handler(vec![stored(
+        RoleKind::Custom,
+        1,
+        &["rest:orders:GET /orders", "rest:billing:GET /invoices"],
+    )]);
+
+    handler
+        .handle(command(1, &["rest:orders:GET /orders"]))
+        .await
+        .unwrap();
+
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Propagated]);
+}
+
+#[tokio::test]
+async fn a_replacement_that_only_adds_keys_stays_in_the_published_mode() {
+    let (handler, unit_of_work) = World::new().handler(vec![stored(
+        RoleKind::Custom,
+        1,
+        &["rest:orders:GET /orders"],
+    )]);
+
+    handler
+        .handle(command(
+            1,
+            &["rest:orders:GET /orders", "rest:billing:GET /invoices"],
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Published]);
+}

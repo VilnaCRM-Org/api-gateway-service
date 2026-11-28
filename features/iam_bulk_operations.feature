@@ -32,6 +32,10 @@ Feature: IAM bulk operations
     And the JSON pointer "/items/0/firstVersion" should be present
     And the JSON pointer "/items/0/lastVersion" should be present
     And the JSON pointer "/items/0/requester" should be present
+    And the JSON pointer "/items/0/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/items/0/propagation/podsAcknowledged" should equal the number 2
+    And the JSON pointer "/items/0/propagation/podsTimedOut" should equal the number 0
+    And the JSON pointer "/items/0/propagation/policyVersion" should be present
 
   Scenario: Deleting a role with 2500 assignments over GraphQL returns the bulk operation id
     Given a caller authenticated as the bootstrapped administrator
@@ -51,12 +55,15 @@ Feature: IAM bulk operations
     And the outbox should hold 1 "iam.bulk_operation.completed" event
     When the GraphQL operation is sent:
       """
-      { bulkOperations { items { kind status totalRecords appliedRecords requester } } }
+      { bulkOperations { items { kind status totalRecords appliedRecords requester propagation { status policyVersion podsAcknowledged podsTimedOut } } } }
       """
     Then the GraphQL response should have no errors
     And the JSON array at "/data/bulkOperations/items" should have 1 items
     And the JSON pointer "/data/bulkOperations/items/0/kind" should equal "role_deletion"
     And the JSON pointer "/data/bulkOperations/items/0/status" should equal "completed"
+    And the JSON pointer "/data/bulkOperations/items/0/propagation/status" should equal "COMPLETE"
+    And the JSON pointer "/data/bulkOperations/items/0/propagation/podsAcknowledged" should equal the number 2
+    And the JSON pointer "/data/bulkOperations/items/0/propagation/podsTimedOut" should equal the number 0
 
   Scenario: An unknown bulk operation is 404 over REST and null over GraphQL
     Given a caller authenticated as the bootstrapped administrator

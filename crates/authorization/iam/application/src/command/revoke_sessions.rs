@@ -90,8 +90,10 @@ impl RevokeSessionsCommandHandler {
                 floor.max(self.configured_lifetime)
             });
         let change = self.change_of(command, PrunePolicy::new(longest))?;
+        // Ending sessions or setting the cutoff takes access away, so the write waits for
+        // Sync-Fence unless the request names a mode (FR-80).
         self.unit_of_work
-            .commit(change, WriteMode::Published)
+            .commit(change, WriteMode::Propagated)
             .await?;
         Ok(())
     }

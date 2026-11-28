@@ -3,7 +3,8 @@
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    ActorRef, BulkKind, BulkOperationId, BulkOperationParts, BulkStatus, PolicyVersion,
+    ActorRef, BulkKind, BulkOperationId, BulkOperationParts, BulkStatus, FenceOutcome,
+    PolicyVersion,
 };
 
 use super::{BulkOperationPageResponse, BulkOperationResponse, ListBulkOperationsParams};
@@ -28,6 +29,7 @@ fn parts(id: u64, status: BulkStatus) -> BulkOperationParts {
         last_version: PolicyVersion::new(4).ok(),
         requester: ActorRef::parse(REQUESTER).unwrap(),
         error: None,
+        propagation: None,
         created_at: at,
         updated_at: at,
     }
@@ -61,6 +63,35 @@ fn the_propagation_is_null_and_absent_members_are_left_out() {
     assert!(json.get("lastVersion").is_none());
     assert!(json.get("error").is_none());
     assert_eq!(json["totalRecords"], 2_500);
+}
+
+#[test]
+fn a_fenced_operation_reports_the_status_the_version_and_the_pod_counts() {
+    let mut complete = parts(7, BulkStatus::Completed);
+    complete.propagation = Some(FenceOutcome::new(2, 0));
+    let mut bounded = parts(8, BulkStatus::Running);
+    bounded.propagation = Some(FenceOutcome::new(1, 1));
+
+    let complete = BulkOperationResponse::from(complete).propagation.unwrap();
+    let bounded = BulkOperationResponse::from(bounded).propagation.unwrap();
+
+    assert_eq!(complete.status, "COMPLETE");
+    assert_eq!(complete.policy_version, 4);
+    assert_eq!(complete.pods_acknowledged, 2);
+    assert_eq!(complete.pods_timed_out, 0);
+    assert_eq!(bounded.status, "BOUNDED");
+    assert_eq!(bounded.pods_acknowledged, 1);
+    assert_eq!(bounded.pods_timed_out, 1);
+}
+
+#[test]
+fn an_outcome_without_a_committed_version_is_not_reported() {
+    let mut stored = parts(7, BulkStatus::Pending);
+    stored.first_version = None;
+    stored.last_version = None;
+    stored.propagation = Some(FenceOutcome::new(2, 0));
+
+    assert!(BulkOperationResponse::from(stored).propagation.is_none());
 }
 
 #[test]

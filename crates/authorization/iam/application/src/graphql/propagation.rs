@@ -46,7 +46,20 @@ impl WriteOutcomeMapper {
     /// nothing.
     #[must_use]
     pub fn propagation(receipt: &ChangeReceipt) -> Option<PropagationObject> {
-        let outcome = receipt.propagation()?;
+        Self::of(
+            receipt.propagation(),
+            receipt.policy_version().map(PolicyVersion::value),
+        )
+    }
+
+    /// The propagation of an outcome that a write learned, with the policy version it produced;
+    /// none when the write waited for nothing.
+    #[must_use]
+    pub fn of(
+        outcome: Option<PropagationOutcome>,
+        policy_version: Option<i64>,
+    ) -> Option<PropagationObject> {
+        let outcome = outcome?;
         let status = match outcome {
             PropagationOutcome::Published { .. } => STATUS_PUBLISHED,
             PropagationOutcome::CommittedPending => STATUS_COMMITTED_PENDING,
@@ -58,7 +71,7 @@ impl WriteOutcomeMapper {
         let pods = outcome.pods();
         Some(PropagationObject {
             status: status.to_owned(),
-            policy_version: receipt.policy_version().map(PolicyVersion::value),
+            policy_version,
             pods_acknowledged: pods.map(|(acknowledged, _timed_out)| count(acknowledged)),
             pods_timed_out: pods.map(|(_acknowledged, timed_out)| count(timed_out)),
         })

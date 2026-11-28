@@ -25,3 +25,13 @@ fn a_mode_round_trips_through_its_name(#[case] mode: WriteMode) {
 fn the_default_mode_is_published() {
     assert_eq!(WriteMode::default(), WriteMode::Published);
 }
+
+#[rstest]
+#[case(true, WriteMode::Propagated)]
+#[case(false, WriteMode::Published)]
+fn a_write_that_removes_a_right_defaults_to_propagated(
+    #[case] removes_a_right: bool,
+    #[case] expected: WriteMode,
+) {
+    assert_eq!(WriteMode::revoking(removes_a_right), expected);
+}

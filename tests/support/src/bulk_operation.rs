@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use iam_domain::{
     BulkChunkCommitter, BulkOperation, BulkOperationId, BulkOperationParts,
     BulkOperationRepository, BulkRoleTargetStore, BulkStamp, ChunkCommitError, CommittedChunk,
-    PolicyVersion, RepositoryError, RoleId,
+    FenceOutcome, PolicyVersion, RepositoryError, RoleId,
 };
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -18,6 +18,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct FakeBulkOperationRepository {
     stored: Mutex<Vec<BulkOperationParts>>,
     failing: bool,
+    propagation_failing: bool,
 }
 
 impl FakeBulkOperationRepository {
@@ -27,7 +28,15 @@ impl FakeBulkOperationRepository {
         Self {
             stored: Mutex::new(Vec::new()),
             failing: false,
+            propagation_failing: false,
         }
+    }
+
+    /// The same repository, answering `Unavailable` when a propagation outcome is stored.
+    #[must_use]
+    pub const fn with_failing_propagation(mut self) -> Self {
+        self.propagation_failing = true;
+        self
     }
 
     /// A repository that holds `operations`.
@@ -38,6 +47,7 @@ impl FakeBulkOperationRepository {
         Self {
             stored: Mutex::new(stored),
             failing: false,
+            propagation_failing: false,
         }
     }
 
@@ -47,6 +57,7 @@ impl FakeBulkOperationRepository {
         Self {
             stored: Mutex::new(Vec::new()),
             failing: true,
+            propagation_failing: false,
         }
     }
 
@@ -90,6 +101,27 @@ impl BulkOperationRepository for FakeBulkOperationRepository {
             .find(|parts| parts.id == operation.parts().id)
             .ok_or(RepositoryError::NotFound)?;
         *slot = operation.parts().clone();
+        drop(stored);
+        Ok(())
+    }
+
+    async fn record_propagation(
+        &self,
+        id: BulkOperationId,
+        outcome: FenceOutcome,
+    ) -> Result<(), RepositoryError> {
+        self.check()?;
+        if self.propagation_failing {
+            return Err(RepositoryError::Unavailable(
+                "the fake rejects propagation".into(),
+            ));
+        }
+        let mut stored = locked(&self.stored);
+        let slot = stored
+            .iter_mut()
+            .find(|parts| parts.id == id)
+            .ok_or(RepositoryError::NotFound)?;
+        slot.propagation = Some(outcome);
         drop(stored);
         Ok(())
     }
@@ -147,6 +179,7 @@ pub struct FakeChunkCommitter {
     behaviour: ChunkBehaviour,
     next_version: Mutex<i64>,
     commits: Mutex<Vec<CommittedChunk>>,
+    fence: Option<FenceOutcome>,
 }
 
 impl FakeChunkCommitter {
@@ -162,7 +195,16 @@ impl FakeChunkCommitter {
             behaviour,
             next_version: Mutex::new(first_version),
             commits: Mutex::new(Vec::new()),
+            fence: None,
         }
+    }
+
+    /// The same committer, whose chunks were fenced with `outcome`, as the chunks of a revoke-type
+    /// operation are.
+    #[must_use]
+    pub const fn fenced(mut self, outcome: FenceOutcome) -> Self {
+        self.fence = Some(outcome);
+        self
     }
 
     /// The chunks committed so far, in order.
@@ -205,7 +247,11 @@ impl BulkChunkCommitter for FakeChunkCommitter {
             .save(&next)
             .await
             .map_err(|error| ChunkCommitError::Unavailable(Box::new(error)))?;
-        let chunk = CommittedChunk { records, version };
+        let chunk = CommittedChunk {
+            records,
+            version,
+            fence: self.fence,
+        };
         locked(&self.commits).push(chunk);
         Ok(chunk)
     }

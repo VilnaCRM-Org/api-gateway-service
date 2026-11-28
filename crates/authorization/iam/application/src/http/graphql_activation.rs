@@ -12,14 +12,15 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::AppendHeaders;
 use iam_domain::{
-    ChangeId, ChangeReceipt, IdempotencyKey, IdempotencyRequest, PermissionKey, SpecId, SpecStatus,
+    ChangeId, ChangeReceipt, IdempotencyKey, IdempotencyRequest, PermissionKey, PropagationOutcome,
+    SpecId, SpecStatus,
 };
 use shared_application::http::{ApiPath, Problem, ValidatedJson};
 
 use super::IamState;
-use super::extract::{CallerPrincipal, IdempotencyKeyHeader};
+use super::extract::{CallerPrincipal, IdempotentWriteHeaders};
 use super::graphql_spec::{find_graphql_spec, parse_spec_id};
-use super::response::{IAM_POLICY_VERSION, WriteHeaders};
+use super::response::{IAM_POLICY_VERSION, WriteHeaders, propagation_headers};
 use super::user_role::find_replay;
 use crate::command::create_graphql_permissions::CreateGraphQlPermissionsCommand;
 use crate::error::IamError;
@@ -40,6 +41,9 @@ pub(crate) struct GraphQlActivation {
     pub created_keys: Vec<PermissionKey>,
     /// The policy version the activation produced, or the current one for a no-op.
     pub policy_version: i64,
+    /// What the activation learned about the publication of its policy version; none for a
+    /// version that was active already.
+    pub propagation: Option<PropagationOutcome>,
     /// `true` when the activation was committed (by this call or by the call that the same
     /// idempotency key repeats), `false` for a version that was active already.
     pub committed: bool,
@@ -135,6 +139,7 @@ async fn committed(
         service: spec.spec.content.service.to_string(),
         created_keys,
         policy_version,
+        propagation: receipt.propagation(),
         committed: true,
     })
 }
@@ -151,6 +156,7 @@ async fn already_active(
         service,
         created_keys: Vec::new(),
         policy_version: current_policy_version(state).await?,
+        propagation: None,
         committed: false,
     })
 }
@@ -161,12 +167,12 @@ pub(crate) async fn current_policy_version(state: &IamState) -> Result<i64, Prob
     Ok(epoch.version().value())
 }
 
-/// The headers of an activation: the policy version it produced.
+/// The headers of an activation: the policy version it produced and what it learned about the
+/// publication of that version.
 fn activation_headers(activation: &GraphQlActivation) -> WriteHeaders {
-    AppendHeaders(vec![(
-        IAM_POLICY_VERSION,
-        activation.policy_version.to_string(),
-    )])
+    let mut headers = vec![(IAM_POLICY_VERSION, activation.policy_version.to_string())];
+    headers.extend(propagation_headers(activation.propagation));
+    AppendHeaders(headers)
 }
 
 /// Activates a GraphQL specification version.
@@ -186,7 +192,8 @@ fn activation_headers(activation: &GraphQlActivation) -> WriteHeaders {
     security(("bearerAuth" = [])),
     params(
         ("id" = String, Path, format = Uuid, description = "Version identifier"),
-        ("Idempotency-Key" = Option<String>, Header, description = "Makes the activation safe to repeat for 24 hours; 1 to 255 visible ASCII characters.")
+        ("Idempotency-Key" = Option<String>, Header, description = "Makes the activation safe to repeat for 24 hours; 1 to 255 visible ASCII characters."),
+        ("Prefer" = Option<String>, Header, description = "What the write waits for: `wait=propagated` (the default of an activation that orphans grants) waits until every gateway pod enforces the change or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of an activation that orphans nothing.")
     ),
     request_body(content = CreateGraphQlPermissionsRequest, content_type = "application/json"),
     responses(
@@ -194,7 +201,10 @@ fn activation_headers(activation: &GraphQlActivation) -> WriteHeaders {
             status = 201,
             description = "The version was activated.",
             body = GraphQlPermissionsActivationResponse,
-            headers(("iam-policy-version" = String, description = "The policy version that the change produced."))
+            headers(
+                ("iam-policy-version" = String, description = "The policy version that the change produced."),
+                ("iam-propagation" = String, description = "`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which an activation that orphans grants does unless `Prefer: wait=published` says otherwise.")
+            )
         ),
         (
             status = 200,
@@ -221,7 +231,7 @@ fn activation_headers(activation: &GraphQlActivation) -> WriteHeaders {
 pub async fn create(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    IdempotencyKeyHeader(key): IdempotencyKeyHeader,
+    IdempotentWriteHeaders { key }: IdempotentWriteHeaders,
     ApiPath(id): ApiPath<String>,
     ValidatedJson(body): ValidatedJson<CreateGraphQlPermissionsRequest>,
 ) -> Result<
