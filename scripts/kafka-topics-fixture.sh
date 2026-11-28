@@ -9,13 +9,17 @@
 # that exists keeps its settings, and the settings are applied again so that a topic created by an earlier
 # version of this script is corrected.
 #
-# Usage: scripts/kafka-topics-fixture.sh <bootstrap-server> <state-topic> <events-topic>
+# A fourth argument names the topic of the User service events (Story 13.5), which the User service owns in a
+# cluster: compose creates it with the same settings so that `iam-control` can subscribe to it.
+#
+# Usage: scripts/kafka-topics-fixture.sh <bootstrap-server> <state-topic> <events-topic> [<user-events-topic>]
 # Needs: the Kafka command-line tools (the `apache/kafka` image ships them under /opt/kafka/bin).
 set -eu
 
 bootstrap="${1:?usage: kafka-topics-fixture.sh <bootstrap-server> <state-topic> <events-topic>}"
 state="${2:?usage: kafka-topics-fixture.sh <bootstrap-server> <state-topic> <events-topic>}"
 events="${3:?usage: kafka-topics-fixture.sh <bootstrap-server> <state-topic> <events-topic>}"
+user_events="${4:-}"
 bin=/opt/kafka/bin
 
 # create <topic> <cleanup.policy>
@@ -32,3 +36,6 @@ create() {
 
 create "$state" compact
 create "$events" delete
+if [ -n "$user_events" ]; then
+    create "$user_events" delete
+fi

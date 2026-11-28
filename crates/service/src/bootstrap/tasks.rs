@@ -22,7 +22,9 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::Instrument as _;
 
-use super::{Adapters, AntiEntropyAdapters, OutboxRelayAdapters, forward_notifications};
+use super::{
+    Adapters, AntiEntropyAdapters, OutboxRelayAdapters, forward_notifications, user_events,
+};
 
 /// Where the supervisor runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,7 +171,9 @@ fn bulk_loop(adapters: &Adapters) -> SingletonLoop {
             user_roles: Arc::clone(&adapters.user_roles),
             targets: Arc::clone(&adapters.bulk_targets),
             policy_epochs: Arc::clone(&adapters.policy_epochs),
-            unit_of_work: Arc::clone(&adapters.unit_of_work),
+            // The chunks of a role deletion are revoke-type: the unit of work that fences them
+            // waits for the gateway pods before the runner commits the next chunk (Story 13.8).
+            unit_of_work: Arc::clone(&adapters.write_unit_of_work),
             ids: Arc::clone(&adapters.uuid_generator),
         },
         adapters.bulk.chunker,
@@ -322,6 +326,9 @@ pub fn start_tasks(
     supervisor.spawn("rejected-attempt-writer", |stop| writer.run(stop));
     if mode == TaskMode::Serve {
         supervisor.spawn_singletons(singleton_set(adapters));
+        if let Some(consumer) = user_events::consumer(adapters) {
+            supervisor.spawn("user-event-consumer", |stop| consumer.run(stop));
+        }
         if let Some(relay) = adapters.outbox_relay.clone() {
             // The listener writes inside an `outbox.listener` span, so its entries are told apart
             // from those of a request.

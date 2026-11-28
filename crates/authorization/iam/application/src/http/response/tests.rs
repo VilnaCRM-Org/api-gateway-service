@@ -10,7 +10,7 @@ use shared_domain::Uuid;
 use super::{
     IAM_POLICY_OFFSET, IAM_POLICY_VERSION, IAM_PROPAGATION, IAM_PROPAGATION_PODS_ACKNOWLEDGED,
     IAM_PROPAGATION_PODS_TIMED_OUT, IAM_PROPAGATION_STATUS, change_headers, created_headers, etag,
-    write_status,
+    propagation_headers, write_status,
 };
 
 fn receipt(policy_version: Option<i64>) -> ChangeReceipt {
@@ -165,4 +165,12 @@ fn a_fence_that_every_pod_answered_is_complete() {
     let response = (StatusCode::OK, change_headers(&fenced)).into_response();
 
     assert_eq!(header(&response, &IAM_PROPAGATION), ["complete"]);
+}
+
+#[test]
+fn a_write_that_waited_for_nothing_has_no_propagation_headers() {
+    assert_eq!(
+        propagation_headers(None),
+        Vec::<(axum::http::HeaderName, String)>::new()
+    );
 }

@@ -115,6 +115,8 @@ fn adapters() -> Adapters {
         upstreams: Arc::new(FakeUpstreamRepository::new()),
         routes: Arc::new(FakeRouteRepository::new()),
         rate_policies: Arc::new(FakeRatePolicyRepository::new()),
+        propagation: None,
+        user_events: None,
         unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
         write_unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
         request_digester: Arc::new(FakeRequestDigester),

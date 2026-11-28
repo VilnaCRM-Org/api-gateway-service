@@ -326,6 +326,7 @@ fn the_activation_inputs_print_their_fields() {
             to: "rest:billing:GET /invoices".to_owned(),
         }],
         idempotency_key: None,
+        consistency: None,
     };
 
     assert_eq!(
@@ -334,7 +335,7 @@ fn the_activation_inputs_print_their_fields() {
             "CreateRestPermissionsInput {{ id: ID(\"{SPEC}\"), confirm_orphans: true, \
              confirm_flag_downgrade: false, renames: [KeyRenameInput {{ from: \
              \"rest:billing:GET /bills\", to: \"rest:billing:GET /invoices\" }}], \
-             idempotency_key: None }}"
+             idempotency_key: None, consistency: None }}"
         )
     );
 }
@@ -383,6 +384,7 @@ fn the_activation_inputs_are_read_from_graphql_objects_and_reject_other_values()
         "confirmFlagDowngrade",
         "renames",
         "idempotencyKey",
+        "consistency",
     ] {
         let wrong = Value::Object(
             [

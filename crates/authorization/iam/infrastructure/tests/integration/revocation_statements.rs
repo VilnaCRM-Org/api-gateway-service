@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     ActorRef, ChangeStatement, DecisionEffect, ExpiredRevocation, GlobalTokenCutoff,
-    IamUnitOfWork as _, PolicyState, RevocationRepository as _, RevocationSource,
-    RevocationStatement, SessionId, SessionRevocation, SessionRevocationId, StateKey,
-    StateRecordCodec as _, UserTokenCutoff,
+    IamUnitOfWork as _, InboundEvent, InboundOutcome, PolicyState, RepositoryError,
+    RevocationRepository as _, RevocationSource, RevocationStatement, SessionId, SessionRevocation,
+    SessionRevocationId, StateKey, StateRecordCodec as _, UserTokenCutoff,
 };
 use iam_infrastructure::{JsonStateRecordCodec, PgIamUnitOfWork, PgRevocationRepository};
 use shared_domain::Uuid;
@@ -355,4 +355,97 @@ async fn pruning_an_expired_user_cutoff_writes_a_tombstone_and_never_touches_the
         rows.last().unwrap(),
         &(format!("revocation/user/{USER}"), None)
     );
+}
+
+fn inbound(offset: i64) -> InboundEvent {
+    InboundEvent {
+        event_id: Uuid::parse(SECOND).unwrap(),
+        topic: "user.events.v1".to_owned(),
+        partition: 2,
+        offset,
+        event_type: "user.session.revoked".to_owned(),
+        outcome: InboundOutcome::Applied,
+        error: None,
+        processed_at: at(1_800_000_000),
+    }
+}
+
+async fn inbound_rows(pool: &PgPool) -> Vec<(String, i32, i64, String)> {
+    sqlx::query_as::<_, (String, i32, i64, String)>(
+        r#"SELECT topic, partition, "offset", outcome FROM iam_inbound_events ORDER BY "offset""#,
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_consumed_event_is_recorded_in_the_transaction_of_its_revocation(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    let revocation = session(FIRST, "sid-1", 1_800_000_000);
+
+    commit(
+        &pool,
+        &mut rng,
+        vec![
+            RevocationStatement::Inbound(inbound(7)),
+            RevocationStatement::Session(revocation.clone()),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        inbound_rows(&pool).await,
+        [("user.events.v1".to_owned(), 2, 7, "applied".to_owned())]
+    );
+    let stored = PgRevocationRepository::new(pool.clone())
+        .session_revocation(&revocation.session)
+        .await
+        .unwrap();
+    assert_eq!(stored, Some(revocation));
+    assert_eq!(state_rows(&pool).await.len(), 1);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_redelivered_event_refuses_its_change_and_leaves_no_second_revocation(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    commit(
+        &pool,
+        &mut rng,
+        vec![
+            RevocationStatement::Inbound(inbound(7)),
+            RevocationStatement::Session(session(FIRST, "sid-1", 1_800_000_000)),
+        ],
+    )
+    .await;
+    let versions: i64 = sqlx::query_scalar("SELECT version FROM iam_policy_epoch WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let again = rebuilt(
+        &iam_change(&mut rng, DecisionEffect::RevocationClass, 0),
+        |parts| {
+            parts.statements = vec![
+                ChangeStatement::from(RevocationStatement::Inbound(inbound(8))),
+                ChangeStatement::from(RevocationStatement::UserCutoff(user_cutoff(1_800_000_100))),
+            ];
+        },
+    );
+    let refused = PgIamUnitOfWork::new(pool.clone())
+        .commit(again, iam_domain::WriteMode::Published)
+        .await;
+
+    assert!(matches!(refused, Err(RepositoryError::AlreadyExists)));
+    assert_eq!(inbound_rows(&pool).await.len(), 1);
+    let cutoffs: i64 = sqlx::query_scalar("SELECT count(*) FROM iam_user_token_validity")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(cutoffs, 0);
+    let after: i64 = sqlx::query_scalar("SELECT version FROM iam_policy_epoch WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, versions);
 }

@@ -100,7 +100,7 @@ async fn a_revoked_session_is_written_with_its_event_and_audit_record_as_a_revoc
     assert_eq!(parts.audit.parts().action.as_str(), "session.revoke");
     assert_eq!(
         statement.state_key(),
-        StateKey::SessionRevocation(session("sid-1"))
+        Some(StateKey::SessionRevocation(session("sid-1")))
     );
 }
 
@@ -215,4 +215,16 @@ fn the_parts_of_an_empty_session_list_name_the_user_and_revoke_nothing() {
     assert_eq!(events.len(), 0);
     assert_eq!(target.id, USER);
     assert_eq!(target.after, format!("sessions=0 user={USER}"));
+}
+
+#[tokio::test]
+async fn revoking_sessions_defaults_to_the_propagated_mode() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+
+    handler(FakeTokenLifetimeFloor::new(), &unit_of_work)
+        .handle(command(&["sid-1"]))
+        .await
+        .unwrap();
+
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Propagated]);
 }

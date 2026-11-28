@@ -252,6 +252,7 @@ services:
       - kafka:19092
       - ${POLICY_TOPIC:-iam.policy.state.v1}
       - ${EVENTS_TOPIC:-iam.events.v1}
+      - ${USER_EVENTS_TOPIC:-user.events.v1}
     depends_on:
       kafka:
         condition: service_healthy

@@ -72,7 +72,7 @@ async fn the_global_cutoff_is_set_at_the_commit_time_plus_the_margin_with_its_ev
     );
     assert_eq!(cutoff.set_by, actor());
     assert_eq!(cutoff.set_at, at());
-    assert_eq!(statement.state_key(), StateKey::GlobalRevocation);
+    assert_eq!(statement.state_key(), Some(StateKey::GlobalRevocation));
     assert_eq!(
         parts.events.first().unwrap().parts().event_type.as_str(),
         "iam.global_tokens.cut_off"
@@ -87,4 +87,13 @@ async fn a_failing_unit_of_work_is_a_storage_failure() {
     let error = handler(&unit_of_work).handle(command()).await.unwrap_err();
 
     assert!(matches!(error, IamError::Storage(_)));
+}
+
+#[tokio::test]
+async fn the_global_cutoff_defaults_to_the_propagated_mode() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+
+    handler(&unit_of_work).handle(command()).await.unwrap();
+
+    assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Propagated]);
 }

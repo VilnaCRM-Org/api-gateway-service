@@ -454,6 +454,7 @@ fn every_variable_accepts_a_valid_value() {
             fleet_label: some("part-of=iam-gateway"),
             hard_bound: some("5s"),
         },
+        user_events: valid().user_events,
         route_configuration: valid().route_configuration,
         iam_namespace: some("iam"),
         access_log_query: AccessLogQueryArgs {
@@ -1104,7 +1105,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 65] = [
+const FIELDS: [(&str, Mutator, &str); 68] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -1404,6 +1405,27 @@ const FIELDS: [(&str, Mutator, &str); 65] = [
         "FRESHNESS_HARD_BOUND",
         |a| a.sync_fence.hard_bound = some("x"),
         "FRESHNESS_HARD_BOUND",
+    ),
+    (
+        "USER_EVENTS_TOPIC",
+        |a| a.user_events.topic = some("x y"),
+        "USER_EVENTS_TOPIC",
+    ),
+    (
+        "USER_EVENTS_CONSUMER_GROUP",
+        |a| {
+            a.user_events.topic = some("user.events.v1");
+            a.user_events.consumer_group = some("x y");
+        },
+        "USER_EVENTS_CONSUMER_GROUP",
+    ),
+    (
+        "POD_NAME",
+        |a| {
+            a.user_events.topic = some("user.events.v1");
+            a.user_events.client_suffix = some("x y");
+        },
+        "POD_NAME",
     ),
 ];
 
@@ -1708,7 +1730,7 @@ fn the_gateway_defaults_are_the_documented_ones() {
 
     assert_eq!(config.app_env, AppEnv::Test);
     assert_eq!(config.log_level, "info");
-    assert_eq!(config.shutdown_grace_period, Duration::from_secs(10));
+    assert_eq!(config.shutdown_grace_period, Duration::from_secs(20));
     assert_eq!(config.listen, "0.0.0.0:8443".parse::<SocketAddr>().unwrap());
     assert_eq!(
         config.internal_listen,
@@ -2621,6 +2643,53 @@ fn a_stream_idle_timeout_that_is_not_a_positive_duration_names_its_variable(#[ca
 }
 
 #[test]
+fn the_gateway_grace_period_is_twenty_seconds_unless_set() {
+    let mut args = valid_gateway();
+    assert_eq!(
+        GatewayConfig::from_args(&args)
+            .unwrap()
+            .shutdown_grace_period,
+        Duration::from_secs(20)
+    );
+
+    args.service.shutdown_grace_period = some("7s");
+
+    assert_eq!(
+        GatewayConfig::from_args(&args)
+            .unwrap()
+            .shutdown_grace_period,
+        Duration::from_secs(7)
+    );
+}
+
+#[test]
+fn the_drain_propagation_delay_defaults_to_forty_five_seconds() {
+    let config = GatewayConfig::from_args(&valid_gateway()).unwrap();
+
+    assert_eq!(config.drain_propagation_delay, Duration::from_secs(45));
+}
+
+#[test]
+fn a_drain_propagation_delay_is_taken_as_given() {
+    let mut args = valid_gateway();
+    args.drain_propagation_delay = some("3s");
+
+    let config = GatewayConfig::from_args(&args).unwrap();
+
+    assert_eq!(config.drain_propagation_delay, Duration::from_secs(3));
+}
+
+#[rstest]
+#[case("0s")]
+#[case("soon")]
+fn a_drain_propagation_delay_that_is_not_a_positive_duration_names_its_variable(#[case] raw: &str) {
+    let mut args = valid_gateway();
+    args.drain_propagation_delay = some(raw);
+
+    assert_eq!(gateway_variables(&args), vec!["DRAIN_PROPAGATION_DELAY"]);
+}
+
+#[test]
 fn the_stream_max_lifetime_defaults_to_one_hour() {
     let config = GatewayConfig::from_args(&valid_gateway()).unwrap();
 
@@ -2825,4 +2894,44 @@ fn a_readiness_az_floor_out_of_range_names_its_variable(#[case] raw: &str) {
     args.readiness_az_floor = some(raw);
 
     assert_eq!(gateway_variables(&args), vec!["READINESS_AZ_FLOOR"]);
+}
+
+#[test]
+fn the_configuration_carries_the_consumer_of_the_user_events() {
+    let mut args = valid();
+    args.user_events = crate::cli::UserEventsArgs {
+        topic: some("user.events.v1"),
+        consumer_group: some("group-a"),
+        client_suffix: some("pod-a"),
+    };
+
+    let config = Config::from_args(args).unwrap();
+
+    assert_eq!(
+        config.user_events,
+        Some(UserEventsSettings {
+            topic: "user.events.v1".to_owned(),
+            group: "group-a".to_owned(),
+            client_id: "iam-control-user-events-pod-a".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn the_default_configuration_has_no_consumer_of_the_user_events() {
+    assert_eq!(Config::from_args(valid()).unwrap().user_events, None);
+}
+
+#[test]
+fn a_user_events_topic_that_is_a_topic_of_iam_names_the_variable() {
+    let mut args = valid();
+    args.user_events.topic = some("iam.events.v1");
+
+    assert_eq!(
+        problems(args),
+        [(
+            "USER_EVENTS_TOPIC",
+            "must differ from POLICY_TOPIC and EVENTS_TOPIC".to_owned()
+        )]
+    );
 }

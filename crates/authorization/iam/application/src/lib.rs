@@ -96,6 +96,7 @@ pub mod sync_fence_coordinator;
 mod sync_fence_fixtures;
 #[cfg(test)]
 mod upstream_fixtures;
+pub mod user_event_consumer;
 #[cfg(test)]
 mod user_role_fixtures;
 #[cfg(test)]
@@ -121,6 +122,10 @@ pub use bulk_role_deletion::{RoleDeletionChunkCommitter, RoleDeletionPorts};
 pub use caller_rule::{CallerRule, target_services};
 pub use command::apply_route_configuration::{
     ApplyRouteConfigurationCommand, ApplyRouteConfigurationCommandHandler,
+};
+pub use command::apply_user_revocation_event::{
+    ApplyUserRevocationEventCommand, ApplyUserRevocationEventCommandHandler,
+    ApplyUserRevocationPorts, ApplyUserRevocationSettings,
 };
 pub use command::assign_user_role::{AssignUserRoleCommand, AssignUserRoleCommandHandler};
 pub use command::bootstrap_iam::{BootstrapIamCommand, BootstrapIamCommandHandler};
@@ -269,6 +274,13 @@ pub use query::get_openapi_specs::{
     GetOpenApiSpecsQuery, GetOpenApiSpecsQueryHandler, OpenApiSpecPage, OpenApiSpecSummary,
 };
 pub use query::get_policy_epoch::{GetPolicyEpochQuery, GetPolicyEpochQueryHandler};
+pub use query::get_policy_status::{
+    GetPolicyStatusQuery, GetPolicyStatusQueryHandler, PodPolicyState, PolicyStatus,
+    PolicyStatusPorts,
+};
+pub use query::get_policy_version_propagation::{
+    GetPolicyVersionPropagationQuery, GetPolicyVersionPropagationQueryHandler, PolicyPropagation,
+};
 pub use query::get_rate_policy::{GetRatePolicyQuery, GetRatePolicyQueryHandler};
 pub use query::get_rest_permission::{GetRestPermissionQuery, GetRestPermissionQueryHandler};
 pub use query::get_rest_permissions::{
@@ -345,3 +357,7 @@ pub use singleton_loop::{
 };
 pub use snapshot_policy_reads::{FreshPolicyView, SnapshotPolicyReads, SnapshotUnavailable};
 pub use sync_fence_coordinator::{SyncFenceCoordinator, SyncFencePorts, SyncFenceSettings};
+pub use user_event_consumer::{
+    RevocationFence, UserEventConsumer, UserEventConsumerPorts, UserEventConsumerSettings,
+    UserEventLagGauge,
+};

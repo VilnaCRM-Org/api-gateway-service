@@ -107,7 +107,7 @@ impl ChangeStatement {
                 vec![StateKey::Subject(statement.user_role().subject.clone())]
             }
             Self::SaveGateway(statement) => vec![statement.state_key()],
-            Self::SaveRevocation(statement) => vec![statement.state_key()],
+            Self::SaveRevocation(statement) => statement.state_key().into_iter().collect(),
             Self::ApplyCatalogue(statement) => {
                 let parts = statement.parts();
                 parts

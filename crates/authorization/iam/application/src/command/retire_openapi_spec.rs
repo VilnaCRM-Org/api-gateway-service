@@ -93,12 +93,10 @@ impl RetireOpenApiSpecCommandHandler {
         })
         .map_err(|_refused| IamError::Conflict)?;
         let epoch = self.reads.policy_epochs.current().await?;
-        let change = self
+        let (change, mode) = self
             .change_of(command, &mut spec, epoch.version(), now)
             .await?;
-        self.unit_of_work
-            .commit(change, iam_domain::WriteMode::Published)
-            .await?;
+        self.unit_of_work.commit(change, mode).await?;
         Ok(())
     }
 
@@ -109,12 +107,13 @@ impl RetireOpenApiSpecCommandHandler {
         spec: &mut OpenApiSpec,
         locked: PolicyVersion,
         now: SystemTime,
-    ) -> Result<IamChange, IamError> {
+    ) -> Result<(IamChange, iam_domain::WriteMode), IamError> {
         let service = spec.parts().content.service.clone();
         let retirement = self
             .retirement(spec, &service, command.confirm_orphans, now)
             .await?;
         let plan = plan_retirement(retirement)?;
+        let mode = plan.mode();
         retirement_change(RetirementChange {
             change_id: command.change_id,
             actor: command.actor,
@@ -129,6 +128,7 @@ impl RetireOpenApiSpecCommandHandler {
             at: now,
             uuid_generator: self.uuid_generator.as_ref(),
         })
+        .map(|change| (change, mode))
     }
 
     /// What the retirement is decided against.

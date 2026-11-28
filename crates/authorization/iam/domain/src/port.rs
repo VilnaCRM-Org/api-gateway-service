@@ -40,6 +40,7 @@ pub mod policy_state_inventory;
 pub mod policy_tail_log;
 pub mod policy_view;
 pub mod propagation_store;
+pub mod publication_reader;
 pub mod rate_limit_store;
 pub mod rate_policy_repository;
 pub mod ready_peers;
@@ -62,6 +63,8 @@ pub mod token_memo;
 pub mod token_repository;
 pub mod upstream_forwarder;
 pub mod upstream_repository;
+pub mod user_event_lag;
+pub mod user_event_source;
 pub mod user_role_repository;
 
 use shared_domain::BoxError;

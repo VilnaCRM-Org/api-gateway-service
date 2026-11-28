@@ -445,7 +445,7 @@ paths:
       tags:
       - iam
       summary: Retrieves a bulk operation.
-      description: 'Returns the bulk operation with the identifier: its kind, status, applied and total records, the policy versions of its first and last chunk, its requester and, for a failed operation, its error. `propagation` is `null` until the chunks of a revocation-class operation are fenced by the pods'' acknowledgements.'
+      description: 'Returns the bulk operation with the identifier: its kind, status, applied and total records, the policy versions of its first and last chunk, its requester and, for a failed operation, its error. `propagation` reports how Sync-Fence ended for the last fenced chunk of a revocation-class operation, such as a role deletion (`status` `COMPLETE` or `BOUNDED`, the policy version and the pod counts), and is `null` until a chunk is fenced and for an operation that only adds grants.'
       operationId: api_bulk_operations_id_get
       parameters:
       - name: id
@@ -669,6 +669,14 @@ paths:
           type:
           - string
           - 'null'
+      - name: Prefer
+        in: header
+        description: 'What the write waits for: `wait=propagated` (the default of the global cut-off, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version.'
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -694,7 +702,7 @@ paths:
             iam-propagation:
               schema:
                 type: string
-              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which the global cut-off does unless `Prefer: wait=published` says otherwise.'
             iam-propagation-pods-acknowledged:
               schema:
                 type: string
@@ -1299,6 +1307,14 @@ paths:
           type:
           - string
           - 'null'
+      - name: Prefer
+        in: header
+        description: 'What the write waits for: `wait=propagated` (the default of an activation that orphans grants) waits until every gateway pod enforces the change or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of an activation that orphans nothing.'
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -1324,6 +1340,10 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which an activation that orphans grants does unless `Prefer: wait=published` says otherwise.'
           content:
             application/json:
               schema:
@@ -1406,6 +1426,14 @@ paths:
           type:
           - string
           - 'null'
+      - name: Prefer
+        in: header
+        description: 'What the write waits for: `wait=propagated` (the default of a retirement that orphans grants) waits until every gateway pod enforces the change or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of a retirement that orphans nothing.'
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -1420,6 +1448,10 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a retirement that orphans grants does unless `Prefer: wait=published` says otherwise.'
           content:
             application/json:
               schema:
@@ -1828,6 +1860,14 @@ paths:
           type:
           - string
           - 'null'
+      - name: Prefer
+        in: header
+        description: 'What the write waits for: `wait=propagated` (the default of an activation that orphans grants) waits until every gateway pod enforces the change or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of an activation that orphans nothing.'
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -1853,6 +1893,10 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which an activation that orphans grants does unless `Prefer: wait=published` says otherwise.'
           content:
             application/json:
               schema:
@@ -1935,6 +1979,14 @@ paths:
           type:
           - string
           - 'null'
+      - name: Prefer
+        in: header
+        description: 'What the write waits for: `wait=propagated` (the default of a retirement that orphans grants) waits until every gateway pod enforces the change or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of a retirement that orphans nothing.'
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -1949,6 +2001,10 @@ paths:
               schema:
                 type: string
               description: The policy version that the change produced.
+            iam-propagation:
+              schema:
+                type: string
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a retirement that orphans grants does unless `Prefer: wait=published` says otherwise.'
           content:
             application/json:
               schema:
@@ -2091,6 +2147,117 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '422':
           description: 'Validation failed: a missing or invalid reason, an invalid idempotency key, or the idempotency key was used for another request.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/policy-status:
+    get:
+      tags:
+      - iam
+      summary: Retrieves the propagation status of the policy.
+      description: Returns the committed policy version, the published version and its offset in the state topic, the log epoch, the age of the oldest outbox row that Kafka did not acknowledge, the lag of the User service consumer and, per gateway pod, the applied version and the age of its freshness proof. A status whose Kafka metadata or pod list cannot be read is a 503.
+      operationId: api_policy_status_get
+      responses:
+        '200':
+          description: The policy status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyStatus'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller lacks the permission of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: The Kafka metadata or the gateway pods cannot be read.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/policy-versions/{version}/propagation:
+    get:
+      tags:
+      - iam
+      summary: Waits for a policy version to reach the gateway pods.
+      description: 'Waits as the write in `propagated` mode does for a published policy version: `complete` once every gateway pod enforces it, `bounded` with the pod counts when the bound of `FRESHNESS_HARD_BOUND` plus `SYNC_FENCE_MARGIN` passed first. A version that is not published yet is a 422.'
+      operationId: api_policy_versions_version_propagation_get
+      parameters:
+      - name: version
+        in: path
+        description: The policy version
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      responses:
+        '200':
+          description: The outcome of the wait.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyVersionPropagation'
+        '400':
+          description: Invalid version.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller lacks the permission of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The version is not published or not a whole number.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: The gateway pods cannot be listed.
           content:
             application/problem+json:
               schema:
@@ -3116,7 +3283,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
+        description: 'What the write waits for: `wait=propagated` (the default of a role deletion, which revokes every assignment of the role) waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version.'
         required: false
         schema:
           type:
@@ -3478,7 +3645,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
+        description: 'What the write waits for: `wait=propagated` (the default of a replacement that removes at least one key) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of a replacement that only adds keys.'
         required: false
         schema:
           type:
@@ -3509,7 +3676,7 @@ paths:
             iam-propagation:
               schema:
                 type: string
-              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a replacement that removes at least one key does unless `Prefer: wait=published` says otherwise.'
             iam-propagation-pods-acknowledged:
               schema:
                 type: string
@@ -3698,7 +3865,7 @@ paths:
           type: string
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
+        description: 'What the write waits for: `wait=propagated` (the default of a set whose diff deletes a route, clears `anonymous` or moves `enforcement` from `audit` to `enforce`) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of any other set.'
         required: false
         schema:
           type:
@@ -3736,7 +3903,7 @@ paths:
             iam-propagation:
               schema:
                 type: string
-              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a set whose diff deletes a route, clears `anonymous` or moves `enforcement` from `audit` to `enforce` does unless `Prefer: wait=published` says otherwise.'
             iam-propagation-pods-acknowledged:
               schema:
                 type: string
@@ -4166,7 +4333,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
+        description: 'What the write waits for: `wait=propagated` (the default of a deletion, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version.'
         required: false
         schema:
           type:
@@ -4206,7 +4373,7 @@ paths:
             iam-propagation:
               schema:
                 type: string
-              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a deletion does unless `Prefer: wait=published` says otherwise.'
             iam-propagation-pods-acknowledged:
               schema:
                 type: string
@@ -4306,7 +4473,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
+        description: 'What the write waits for: `wait=propagated` (the default of an update that clears `anonymous` or moves `enforcement` from `audit` to `enforce`) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of any other update.'
         required: false
         schema:
           type:
@@ -4337,7 +4504,7 @@ paths:
             iam-propagation:
               schema:
                 type: string
-              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which an update that clears `anonymous` or moves `enforcement` from `audit` to `enforce` does unless `Prefer: wait=published` says otherwise.'
             iam-propagation-pods-acknowledged:
               schema:
                 type: string
@@ -4792,6 +4959,14 @@ paths:
           type:
           - string
           - 'null'
+      - name: Prefer
+        in: header
+        description: 'What the write waits for: `wait=propagated` (the default of a session revocation or token cut-off, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version.'
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -4817,7 +4992,7 @@ paths:
             iam-propagation:
               schema:
                 type: string
-              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a session revocation or token cut-off does unless `Prefer: wait=published` says otherwise.'
             iam-propagation-pods-acknowledged:
               schema:
                 type: string
@@ -5948,7 +6123,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
+        description: 'What the write waits for: `wait=propagated` (the default of a revocation, which removes access) waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version.'
         required: false
         schema:
           type:
@@ -5988,7 +6163,7 @@ paths:
             iam-propagation:
               schema:
                 type: string
-              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which a revocation does unless `Prefer: wait=published` says otherwise.'
             iam-propagation-pods-acknowledged:
               schema:
                 type: string
@@ -6076,7 +6251,7 @@ paths:
           - 'null'
       - name: Prefer
         in: header
-        description: 'What the write waits for: `wait=published` (the default) returns once Kafka acknowledged the policy version, `wait=propagated` also waits until every gateway pod enforces it or the Sync-Fence bound passes.'
+        description: 'What the write waits for: `wait=propagated` (the default of an update that sets an expiry or shortens it) also waits until every gateway pod enforces it or the Sync-Fence bound passes; `wait=published` returns once Kafka acknowledged the policy version, and is the default of an update that extends or clears the expiry.'
         required: false
         schema:
           type:
@@ -6107,7 +6282,7 @@ paths:
             iam-propagation:
               schema:
                 type: string
-              description: '`complete` or `bounded`; present when the write waited for Sync-Fence (`Prefer: wait=propagated`), `complete` when every gateway pod enforces the change and `bounded` when the bound passed with a pod that did not answer.'
+              description: '`complete` when every gateway pod enforces the change, `bounded` when the Sync-Fence bound passed with a pod that did not answer; present when the write waited for Sync-Fence, which an update that sets an expiry or shortens it does unless `Prefer: wait=published` says otherwise.'
             iam-propagation-pods-acknowledged:
               schema:
                 type: string
@@ -6735,8 +6910,10 @@ components:
           oneOf:
           - $ref: '#/components/schemas/BulkOperationPropagation'
             description: |-
-              The propagation of a revocation-class bulk operation; `null` until the chunks of such an
-              operation are fenced by the pods' acknowledgements.
+              The propagation of a revocation-class bulk operation: how Sync-Fence ended for the last
+              chunk that was fenced, with the pod counts; `null` until a chunk is fenced and for an
+              operation whose chunks are never fenced, such as a catalogue operation that only adds
+              grants.
           - type: 'null'
         requester:
           type: string
@@ -6801,8 +6978,10 @@ components:
           minimum: 0
         status:
           type: string
-          description: '`pending`, `acknowledged` or `timed_out`.'
-          example: acknowledged
+          description: |-
+            `COMPLETE` when every gateway pod enforces the version, `BOUNDED` when the Sync-Fence bound
+            passed with a pod that did not answer.
+          example: COMPLETE
     CoordinateFlags:
       type: object
       description: The two flags of a coordinate.
@@ -7874,6 +8053,111 @@ components:
         role:
           type: string
           description: The identifier of the role that holds the grant.
+    PodPolicyStatus:
+      type: object
+      description: What one gateway pod reported.
+      required:
+      - name
+      properties:
+        appliedVersion:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: The policy version the pod enforces; null while it holds no snapshot or did not answer.
+        name:
+          type: string
+          description: The name of the pod.
+          example: iam-gateway-7d9f8b6c5-x2x4k
+        proofAgeMs:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: |-
+            The age of the pod's freshness proof in milliseconds; null while it holds none or the pod
+            did not answer.
+          minimum: 0
+    PolicyStatus:
+      type: object
+      description: How far the policy travelled.
+      required:
+      - committedVersion
+      - logEpoch
+      - outboxAgeMs
+      - userEventsConsumerLagMs
+      - pods
+      properties:
+        committedVersion:
+          type: integer
+          format: int64
+          description: The policy version of the system of record.
+        logEpoch:
+          type: integer
+          format: int64
+          description: The epoch of the policy log.
+        outboxAgeMs:
+          type: integer
+          format: int64
+          description: |-
+            The age in milliseconds of the oldest outbox row that Kafka did not acknowledge; 0 when
+            every row is published.
+          minimum: 0
+        pods:
+          type: array
+          items:
+            $ref: '#/components/schemas/PodPolicyStatus'
+          description: The gateway pods with the version each enforces and the age of its proof.
+        publishedOffset:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: |-
+            The offset of the published version's `__head` record in the state topic; null while there
+            is none.
+        publishedVersion:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: The newest policy version that Kafka acknowledged; null while there is none.
+        userEventsConsumerLagMs:
+          type: integer
+          format: int64
+          description: |-
+            How far in milliseconds the consumer of the User service events is behind; 0 when it is not
+            behind.
+          minimum: 0
+    PolicyVersionPropagation:
+      type: object
+      description: How far a published policy version travelled.
+      required:
+      - policyVersion
+      - status
+      - podsAcknowledged
+      - podsTimedOut
+      properties:
+        podsAcknowledged:
+          type: integer
+          format: int32
+          description: The number of gateway pods that enforce the version.
+          minimum: 0
+        podsTimedOut:
+          type: integer
+          format: int32
+          description: The number of gateway pods that did not answer within the bound.
+          minimum: 0
+        policyVersion:
+          type: integer
+          format: int64
+          description: The policy version that was waited for.
+        status:
+          type: string
+          description: |-
+            `complete` when every gateway pod enforces the version, `bounded` when the Sync-Fence bound
+            passed with a pod that did not answer.
+          example: complete
     Problem:
       type: object
       description: An RFC 9457 problem document.

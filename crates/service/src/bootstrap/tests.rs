@@ -143,6 +143,8 @@ fn adapters() -> Adapters {
         upstreams: Arc::new(FakeUpstreamRepository::new()),
         routes: Arc::new(FakeRouteRepository::new()),
         rate_policies: Arc::new(FakeRatePolicyRepository::new()),
+        propagation: None,
+        user_events: None,
         unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
         write_unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
         request_digester: Arc::new(FakeRequestDigester),
@@ -1348,4 +1350,142 @@ mod access_validation {
         assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
         assert_eq!(answer.headers[header::WWW_AUTHENTICATE], "Bearer");
     }
+}
+
+fn propagation_adapters(
+    store: test_support::propagation_store::FakePropagationStore,
+) -> super::PropagationAdapters {
+    use iam_application::{SyncFenceCoordinator, SyncFencePorts, SyncFenceSettings};
+    use iam_infrastructure::{HyperAppliedPoller, StaticPodLister};
+    use test_support::boot_clock::FakeBootClock;
+    use test_support::peer_freshness_reader::FakePeerFreshnessReader;
+    use test_support::publication_reader::FakePublicationReader;
+    use test_support::user_event_lag::FakeUserEventLag;
+
+    let pods = Arc::new(StaticPodLister::parse("gateway-1=127.0.0.1:1").unwrap());
+    let boot_clock = Arc::new(FakeBootClock::new());
+    let coordinator = Arc::new(SyncFenceCoordinator::new(
+        SyncFencePorts {
+            pods: Arc::<StaticPodLister>::clone(&pods),
+            poller: Arc::new(HyperAppliedPoller::new()),
+            clock: Arc::<FakeBootClock>::clone(&boot_clock),
+        },
+        SyncFenceSettings {
+            hard_bound: Duration::from_secs(5),
+            margin: Duration::from_millis(500),
+        },
+    ));
+    super::PropagationAdapters {
+        pods,
+        coordinator,
+        boot_clock,
+        freshness: Arc::new(FakePeerFreshnessReader::new()),
+        publication: Arc::new(FakePublicationReader::new()),
+        store: Arc::new(store),
+        user_events: Arc::new(FakeUserEventLag::caught_up()),
+    }
+}
+
+#[tokio::test]
+async fn the_policy_status_and_the_propagation_wait_are_answered_from_the_propagation_adapters() {
+    let mut wired = adapters();
+    wired.propagation = Some(propagation_adapters(
+        test_support::propagation_store::FakePropagationStore::new(),
+    ));
+    let (_commands, queries) = super::register_buses(&wired, &config("test")).unwrap();
+
+    let status = queries
+        .ask(iam_application::GetPolicyStatusQuery)
+        .await
+        .unwrap();
+    let wait = queries
+        .ask(iam_application::GetPolicyVersionPropagationQuery { version: 3 })
+        .await;
+
+    assert_eq!(status.committed_version.value(), 0);
+    assert_eq!(status.pods.len(), 1);
+    assert!(matches!(
+        wait,
+        Err(shared_domain::BusError::Handler(
+            iam_application::IamError::Invalid(_)
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn without_the_propagation_adapters_neither_query_is_registered() {
+    let (_commands, queries) = super::register_buses(&adapters(), &config("test")).unwrap();
+
+    let status = queries.ask(iam_application::GetPolicyStatusQuery).await;
+    let wait = queries
+        .ask(iam_application::GetPolicyVersionPropagationQuery { version: 3 })
+        .await;
+
+    assert!(matches!(
+        status,
+        Err(shared_domain::BusError::NotRegistered { .. })
+    ));
+    assert!(matches!(
+        wait,
+        Err(shared_domain::BusError::NotRegistered { .. })
+    ));
+}
+
+/// The adapters of a consumer of the User service events over a broker that cannot be reached.
+fn user_event_adapters() -> super::UserEventAdapters {
+    use iam_application::{UserEventConsumerSettings, UserEventLagGauge};
+    use iam_infrastructure::{KrafkaUserEventSource, UserEventSettings};
+
+    let source = KrafkaUserEventSource::new(
+        &config("test").kafka,
+        UserEventSettings {
+            topic: "user.events.v1".to_owned(),
+            group: "iam-control-user-events".to_owned(),
+            client_id: "iam-control-user-events-test".to_owned(),
+        },
+    );
+    super::UserEventAdapters {
+        source: Arc::new(source),
+        lag: UserEventLagGauge::new(),
+        settings: UserEventConsumerSettings {
+            retry_delay: Duration::from_millis(50),
+            publish_wait: Duration::from_millis(100),
+        },
+        clock_skew: Duration::from_secs(30),
+    }
+}
+
+#[test]
+fn no_consumer_of_the_user_events_is_wired_without_a_topic_or_without_the_fence() {
+    let mut without_fence = adapters();
+    without_fence.user_events = Some(user_event_adapters());
+
+    assert!(super::user_events::consumer(&adapters()).is_none());
+    assert!(super::user_events::consumer(&without_fence).is_none());
+}
+
+#[tokio::test]
+async fn the_serve_mode_adds_the_consumer_of_the_user_events_and_the_test_mode_does_not() {
+    let mut wired = adapters();
+    wired.user_events = Some(user_event_adapters());
+    wired.propagation = Some(propagation_adapters(
+        test_support::propagation_store::FakePropagationStore::new(),
+    ));
+    let (stop, stopping) = watch::channel(false);
+
+    let serve = start_tasks(&wired, TaskMode::Serve, stopping.clone());
+    let test = start_tasks(&wired, TaskMode::Test, stopping);
+
+    assert!(super::user_events::consumer(&wired).is_some());
+    assert_eq!(serve.len(), 5);
+    assert_eq!(test.len(), 1);
+    stop.send_replace(true);
+    assert_eq!(
+        serve.stop(Duration::from_secs(5)).await,
+        super::TaskStop::Drained
+    );
+    assert_eq!(
+        test.stop(Duration::from_secs(5)).await,
+        super::TaskStop::Drained
+    );
 }

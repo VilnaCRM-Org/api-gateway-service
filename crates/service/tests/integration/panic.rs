@@ -117,6 +117,8 @@ async fn a_panic_is_one_json_line_with_the_request_id_and_a_500_problem() {
         upstreams: Arc::new(FakeUpstreamRepository::new()),
         routes: Arc::new(FakeRouteRepository::new()),
         rate_policies: Arc::new(FakeRatePolicyRepository::new()),
+        propagation: None,
+        user_events: None,
         unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
         write_unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
         request_digester: Arc::new(FakeRequestDigester),

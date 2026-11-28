@@ -5,6 +5,7 @@ use shared_domain::Uuid;
 use super::RevocationStatement;
 use crate::revocation::expired_revocation::ExpiredRevocation;
 use crate::revocation::global_token_cutoff::GlobalTokenCutoff;
+use crate::revocation::inbound_event::{InboundEvent, InboundOutcome};
 use crate::revocation::revocation_source::RevocationSource;
 use crate::revocation::session_revocation::SessionRevocation;
 use crate::revocation::user_token_cutoff::UserTokenCutoff;
@@ -46,7 +47,9 @@ fn a_session_statement_names_the_session_record() {
 
     assert_eq!(
         statement.state_key(),
-        StateKey::SessionRevocation(SessionId::new("sid-1").unwrap())
+        Some(StateKey::SessionRevocation(
+            SessionId::new("sid-1").unwrap()
+        ))
     );
 }
 
@@ -60,7 +63,10 @@ fn a_user_cutoff_statement_names_the_user_record() {
         prune_after: at(),
     });
 
-    assert_eq!(statement.state_key(), StateKey::UserRevocation(user()));
+    assert_eq!(
+        statement.state_key(),
+        Some(StateKey::UserRevocation(user()))
+    );
 }
 
 #[test]
@@ -71,7 +77,7 @@ fn a_global_cutoff_statement_names_the_global_record() {
         set_at: at(),
     });
 
-    assert_eq!(statement.state_key(), StateKey::GlobalRevocation);
+    assert_eq!(statement.state_key(), Some(StateKey::GlobalRevocation));
 }
 
 #[test]
@@ -108,7 +114,26 @@ fn a_prune_statement_names_the_record_it_removes() {
 
     assert_eq!(
         session.state_key(),
-        StateKey::SessionRevocation(SessionId::new("sid-1").unwrap())
+        Some(StateKey::SessionRevocation(
+            SessionId::new("sid-1").unwrap()
+        ))
     );
-    assert_eq!(cutoff.state_key(), StateKey::UserRevocation(user()));
+    assert_eq!(cutoff.state_key(), Some(StateKey::UserRevocation(user())));
+}
+
+#[test]
+fn an_inbound_statement_names_no_state_record() {
+    let statement = RevocationStatement::Inbound(InboundEvent {
+        event_id: user(),
+        topic: "user.events.v1".to_owned(),
+        partition: 0,
+        offset: 7,
+        event_type: "user.deleted".to_owned(),
+        outcome: InboundOutcome::Applied,
+        error: None,
+        processed_at: at(),
+    });
+
+    assert_eq!(statement.state_key(), None);
+    assert_eq!(ChangeStatement::from(statement).state_keys(), Vec::new());
 }

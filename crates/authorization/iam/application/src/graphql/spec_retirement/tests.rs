@@ -332,25 +332,27 @@ fn the_retirement_inputs_print_their_fields() {
         id: async_graphql::ID::from(SPEC),
         confirm_orphans: true,
         idempotency_key: None,
+        consistency: None,
     };
     let openapi = super::RetireOpenApiSpecInput {
         id: async_graphql::ID::from(SPEC),
         confirm_orphans: false,
         idempotency_key: Some("retire-1".to_owned()),
+        consistency: None,
     };
 
     assert_eq!(
         format!("{graphql:?}"),
         format!(
             "RetireGraphQlSpecInput {{ id: ID(\"{SPEC}\"), confirm_orphans: true, \
-             idempotency_key: None }}"
+             idempotency_key: None, consistency: None }}"
         )
     );
     assert_eq!(
         format!("{openapi:?}"),
         format!(
             "RetireOpenApiSpecInput {{ id: ID(\"{SPEC}\"), confirm_orphans: false, \
-             idempotency_key: Some(\"retire-1\") }}"
+             idempotency_key: Some(\"retire-1\"), consistency: None }}"
         )
     );
 }
@@ -381,7 +383,7 @@ fn the_retirement_inputs_are_read_from_graphql_objects_and_reject_other_values()
     assert!(openapi.confirm_orphans);
     assert!(super::RetireGraphQlSpecInput::parse(Some(Value::Boolean(true))).is_err());
     assert!(super::RetireOpenApiSpecInput::parse(Some(Value::Boolean(true))).is_err());
-    for field in ["id", "confirmOrphans", "idempotencyKey"] {
+    for field in ["id", "confirmOrphans", "idempotencyKey", "consistency"] {
         let wrong = object(vec![
             ("id", Value::String(SPEC.to_owned())),
             (field, Value::Enum(Name::new("WRONG"))),

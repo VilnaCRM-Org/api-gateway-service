@@ -36,9 +36,9 @@ pub use clock::LinuxBootClock;
 pub use cursor_seal::HmacCursorSeal;
 pub use document_cache::{DocumentCacheSettings, MokaDocumentCache};
 pub use kafka::{
-    BOOTSTRAP_PRINCIPAL, KafkaSecret, KafkaSecurity, KafkaSettings, KrafkaPolicyLogProbe,
-    KrafkaPolicyLogProducer, KrafkaPolicyLogTail, KrafkaTopicInspector, ProbeCredentials,
-    RelayMode, SaslMechanism,
+    BOOTSTRAP_PRINCIPAL, IdleUserEventLag, KafkaSecret, KafkaSecurity, KafkaSettings,
+    KrafkaPolicyLogProbe, KrafkaPolicyLogProducer, KrafkaPolicyLogTail, KrafkaTopicInspector,
+    KrafkaUserEventSource, ProbeCredentials, RelayMode, SaslMechanism, UserEventSettings,
 };
 pub use kubernetes::{
     KubernetesEndpointWatch, KubernetesPodLister, KubernetesSettings, KubernetesSetupError,
@@ -61,6 +61,7 @@ pub use persistence::outbox_store::PgOutboxStore;
 pub use persistence::policy_read::{PgPolicyReadRepository, PolicyReadHook};
 pub use persistence::policy_state_inventory::PgPolicyStateInventory;
 pub use persistence::propagation_store::PgPropagationStore;
+pub use persistence::publication_reader::PgPublicationReader;
 pub use persistence::rate_policy::PgRatePolicyRepository;
 pub use persistence::rest_permission::PgRestPermissionRepository;
 pub use persistence::revocation::PgRevocationRepository;

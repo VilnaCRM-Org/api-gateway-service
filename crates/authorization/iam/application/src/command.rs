@@ -4,6 +4,7 @@
 //! The caller reads the result of a committed command through its change receipt.
 
 pub mod apply_route_configuration;
+pub mod apply_user_revocation_event;
 pub mod assign_user_role;
 pub mod bootstrap_iam;
 pub mod create_graphql_permissions;

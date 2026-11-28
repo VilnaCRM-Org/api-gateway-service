@@ -164,6 +164,7 @@ use crate::graphql::schema;
 use crate::http::AppState;
 use crate::http::router::assemble_with_iam_routes;
 use crate::openapi::{self, ExportError};
+use propagation::register_propagation_queries;
 
 pub use access_log_query::{HyperLokiQueryTransport, access_log_query};
 pub use access_log_store_probe::AccessLogStoreProbe;
@@ -173,7 +174,9 @@ pub use administrator::{
 pub use anti_entropy::AntiEntropyAdapters;
 pub use kafka_probe::KafkaProbe;
 pub use outbox_relay::{OutboxRelayAdapters, forward_notifications};
+pub use propagation::PropagationAdapters;
 pub use tasks::{TaskMode, TaskStop, TaskSupervisor, singleton_set, start_tasks};
+pub use user_events::UserEventAdapters;
 
 /// Every driven port of the application.
 #[derive(Debug)]
@@ -229,6 +232,12 @@ pub struct Adapters {
     pub routes: Arc<dyn RouteRepository>,
     /// Reader of the rate policies of the gateway configuration.
     pub rate_policies: Arc<dyn RatePolicyRepository>,
+    /// What the policy status and the propagation wait read; `None` registers neither, as in a
+    /// test that builds the application without Sync-Fence.
+    pub propagation: Option<PropagationAdapters>,
+    /// The consumer of the User service events; `None` starts no consumer, as when
+    /// `USER_EVENTS_TOPIC` is unset.
+    pub user_events: Option<UserEventAdapters>,
     /// Commits an administrative IAM change atomically.
     pub unit_of_work: Arc<dyn IamUnitOfWork>,
     /// Commits the changes of the REST and GraphQL writes and waits for the Kafka acknowledgement
@@ -317,9 +326,7 @@ impl Adapters {
     pub async fn connect(config: &Config) -> Result<Self, BootstrapError> {
         let pool = connect_lazy(&config.database)?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let (unit_of_work, write_unit_of_work) = units_of_work(config, &pool, &clock)?;
-        let access_tokens = access_token_verifier(config, Arc::clone(&clock))?;
-        let access_log_query = access_log_query(&config.access_log_query, config.app_env)?;
+        let wired = wired(config, &pool, &clock)?;
         Ok(Self {
             repository: Arc::new(PgExampleApiResourceRepository::new(pool.clone())),
             policy_epochs: Arc::new(PgPolicyEpochRepository::new(pool.clone())),
@@ -344,21 +351,23 @@ impl Adapters {
             upstreams: Arc::new(PgUpstreamRepository::new(pool.clone())),
             routes: Arc::new(PgRouteRepository::new(pool.clone())),
             rate_policies: Arc::new(PgRatePolicyRepository::new(pool.clone())),
-            unit_of_work,
-            write_unit_of_work,
+            propagation: Some(wired.propagation),
+            user_events: wired.user_events,
+            unit_of_work: wired.unit_of_work,
+            write_unit_of_work: wired.write_unit_of_work,
             request_digester: Arc::new(Sha256RequestDigester),
             user_roles: Arc::new(PgUserRoleRepository::new(pool.clone())),
             graphql_specs: Arc::new(PgGraphQlSpecRepository::new(pool.clone())),
             openapi_specs: Arc::new(PgOpenApiSpecRepository::new(pool.clone())),
             graphql_permissions: Arc::new(PgGraphQlPermissionRepository::new(pool.clone())),
             rest_permissions: Arc::new(PgRestPermissionRepository::new(pool.clone())),
-            tokens: token_repository(config, Arc::clone(&access_tokens), &clock, &pool),
+            tokens: token_repository(config, Arc::clone(&wired.access_tokens), &clock, &pool),
             revocations: Arc::new(PgRevocationRepository::new(pool.clone())),
             token_lifetime_floor: Arc::new(PgTokenLifetimeFloor::new(pool.clone())),
             max_token_lifetime: config.tokens.jwt.lifetime.max_lifetime(),
-            access_tokens,
-            probes: probes(config, pool, Arc::clone(&access_log_query)).await,
-            access_log_query,
+            access_tokens: wired.access_tokens,
+            probes: probes(config, pool, Arc::clone(&wired.access_log_query)).await,
+            access_log_query: wired.access_log_query,
             event_bus: event_bus(),
             clock,
             uuid_generator: Arc::new(UuidV7Generator),
@@ -380,6 +389,40 @@ impl Adapters {
     }
 }
 
+/// The adapters that are built from the Sync-Fence coordinator, and the two that can fail to build.
+struct Wired {
+    propagation: PropagationAdapters,
+    user_events: Option<UserEventAdapters>,
+    unit_of_work: Arc<dyn IamUnitOfWork>,
+    write_unit_of_work: Arc<dyn IamUnitOfWork>,
+    access_tokens: Arc<dyn AccessTokenVerifier>,
+    access_log_query: Arc<dyn AccessLogQuery>,
+}
+
+/// Builds the fence, the adapters that share it, the verifier of the access tokens and the reader
+/// of the access log.
+///
+/// # Errors
+///
+/// [`BootstrapError`] when the pods, the key file or the log store cannot be set up.
+fn wired(
+    config: &Config,
+    pool: &sqlx::PgPool,
+    clock: &Arc<dyn Clock>,
+) -> Result<Wired, BootstrapError> {
+    let fence = sync_fence::coordinator(config)?;
+    let (propagation, user_events) = user_events::wire(config, &fence, pool);
+    let (unit_of_work, write_unit_of_work) = units_of_work(config, pool, clock, fence);
+    Ok(Wired {
+        propagation,
+        user_events,
+        unit_of_work,
+        write_unit_of_work,
+        access_tokens: access_token_verifier(config, Arc::clone(clock))?,
+        access_log_query: access_log_query(&config.access_log_query, config.app_env)?,
+    })
+}
+
 /// The maintenance store, publishing to the events topic of the configuration.
 fn maintenance_store(config: &Config, pool: &sqlx::PgPool) -> Arc<dyn MaintenanceStore> {
     Arc::new(
@@ -390,22 +433,20 @@ fn maintenance_store(config: &Config, pool: &sqlx::PgPool) -> Arc<dyn Maintenanc
 /// The unit of work over PostgreSQL, and the one of the published and fenced writes.
 type UnitsOfWork = (Arc<dyn IamUnitOfWork>, Arc<dyn IamUnitOfWork>);
 
-/// The unit of work over PostgreSQL and the one of the published and fenced writes that wraps it.
-///
-/// # Errors
-///
-/// [`BootstrapError::PodDiscovery`] when the gateway pods cannot be listed through Kubernetes.
+/// The unit of work over PostgreSQL and the one of the published and fenced writes that wraps it,
+/// fenced by `fence`.
 fn units_of_work(
     config: &Config,
     pool: &sqlx::PgPool,
     clock: &Arc<dyn Clock>,
-) -> Result<UnitsOfWork, BootstrapError> {
+    fence: sync_fence::Fence,
+) -> UnitsOfWork {
     let unit_of_work: Arc<dyn IamUnitOfWork> = Arc::new(
         PgIamUnitOfWork::new(pool.clone())
             .with_policy_topic(config.kafka.policy_topic.clone())
             .with_events_topic(config.kafka.events_topic.clone()),
     );
-    let (fence, boot_clock) = sync_fence::coordinator(config)?;
+    let (coordinator, boot_clock) = fence;
     let write_unit_of_work: Arc<dyn IamUnitOfWork> = Arc::new(
         PublishingUnitOfWork::new(
             Arc::clone(&unit_of_work),
@@ -413,9 +454,9 @@ fn units_of_work(
             Arc::clone(clock),
             config.relay.publish_wait_timeout,
         )
-        .with_sync_fence(fence, boot_clock),
+        .with_sync_fence(coordinator, boot_clock),
     );
-    Ok((unit_of_work, write_unit_of_work))
+    (unit_of_work, write_unit_of_work)
 }
 
 /// The production probes: PostgreSQL over `pool`, an in-process cache, the SQS client, the
@@ -1231,6 +1272,7 @@ fn register_buses(adapters: &Adapters, config: &Config) -> Result<Buses, Bootstr
     let queries = register_security_audit_queries(queries, adapters)?;
     let queries = register_access_decision_queries(queries, adapters, config)?;
     let queries = register_revocation_queries(queries, adapters)?;
+    let queries = register_propagation_queries(queries, adapters)?;
     let queries = register_token_queries(queries, &adapters.tokens, config)?;
     let queries = register_access_validation_queries(queries, adapters)?;
     Ok((Arc::new(commands), Arc::new(queries)))
@@ -1380,8 +1422,10 @@ mod administrator;
 mod anti_entropy;
 mod kafka_probe;
 mod outbox_relay;
+mod propagation;
 mod sync_fence;
 mod tasks;
+mod user_events;
 
 #[cfg(test)]
 mod tests;

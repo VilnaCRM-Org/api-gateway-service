@@ -5,9 +5,9 @@
 //! them.
 
 use iam_domain::{
-    ExpiredRevocation, GlobalRevocationState, GlobalTokenCutoff, InvalidIamValue, PolicyState,
-    RepositoryError, RevocationStatement, SessionId, SessionRevocation, SessionRevocationState,
-    UserRevocationState, UserTokenCutoff,
+    ExpiredRevocation, GlobalRevocationState, GlobalTokenCutoff, InboundEvent, InvalidIamValue,
+    PolicyState, RepositoryError, RevocationStatement, SessionId, SessionRevocation,
+    SessionRevocationState, UserRevocationState, UserTokenCutoff,
 };
 use shared_domain::Uuid;
 use sqlx::types::Uuid as SqlUuid;
@@ -24,8 +24,9 @@ use crate::persistence::role::translate;
 ///
 /// # Errors
 ///
-/// [`RepositoryError::AlreadyExists`] when another session's record has the same id and
-/// [`RepositoryError::Unavailable`] when the storage fails.
+/// [`RepositoryError::AlreadyExists`] when another session's record has the same id or the
+/// consumed event is recorded already, and [`RepositoryError::Unavailable`] when the storage
+/// fails.
 pub async fn save_within(
     connection: &mut PgConnection,
     statement: &RevocationStatement,
@@ -35,7 +36,39 @@ pub async fn save_within(
         RevocationStatement::UserCutoff(cutoff) => upsert_user_cutoff(connection, cutoff).await,
         RevocationStatement::GlobalCutoff(cutoff) => upsert_global_cutoff(connection, cutoff).await,
         RevocationStatement::Prune { target, now } => prune(connection, target, *now).await,
+        RevocationStatement::Inbound(event) => insert_inbound(connection, event).await,
     }
+}
+
+/// Records the consumed event with the revocation it caused, so that both commit or neither does.
+///
+/// An event id that is recorded already refuses the change, which rolls the revocation back: the
+/// event was applied before and a redelivery changes nothing.
+async fn insert_inbound(
+    connection: &mut PgConnection,
+    event: &InboundEvent,
+) -> Result<(), RepositoryError> {
+    let inserted = sqlx::query(
+        r#"INSERT INTO iam_inbound_events
+            (event_id, topic, partition, "offset", event_type, outcome, error, processed_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        ON CONFLICT (event_id) DO NOTHING"#,
+    )
+    .bind(event.event_id.as_uuid())
+    .bind(event.topic.as_str())
+    .bind(event.partition)
+    .bind(event.offset)
+    .bind(event.event_type.as_str())
+    .bind(event.outcome.as_str())
+    .bind(event.error.as_deref())
+    .bind(timestamp(event.processed_at)?)
+    .execute(&mut *connection)
+    .await
+    .map_err(translate)?;
+    if inserted.rows_affected() == 0 {
+        return Err(RepositoryError::AlreadyExists);
+    }
+    Ok(())
 }
 
 /// Removes the record when its prune-after instant is still strictly before `now`; a cut-off that

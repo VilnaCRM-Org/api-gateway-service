@@ -40,6 +40,7 @@ pub mod snapshot;
 pub mod state;
 pub mod sync_fence;
 pub mod upstream;
+pub mod user_event;
 pub mod user_role;
 pub mod value_object;
 
@@ -197,6 +198,7 @@ pub use port::policy_state_inventory::PolicyStateInventory;
 pub use port::policy_tail_log::{PolicyTailLog, TailBatch, TimedRecord};
 pub use port::policy_view::PolicyView;
 pub use port::propagation_store::PropagationStore;
+pub use port::publication_reader::{Publication, PublicationReader, PublishedHead};
 pub use port::rate_limit_store::{RateLimitStore, RateLimitStoreError};
 pub use port::rate_policy_repository::{RatePolicyPageQuery, RatePolicyRepository};
 pub use port::ready_peers::ReadyPeers;
@@ -223,6 +225,8 @@ pub use port::token_memo::{TokenMemo, Verification};
 pub use port::token_repository::TokenRepository;
 pub use port::upstream_forwarder::{ForwardError, UpstreamForwarder, UpstreamTarget};
 pub use port::upstream_repository::{UpstreamPageQuery, UpstreamRepository};
+pub use port::user_event_lag::{KafkaMetadataUnavailable, UserEventLagReader};
+pub use port::user_event_source::{UserEventSource, UserEventSourceError};
 pub use port::user_role_repository::{UserRolePageQuery, UserRoleRepository};
 pub use rate_limit::breaker::{BREAKER_FAILURE_THRESHOLD, BreakerPermit, StoreBreaker};
 pub use rate_limit::decision::RateDecision;
@@ -289,6 +293,10 @@ pub use upstream::settings::{
 };
 pub use upstream::statement::UpstreamStatement;
 pub use upstream::{Upstream, UpstreamParts, UpstreamStamp};
+pub use user_event::{
+    ALL_SESSIONS_REVOKED, REFRESH_TOKEN_THEFT_DETECTED, SESSION_REVOKED, USER_DELETED,
+    UserEventPosition, UserEventRecord, UserRevocationEvent, UserRevocationKind,
+};
 pub use user_role::event::{
     AssignedRole, PrivilegedRoleAssigned, UserRoleAssigned, UserRoleRevoked, UserRoleUpdated,
 };

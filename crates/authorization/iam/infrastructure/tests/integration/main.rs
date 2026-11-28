@@ -44,6 +44,8 @@ mod policy_state_inventory;
 #[cfg(test)]
 mod propagation_store;
 #[cfg(test)]
+mod publication_reader;
+#[cfg(test)]
 mod replay;
 #[cfg(test)]
 mod repository;
@@ -71,6 +73,8 @@ mod token_resolution;
 mod unit_of_work;
 #[cfg(test)]
 mod unit_of_work_migration;
+#[cfg(test)]
+mod user_event_source;
 #[cfg(test)]
 mod user_role_repository;
 #[cfg(test)]

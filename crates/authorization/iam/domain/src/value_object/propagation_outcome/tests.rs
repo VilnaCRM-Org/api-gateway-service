@@ -64,3 +64,15 @@ fn an_unfenced_outcome_has_no_pod_counts() {
     assert_eq!(PropagationOutcome::Published { offset: 1 }.pods(), None);
     assert_eq!(PropagationOutcome::CommittedPending.pods(), None);
 }
+
+#[test]
+fn only_a_propagated_outcome_reports_how_the_fence_ended() {
+    let fence = FenceOutcome::new(1, 1);
+
+    assert_eq!(
+        PropagationOutcome::Propagated { offset: 7, fence }.fence(),
+        Some(fence)
+    );
+    assert_eq!(PropagationOutcome::Published { offset: 1 }.fence(), None);
+    assert_eq!(PropagationOutcome::CommittedPending.fence(), None);
+}

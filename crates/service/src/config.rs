@@ -39,10 +39,12 @@ use crate::cli::{
 mod access_log_query;
 mod audit_lane;
 mod sync_fence;
+mod user_events;
 
 use self::access_log_query::access_log_query_settings;
 use self::audit_lane::lane_bounds;
 use self::sync_fence::sync_fence_settings;
+use self::user_events::user_events_settings;
 
 pub use access_log_query::{
     AccessLogQuerySettings, CursorKey, DEFAULT_LOKI_QUERY_URL, DEFAULT_MAX_RANGE, DEFAULT_TIMEOUT,
@@ -56,6 +58,7 @@ pub use sync_fence::{
     DEFAULT_GATEWAY_FLEET_LABEL, DEFAULT_GATEWAY_NAMESPACE, DEFAULT_SYNC_FENCE_MARGIN,
     PodDiscovery, SyncFenceSettings,
 };
+pub use user_events::{DEFAULT_USER_EVENTS_CONSUMER_GROUP, UserEventsSettings};
 
 /// The largest accepted `JWT_CLOCK_SKEW`.
 const MAX_CLOCK_SKEW: Duration = Duration::from_mins(1);
@@ -155,6 +158,10 @@ pub struct Config {
     /// `SYNC_FENCE_MARGIN`, `SYNC_FENCE_POD_DISCOVERY` and what the chosen discovery needs: how
     /// a write in `propagated` mode waits for the gateway pods (Story 13.4).
     pub sync_fence: SyncFenceSettings,
+    /// `USER_EVENTS_TOPIC`, `USER_EVENTS_CONSUMER_GROUP` and the client id of the consumer of the
+    /// User service events; none when `USER_EVENTS_TOPIC` is unset, which starts no consumer
+    /// (Story 13.5).
+    pub user_events: Option<UserEventsSettings>,
 }
 
 /// The settings of the bulk operation runner.
@@ -213,6 +220,7 @@ impl Config {
         let tokens = tokens(&mut collector, &args.tokens);
         let app_env = server.as_ref().map(|server| server.app_env);
         let kafka = kafka(&mut collector, &args.kafka, app_env);
+        let user_events = user_events_settings(&mut collector, &args, kafka.as_ref());
         let access_log_query = access_log_query_settings(&mut collector, &args, app_env);
         collector.cross_field_rules(database.as_ref(), sqs.as_ref(), limits.as_ref());
         let tasks = task_settings(
@@ -222,11 +230,11 @@ impl Config {
         );
         match (
             (server, database, sqs, limits),
-            (tokens, kafka, tasks, access_log_query),
+            (tokens, kafka, tasks, access_log_query, user_events),
         ) {
             (
                 (Some(server), Some(database), Some(sqs), Some(limits)),
-                (Some(tokens), Some(kafka), Some(tasks), Some(access_log_query)),
+                (Some(tokens), Some(kafka), Some(tasks), Some(access_log_query), Some(user_events)),
             ) if collector.problems.is_empty() => Ok(Self {
                 app_env: server.app_env,
                 host: server.host,
@@ -248,6 +256,7 @@ impl Config {
                 iam_namespace,
                 access_log_query,
                 sync_fence: tasks.4,
+                user_events: user_events.into_settings(),
             }),
             _ => Err(ConfigErrors(collector.problems)),
         }
@@ -295,6 +304,26 @@ pub struct TlsFiles {
     pub key: PathBuf,
 }
 
+/// The default `SHUTDOWN_GRACE_PERIOD` of the gateway (Story 15.2): the template's `10s` is too
+/// short for the jittered close of the streams and the requests still in flight.
+pub const GATEWAY_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(20);
+
+/// The default `DRAIN_PROPAGATION_DELAY` (Story 15.2): an estimate of the time endpoint removal
+/// and the deregistration of the NLB target take to propagate.
+pub const DEFAULT_DRAIN_PROPAGATION_DELAY: Duration = Duration::from_secs(45);
+
+/// `DRAIN_PROPAGATION_DELAY` as `service drain` reads it: a positive duration, `45s` when unset.
+///
+/// # Errors
+///
+/// Returns the problem of the variable when the value is not a positive duration.
+pub fn drain_propagation_delay(raw: Option<&str>) -> Result<Duration, ConfigProblem> {
+    positive_duration(raw, DEFAULT_DRAIN_PROPAGATION_DELAY).map_err(|reason| ConfigProblem {
+        variable: "DRAIN_PROPAGATION_DELAY",
+        reason,
+    })
+}
+
 /// The validated configuration of `gateway` and of `check-config --mode gateway`: no database or
 /// queue setting; the Kafka settings are those of the bootstrap connection of the pod.
 #[derive(Debug, Clone)]
@@ -305,6 +334,9 @@ pub struct GatewayConfig {
     pub log_level: String,
     /// Time the in-flight requests get to finish after a termination signal.
     pub shutdown_grace_period: Duration,
+    /// `DRAIN_PROPAGATION_DELAY`: how long `service drain` waits, with the pod already unready,
+    /// for the endpoint removal and the load balancer deregistration to propagate (Story 15.2).
+    pub drain_propagation_delay: Duration,
     /// Offline validation of User service access tokens.
     pub tokens: TokenSettings,
     /// `GATEWAY_LISTEN`: the public listener.
@@ -409,9 +441,8 @@ impl GatewayConfig {
     /// Returns every problem found, each naming its environment variable.
     pub fn from_args(args: &GatewayArgs) -> Result<Self, ConfigErrors> {
         let mut collector = Collector::default();
-        let (app_env, log_level, grace, tokens) = service_basics(&mut collector, &args.service);
-        let bindings = bindings(&mut collector, args, app_env);
-        let (pod_name, pod_namespace) = pod_identity(&mut collector, args);
+        let (app_env, log_level, grace, tokens) = gateway_basics(&mut collector, &args.service);
+        let (bindings, (pod_name, pod_namespace)) = bindings(&mut collector, args, app_env);
         let tail = tail_settings(&mut collector, args);
         let (access_log, rate_limit, audit_lane) = lane_bounds(&mut collector, args, app_env);
         match (
@@ -427,6 +458,7 @@ impl GatewayConfig {
                 app_env,
                 log_level,
                 shutdown_grace_period,
+                drain_propagation_delay: tail.waits.drain_propagation_delay,
                 tokens,
                 listen: listeners.public,
                 internal_listen: listeners.internal,
@@ -470,13 +502,18 @@ type Bindings = (
     Option<GatewayKafka>,
 );
 
-/// What the gateway binds and connects to.
-fn bindings(collector: &mut Collector, args: &GatewayArgs, app_env: Option<AppEnv>) -> Bindings {
+/// What the gateway binds and connects to, and the identity of its pod.
+fn bindings(
+    collector: &mut Collector,
+    args: &GatewayArgs,
+    app_env: Option<AppEnv>,
+) -> (Bindings, (Option<String>, Option<String>)) {
     let listeners = listeners(collector, args);
     let tls = tls_files(collector, args, app_env);
     let endpoints = endpoint_settings(collector, args);
     let kafka = gateway_kafka(collector, args, app_env);
-    (listeners, tls, endpoints, kafka)
+    let pod = pod_identity(collector, args);
+    ((listeners, tls, endpoints, kafka), pod)
 }
 
 /// The environment, the log filter, the grace period and the token settings, each `None` when a
@@ -490,13 +527,27 @@ type ServiceBasics = (
 
 /// `APP_ENV`, `LOG_LEVEL`, `SHUTDOWN_GRACE_PERIOD` and the token settings, which `service` and
 /// `gateway` read the same way.
-fn service_basics(collector: &mut Collector, service: &ServeArgs) -> ServiceBasics {
+fn service_basics(
+    collector: &mut Collector,
+    service: &ServeArgs,
+    default_grace: Duration,
+) -> ServiceBasics {
     (
         collector.collect("APP_ENV", app_env(service.app_env.as_deref())),
         collector.collect("LOG_LEVEL", log_level(service.log_level.as_deref())),
-        grace_period(collector, service.shutdown_grace_period.as_deref()),
+        grace_period(
+            collector,
+            service.shutdown_grace_period.as_deref(),
+            default_grace,
+        ),
         tokens(collector, &service.tokens),
     )
+}
+
+/// The same variables with the grace period the gateway defaults to,
+/// [`GATEWAY_SHUTDOWN_GRACE_PERIOD`].
+fn gateway_basics(collector: &mut Collector, service: &ServeArgs) -> ServiceBasics {
+    service_basics(collector, service, GATEWAY_SHUTDOWN_GRACE_PERIOD)
 }
 
 /// The Kafka variables of the gateway: the control-plane connection variables, read twice. The
@@ -572,6 +623,7 @@ struct Waits {
     stream_limits: StreamLimits,
     graphql_ws_init_timeout: Duration,
     applied_poll_max_concurrent: usize,
+    drain_propagation_delay: Duration,
 }
 
 /// The bounds of a stream: how long it lives and how many operations a GraphQL socket holds.
@@ -601,8 +653,8 @@ fn stream_limits(collector: &mut Collector, args: &GatewayArgs) -> Option<Stream
     })
 }
 
-/// `RYW_MAX_WAIT` (1s) and `STREAM_IDLE_TIMEOUT` (5m), both positive, and
-/// `APPLIED_POLL_MAX_CONCURRENT` (256, from 1 to 100000).
+/// `RYW_MAX_WAIT` (1s), `STREAM_IDLE_TIMEOUT` (5m) and `DRAIN_PROPAGATION_DELAY` (45s), all
+/// positive, and `APPLIED_POLL_MAX_CONCURRENT` (256, from 1 to 100000).
 fn waits(collector: &mut Collector, args: &GatewayArgs) -> Option<Waits> {
     let ryw_max_wait = collector.collect(
         "RYW_MAX_WAIT",
@@ -627,7 +679,15 @@ fn waits(collector: &mut Collector, args: &GatewayArgs) -> Option<Waits> {
             Duration::from_secs(5),
         ),
     );
+    let drain_propagation_delay = collector.collect(
+        "DRAIN_PROPAGATION_DELAY",
+        positive_duration(
+            args.drain_propagation_delay.as_deref(),
+            DEFAULT_DRAIN_PROPAGATION_DELAY,
+        ),
+    );
     Some(Waits {
+        drain_propagation_delay: drain_propagation_delay?,
         ryw_max_wait: ryw_max_wait?,
         stream_idle_timeout: stream_idle_timeout?,
         stream_limits: stream_limits(collector, args)?,
@@ -965,12 +1025,14 @@ fn rate_limit_breaker_open_duration(raw: Option<&str>) -> Parsed<Duration> {
     }
 }
 
-/// `SHUTDOWN_GRACE_PERIOD`: how long in-flight requests get to finish (default `10s`).
-fn grace_period(collector: &mut Collector, raw: Option<&str>) -> Option<Duration> {
-    collector.collect(
-        "SHUTDOWN_GRACE_PERIOD",
-        duration(raw, Duration::from_secs(10)),
-    )
+/// `SHUTDOWN_GRACE_PERIOD`: how long in-flight requests get to finish (`default`: `10s` for the
+/// service, [`GATEWAY_SHUTDOWN_GRACE_PERIOD`] for the gateway).
+fn grace_period(
+    collector: &mut Collector,
+    raw: Option<&str>,
+    default: Duration,
+) -> Option<Duration> {
+    collector.collect("SHUTDOWN_GRACE_PERIOD", duration(raw, default))
 }
 
 /// `FRESHNESS_HARD_BOUND`, which must be longer than `FRESHNESS_READY_BOUND`.

@@ -124,3 +124,26 @@ fn the_audit_values_rebuild_a_change_and_a_rejected_record_is_refused() {
     assert_eq!(audit_parts(&change), change.parts().audit.parts().clone());
     assert!(refused.is_err());
 }
+
+#[test]
+fn the_unit_of_work_remembers_the_mode_of_each_committed_change() {
+    let mut rng = TestRng::from_seed(13);
+    let unit = FakeIamUnitOfWork::new();
+    let first = iam_change(&mut rng, DecisionEffect::Affected, 1);
+    let second = iam_change(&mut rng, DecisionEffect::Affected, 1);
+
+    block_on(unit.commit(first, iam_domain::WriteMode::Propagated)).unwrap();
+    block_on(unit.commit(second, iam_domain::WriteMode::Published)).unwrap();
+
+    assert_eq!(
+        unit.modes(),
+        [
+            iam_domain::WriteMode::Propagated,
+            iam_domain::WriteMode::Published
+        ]
+    );
+    assert_eq!(
+        FakeIamUnitOfWork::failing().modes(),
+        Vec::<iam_domain::WriteMode>::new()
+    );
+}

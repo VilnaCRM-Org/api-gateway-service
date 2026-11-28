@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use crate::revocation::expired_revocation::ExpiredRevocation;
 use crate::revocation::global_token_cutoff::GlobalTokenCutoff;
+use crate::revocation::inbound_event::InboundEvent;
 use crate::revocation::session_revocation::SessionRevocation;
 use crate::revocation::user_token_cutoff::UserTokenCutoff;
 use crate::state::key::StateKey;
@@ -30,18 +31,26 @@ pub enum RevocationStatement {
         /// The instant the record is compared with, the time of the emitter run.
         now: SystemTime,
     },
+    /// Record the User service event that the change applies, in the same transaction, so that a
+    /// redelivery of the event finds it recorded (Story 13.5); an event id that is already
+    /// recorded refuses the whole change as a duplicate.
+    Inbound(InboundEvent),
 }
 
 impl RevocationStatement {
     /// The key of the state record that the write changes: `revocation/session/<sid>`,
-    /// `revocation/user/<uid>` or `revocation/global`.
+    /// `revocation/user/<uid>` or `revocation/global`; none for the record of a consumed event,
+    /// which is no state record.
     #[must_use]
-    pub fn state_key(&self) -> StateKey {
+    pub fn state_key(&self) -> Option<StateKey> {
         match self {
-            Self::Session(revocation) => StateKey::SessionRevocation(revocation.session.clone()),
-            Self::UserCutoff(cutoff) => StateKey::UserRevocation(cutoff.user),
-            Self::GlobalCutoff(_) => StateKey::GlobalRevocation,
-            Self::Prune { target, .. } => target.state_key(),
+            Self::Session(revocation) => {
+                Some(StateKey::SessionRevocation(revocation.session.clone()))
+            }
+            Self::UserCutoff(cutoff) => Some(StateKey::UserRevocation(cutoff.user)),
+            Self::GlobalCutoff(_) => Some(StateKey::GlobalRevocation),
+            Self::Prune { target, .. } => Some(target.state_key()),
+            Self::Inbound(_) => None,
         }
     }
 }

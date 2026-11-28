@@ -35,6 +35,9 @@ pub enum Command {
     GraphqlExport(ExportArgs),
     /// Ask a running service whether it is alive (on the loopback interface or the `APP_HOST` address).
     Healthcheck(HealthcheckArgs),
+    /// The preStop hook of the gateway: ask it over loopback to leave the load balancer and wait
+    /// until the removal has propagated.
+    Drain(DrainArgs),
     /// Create the first IAM administrator: the system role `iam-platform-admin` and its global
     /// assignment to a user or a service principal.
     IamBootstrap(IamBootstrapArgs),
@@ -195,6 +198,9 @@ pub struct ServeArgs {
     /// Settings of the Sync-Fence coordinator.
     #[command(flatten)]
     pub sync_fence: SyncFenceArgs,
+    /// Settings of the consumer of the User service events.
+    #[command(flatten)]
+    pub user_events: UserEventsArgs,
     /// Settings of the declarative route configuration.
     #[command(flatten)]
     pub route_configuration: RouteConfigurationArgs,
@@ -205,6 +211,33 @@ pub struct ServeArgs {
     /// of the gateway shares with them.
     #[command(flatten)]
     pub access_log_query: AccessLogQueryArgs,
+}
+
+/// Settings of the consumer of the User service events of `serve` (Story 13.5).
+#[derive(Debug, Clone, Default, Args)]
+pub struct UserEventsArgs {
+    /// The topic of the User service events; without it no consumer starts.
+    #[arg(
+        long = "user-events-topic",
+        env = "USER_EVENTS_TOPIC",
+        hide_env_values = true
+    )]
+    pub topic: Option<String>,
+    /// The consumer group of the consumer (default `iam-control-user-events`).
+    #[arg(
+        long = "user-events-consumer-group",
+        env = "USER_EVENTS_CONSUMER_GROUP",
+        hide_env_values = true
+    )]
+    pub consumer_group: Option<String>,
+    /// The name of the pod, from the Kubernetes downward API, which ends the client id
+    /// `iam-control-user-events-<pod-name>` of the consumer (default `local`).
+    #[arg(
+        long = "user-events-pod-name",
+        env = "POD_NAME",
+        hide_env_values = true
+    )]
+    pub client_suffix: Option<String>,
 }
 
 /// Settings of the Sync-Fence coordinator of `serve` (Story 13.4).
@@ -565,6 +598,14 @@ pub struct GatewayArgs {
     /// `X-IAM-Min-Policy-Version` or the `__Host-iam_pv` cookie (default `1s`, positive).
     #[arg(long = "ryw-max-wait", env = "RYW_MAX_WAIT", hide_env_values = true)]
     pub ryw_max_wait: Option<String>,
+    /// How long `service drain` waits for the endpoint removal and the load balancer
+    /// deregistration to propagate (default `45s`, positive).
+    #[arg(
+        long = "drain-propagation-delay",
+        env = "DRAIN_PROPAGATION_DELAY",
+        hide_env_values = true
+    )]
+    pub drain_propagation_delay: Option<String>,
     /// How long a WebSocket or SSE stream may carry no traffic before the gateway closes it
     /// (default `5m`, positive).
     #[arg(
@@ -966,6 +1007,27 @@ pub struct HealthcheckArgs {
     /// unspecified address such as `0.0.0.0` (default `127.0.0.1`).
     #[arg(long = "host", env = "APP_HOST", hide_env_values = true)]
     pub host: Option<String>,
+}
+
+/// Arguments of `drain`.
+#[derive(Debug, Clone, Default, Args)]
+pub struct DrainArgs {
+    /// Address of the probe listener of the gateway (default `0.0.0.0:9092`); an unspecified host
+    /// is replaced by the loopback address.
+    #[arg(
+        long = "gateway-probe-listen",
+        env = "GATEWAY_PROBE_LISTEN",
+        hide_env_values = true
+    )]
+    pub probe_listen: Option<String>,
+    /// How long the gateway waits before it answers (default `45s`, positive); the call waits for
+    /// the answer a little longer.
+    #[arg(
+        long = "drain-propagation-delay",
+        env = "DRAIN_PROPAGATION_DELAY",
+        hide_env_values = true
+    )]
+    pub drain_propagation_delay: Option<String>,
 }
 
 #[cfg(test)]
