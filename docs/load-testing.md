@@ -111,6 +111,35 @@ Only the four budget values of the shipped configuration are protected in `confi
 
 The assistant skill `load-testing` shows the same steps with the example resource as its illustration.
 
+## The gateway scenarios
+
+Two scenarios load the data plane and the management API of IAM (Story 16.6). Both are open models: every profile is a `constant-arrival-rate` executor, and a run fails when `dropped_iterations` is above 0, besides the check rate above 99%. They build their options with `tests/Load/utils/gatewayLoad.js` and do not use the protected `thresholdsBuilder.js`. Every latency threshold below is a **target**, not a capacity gate: the smoke profiles check correctness, and latency and capacity are gated by the benchmark runs of Story 16.7.
+
+| Scenario | Plane | Workload | Checks |
+| --- | --- | --- | --- |
+| `gateway-proxy` | data plane (`service gateway`) | 90% proxied requests: REST, GraphQL documents that hit the document cache (one fixed text) and that miss it (a text unique to the iteration), an anonymous route, a rate-limited route (200, or 429 with `Retry-After`), a revocation probe (401 with `WWW-Authenticate` for a revoked token); 10% streams: a WebSocket and an SSE stream per iteration | status of every route; the streams close with 1001 and the iteration reconnects (101 for the WebSocket, 200 for SSE) when `GATEWAY_EXPECT_1001` is `true` |
+| `iam-management` | control plane (`service serve`) | 40% administrative writes (create a role, then replace its permissions with `Prefer: wait=published` and with `Prefer: wait=propagated`, then read it), 60% a flood of the same write by a caller without rights | writes acknowledged; every flood request answered 403 |
+
+The write latency of `iam-management` is a threshold on `http_req_duration{kind:write}` (target: p(99) below 2000 ms) while the flood runs beside it. The p(99) budget of each profile of both scenarios is `threshold` in `tests/Load/config.json.dist`, applied to the requests tagged `kind:budgeted`.
+
+### Parameters of the first-release workload
+
+`workload.firstRelease` in `tests/Load/config.json.dist` names the workload of the first release: a peak of 1,000 requests per second and 2,000 with headroom. The `average` profile of `gateway-proxy` runs at the peak and its `stress` profile at the headroom, so Story 16.7 reuses them for the benchmark runs on EKS.
+
+### Environment
+
+The runner `execute-load-test.sh` passes these variables to K6 when they are set, and skips a gateway scenario (with a notice and status 0) when its required variables are unset, because the isolated environment alone has neither a gateway nor an administrator token. The gateway jobs of the workflows (`gateway-smoke-load-tests` in `load-tests.yml`, `gateway-e2e-tests` in `tests.yml`) set them: they call only `make smoke-load-tests` and `make e2e-tests`, with the data plane started from the compose profile `gateway` and the credentials made by `scripts/ci/gateway-load-env.sh`.
+
+| Variable | Scenario | Meaning |
+| --- | --- | --- |
+| `GATEWAY_URL` (required), `GATEWAY_WS_URL` | `gateway-proxy` | base URLs of the public listener (the WebSocket URL defaults to the same address with `ws`) |
+| `GATEWAY_ACCESS_TOKEN` (required) | `gateway-proxy` | bearer token of a caller that holds the keys of the proxied routes |
+| `GATEWAY_REVOKED_TOKEN` | `gateway-proxy` | token of a revoked session; the revocation probe runs only when it is set |
+| `GATEWAY_REST_PATH`, `GATEWAY_GRAPHQL_PATH`, `GATEWAY_ANONYMOUS_PATH`, `GATEWAY_RATE_LIMITED_PATH`, `GATEWAY_WS_PATH`, `GATEWAY_SSE_PATH` | `gateway-proxy` | paths of the routes under test |
+| `GATEWAY_EXPECT_1001` | `gateway-proxy` | `true` when the environment closes idle streams (the smoke job sets `STREAM_IDLE_TIMEOUT` to `2s`): the scenario waits for the 1001 close and reconnects |
+| `IAM_ADMIN_TOKEN`, `IAM_NO_RIGHTS_TOKEN` (required) | `iam-management` | the administrator and the caller without rights of the flood |
+| `IAM_BOOTSTRAP_ADMIN` | `iam-management` | the subject of the administrator token: bootstrapped with `service iam-bootstrap --admin-service` in the isolated environment before the run |
+
 ## The isolated environment
 
 Schemathesis and K6 run against the production image in a compose project of their own, `<project>-load`, never against the development stack. The project has its own network and volumes, publishes no database or LocalStack port, and publishes the service on `LOAD_TEST_APP_PORT` (default `18081`). The development service on port 8081 is a debug build and keeps running next to it.

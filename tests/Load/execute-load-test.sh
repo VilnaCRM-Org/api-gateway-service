@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run one K6 scenario in the pinned stock K6 image and write its HTML dashboard to
-# tests/Load/results/<htmlPrefix><scenario>.html.
+# tests/Load/results/<htmlPrefix><scenario>.html. The GATEWAY_* and IAM_* variables of the gateway scenarios are
+# passed through to K6 when they are set (see docs/load-testing.md).
 set -euo pipefail
 
 usage="Usage: execute-load-test.sh <scenario> [runSmoke] [runAverage] [runStress] [runSpike] [htmlPrefix]"
@@ -20,6 +21,23 @@ if [[ -z "${scenario}" ]] || ! "${LOAD_DIR}/get-load-test-scenarios.sh" | grep -
   exit 2
 fi
 
+# The environment variables a scenario cannot run without. A scenario that names variables is skipped, with a
+# notice and status 0, when one of them is unset: the isolated environment alone has neither a gateway nor an
+# administrator token, and the gateway jobs of the workflows set them (docs/load-testing.md).
+case "${scenario}" in
+  gateway-proxy) required="GATEWAY_URL GATEWAY_ACCESS_TOKEN" ;;
+  iam-management) required="IAM_ADMIN_TOKEN IAM_NO_RIGHTS_TOKEN" ;;
+  *) required="" ;;
+esac
+missing=""
+for variable in ${required}; do
+  [[ -n "${!variable:-}" ]] || missing="${missing} ${variable}"
+done
+if [[ -n "${missing}" ]]; then
+  echo "Skipping scenario ${scenario}: not set:${missing}"
+  exit 0
+fi
+
 # The K6 image is pinned in make/tool-versions.mk (lines of the form `export NAME := value`).
 if [[ -z "${K6_IMAGE:-}" ]]; then
   K6_IMAGE="$(sed -n 's/^export K6_IMAGE[[:space:]]*:=[[:space:]]*//p' "${REPO_ROOT}/make/tool-versions.mk" | head -n 1)"
@@ -29,6 +47,16 @@ if [[ -z "${K6_IMAGE}" ]]; then
   exit 1
 fi
 
+# The management scenario writes as an IAM administrator, which only the first bootstrapped principal of an empty
+# database is. With IAM_BOOTSTRAP_ADMIN set (the principal named by the subject of IAM_ADMIN_TOKEN) and the
+# isolated environment of scripts/with-load-test-stack.sh running (it exports LOAD_TEST_PROJECT), the principal
+# is bootstrapped in the production container before the run.
+if [[ "${scenario}" == "iam-management" && -n "${IAM_BOOTSTRAP_ADMIN:-}" && -n "${LOAD_TEST_PROJECT:-}" ]]; then
+  docker compose -p "${LOAD_TEST_PROJECT}" -f "${REPO_ROOT}/docker-compose.yml" \
+    -f "${REPO_ROOT}/docker-compose.load_test.override.yml" \
+    exec -T app /app/service iam-bootstrap --admin-service "${IAM_BOOTSTRAP_ADMIN}"
+fi
+
 echo "Executing load test for scenario: ${scenario}"
 echo "Options - Smoke: ${run_smoke}, Average: ${run_average}, Stress: ${run_stress}, Spike: ${run_spike}"
 
@@ -36,6 +64,9 @@ mkdir -p "${LOAD_DIR}/results"
 
 docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "${LOAD_DIR}:/loadTests" -e API_HOST -e API_PORT \
+  -e GATEWAY_URL -e GATEWAY_WS_URL -e GATEWAY_ACCESS_TOKEN -e GATEWAY_REVOKED_TOKEN -e GATEWAY_EXPECT_1001 \
+  -e GATEWAY_REST_PATH -e GATEWAY_GRAPHQL_PATH -e GATEWAY_ANONYMOUS_PATH -e GATEWAY_RATE_LIMITED_PATH \
+  -e GATEWAY_WS_PATH -e GATEWAY_SSE_PATH -e IAM_ADMIN_TOKEN -e IAM_NO_RIGHTS_TOKEN \
   -e K6_WEB_DASHBOARD=true -e K6_WEB_DASHBOARD_PORT=-1 -e K6_WEB_DASHBOARD_PERIOD=1s \
   -e K6_WEB_DASHBOARD_EXPORT="/loadTests/results/${html_prefix}${scenario}.html" \
   "${K6_IMAGE}" run --summary-trend-stats='avg,min,med,max,p(95),p(99)' "/loadTests/scripts/${scenario}.js" \

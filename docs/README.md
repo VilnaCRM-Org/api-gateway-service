@@ -29,5 +29,6 @@ Index of the documents in this directory. The PHP-to-Rust mappings are part of t
 | [Operations](operations.md) | migrations and rollback, the health-probe runbook, log schema, shutdown sequence, toolchain and tool-version updates, first measurements, scan exceptions |
 | [Load testing](load-testing.md) | profiles, budgets, adding a scenario, the isolated environment, the AWS runner and its costs |
 | [Repository settings](repository-settings.md) | required status checks, merge settings, secrets, variables and labels, code scanning, follow-ups |
+| [Repository settings of this service](repository-settings-service.md) | the jobs that this service adds to the template's workflows: the gateway end-to-end and smoke load jobs |
 
 The ordered list of quality gates is in the verification section of [`AGENTS.md`](../AGENTS.md#verification). Contribution rules are in [`CONTRIBUTING.md`](../CONTRIBUTING.md).

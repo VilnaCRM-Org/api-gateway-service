@@ -74,6 +74,8 @@ services:
       GATEWAY_DECISION_LISTEN: 0.0.0.0:9091
       GATEWAY_MESH_LISTEN: 0.0.0.0:8444
       GATEWAY_PROXY_PROTOCOL: 'false'
+      # The gateway smoke load tests (Story 16.6) shorten it so that idle streams end with 1001.
+      STREAM_IDLE_TIMEOUT: ${STREAM_IDLE_TIMEOUT:-5m}
       POD_NAME: iam-gateway
       POD_NAMESPACE: ${POD_NAMESPACE:-local}
       TOKIO_WORKER_THREADS: ${TOKIO_WORKER_THREADS:-2}

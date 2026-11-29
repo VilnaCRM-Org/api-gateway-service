@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Seam files: changed away from the template, so the template sync must not overwrite them.
-const SEAM_FILES: [&str; 33] = [
+const SEAM_FILES: [&str; 36] = [
     ".github/workflows/tests.yml",
     "docs/operations.md",
     "docs/make-targets.md",
@@ -47,6 +47,10 @@ const SEAM_FILES: [&str; 33] = [
     ".env",
     ".env.test",
     "docs/environment.md",
+    // Story 16.6: the workflow, the runner and the document of the gateway load scenarios.
+    ".github/workflows/load-tests.yml",
+    "tests/Load/execute-load-test.sh",
+    "docs/load-testing.md",
 ];
 
 /// Jobs that run the integration tests against the compose `kafka` broker (Story 1.2), with the make targets
@@ -69,6 +73,26 @@ const KAFKA_JOBS: [(&str, &str, &[&str]); 3] = [
         &["mutation-tests"],
     ),
 ];
+
+/// Jobs of the gateway end-to-end and smoke runs (Story 16.6, NFR-29): the workflow file, the job, the one gate
+/// target the job calls and the compose service that must run before it. Rule (d) of the invariant script lets a
+/// workflow call only the gate targets of `make ci-list`, so these jobs call `e2e-tests` and `smoke-load-tests`
+/// and nothing else, with the gateway named by the environment of the job.
+const GATEWAY_JOBS: [(&str, &str, &str); 2] = [
+    (
+        ".github/workflows/tests.yml",
+        "gateway-e2e-tests",
+        "e2e-tests",
+    ),
+    (
+        ".github/workflows/load-tests.yml",
+        "gateway-smoke-load-tests",
+        "smoke-load-tests",
+    ),
+];
+
+/// The compose service of the data plane.
+const GATEWAY_SERVICE: &str = "iam-gateway";
 
 /// The compose service the spike tests read.
 const KAFKA_SERVICE: &str = "kafka";
@@ -122,16 +146,40 @@ struct MakeCall {
     variables: Vec<(String, String)>,
 }
 
+/// Splits a command line into words on unquoted whitespace, so that `DEPS="a b"` is one word.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    for c in line.chars() {
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && (c == '"' || c == '\'') {
+            quote = Some(c);
+        } else if quote.is_none() && c.is_whitespace() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(c);
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
 impl MakeCall {
     /// Parses a command line that starts with `make `; other lines (an `echo` that names a target, for
     /// example) are no call.
     fn parse(line: &str) -> Option<Self> {
-        let words = line.strip_prefix("make ")?.split_whitespace();
+        let words = shell_words(line.strip_prefix("make ")?);
         let mut call = Self {
             targets: Vec::new(),
             variables: Vec::new(),
         };
-        for word in words {
+        for word in &words {
             if let Some((name, value)) = word.split_once('=') {
                 call.variables
                     .push((name.to_owned(), value.trim_matches(['"', '\'']).to_owned()));
@@ -456,4 +504,68 @@ jobs:
     assert!(missing_start(workflow, "none", &mutation, KAFKA_SERVICE).is_some());
     assert!(missing_start(workflow, "absent", &mutation, KAFKA_SERVICE).is_some());
     assert!(missing_start(workflow, "early", &["e2e-tests"], KAFKA_SERVICE).is_some());
+}
+
+/// The `make` targets that `job` of `workflow` calls, in step order, without the targets that only start
+/// backing services.
+fn called_targets(workflow: &str, job: &str) -> Vec<String> {
+    jobs(workflow)
+        .into_iter()
+        .filter(|(name, _)| name == job)
+        .flat_map(|(_, calls)| calls)
+        .flat_map(|call| call.targets)
+        .filter(|target| target != "start-deps")
+        .collect()
+}
+
+#[test]
+fn the_gateway_jobs_start_the_gateway_and_call_only_their_gate_target() {
+    let root = repository_root();
+    let entries = ignore_entries(&read(".templatesyncignore"));
+    let mut problems: Vec<String> = Vec::new();
+
+    for (file, job, target) in GATEWAY_JOBS {
+        let workflow = read(file);
+        if let Some(problem) = missing_start(&workflow, job, &[target], GATEWAY_SERVICE) {
+            problems.push(format!("{file}: {problem}"));
+        }
+        let called = called_targets(&workflow, job);
+        if called != [target] {
+            problems.push(format!(
+                "{file}: job {job} calls {called:?}, not [{target:?}]"
+            ));
+        }
+        if !covered(&root, &entries, file) {
+            problems.push(format!("{file}: not in .templatesyncignore"));
+        }
+    }
+
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn the_gateway_job_check_rejects_a_missing_start_and_a_second_target() {
+    let workflow = "\
+jobs:
+  gateway-smoke:
+    steps:
+      - run: make smoke-load-tests
+      - run: make start-deps DEPS=\"iam-gateway valkey\"
+      - run: make ci-delivery
+";
+
+    assert!(
+        missing_start(
+            workflow,
+            "gateway-smoke",
+            &["smoke-load-tests"],
+            GATEWAY_SERVICE
+        )
+        .is_some()
+    );
+    assert_eq!(
+        called_targets(workflow, "gateway-smoke"),
+        ["smoke-load-tests", "ci-delivery"]
+    );
+    assert_eq!(called_targets(workflow, "absent"), Vec::<String>::new());
 }

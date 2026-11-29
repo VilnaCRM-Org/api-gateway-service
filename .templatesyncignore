@@ -17,6 +17,9 @@ features/graphql.feature
 features/health_check.feature
 features/http_errors.feature
 tests/Load/config.json.dist
+.github/workflows/load-tests.yml
+tests/Load/execute-load-test.sh
+docs/load-testing.md
 docs/requests.http
 
 .env
