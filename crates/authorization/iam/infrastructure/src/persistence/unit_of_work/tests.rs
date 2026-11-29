@@ -78,6 +78,86 @@ fn a_missing_row_is_unavailable() {
     assert!(matches!(error, RepositoryError::Unavailable(_)));
 }
 
+/// A database error that carries only a SQLSTATE code.
+#[derive(Debug)]
+struct CodedError(&'static str);
+
+impl std::fmt::Display for CodedError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "SQLSTATE {}", self.0)
+    }
+}
+
+impl std::error::Error for CodedError {}
+
+impl sqlx::error::DatabaseError for CodedError {
+    fn message(&self) -> &'static str {
+        "coded"
+    }
+
+    fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Borrowed(self.0))
+    }
+
+    fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        self
+    }
+
+    fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+        self
+    }
+
+    fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+        self
+    }
+
+    fn kind(&self) -> sqlx::error::ErrorKind {
+        if self.0 == "23505" {
+            sqlx::error::ErrorKind::UniqueViolation
+        } else {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+}
+
+#[test]
+fn a_unique_violation_of_the_database_is_a_duplicate() {
+    let error = translate(sqlx::Error::Database(Box::new(CodedError("23505"))));
+
+    assert!(matches!(error, RepositoryError::AlreadyExists));
+}
+
+#[rstest]
+#[case::out_of_range_timestamp("22008")]
+#[case::numeric_overflow("22003")]
+#[case::invalid_text("22P02")]
+#[case::not_null("23502")]
+#[case::check("23514")]
+fn a_deterministic_refusal_of_the_database_is_refused(#[case] code: &'static str) {
+    let error = translate(sqlx::Error::Database(Box::new(CodedError(code))));
+
+    assert!(matches!(error, RepositoryError::Refused(_)));
+}
+
+#[rstest]
+#[case::serialization_failure("40001")]
+#[case::connection_failure("08006")]
+#[case::foreign_key("23503")]
+#[case::query_canceled("57014")]
+fn any_other_failure_of_the_database_is_unavailable(#[case] code: &'static str) {
+    let error = translate(sqlx::Error::Database(Box::new(CodedError(code))));
+
+    assert!(matches!(error, RepositoryError::Unavailable(_)));
+}
+
+#[test]
+fn a_pool_timeout_is_unavailable() {
+    assert!(matches!(
+        translate(sqlx::Error::PoolTimedOut),
+        RepositoryError::Unavailable(_)
+    ));
+}
+
 #[test]
 fn the_events_topic_is_iam_events_v1() {
     assert_eq!(EVENTS_TOPIC, "iam.events.v1");

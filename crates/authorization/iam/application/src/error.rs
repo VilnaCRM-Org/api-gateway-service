@@ -236,6 +236,7 @@ impl From<RepositoryError> for IamError {
             RepositoryError::AlreadyExists | RepositoryError::Conflict => Self::Conflict,
             RepositoryError::ReferencedByRoute(refusal) => Self::from(refusal),
             RepositoryError::RouteTable(conflict) => Self::from(conflict),
+            refused @ RepositoryError::Refused(_) => Self::Internal(Box::new(refused)),
             unavailable @ RepositoryError::Unavailable(_) => Self::Storage(Box::new(unavailable)),
         }
     }

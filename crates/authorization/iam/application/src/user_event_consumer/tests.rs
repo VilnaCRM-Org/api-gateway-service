@@ -127,6 +127,7 @@ struct HandlerState {
     seen: Vec<ApplyUserRevocationEventCommand>,
     receipts: HashMap<ChangeId, ChangeReceipt>,
     failures_left: usize,
+    refused: Vec<Uuid>,
     version: i64,
 }
 
@@ -134,6 +135,12 @@ impl FakeHandler {
     fn failing_first(times: usize) -> Arc<Self> {
         let handler = Arc::new(Self::default());
         handler.state().failures_left = times;
+        handler
+    }
+
+    fn refusing(event_ids: Vec<Uuid>) -> Arc<Self> {
+        let handler = Arc::new(Self::default());
+        handler.state().refused = event_ids;
         handler
     }
 
@@ -154,6 +161,9 @@ impl CommandHandler<ApplyUserRevocationEventCommand> for FakeHandler {
         if state.failures_left > 0 {
             state.failures_left = state.failures_left.saturating_sub(1);
             return Err(IamError::Conflict);
+        }
+        if state.refused.contains(&command.event.event_id) {
+            return Err(IamError::Internal("the timestamp is out of range".into()));
         }
         let again = state
             .seen
@@ -476,6 +486,66 @@ async fn the_failed_record_is_applied_after_the_pause_before_the_next_record_and
         .collect();
     assert_eq!(offsets, [10, 10, 11]);
     assert_eq!(source.commits(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poison_event_is_dead_lettered_and_the_next_revocation_applies() {
+    let source = FakeSource::with(vec![Ok(vec![revocation(1, 10), revocation(2, 11)])]);
+    let rig = rig(source, FakeHandler::refusing(vec![event_id(1)]), false);
+
+    let Rig {
+        source,
+        handler,
+        events,
+        consumer,
+        ..
+    } = rig;
+    run_for(consumer, Duration::from_millis(100)).await;
+
+    let offsets: Vec<i64> = handler
+        .seen()
+        .iter()
+        .map(|command| command.position.offset)
+        .collect();
+    assert_eq!(offsets, [10, 11]);
+    let recorded = events.recorded();
+    assert_eq!(recorded.len(), 1);
+    let dead = recorded.first().unwrap();
+    assert_eq!(dead.outcome, InboundOutcome::DeadLetter);
+    assert_eq!(dead.event_id, event_id(1));
+    assert_eq!(dead.offset, 10);
+    assert_eq!(source.commits(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transient_failure_is_not_dead_lettered() {
+    let source = FakeSource::with(vec![Ok(vec![revocation(1, 10)])]);
+    let rig = rig(source, FakeHandler::failing_first(1), false);
+
+    let Rig {
+        events, consumer, ..
+    } = rig;
+    run_for(consumer, Duration::from_millis(100)).await;
+
+    assert_eq!(events.recorded().len(), 0);
+}
+
+#[test]
+fn only_refusals_of_the_use_case_are_deterministic() {
+    assert!(super::is_deterministic(&IamError::Forbidden));
+    assert!(super::is_deterministic(&IamError::Internal("x".into())));
+    assert!(!super::is_deterministic(&IamError::Conflict));
+    assert!(!super::is_deterministic(&IamError::Storage("x".into())));
+    assert!(!super::is_deterministic(&std::io::Error::other("x")));
+}
+
+#[test]
+fn a_refusal_of_the_database_is_dead_lettered_and_an_unavailable_database_is_retried() {
+    let refused = IamError::from(RepositoryError::Refused("check violation".into()));
+    let unavailable = IamError::from(RepositoryError::Unavailable("pool timed out".into()));
+
+    assert!(super::is_deterministic(&refused));
+    assert!(!super::is_deterministic(&unavailable));
 }
 
 #[tokio::test(start_paused = true)]

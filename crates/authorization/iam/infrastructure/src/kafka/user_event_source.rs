@@ -12,11 +12,12 @@
 //! a poll.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use iam_domain::{UserEventPosition, UserEventRecord, UserEventSource, UserEventSourceError};
 use krafka::KrafkaError;
 use krafka::consumer::{AutoOffsetReset, Consumer, ConsumerRecord, GroupProtocol, IsolationLevel};
+use shared_domain::Clock;
 
 use super::krafka_cluster::{authenticated, builder};
 use super::settings::KafkaSettings;
@@ -40,6 +41,7 @@ pub struct UserEventSettings {
 pub struct KrafkaUserEventSource {
     kafka: KafkaSettings,
     events: UserEventSettings,
+    clock: Arc<dyn Clock>,
     consumer: Mutex<Option<Arc<Consumer>>>,
 }
 
@@ -61,13 +63,14 @@ impl KrafkaUserEventSource {
     /// A source of the topic of `events` over the connection of `kafka`, under the client id of
     /// `events`; nothing is opened until the first poll.
     #[must_use]
-    pub fn new(kafka: &KafkaSettings, events: UserEventSettings) -> Self {
+    pub fn new(kafka: &KafkaSettings, events: UserEventSettings, clock: Arc<dyn Clock>) -> Self {
         Self {
             kafka: KafkaSettings {
                 client_id: events.client_id.clone(),
                 ..kafka.clone()
             },
             events,
+            clock,
             consumer: Mutex::new(None),
         }
     }
@@ -105,7 +108,7 @@ impl KrafkaUserEventSource {
         let consumer = self.consumer().await?;
         let records = consumer.poll(POLL_TIMEOUT).await;
         drop(consumer);
-        let settled = settle(records);
+        let settled = settle(records, self.clock.now());
         self.release_after(settled.is_err()).await;
         settled
     }
@@ -114,9 +117,13 @@ impl KrafkaUserEventSource {
 /// The records of a poll, decoded; a retriable error delivers nothing.
 fn settle(
     records: Result<Vec<ConsumerRecord>, KrafkaError>,
+    now: SystemTime,
 ) -> Result<Vec<UserEventRecord>, KrafkaError> {
     match records {
-        Ok(records) => Ok(records.iter().map(record_of).collect()),
+        Ok(records) => Ok(records
+            .iter()
+            .map(|record| record_of(record, now))
+            .collect()),
         Err(error) if error.is_retriable() => Ok(Vec::new()),
         Err(error) => Err(error),
     }
@@ -152,7 +159,7 @@ async fn open_consumer(
 }
 
 /// The decoded record, with the position it was read at.
-fn record_of(record: &ConsumerRecord) -> UserEventRecord {
+fn record_of(record: &ConsumerRecord, now: SystemTime) -> UserEventRecord {
     decode(
         record.value.as_deref(),
         UserEventPosition {
@@ -160,6 +167,7 @@ fn record_of(record: &ConsumerRecord) -> UserEventRecord {
             partition: record.partition,
             offset: record.offset,
         },
+        now,
     )
 }
 

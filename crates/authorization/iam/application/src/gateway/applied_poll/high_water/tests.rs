@@ -52,7 +52,7 @@ async fn a_waiter_wakes_when_a_capture_reaches_beyond_its_offset() {
 }
 
 #[tokio::test]
-async fn the_recording_log_notes_the_end_every_capture_returns() {
+async fn the_recording_log_stages_the_end_and_it_counts_only_after_publish() {
     let high_water = Arc::new(BootstrapHighWater::new());
     let inner = Arc::new(FakePolicyBootstrapLog::scripted(Vec::new(), &[5, 9]));
     let log = RecordingBootstrapLog::new(
@@ -61,9 +61,13 @@ async fn the_recording_log_notes_the_end_every_capture_returns() {
     );
 
     assert_eq!(log.stable_end().await.unwrap(), 5);
+    assert!(!high_water.covers(4));
+    high_water.publish(5);
     assert!(high_water.covers(4));
     assert!(!high_water.covers(5));
     assert_eq!(log.stable_end().await.unwrap(), 9);
+    assert!(!high_water.covers(8));
+    high_water.publish(9);
     assert!(high_water.covers(8));
     assert_eq!(inner.captures(), 2);
 }
@@ -91,4 +95,49 @@ fn a_default_record_has_captured_nothing() {
     let high_water = BootstrapHighWater::default();
 
     assert!(!high_water.covers(0));
+}
+
+#[tokio::test]
+async fn a_discarded_capture_never_covers_anything() {
+    let high_water = Arc::new(BootstrapHighWater::new());
+    let inner = Arc::new(FakePolicyBootstrapLog::scripted(Vec::new(), &[5]));
+    let log = RecordingBootstrapLog::new(
+        Arc::<FakePolicyBootstrapLog>::clone(&inner),
+        Arc::clone(&high_water),
+    );
+    log.stable_end().await.unwrap();
+
+    high_water.discard();
+    high_water.publish(0);
+
+    assert!(!high_water.covers(0));
+    assert!(!high_water.covers(4));
+}
+
+#[tokio::test]
+async fn a_publication_is_bounded_by_the_offset_the_snapshot_read_to() {
+    let high_water = Arc::new(BootstrapHighWater::new());
+    let inner = Arc::new(FakePolicyBootstrapLog::scripted(Vec::new(), &[9]));
+    let log = RecordingBootstrapLog::new(
+        Arc::<FakePolicyBootstrapLog>::clone(&inner),
+        Arc::clone(&high_water),
+    );
+    log.stable_end().await.unwrap();
+
+    high_water.publish(6);
+
+    assert!(high_water.covers(5));
+    assert!(!high_water.covers(6));
+}
+
+#[test]
+fn a_publication_replaces_the_end_so_a_recreated_topic_is_not_covered_by_an_old_one() {
+    let high_water = BootstrapHighWater::new();
+    high_water.capture(50);
+
+    high_water.publish(5);
+
+    assert!(high_water.covers(4));
+    assert!(!high_water.covers(5));
+    assert!(!high_water.covers(40));
 }

@@ -182,8 +182,11 @@ impl PipelineRedecision {
         let snapshot = self.view.current()?;
         let path = PathNormalizer::normalize(&grant.path).ok()?;
         let route = route_for_host(&snapshot, &grant.host, grant.method, &path)?;
+        if !route.fields.flags().streaming() {
+            return None;
+        }
         let Some(principal) = grant.principal.as_ref() else {
-            return Some(None);
+            return route.fields.flags().anonymous().then_some(None);
         };
         if revoked(snapshot.as_ref(), principal) {
             return None;

@@ -83,6 +83,7 @@ async fn authorize(
     content_type(&matched.parts.headers)?;
     let bytes = buffer(body, matched.route.fields.body_limit().bytes()).await?;
     let operations = decode(&bytes)?;
+    one_operation_per_stream(matched.route.fields.flags().streaming(), operations.len())?;
     let decided = pipeline
         .authorizer
         .authorize_graphql(matched.request, principal, &operations)
@@ -95,6 +96,18 @@ async fn authorize(
             Ok((Body::from(bytes), operation))
         }
     }
+}
+
+/// A request on a route flagged `streaming` opens a stream, and the stream is decided again with
+/// the one operation that authorized it, so a batch (or an empty array) is refused 400 there: no
+/// stream is served without the operation that authorized it in its grant.
+const fn one_operation_per_stream(streaming: bool, operations: usize) -> Result<(), Refusal> {
+    if streaming && operations != 1 {
+        return Err(Refusal::BadRequest(
+            "A streaming GraphQL route takes exactly one operation per request.",
+        ));
+    }
+    Ok(())
 }
 
 /// The operation a request on a route flagged `streaming` opens its stream with, which the registry

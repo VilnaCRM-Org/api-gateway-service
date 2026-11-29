@@ -249,3 +249,38 @@ fn the_poll_reports_the_pod_and_its_hard_bound() {
     assert_eq!(pod.poll.pod(), "gateway-0");
     assert_eq!(pod.poll.hard_bound(), HARD_BOUND);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_staged_capture_of_a_bootstrap_that_failed_never_satisfies_the_poll() {
+    let pod = Pod::new();
+    pod.high_water.stage(10);
+    pod.high_water.discard();
+
+    let answer = pod.poll.poll(version(3), 5, Duration::from_secs(2)).await;
+
+    assert_eq!(answer, AppliedAnswer::Unanswered);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_staged_capture_before_the_snapshot_is_installed_does_not_satisfy_the_poll() {
+    let pod = Pod::new();
+    pod.apply(2);
+    pod.high_water.stage(10);
+
+    let answer = pod.poll.poll(version(3), 5, Duration::from_secs(2)).await;
+
+    assert_eq!(answer, AppliedAnswer::Unanswered);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_published_snapshot_satisfies_the_poll_up_to_its_read_boundary() {
+    let pod = Pod::new();
+    pod.high_water.stage(10);
+    pod.high_water.publish(10);
+
+    let covered = pod.poll.poll(version(3), 5, Duration::from_secs(2)).await;
+    let beyond = pod.poll.poll(version(3), 10, Duration::from_secs(2)).await;
+
+    assert_eq!(covered, AppliedAnswer::Applied { published: None });
+    assert_eq!(beyond, AppliedAnswer::Unanswered);
+}

@@ -41,7 +41,7 @@ use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper_util::rt::TokioIo;
 use iam_application::{
     Authorization, GraphQlOperation, OperationVerdict, Principal, RouteRequest,
-    SubscriptionAuthorizer,
+    SubscriptionAuthorizer, TracedOperation,
 };
 use iam_domain::{
     Credential, ForwardError, HttpMethod, NormalizedPath, PathNormalizer, PolicySnapshot,
@@ -57,12 +57,13 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message, Utf8Bytes};
 
+use super::access::{Observed, Started};
 use super::headers::{self, Propagated};
-use super::rate_limit::ClientAddress;
+use super::rate_limit::{self, ClientAddress};
 use super::stream::earliest_expiry;
 use super::{
-    Admitted, Pipeline, Refusal, connection_limit, cors, forwarded_uri, host_of, principal_of,
-    request_id_of, route_for_host, target_of,
+    Admitted, Pipeline, PipelineAccessLog, Refusal, connection_limit, cors, forwarded_uri, host_of,
+    permitted, principal_of, request_id_of, route_for_host, target_of, verdict_of,
 };
 use crate::bootstrap::gateway::graphql_ws::{
     self, CLOSE_DUPLICATE_ID, CLOSE_FORBIDDEN, CLOSE_INIT_TIMEOUT, CLOSE_INVALID_MESSAGE,
@@ -157,11 +158,13 @@ fn fresh_snapshot(pipeline: &Pipeline) -> Option<Arc<dyn PolicySnapshot>> {
 }
 
 /// The principal a credential proves on `snapshot`: its token is verified, checked against the
-/// revocation sets of the snapshot and, on the east-west listener, against the caller rule.
+/// revocation sets of the snapshot and, on the east-west listener, against the caller rule. What
+/// the check learned is noted in `seen`, as on an HTTP request.
 async fn resolve_credential(
     pipeline: &Pipeline,
     snapshot: &Arc<dyn PolicySnapshot>,
     credential: &Credential,
+    seen: &mut Observed,
 ) -> Result<Principal, Refusal> {
     let revocations = SnapshotRevocationView::over(Arc::clone(snapshot));
     let resolved = pipeline
@@ -169,6 +172,7 @@ async fn resolve_credential(
         .resolve_with(&revocations, credential)
         .await
         .and_then(|identity| pipeline.check_caller(identity));
+    seen.token(&resolved);
     principal_of(resolved)
 }
 
@@ -215,6 +219,30 @@ type Refused = (&'static str, &'static str);
 
 const CANNOT_DECIDE: Refused = (CODE_UNAVAILABLE, "The operation cannot be decided now.");
 const NOT_PERMITTED: Refused = (CODE_FORBIDDEN, "The operation is not permitted.");
+
+/// Why an operation is not run: it is answered with an `error`, or the socket is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Declined {
+    /// The `error` that answers the id of the operation; the socket stays open.
+    Reply(Refused),
+    /// The socket ends.
+    Close(Ending),
+}
+
+impl Declined {
+    /// The `error` that answers the operation `id`; a decline that closes the socket is its ending.
+    fn answer(self, protocol: Protocol, id: &str) -> Result<Message, Ending> {
+        match self {
+            Self::Reply((code, message)) => {
+                Ok(graphql_ws::error_message(protocol, id, code, message))
+            }
+            Self::Close(ending) => Err(ending),
+        }
+    }
+}
+
+/// The ending of a subject over its rate limit: 4429, the close code of the other limits.
+const RATE_LIMITED_CLOSE: Ending = Ending::Close(CLOSE_TOO_MANY, "rate limit exceeded");
 
 /// What the registry holds about an operation that was allowed, and what decides it again.
 type Registration = Box<(StreamRecord, Grant)>;
@@ -316,40 +344,74 @@ impl Session {
     }
 
     /// Authenticates the connection and decides its route; the snapshot is dropped before the
-    /// upstream is reached.
+    /// upstream is reached. A refusal before the route decision (a blank, invalid or revoked
+    /// credential, a route that the fresh snapshot no longer holds) writes its own access record,
+    /// as the HTTP pipeline does.
     async fn admit(&self, init_authorization: Option<&str>) -> Result<Admission, Ending> {
+        let started = self.began();
+        let mut seen = Observed::default();
         let credential = SubscriptionAuthorizer::connection_credential(
             request_credential(&self.parts.headers),
             init_authorization,
         );
         if credential.is_blank() {
-            return Err(Ending::Close(CLOSE_UNAUTHORIZED, "unauthorized"));
+            return Err(self.refuse(started, seen, Refusal::Unauthorized));
         }
         let snapshot = fresh_snapshot(&self.pipeline).ok_or(UNAVAILABLE)?;
-        let principal = self.authenticate(&snapshot, &credential).await?;
+        seen.snapshot(&snapshot);
+        let resolved = resolve_credential(&self.pipeline, &snapshot, &credential, &mut seen).await;
+        let principal = match resolved {
+            Ok(principal) => principal,
+            Err(refusal) => return Err(self.refuse(started, seen, refusal)),
+        };
+        connection_limit::claim(&self.parts, &principal)
+            .map_err(|_limit| Ending::Close(CLOSE_TOO_MANY, "too many connections"))?;
         let path = self.path()?;
-        let route = route_for_host(&snapshot, &self.host, HttpMethod::Get, &path)
-            .ok_or(Ending::Close(CLOSE_FORBIDDEN, "forbidden"))?;
-        let request = self.request(&snapshot, route, &path);
-        let traced = self
-            .subscriptions
-            .authorize_route(&request, &principal)
-            .await;
-        match traced.authorization {
-            Authorization::Allowed(_) | Authorization::WouldDeny(_) => {}
-            Authorization::Denied(_) => return Err(Ending::Close(CLOSE_FORBIDDEN, "forbidden")),
-            Authorization::Unavailable | Authorization::AuditUnavailable => {
-                return Err(UNAVAILABLE);
-            }
+        let Some(route) = route_for_host(&snapshot, &self.host, HttpMethod::Get, &path) else {
+            return Err(self.refuse(started, seen, Refusal::NoRoute));
+        };
+        seen.route(&snapshot, route);
+        seen.subject(principal.subject());
+        let key = self
+            .decide_connection(started, seen, (&snapshot, route, &path), &principal)
+            .await?;
+        self.admission((&snapshot, route), principal, &credential, key)
+    }
+
+    /// Writes the access record of a refusal before the route decision and the ending that the
+    /// client is told.
+    fn refuse(&self, started: Option<Started>, seen: Observed, refusal: Refusal) -> Ending {
+        self.record(
+            started,
+            seen,
+            Some(&refusal),
+            StatusCode::SWITCHING_PROTOCOLS,
+        );
+        if matches!(refusal, Refusal::Unauthorized) {
+            Ending::Close(CLOSE_UNAUTHORIZED, "unauthorized")
+        } else if matches!(refusal, Refusal::NoRoute) {
+            Ending::Close(CLOSE_FORBIDDEN, "forbidden")
+        } else {
+            UNAVAILABLE
         }
+    }
+
+    /// What the connection knows once its client is authenticated and allowed.
+    fn admission(
+        &self,
+        (snapshot, route): (&Arc<dyn PolicySnapshot>, &RouteState),
+        principal: Principal,
+        credential: &Credential,
+        key: Option<String>,
+    ) -> Result<Admission, Ending> {
         let upstream = snapshot
             .upstream_by_id(route.fields.upstream_id())
             .ok_or(UNAVAILABLE)?;
         let streams = self.pipeline.streams.as_ref().ok_or(UNAVAILABLE)?;
         let record = StreamRecord {
-            required_keys: traced.trace.permission_key.into_iter().collect(),
+            required_keys: key.into_iter().collect(),
             token_expires_at: streams.expiry_of(Some(principal.expires_at())),
-            ..record_of(&principal, &snapshot, route, streams)
+            ..record_of(&principal, snapshot, route, streams)
         };
         Ok(Admission {
             token: credential.expose().to_owned(),
@@ -362,20 +424,79 @@ impl Session {
         })
     }
 
-    /// The principal the credential proves, holding a connection slot of its subject.
-    async fn authenticate(
+    /// Decides the route for the authenticated principal, once per connection, and writes the
+    /// access record of the decision, allowed or denied. The key the decision was made on comes
+    /// back for the registry.
+    async fn decide_connection(
         &self,
-        snapshot: &Arc<dyn PolicySnapshot>,
-        credential: &Credential,
-    ) -> Result<Principal, Ending> {
-        let principal = match resolve_credential(&self.pipeline, snapshot, credential).await {
-            Ok(principal) => principal,
-            Err(Refusal::Stale) => return Err(UNAVAILABLE),
-            Err(_refused) => return Err(Ending::Close(CLOSE_UNAUTHORIZED, "unauthorized")),
+        started: Option<Started>,
+        mut seen: Observed,
+        (snapshot, route, path): (&Arc<dyn PolicySnapshot>, &RouteState, &NormalizedPath),
+        principal: &Principal,
+    ) -> Result<Option<String>, Ending> {
+        let request = self.request(snapshot, route, path);
+        let decided = self
+            .decide_route(&request, route, principal, &mut seen)
+            .await;
+        let key = seen.required_key().map(str::to_owned);
+        self.record(
+            started,
+            seen,
+            decided.as_ref().err(),
+            StatusCode::SWITCHING_PROTOCOLS,
+        );
+        decided.map(|()| key).map_err(route_ending)
+    }
+
+    /// The per-subject rate limit and the authorization of the route for the authenticated
+    /// principal, with what the access record of the decision needs noted in `seen`: the same
+    /// steps, in the same order, as an HTTP request on the route.
+    async fn decide_route(
+        &self,
+        request: &RouteRequest<'_>,
+        route: &RouteState,
+        principal: &Principal,
+        seen: &mut Observed,
+    ) -> Result<(), Refusal> {
+        rate_limit::subject(
+            self.pipeline.rate_limits.as_ref(),
+            &self.parts,
+            request.snapshot,
+            route,
+            principal,
+        )
+        .await?;
+        let traced = self.subscriptions.authorize_route(request, principal).await;
+        seen.decision(traced.trace, traced.denied);
+        seen.audit_mode(matches!(traced.authorization, Authorization::WouldDeny(_)));
+        seen.hold_audit_slot(traced.audit_slot);
+        permitted(traced.authorization)
+    }
+
+    /// Notes the start of a decision of the socket for its access record, when the pipeline logs.
+    fn began(&self) -> Option<Started> {
+        self.pipeline
+            .access_log
+            .as_ref()
+            .map(|_log| PipelineAccessLog::begin(&self.parts))
+    }
+
+    /// Writes the access record of one decision of the socket: an allow when `refusal` is `None`
+    /// (with `allowed` as the status it stands for), otherwise the deny and the status of the
+    /// answer that an HTTP request refused for the same reason gets.
+    fn record(
+        &self,
+        started: Option<Started>,
+        seen: Observed,
+        refusal: Option<&Refusal>,
+        allowed: StatusCode,
+    ) {
+        let (Some(log), Some(started)) = (self.pipeline.access_log.as_ref(), started) else {
+            return;
         };
-        connection_limit::claim(&self.parts, &principal)
-            .map_err(|_limit| Ending::Close(CLOSE_TOO_MANY, "too many connections"))?;
-        Ok(principal)
+        let status = refusal.map_or(allowed, |refusal| Response::from(*refusal).status());
+        let verdict = verdict_of(refusal, &seen);
+        log.finish_decision(started, seen, verdict, status.as_u16());
     }
 
     fn path(&self) -> Result<NormalizedPath, Ending> {
@@ -523,24 +644,55 @@ impl Session {
     }
 
     /// Decides an operation on the published snapshot: what a request for it would be answered,
-    /// and what the registry needs to decide it again.
+    /// and what the registry needs to decide it again. The decision, allowed or denied, is written
+    /// to the access log like the decision of an HTTP request.
     async fn decide(
         &self,
         admission: &Admission,
         operation: GraphQlOperation,
-    ) -> Result<Registration, Refused> {
-        let streams = self.pipeline.streams.as_ref().ok_or(CANNOT_DECIDE)?;
-        let snapshot = fresh_snapshot(&self.pipeline).ok_or(CANNOT_DECIDE)?;
-        let path = self.path().map_err(|_ending| NOT_PERMITTED)?;
-        let route =
-            route_for_host(&snapshot, &self.host, HttpMethod::Get, &path).ok_or(NOT_PERMITTED)?;
-        let request = self.request(&snapshot, route, &path);
+    ) -> Result<Registration, Declined> {
+        let started = self.began();
+        let mut seen = Observed::default();
+        let decided = self.decide_on(admission, operation, &mut seen).await;
+        let refusal = decided.as_ref().err().map(|(_declined, refusal)| refusal);
+        self.record(started, seen, refusal, StatusCode::OK);
+        decided.map_err(|(declined, _refusal)| declined)
+    }
+
+    async fn decide_on(
+        &self,
+        admission: &Admission,
+        operation: GraphQlOperation,
+        seen: &mut Observed,
+    ) -> Result<Registration, (Declined, Refusal)> {
+        let cannot = (Declined::Reply(CANNOT_DECIDE), Refusal::Stale);
+        let denied = (Declined::Reply(NOT_PERMITTED), Refusal::NoRoute);
+        let streams = self.pipeline.streams.as_ref().ok_or(cannot)?;
+        let snapshot = fresh_snapshot(&self.pipeline).ok_or(cannot)?;
+        seen.snapshot(&snapshot);
+        let path = self
+            .path()
+            .map_err(|_ending| (Declined::Reply(NOT_PERMITTED), Refusal::MalformedPath))?;
+        let route = route_for_host(&snapshot, &self.host, HttpMethod::Get, &path).ok_or(denied)?;
+        seen.route(&snapshot, route);
         let principal = &admission.principal;
-        let verdict = self
+        seen.subject(principal.subject());
+        rate_limit::subject(
+            self.pipeline.rate_limits.as_ref(),
+            &self.parts,
+            &snapshot,
+            route,
+            principal,
+        )
+        .await
+        .map_err(|refusal| (Declined::Close(RATE_LIMITED_CLOSE), refusal))?;
+        let request = self.request(&snapshot, route, &path);
+        let traced = self
             .subscriptions
-            .authorize_operation(&request, principal, &operation)
+            .authorize_operation_traced(&request, principal, &operation)
             .await;
-        match verdict {
+        let refusal = refusal_of(&traced);
+        match noted(seen, traced) {
             OperationVerdict::Allowed { keys, .. } => {
                 let record = StreamRecord {
                     required_keys: keys,
@@ -549,12 +701,46 @@ impl Session {
                 let grant = self.grant(principal, Some(Arc::new(operation)));
                 Ok(Box::new((record, grant)))
             }
-            OperationVerdict::Forbidden(_reason) => Err(NOT_PERMITTED),
-            OperationVerdict::RateLimited => {
-                Err((CODE_RATE_LIMITED, "Too many operations were parsed."))
-            }
-            OperationVerdict::Unavailable => Err(CANNOT_DECIDE),
+            OperationVerdict::Forbidden(_reason) => Err((Declined::Reply(NOT_PERMITTED), refusal)),
+            OperationVerdict::RateLimited => Err((
+                Declined::Reply((CODE_RATE_LIMITED, "Too many operations were parsed.")),
+                refusal,
+            )),
+            OperationVerdict::Unavailable => Err((Declined::Reply(CANNOT_DECIDE), refusal)),
         }
+    }
+}
+
+/// Notes what the decision of an operation knows for its access record and hands back the verdict.
+fn noted(seen: &mut Observed, traced: TracedOperation) -> OperationVerdict {
+    seen.decision(traced.trace, traced.denied);
+    seen.audit_mode(matches!(
+        traced.authorization,
+        Some(Authorization::WouldDeny(_))
+    ));
+    seen.hold_audit_slot(traced.audit_slot);
+    traced.verdict
+}
+
+/// The refusal that an HTTP request with the verdict of `traced` would be answered with; the
+/// access record of the operation names its reason and status.
+const fn refusal_of(traced: &TracedOperation) -> Refusal {
+    match (&traced.verdict, traced.authorization) {
+        (OperationVerdict::Forbidden(reason), _) => Refusal::Forbidden(*reason),
+        (OperationVerdict::RateLimited, _) => Refusal::RateLimited(0),
+        (_, Some(Authorization::AuditUnavailable)) => Refusal::AuditUnavailable,
+        _ => Refusal::Stale,
+    }
+}
+
+/// How the socket ends when the decision of its route refuses the connection.
+const fn route_ending(refusal: Refusal) -> Ending {
+    if matches!(refusal, Refusal::Forbidden(_)) {
+        Ending::Close(CLOSE_FORBIDDEN, "forbidden")
+    } else if matches!(refusal, Refusal::RateLimited(_)) {
+        RATE_LIMITED_CLOSE
+    } else {
+        UNAVAILABLE
     }
 }
 
@@ -811,13 +997,7 @@ impl Serving<'_> {
                 self.operations.insert(id, open);
                 push(upstream, Message::Text(text)).await
             }
-            Err((code, message)) => {
-                send(
-                    client,
-                    graphql_ws::error_message(protocol, &id, code, message),
-                )
-                .await
-            }
+            Err(declined) => send(client, declined.answer(protocol, &id)?).await,
         }
     }
 

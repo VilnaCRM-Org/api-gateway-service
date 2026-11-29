@@ -2,6 +2,7 @@
 //! User service, an event of an unknown type and a record that cannot be decoded, which never block
 //! the partition, and the redelivery of records that a member read but did not commit.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use iam_domain::{ConfigGates, UserEventRecord, UserEventSource as _, UserRevocationKind};
@@ -9,6 +10,7 @@ use iam_infrastructure::{KafkaSecurity, KafkaSettings, KrafkaUserEventSource, Us
 use krafka::admin::{CreateTopicsOptions, NewTopic};
 use krafka::{Kafka, Record};
 use shared_domain::UuidGenerator as _;
+use shared_infrastructure::clock::SystemClock;
 use shared_infrastructure::id::UuidV7Generator;
 
 /// How long a test waits for records to arrive.
@@ -86,6 +88,7 @@ fn source(topic: &str, group: &str) -> KrafkaUserEventSource {
             group: group.to_owned(),
             client_id: format!("iam-control-user-events-{}", UuidV7Generator.generate()),
         },
+        Arc::new(SystemClock),
     )
 }
 

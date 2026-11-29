@@ -6,7 +6,7 @@ use iam_domain::{
 use rstest::rstest;
 use shared_domain::Uuid;
 
-use super::{Undecodable, decode};
+use super::{FUTURE_TOLERANCE, Undecodable, decode};
 
 const EVENT: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ad";
 const USER: &str = "3d9b7c1e-5a2f-4e8d-b6c0-9f1e2d3c4b5a";
@@ -26,7 +26,7 @@ fn at() -> SystemTime {
 }
 
 fn decoded(payload: &str) -> UserEventRecord {
-    decode(Some(payload.as_bytes()), position())
+    decode(Some(payload.as_bytes()), position(), at())
 }
 
 fn neutral(event_type: &str, data: &str) -> String {
@@ -156,7 +156,10 @@ fn the_type_of_an_unknown_event_is_cut_to_a_bounded_length() {
 
 #[test]
 fn a_record_without_a_value_is_a_dead_letter() {
-    assert_eq!(decode(None, position()), undecodable(Undecodable::Empty));
+    assert_eq!(
+        decode(None, position(), at()),
+        undecodable(Undecodable::Empty)
+    );
 }
 
 #[rstest]
@@ -260,4 +263,49 @@ fn every_reason_has_its_own_text() {
     texts.dedup();
 
     assert_eq!(texts.len(), reasons.len());
+}
+
+#[rstest]
+#[case::session("user.session.revoked", format!(r#"{{"userId":"{USER}","sessionId":"abc"}}"#))]
+#[case::all_sessions("user.all_sessions_revoked", format!(r#"{{"userId":"{USER}"}}"#))]
+#[case::theft("user.refresh_token_theft_detected", format!(r#"{{"userId":"{USER}"}}"#))]
+#[case::deleted("user.deleted", format!(r#"{{"userId":"{USER}"}}"#))]
+fn a_revocation_beyond_the_future_tolerance_is_clamped_and_applied(
+    #[case] event_type: &str,
+    #[case] data: String,
+) {
+    let payload = neutral(event_type, &data);
+    let now = at()
+        .checked_sub(FUTURE_TOLERANCE)
+        .and_then(|time| time.checked_sub(Duration::from_secs(1)))
+        .unwrap();
+
+    let record = decode(Some(payload.as_bytes()), position(), now);
+
+    let UserEventRecord::Revocation { event, .. } = record else {
+        panic!("the revocation must be applied, not dropped");
+    };
+    assert_eq!(
+        event.occurred_at,
+        now.checked_add(FUTURE_TOLERANCE).unwrap()
+    );
+}
+
+#[test]
+fn a_time_that_cannot_be_parsed_is_still_undecodable() {
+    let payload = format!(
+        r#"{{"id":"{EVENT}","type":"user.deleted","occurredAt":"tomorrow","data":{{"userId":"{USER}"}}}}"#
+    );
+
+    assert_eq!(decoded(&payload), undecodable(Undecodable::OccurredAt));
+}
+
+#[test]
+fn an_event_within_the_future_tolerance_is_decoded() {
+    let payload = neutral("user.deleted", &format!(r#"{{"userId":"{USER}"}}"#));
+    let now = at().checked_sub(FUTURE_TOLERANCE).unwrap();
+
+    let record = decode(Some(payload.as_bytes()), position(), now);
+
+    assert!(matches!(record, UserEventRecord::Revocation { .. }));
 }

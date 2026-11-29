@@ -671,3 +671,66 @@ fn readiness_without_a_freshness_state_changes_no_cross_check() {
     assert!(wired.freshness.is_none());
     assert!(wired.readiness.is_some());
 }
+
+/// The apply thread of `adapters`, alive, or dead after an injected panic.
+async fn apply_thread(
+    adapters: &PolicyAdapters,
+    alive: bool,
+) -> super::super::apply_thread::ApplyThread {
+    use iam_infrastructure::{PUBLISH_INTERVAL, PolicySnapshotBuilder};
+
+    use super::super::apply_thread::ApplyThread;
+
+    let builder = PolicySnapshotBuilder::new(
+        adapters.snapshot.clone(),
+        Arc::clone(&adapters.cell),
+        PUBLISH_INTERVAL,
+    );
+    let (thread, death) = ApplyThread::spawn(builder, Arc::clone(&adapters.cell)).unwrap();
+    if !alive {
+        thread
+            .run_on_thread(|_builder| panic!("injected panic of the apply thread"))
+            .unwrap();
+        tokio::time::timeout(BOUND, death).await.unwrap().unwrap();
+    }
+    thread
+}
+
+#[tokio::test]
+async fn a_bootstrap_whose_install_fails_covers_no_offset_of_the_captured_end() {
+    let adapters = adapters(FakePolicyBootstrapLog::scripted(Vec::new(), &[5]));
+    let thread = apply_thread(&adapters, false).await;
+
+    let installed = super::bootstrap(&adapters, &thread).await;
+
+    assert!(installed.is_err());
+    assert!(!adapters.high_water.covers(0));
+    assert!(!adapters.high_water.covers(4));
+}
+
+#[tokio::test]
+async fn a_bootstrap_publishes_its_captured_end_only_once_the_snapshot_is_installed() {
+    let adapters = adapters(FakePolicyBootstrapLog::scripted(Vec::new(), &[5]));
+    let thread = apply_thread(&adapters, true).await;
+
+    let installed = super::bootstrap(&adapters, &thread).await.unwrap();
+
+    assert!(installed.read_to > 0);
+    assert!(adapters.high_water.covers(installed.read_to - 1));
+    assert!(!adapters.high_water.covers(installed.read_to));
+}
+
+#[tokio::test]
+async fn a_rebootstrap_over_a_shorter_topic_lowers_the_high_water() {
+    let adapters = adapters(FakePolicyBootstrapLog::scripted(Vec::new(), &[5]));
+    adapters.high_water.capture(50);
+    let thread = apply_thread(&adapters, true).await;
+
+    let installed = super::bootstrap(&adapters, &thread).await.unwrap();
+
+    assert!(adapters.high_water.covers(installed.read_to - 1));
+    assert!(
+        !adapters.high_water.covers(40),
+        "an old end must not cover the head offsets of a recreated topic"
+    );
+}

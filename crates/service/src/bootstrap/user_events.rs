@@ -12,6 +12,7 @@ use iam_application::{
 };
 use iam_domain::UserEventSource;
 use iam_infrastructure::{KrafkaUserEventSource, UserEventSettings};
+use shared_infrastructure::clock::SystemClock;
 
 use super::sync_fence::Fence;
 use super::{Adapters, PropagationAdapters};
@@ -46,6 +47,7 @@ impl UserEventAdapters {
                 group: events.group.clone(),
                 client_id: events.client_id.clone(),
             },
+            Arc::new(SystemClock),
         );
         Some(Self {
             source: Arc::new(source),

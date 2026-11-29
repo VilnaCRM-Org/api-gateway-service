@@ -36,3 +36,11 @@ fn an_unavailable_repository_chains_its_cause() {
     assert_eq!(unavailable.to_string(), "the repository is unavailable");
     assert_eq!(unavailable.source().unwrap().to_string(), "disk on fire");
 }
+
+#[test]
+fn a_refused_repository_chains_its_cause() {
+    let refused = RepositoryError::Refused("check violation".into());
+
+    assert_eq!(refused.to_string(), "the repository refused the data");
+    assert_eq!(refused.source().unwrap().to_string(), "check violation");
+}

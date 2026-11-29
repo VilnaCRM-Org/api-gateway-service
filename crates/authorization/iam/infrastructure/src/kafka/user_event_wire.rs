@@ -11,7 +11,12 @@
 //!
 //! A well-formed event of another type is [`UserEventRecord::Unknown`]; a record that is neither
 //! envelope, or lacks a field its type needs, is [`UserEventRecord::Undecodable`]. The reason of an
-//! undecodable record is a fixed text, never a part of the payload.
+//! undecodable record is a fixed text, never a part of the payload. An event that claims to have
+//! happened later than [`FUTURE_TOLERANCE`] after `now` (read through the `Clock` port by the
+//! caller) is clamped to `now` plus the tolerance, logged as a warning with the metric
+//! `user_events_future_clamped_total` and applied: a far-future cut-off would refuse tokens far
+//! into the future, but dropping a revocation for the clock skew of its producer would leave the
+//! tokens valid. Only a time that cannot be parsed is undecodable.
 
 mod rfc3339;
 
@@ -26,6 +31,10 @@ use shared_domain::Uuid;
 
 /// The most characters of an event type that a record of an unknown type keeps.
 const MAX_TYPE_CHARACTERS: usize = 128;
+
+/// How far beyond the current time an event may claim to have happened: the clocks of the User
+/// service pods may differ from this one, but not by more than this.
+pub(crate) const FUTURE_TOLERANCE: Duration = Duration::from_secs(300);
 
 /// Why a record cannot be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,9 +81,13 @@ struct Envelope<'a> {
     data: Option<&'a Value>,
 }
 
-/// Decodes the value of one record read at `position`.
-pub(crate) fn decode(payload: Option<&[u8]>, position: UserEventPosition) -> UserEventRecord {
-    match translate(payload) {
+/// Decodes the value of one record read at `position`, at the current time `now`.
+pub(crate) fn decode(
+    payload: Option<&[u8]>,
+    position: UserEventPosition,
+    now: SystemTime,
+) -> UserEventRecord {
+    match translate(payload, now) {
         Ok(Decoded::Event(event)) => UserEventRecord::Revocation { event, position },
         Ok(Decoded::Unknown {
             event_id,
@@ -97,7 +110,7 @@ enum Decoded {
     Unknown { event_id: Uuid, event_type: String },
 }
 
-fn translate(payload: Option<&[u8]>) -> Result<Decoded, Undecodable> {
+fn translate(payload: Option<&[u8]>, now: SystemTime) -> Result<Decoded, Undecodable> {
     let bytes = payload.ok_or(Undecodable::Empty)?;
     let value: Value = serde_json::from_slice(bytes).map_err(|_error| Undecodable::NotAnObject)?;
     let object = value.as_object().ok_or(Undecodable::NotAnObject)?;
@@ -116,7 +129,7 @@ fn translate(payload: Option<&[u8]>) -> Result<Decoded, Undecodable> {
                 .collect(),
         });
     };
-    event_of(&envelope, kind).map(Decoded::Event)
+    event_of(&envelope, kind, now).map(Decoded::Event)
 }
 
 /// The neutral envelope `{id, type, occurredAt, data}`.
@@ -164,8 +177,13 @@ fn known_type(event_type: &str) -> Option<Known> {
 }
 
 /// The event of a known type: its time, its user and, for a session event, its session.
-fn event_of(envelope: &Envelope<'_>, known: Known) -> Result<UserRevocationEvent, Undecodable> {
-    let occurred_at = occurred_at(envelope.occurred_at).ok_or(Undecodable::OccurredAt)?;
+fn event_of(
+    envelope: &Envelope<'_>,
+    known: Known,
+    now: SystemTime,
+) -> Result<UserRevocationEvent, Undecodable> {
+    let claimed = occurred_at(envelope.occurred_at).ok_or(Undecodable::OccurredAt)?;
+    let occurred_at = clamped(claimed, now, envelope.id)?;
     let data = envelope
         .data
         .and_then(Value::as_object)
@@ -200,6 +218,23 @@ fn uuid_field(value: Option<&Value>) -> Option<Uuid> {
     value
         .and_then(Value::as_str)
         .and_then(|text| Uuid::parse(text).ok())
+}
+
+/// `at`, or `now` plus [`FUTURE_TOLERANCE`] when `at` lies beyond it, with a warning and the
+/// metric `user_events_future_clamped_total`; a limit that cannot be represented refuses the event.
+fn clamped(at: SystemTime, now: SystemTime, event_id: Uuid) -> Result<SystemTime, Undecodable> {
+    let limit = now
+        .checked_add(FUTURE_TOLERANCE)
+        .ok_or(Undecodable::OccurredAt)?;
+    if at <= limit {
+        return Ok(at);
+    }
+    tracing::warn!(
+        metric = "user_events_future_clamped_total",
+        event_id = %event_id,
+        "a user event claims a time beyond the tolerance; it is applied at the limit"
+    );
+    Ok(limit)
 }
 
 /// The time of an RFC 3339 text; none for any other value.

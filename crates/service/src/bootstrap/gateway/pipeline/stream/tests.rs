@@ -75,6 +75,15 @@ fn view_revoking(
     streaming: bool,
     revoke: impl FnOnce(GatewaySnapshot) -> GatewaySnapshot,
 ) -> (Arc<dyn PolicyView>, RouteState) {
+    view_flagged(held, (streaming, true), revoke)
+}
+
+/// The view of [`view_revoking`] over a route with the `flags` given.
+fn view_flagged(
+    held: Vec<AssignmentState>,
+    (streaming, anonymous): (bool, bool),
+    revoke: impl FnOnce(GatewaySnapshot) -> GatewaySnapshot,
+) -> (Arc<dyn PolicyView>, RouteState) {
     let mut rng = TestRng::from_env();
     let users = iam_domain::UpstreamState::of(upstream(&mut rng, "users", "users").parts());
     let mut draft = route_draft(
@@ -84,7 +93,9 @@ fn view_revoking(
         "users",
         users.id,
     );
-    draft.flags = RouteFlags::default().with(RouteFlag::Streaming, streaming);
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Streaming, streaming)
+        .with(RouteFlag::Anonymous, anonymous);
     draft.enforcement = EnforcementMode::Enforce;
     let state = RouteState::of(route(&mut rng, &draft).parts());
     let granted = CompiledRoleSet::compile(
@@ -749,4 +760,28 @@ async fn an_operation_the_policy_no_longer_allows_is_denied_again() {
     let decided = redecision_of_documents(view).decide(&grant).await;
 
     assert_eq!(decided, Revalidated::Denied);
+}
+
+#[tokio::test]
+async fn an_anonymous_stream_is_denied_when_its_route_is_no_longer_anonymous() {
+    let (view, _route) = view_flagged(Vec::new(), (true, false), |snapshot| snapshot);
+
+    let decided = redecision(view).decide(&anonymous_grant()).await;
+
+    assert_eq!(decided, Revalidated::Denied);
+}
+
+#[tokio::test]
+async fn a_stream_is_denied_when_its_route_no_longer_allows_streaming() {
+    let (anonymous, _route) = view_flagged(Vec::new(), (false, true), |snapshot| snapshot);
+    let (user, _route) = view_flagged(allowed_by_role(), (false, true), |snapshot| snapshot);
+
+    assert_eq!(
+        redecision(anonymous).decide(&anonymous_grant()).await,
+        Revalidated::Denied
+    );
+    assert_eq!(
+        redecision(user).decide(&grant_of_the_user()).await,
+        Revalidated::Denied
+    );
 }

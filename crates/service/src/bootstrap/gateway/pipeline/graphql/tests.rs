@@ -186,3 +186,23 @@ fn more_than_one_content_type_is_unsupported() {
     same.append(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     assert_eq!(content_type(&same), Err(Refusal::UnsupportedMediaType));
 }
+
+#[rstest]
+#[case::a_batch(2)]
+#[case::an_empty_array(0)]
+fn a_batch_on_a_streaming_route_is_refused_before_any_stream_opens(#[case] operations: usize) {
+    let refused = one_operation_per_stream(true, operations);
+
+    assert!(matches!(refused, Err(Refusal::BadRequest(_))));
+}
+
+#[rstest]
+#[case::streaming_single(true, 1)]
+#[case::plain_single(false, 1)]
+#[case::plain_batch(false, 3)]
+fn a_single_operation_or_a_batch_that_opens_no_stream_is_accepted(
+    #[case] streaming: bool,
+    #[case] operations: usize,
+) {
+    assert_eq!(one_operation_per_stream(streaming, operations), Ok(()));
+}

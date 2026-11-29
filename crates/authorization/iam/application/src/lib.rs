@@ -207,7 +207,9 @@ pub use gateway::snapshot_reads::{CatalogueCache, LoadedSnapshotReads};
 pub use gateway::stream_reauthorizer::{
     OpenStreams, ReevaluationBoard, StreamReauthorizer, StreamScope,
 };
-pub use gateway::subscription_authorizer::{OperationVerdict, SubscriptionAuthorizer};
+pub use gateway::subscription_authorizer::{
+    OperationVerdict, SubscriptionAuthorizer, TracedOperation,
+};
 pub use gateway_decision::stale::{
     StaleValidateAccessBatchQueryHandler, StaleValidateAccessQueryHandler,
     ValidateAccessStaleBatchQuery, ValidateAccessStaleQuery,

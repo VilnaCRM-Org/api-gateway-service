@@ -5,9 +5,12 @@
 //! committed on the topic, so a consumer that stops between the PostgreSQL commit and the commit of
 //! the position gets the event again and finds it recorded in `iam_inbound_events`. A record that
 //! fails to apply stays at the head of the batch and is tried again after a pause, so it is never
-//! skipped. An event of an unknown type is recorded as `ignored`, and a record that cannot be
-//! decoded as `dead_letter`, which is counted and alerted; both are skipped, so no record blocks
-//! its partition.
+//! skipped for a transient failure. An event of an unknown type is recorded as `ignored`, and a record
+//! that cannot be decoded as `dead_letter`, which is counted and alerted; both are skipped, so no
+//! record blocks its partition. A revocation that the handler refuses for a reason no retry can
+//! change (an invalid value, a timestamp out of range, a refusal of the domain) is recorded as
+//! `dead_letter` too, logged at error and skipped; only a storage or availability failure is
+//! tried again.
 //!
 //! The consumer never waits for Sync-Fence: the highest policy version of each batch is handed to
 //! the coordinator in a task of its own, which records `revocation_propagation_seconds` when the
@@ -29,6 +32,7 @@ use shared_domain::{BoxError, Clock, CommandHandler, Uuid, UuidGenerator};
 use tokio::sync::watch;
 
 use crate::command::apply_user_revocation_event::ApplyUserRevocationEventCommand;
+use crate::error::IamError;
 use crate::sync_fence_coordinator::SyncFenceCoordinator;
 pub use lag::UserEventLagGauge;
 use propagation::Propagation;
@@ -220,6 +224,24 @@ impl UserEventConsumer {
         Ok(())
     }
 
+    /// Records the revocation that the handler refused for good as a dead letter and skips it, so
+    /// the revocations behind it still apply. Only a failure to record it is tried again.
+    async fn dead_letter(
+        &self,
+        (event, position): (&UserRevocationEvent, &UserEventPosition),
+        reason: String,
+    ) -> Result<(), BoxError> {
+        let skipped = skipped(
+            event.event_id,
+            event.kind.event_type(),
+            InboundOutcome::DeadLetter,
+            Some(reason.clone()),
+        );
+        self.record_skipped(skipped, position).await?;
+        log_refused(position, &reason);
+        Ok(())
+    }
+
     /// Commits the position after everything polled was applied, and fences the highest version
     /// that the batch produced.
     async fn finish(&self, applied: &mut Vec<PolicyVersion>) {
@@ -236,7 +258,16 @@ impl UserEventConsumer {
     /// redelivered event.
     async fn apply(&self, record: &UserEventRecord) -> Result<Option<PolicyVersion>, BoxError> {
         match record {
-            UserEventRecord::Revocation { event, position } => self.revoke(event, position).await,
+            UserEventRecord::Revocation { event, position } => {
+                match self.revoke(event, position).await {
+                    Err(error) if is_deterministic(error.as_ref()) => {
+                        self.dead_letter((event, position), error.to_string())
+                            .await?;
+                        Ok(None)
+                    }
+                    applied => applied,
+                }
+            }
             UserEventRecord::Unknown {
                 event_id,
                 event_type,
@@ -359,6 +390,35 @@ fn log_dead_letter(position: &UserEventPosition, reason: &str) {
         offset = position.offset,
         reason,
         "a user event could not be decoded and was skipped"
+    );
+}
+
+/// Whether no retry can change the failure of the handler: only the errors of the IAM use case
+/// that name a refusal are deterministic; storage and availability failures, a concurrent change
+/// and every error of another kind are tried again.
+fn is_deterministic(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.downcast_ref::<IamError>().is_some_and(|error| {
+        !matches!(
+            error,
+            IamError::Storage(_)
+                | IamError::Conflict
+                | IamError::PropagationUnavailable
+                | IamError::AccessLogUnavailable
+                | IamError::AccessLogTimeout
+        )
+    })
+}
+
+/// Emits the metric event `user_events_dead_letters_total` and the alert of a revocation that the
+/// handler refused for good; the reason never holds a part of the payload.
+fn log_refused(position: &UserEventPosition, reason: &str) {
+    tracing::error!(
+        metric = "user_events_dead_letters_total",
+        topic = %position.topic,
+        partition = position.partition,
+        offset = position.offset,
+        reason,
+        "a user event was refused and was skipped"
     );
 }
 

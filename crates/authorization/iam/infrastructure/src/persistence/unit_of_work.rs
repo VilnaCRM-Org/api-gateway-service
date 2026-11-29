@@ -576,14 +576,27 @@ fn restore(row: &EpochRow) -> Result<Locked, RepositoryError> {
     })
 }
 
-/// A unique violation (a stored change id, event id or idempotency key) is a duplicate; everything
-/// else, a missing policy epoch row included, is an unavailable repository.
+/// The SQLSTATE codes of the refusals that no retry changes: a data exception (class 22: an
+/// out-of-range timestamp, an overflow, invalid text), `not_null_violation` and
+/// `check_violation`.
+fn is_deterministic_refusal(code: &str) -> bool {
+    code.starts_with("22") || code == "23502" || code == "23514"
+}
+
+/// A unique violation (a stored change id, event id or idempotency key) is a duplicate; a
+/// deterministic refusal of the data is [`RepositoryError::Refused`], so a consumer dead-letters it
+/// instead of retrying it forever; everything else (a connection, a pool or a timeout failure, a
+/// missing policy epoch row) is an unavailable repository.
 fn translate(error: sqlx::Error) -> RepositoryError {
-    let duplicate = error
-        .as_database_error()
-        .is_some_and(sqlx::error::DatabaseError::is_unique_violation);
-    if duplicate {
-        RepositoryError::AlreadyExists
+    let database = error.as_database_error();
+    if database.is_some_and(sqlx::error::DatabaseError::is_unique_violation) {
+        return RepositoryError::AlreadyExists;
+    }
+    let refused = database
+        .and_then(sqlx::error::DatabaseError::code)
+        .is_some_and(|code| is_deterministic_refusal(&code));
+    if refused {
+        RepositoryError::Refused(Box::new(error))
     } else {
         RepositoryError::Unavailable(Box::new(error))
     }

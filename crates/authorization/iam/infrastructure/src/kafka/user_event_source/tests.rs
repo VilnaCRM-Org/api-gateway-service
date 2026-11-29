@@ -1,9 +1,12 @@
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use iam_domain::{ConfigGates, UserEventRecord, UserEventSource as _};
 use krafka::KrafkaError;
 use krafka::consumer::ConsumerRecord;
+use shared_domain::Clock;
+use test_support::clock::FixedClock;
 
 use super::{
     KrafkaUserEventSource, UserEventSettings, record_of, report_close, settle, source_error,
@@ -32,6 +35,20 @@ fn events() -> UserEventSettings {
     }
 }
 
+fn now() -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(1_700_000_000))
+        .unwrap()
+}
+
+fn clock() -> Arc<dyn Clock> {
+    Arc::new(FixedClock::at(now()))
+}
+
+fn record_of_now(record: &ConsumerRecord) -> UserEventRecord {
+    record_of(record, now())
+}
+
 fn consumed(value: Option<&str>) -> ConsumerRecord {
     ConsumerRecord::new(
         "user.events.v1",
@@ -44,7 +61,7 @@ fn consumed(value: Option<&str>) -> ConsumerRecord {
 
 #[test]
 fn a_consumed_record_is_decoded_with_the_position_it_was_read_at() {
-    let record = record_of(&consumed(Some(
+    let record = record_of_now(&consumed(Some(
         r#"{"id":"0190f2a8-7b3c-7d4e-8f10-1234567890ad","type":"user.renamed"}"#,
     )));
 
@@ -58,14 +75,14 @@ fn a_consumed_record_is_decoded_with_the_position_it_was_read_at() {
 
 #[test]
 fn a_record_without_a_value_is_reported_as_a_dead_letter_and_not_as_an_error() {
-    let record = record_of(&consumed(None));
+    let record = record_of_now(&consumed(None));
 
     assert!(matches!(record, UserEventRecord::Undecodable { .. }));
 }
 
 #[test]
 fn the_source_connects_under_the_client_id_of_the_events() {
-    let source = KrafkaUserEventSource::new(&kafka(), events());
+    let source = KrafkaUserEventSource::new(&kafka(), events(), clock());
 
     assert_eq!(source.kafka.client_id, "iam-control-user-events-iam-0");
     assert_eq!(source.kafka.bootstrap_servers, "127.0.0.1:1");
@@ -76,7 +93,7 @@ fn the_source_connects_under_the_client_id_of_the_events() {
 
 #[tokio::test]
 async fn committing_before_anything_was_polled_commits_nothing_and_succeeds() {
-    let source = KrafkaUserEventSource::new(&kafka(), events());
+    let source = KrafkaUserEventSource::new(&kafka(), events(), clock());
 
     assert!(source.commit().await.is_ok());
     drop(source);
@@ -84,7 +101,7 @@ async fn committing_before_anything_was_polled_commits_nothing_and_succeeds() {
 
 #[tokio::test]
 async fn a_broker_that_cannot_be_reached_fails_the_poll() {
-    let source = KrafkaUserEventSource::new(&kafka(), events());
+    let source = KrafkaUserEventSource::new(&kafka(), events(), clock());
 
     assert!(source.poll().await.is_err());
     drop(source);
@@ -92,7 +109,7 @@ async fn a_broker_that_cannot_be_reached_fails_the_poll() {
 
 #[tokio::test]
 async fn closing_a_source_that_never_opened_a_consumer_does_nothing() {
-    let source = KrafkaUserEventSource::new(&kafka(), events());
+    let source = KrafkaUserEventSource::new(&kafka(), events(), clock());
 
     source.close().await;
 
@@ -102,21 +119,21 @@ async fn closing_a_source_that_never_opened_a_consumer_does_nothing() {
 
 #[test]
 fn a_poll_that_returned_records_decodes_them_and_a_retriable_error_delivers_nothing() {
-    let delivered = settle(Ok(vec![consumed(None)])).unwrap();
+    let delivered = settle(Ok(vec![consumed(None)]), now()).unwrap();
 
     assert!(matches!(
         delivered.as_slice(),
         [UserEventRecord::Undecodable { .. }]
     ));
     assert_eq!(
-        settle(Err(KrafkaError::timeout("poll"))).unwrap(),
+        settle(Err(KrafkaError::timeout("poll")), now()).unwrap(),
         Vec::<UserEventRecord>::new()
     );
 }
 
 #[test]
 fn any_other_error_of_a_poll_is_passed_on() {
-    let error = settle(Err(KrafkaError::config("not a group"))).unwrap_err();
+    let error = settle(Err(KrafkaError::config("not a group")), now()).unwrap_err();
 
     assert!(matches!(error, KrafkaError::Config { .. }));
 }
@@ -136,7 +153,7 @@ fn an_error_of_the_broker_client_is_the_error_of_the_source() {
 
 #[tokio::test]
 async fn a_failed_poll_releases_the_consumer_and_a_good_one_does_not() {
-    let source = KrafkaUserEventSource::new(&kafka(), events());
+    let source = KrafkaUserEventSource::new(&kafka(), events(), clock());
 
     source.release_after(true).await;
     source.release_after(false).await;

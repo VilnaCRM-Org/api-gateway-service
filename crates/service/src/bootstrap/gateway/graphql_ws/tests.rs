@@ -491,3 +491,136 @@ fn a_handshake_is_equal_to_the_handshake_of_the_same_request() {
 
     assert_eq!(first, second);
 }
+
+#[test]
+fn connection_init_strips_every_case_of_the_authorization_member() {
+    let message = json!({
+        "type": "connection_init",
+        "payload": {
+            "Authorization": "Bearer mixed",
+            "AUTHORIZATION": "Bearer upper",
+            "tenant": "acme",
+        },
+    });
+
+    let ClientMessage::Init {
+        authorization,
+        payload,
+    } = decode(Protocol::Transport, &message).unwrap()
+    else {
+        panic!("not an init");
+    };
+
+    assert!(authorization.is_some());
+    let payload = payload.unwrap();
+    assert_eq!(payload.len(), 1);
+    assert_eq!(payload["tenant"], "acme");
+}
+
+#[test]
+fn the_exact_lowercase_authorization_member_is_the_token_when_several_are_given() {
+    let message = json!({
+        "type": "connection_init",
+        "payload": { "Authorization": "Bearer mixed", "authorization": "Bearer exact" },
+    });
+
+    let ClientMessage::Init { authorization, .. } = decode(Protocol::Legacy, &message).unwrap()
+    else {
+        panic!("not an init");
+    };
+
+    assert_eq!(authorization.as_deref(), Some("Bearer exact"));
+}
+
+#[test]
+fn only_the_gateway_credential_reaches_an_upstream_that_takes_credentials() {
+    let payload = serde_json::from_value(json!({
+        "Authorization": "Bearer client",
+        "AUTHORIZATION": "Bearer client",
+        "tenant": "acme",
+    }))
+    .unwrap();
+
+    let init = upstream_init(Some(&payload), Some("secret"), true);
+
+    assert_eq!(
+        text(&init),
+        json!({
+            "type": "connection_init",
+            "payload": { "tenant": "acme", "authorization": "Bearer secret" },
+        })
+    );
+}
+
+#[test]
+fn no_client_credential_member_reaches_an_upstream_that_takes_none() {
+    let payload = serde_json::from_value(json!({
+        "Authorization": "Bearer client",
+        "tenant": "acme",
+    }))
+    .unwrap();
+
+    let init = upstream_init(Some(&payload), Some("secret"), false);
+
+    assert_eq!(
+        text(&init),
+        json!({ "type": "connection_init", "payload": { "tenant": "acme" } })
+    );
+}
+
+#[test]
+fn connection_init_strips_the_nested_authorization_of_the_headers_object() {
+    let message = json!({
+        "type": "connection_init",
+        "payload": {
+            "Headers": { "Authorization": "Bearer nested", "X-Tenant": "acme" },
+            "tenant": "acme",
+        },
+    });
+
+    let ClientMessage::Init {
+        authorization,
+        payload,
+    } = decode(Protocol::Transport, &message).unwrap()
+    else {
+        panic!("not an init");
+    };
+
+    assert_eq!(authorization, None);
+    assert_eq!(
+        Value::Object(payload.unwrap()),
+        json!({ "Headers": { "X-Tenant": "acme" }, "tenant": "acme" })
+    );
+}
+
+#[rstest::rstest]
+#[case::mixed("Authorization")]
+#[case::lower("authorization")]
+#[case::upper("AUTHORIZATION")]
+fn no_nested_client_credential_reaches_any_upstream(#[case] name: &str) {
+    let payload = serde_json::from_value(json!({
+        "headers": { name: "Bearer client", "x-tenant": "acme" },
+    }))
+    .unwrap();
+
+    let refusing = upstream_init(Some(&payload), Some("secret"), false);
+    let forwarding = upstream_init(Some(&payload), Some("secret"), true);
+
+    assert_eq!(
+        text(&refusing),
+        json!({
+            "type": "connection_init",
+            "payload": { "headers": { "x-tenant": "acme" } },
+        })
+    );
+    assert_eq!(
+        text(&forwarding),
+        json!({
+            "type": "connection_init",
+            "payload": {
+                "headers": { "x-tenant": "acme" },
+                "authorization": "Bearer secret",
+            },
+        })
+    );
+}

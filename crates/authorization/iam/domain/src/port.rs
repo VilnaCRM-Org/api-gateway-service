@@ -96,6 +96,10 @@ pub enum RepositoryError {
     /// the change in it, has a conflict or cannot be compiled (the application answers 409).
     #[error("the route table of the host has a conflict")]
     RouteTable(#[source] RouteConflict),
+    /// The storage refused the data for good: a data exception (SQLSTATE class 22), a null or a
+    /// check violation. No retry can change the answer, unlike [`Self::Unavailable`].
+    #[error("the repository refused the data")]
+    Refused(#[source] BoxError),
     /// The storage cannot be reached, answered with a failure or holds unusable data.
     #[error("the repository is unavailable")]
     Unavailable(#[source] BoxError),

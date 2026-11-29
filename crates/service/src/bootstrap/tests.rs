@@ -1443,6 +1443,7 @@ fn user_event_adapters() -> super::UserEventAdapters {
             group: "iam-control-user-events".to_owned(),
             client_id: "iam-control-user-events-test".to_owned(),
         },
+        Arc::new(shared_infrastructure::clock::SystemClock),
     );
     super::UserEventAdapters {
         source: Arc::new(source),

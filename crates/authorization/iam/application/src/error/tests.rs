@@ -98,6 +98,16 @@ fn an_unavailable_repository_is_a_storage_failure_that_keeps_the_chain() {
     assert_eq!(repository.source().unwrap().to_string(), "disk on fire");
 }
 
+#[test]
+fn a_refused_repository_is_an_internal_failure_that_keeps_the_chain() {
+    let error = IamError::from(RepositoryError::Refused("check violation".into()));
+
+    assert!(matches!(error, IamError::Internal(_)));
+    let repository = error.source().unwrap();
+    assert_eq!(repository.to_string(), "the repository refused the data");
+    assert_eq!(repository.source().unwrap().to_string(), "check violation");
+}
+
 #[rstest]
 #[case::forbidden(
     IamError::Forbidden,

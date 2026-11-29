@@ -456,10 +456,16 @@ struct Installed {
 
 async fn bootstrap(policy: &PolicyAdapters, thread: &ApplyThread) -> Result<Installed, StartError> {
     let machine = BootstrapMachine::new(policy.bootstrap.clone());
-    match run_bootstrap(machine, policy.log.as_ref()).await {
+    let installed = match run_bootstrap(machine, policy.log.as_ref()).await {
         BootstrapOutcome::Started(snapshot) => install(thread, snapshot).await,
         BootstrapOutcome::NotStarted(failure) => Err(failure.into()),
+    };
+    // The captured end counts for the Sync-Fence only once the snapshot it belongs to is installed.
+    match &installed {
+        Ok(done) => policy.high_water.publish(done.read_to),
+        Err(_failed) => policy.high_water.discard(),
     }
+    installed
 }
 
 async fn install(

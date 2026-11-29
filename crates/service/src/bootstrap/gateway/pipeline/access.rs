@@ -59,6 +59,11 @@ impl Observed {
         });
     }
 
+    /// The subject of an authenticated caller whose token was resolved earlier, as on a socket.
+    pub(super) fn subject(&mut self, subject: &SubjectId) {
+        self.subject = Some(subject.clone());
+    }
+
     /// The outcome of resolving the token: the subject it proved or why it was refused.
     pub(super) fn token(&mut self, resolved: &Result<TokenIdentity, TokenRejection>) {
         match resolved {
@@ -189,6 +194,36 @@ impl PipelineAccessLog {
         verdict: (Decision, DecisionReason),
         response: &Response<B>,
     ) {
+        self.finish_with(
+            started,
+            seen,
+            verdict,
+            (
+                response.status().as_u16(),
+                announced_length(response.headers()),
+            ),
+        );
+    }
+
+    /// Records the decision about a message of a socket, which has no response of its own: `status`
+    /// is the HTTP status that the decision stands for.
+    pub(super) fn finish_decision(
+        &self,
+        started: Started,
+        seen: Observed,
+        verdict: (Decision, DecisionReason),
+        status: u16,
+    ) {
+        self.finish_with(started, seen, verdict, (status, 0));
+    }
+
+    fn finish_with(
+        &self,
+        started: Started,
+        seen: Observed,
+        verdict: (Decision, DecisionReason),
+        (status, bytes_out): (u16, u64),
+    ) {
         let Started { at, request } = started;
         let Observed {
             route,
@@ -216,8 +251,8 @@ impl PipelineAccessLog {
                     project_id: None,
                 },
                 response: ResponseFacts {
-                    status: response.status().as_u16(),
-                    bytes_out: announced_length(response.headers()),
+                    status,
+                    bytes_out,
                     latency_us,
                 },
             },

@@ -238,6 +238,11 @@ fn snapshot_at(version: i64, holders: &[&Subject]) -> GatewaySnapshot {
         draft.flags = flags;
         snapshot = snapshot.with_route(RouteState::of(route(&mut rng, &draft).parts()));
     }
+    let mut graphql = route_draft(HOST, "/graphql", &[HttpMethod::Post], "streams", streams.id);
+    graphql.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Streaming, true);
+    snapshot = snapshot.with_route(RouteState::of(route(&mut rng, &graphql).parts()));
     for (index, subject) in SUBJECTS.iter().enumerate() {
         if holders.iter().any(|holder| holder.name == subject.name) {
             snapshot = with_subject(snapshot, index, subject);
@@ -414,6 +419,25 @@ impl Harness {
 
     async fn events(&self, subject: Option<&str>) -> (TcpStream, String) {
         self.open("/events", subject, false).await
+    }
+
+    /// Posts `body` to the GraphQL route flagged `streaming`; the head and the body of the answer.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "an integration test connects to the gateway it started on loopback"
+    )]
+    async fn post_graphql(&self, subject: &str, body: &str) -> (String, String) {
+        let mut stream = TcpStream::connect(self.address).await.unwrap();
+        let text = format!(
+            "POST /graphql HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\
+             Authorization: Bearer {subject}.token.value\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(text.as_bytes()).await.unwrap();
+        let head = read_head(&mut stream).await;
+        let rest = read_to_end(&mut stream).await;
+        (head, String::from_utf8(rest).unwrap())
     }
 
     #[expect(
@@ -600,6 +624,27 @@ async fn a_subject_without_the_key_and_a_request_without_a_token_never_reach_the
     assert_eq!(status_of(&denied_events), 403);
     assert_eq!(harness.upstream_saw(), 0);
     assert!(harness.streams.registry().is_empty());
+}
+
+#[tokio::test]
+async fn a_batch_to_a_graphql_streaming_route_is_a_400_problem_before_any_stream_or_upstream_call()
+{
+    let harness = Harness::start(8).await;
+    let batch = r#"[{"query":"{ a }"},{"query":"{ b }"}]"#;
+
+    let (head, body) = harness.post_graphql("alice", batch).await;
+    let (empty_head, _empty_body) = harness.post_graphql("alice", "[]").await;
+
+    assert_eq!(status_of(&head), 400);
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: application/problem+json"),
+        "{head}"
+    );
+    assert!(body.contains("one operation per request"), "{body}");
+    assert_eq!(status_of(&empty_head), 400);
+    assert!(harness.streams.registry().is_empty());
+    assert_eq!(harness.upstream_saw(), 0);
 }
 
 #[tokio::test]

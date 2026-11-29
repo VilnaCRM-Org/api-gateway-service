@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 use iam_domain::{Credential, DecisionReason, PolicyVersion};
 
+use crate::access_log::{AuditSlot, DecisionTrace};
+
 use super::graphql_request::GraphQlOperation;
 use super::request_authorizer::{
     Authorization, RequestAuthorizer, RouteRequest, TracedAuthorization,
@@ -44,6 +46,23 @@ pub enum OperationVerdict {
     RateLimited,
     /// The decision could not be made on the policy that was read: the operation fails closed.
     Unavailable,
+}
+
+/// What deciding one operation of a socket found, with the facts that its access record needs.
+#[derive(Debug)]
+pub struct TracedOperation {
+    /// The verdict on the operation.
+    pub verdict: OperationVerdict,
+    /// The authorization behind the verdict; `None` when the subject was over its parse budget and
+    /// no decision was made.
+    pub authorization: Option<Authorization>,
+    /// What the decision knows about the keys it was made on.
+    pub trace: DecisionTrace,
+    /// The keys that were denied.
+    pub denied: Vec<String>,
+    /// The audit slot that an allow on an always-audit or sensitive key reserved; the record of the
+    /// operation holds it until it reaches the writer.
+    pub audit_slot: Option<AuditSlot>,
 }
 
 /// Decides the operations of the sockets of GraphQL subscriptions.
@@ -93,14 +112,33 @@ impl SubscriptionAuthorizer {
         principal: &Principal,
         operation: &GraphQlOperation,
     ) -> OperationVerdict {
+        self.authorize_operation_traced(request, principal, operation)
+            .await
+            .verdict
+    }
+
+    /// Decides like [`Self::authorize_operation`] and also hands back the facts of the decision and
+    /// the audit slot it reserved, so that the caller can write the access record of the operation.
+    pub async fn authorize_operation_traced(
+        &self,
+        request: &RouteRequest<'_>,
+        principal: &Principal,
+        operation: &GraphQlOperation,
+    ) -> TracedOperation {
         let decided = self
             .authorizer
             .authorize_graphql_keyed(request, principal, std::slice::from_ref(operation))
             .await;
         let Some((traced, keys)) = decided else {
-            return OperationVerdict::RateLimited;
+            return TracedOperation {
+                verdict: OperationVerdict::RateLimited,
+                authorization: None,
+                trace: DecisionTrace::default(),
+                denied: Vec::new(),
+                audit_slot: None,
+            };
         };
-        match traced.authorization {
+        let verdict = match traced.authorization {
             Authorization::Allowed(version) => OperationVerdict::Allowed { version, keys },
             Authorization::WouldDeny(_reason) => OperationVerdict::Allowed {
                 version: request.snapshot.version(),
@@ -110,6 +148,13 @@ impl SubscriptionAuthorizer {
             Authorization::Unavailable | Authorization::AuditUnavailable => {
                 OperationVerdict::Unavailable
             }
+        };
+        TracedOperation {
+            verdict,
+            authorization: Some(traced.authorization),
+            trace: traced.trace,
+            denied: traced.denied,
+            audit_slot: traced.audit_slot,
         }
     }
 }

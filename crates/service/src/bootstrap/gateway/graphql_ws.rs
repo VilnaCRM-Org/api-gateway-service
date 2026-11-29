@@ -371,14 +371,54 @@ fn init_of(payload: Option<&RawValue>) -> Result<ClientMessage, Malformed> {
     let Ok(Value::Object(mut members)) = serde_json::from_str::<Value>(raw.get()) else {
         return Err(Malformed);
     };
-    let authorization = match members.remove("authorization") {
-        Some(Value::String(token)) => Some(token),
-        _ => None,
-    };
+    let authorization = take_authorization(&mut members);
     Ok(ClientMessage::Init {
         authorization,
         payload: Some(members),
     })
+}
+
+/// Whether `name` is the `authorization` member, whatever its case.
+const fn is_authorization(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization")
+}
+
+/// Removes every `authorization` member, in any ASCII case, from the `headers` object of the
+/// payload (the nested form `connectionParams.headers.Authorization` that Apollo clients send).
+/// The nested credential is never a token of the connection and never reaches an upstream.
+fn strip_nested_authorization(members: &mut Map<String, Value>) {
+    for (name, value) in members.iter_mut() {
+        if let (true, Value::Object(headers)) = (name.eq_ignore_ascii_case("headers"), value) {
+            headers.retain(|header, _value| !is_authorization(header));
+        }
+    }
+}
+
+/// Removes every member of the payload named `authorization` in any ASCII case, and returns the
+/// token of the first one that is a string, the exact lowercase name first. The same names inside
+/// a top-level `headers` object are removed and never read as a token.
+fn take_authorization(members: &mut Map<String, Value>) -> Option<String> {
+    strip_nested_authorization(members);
+    let exact = members.remove("authorization");
+    let mut others = Vec::new();
+    members.retain(|name, value| {
+        let matches = is_authorization(name);
+        if matches {
+            others.push(value.take());
+        }
+        !matches
+    });
+    exact
+        .into_iter()
+        .chain(others)
+        .find_map(|value| match value {
+            Value::String(token) => Some(token),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Object(_) => None,
+        })
 }
 
 /// The operation of a `subscribe` or `start` payload, under the envelope rules of Story 10.8.
@@ -423,6 +463,8 @@ pub fn upstream_init(
     forward_credentials: bool,
 ) -> Message {
     let mut members = payload.cloned().unwrap_or_default();
+    members.retain(|name, _value| !is_authorization(name));
+    strip_nested_authorization(&mut members);
     if let (true, Some(token)) = (forward_credentials, credential) {
         members.insert("authorization".to_owned(), json!(format!("Bearer {token}")));
     }
