@@ -100,8 +100,14 @@ fn a_record_carries_the_request_the_verdict_and_the_response_and_none_of_the_sec
         Some(8)
     );
     let text = format!("{record:?}");
-    for secret in ["a.b.c", "cookie-secret", "424242", "hunter2"] {
-        assert!(!text.contains(secret), "{secret}");
+    for (index, secret) in ["a.b.c", "cookie-secret", "424242", "hunter2"]
+        .iter()
+        .enumerate()
+    {
+        assert!(
+            !text.contains(secret),
+            "forbidden value {index} leaked into the record"
+        );
     }
 }
 

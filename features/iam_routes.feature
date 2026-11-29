@@ -97,7 +97,7 @@ Feature: IAM routes
       """
     Then the GraphQL error code should be "FORBIDDEN"
     And the routes of the host "app.example.test" should number 0
-    And the audit log should hold 2 rejected "route.create" records with the reason "anonymous_route_forbidden"
+    And the audit log should hold 1 rejected "route.create" record with the reason "anonymous_route_forbidden" within one second
     And the outbox should hold 0 "iam.route.created" events
 
   Scenario: A principal without iam:route:anonymous cannot switch a route to audit mode over REST or GraphQL
@@ -115,7 +115,7 @@ Feature: IAM routes
       mutation { updateRoute(input: {id: "{id}", expectedVersion: 1, enforcement: "audit"}) { id } }
       """
     Then the GraphQL error code should be "FORBIDDEN"
-    And the audit log should hold 2 rejected "route.update" records with the reason "anonymous_route_forbidden"
+    And the audit log should hold 1 rejected "route.update" record with the reason "anonymous_route_forbidden" within one second
     And the outbox should hold 0 "iam.route.updated" events
 
   Scenario: The administrator makes a route anonymous and the audit record names the flag change

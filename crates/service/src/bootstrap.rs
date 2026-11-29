@@ -37,8 +37,8 @@ use iam_application::{
     ListUserRolesQueryHandler, RevokeUserRoleCommandHandler, UpdateUserRoleCommandHandler,
 };
 use iam_application::{
-    BulkDeletionPath, CreateRoleCommandHandler, DeleteRoleCommandHandler, GetRoleQueryHandler,
-    ListRolesQueryHandler, UpdateRoleCommandHandler,
+    BulkDeletionPath, CreateRoleCommandHandler, DeleteRoleCommandHandler, DeleteRoleReads,
+    GetRoleQueryHandler, ListRolesQueryHandler, UpdateRoleCommandHandler,
 };
 use iam_application::{
     CreateRatePolicyCommandHandler, DeleteRatePolicyCommandHandler, GetRatePolicyQueryHandler,
@@ -545,6 +545,7 @@ fn register_role_commands(
     bus: InMemoryCommandBus,
     adapters: &Adapters,
     unit_of_work: &Arc<dyn IamUnitOfWork>,
+    guard: &Arc<GuardedUnitOfWork>,
 ) -> Result<InMemoryCommandBus, BootstrapError> {
     let create = CreateRoleCommandHandler::new(
         Arc::clone(unit_of_work),
@@ -554,12 +555,16 @@ fn register_role_commands(
     let update = UpdateRoleCommandHandler::new(
         Arc::clone(&adapters.roles),
         Arc::clone(unit_of_work),
+        Arc::clone(&adapters.rejected_attempts),
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),
     );
     let delete = DeleteRoleCommandHandler::new(
-        Arc::clone(&adapters.roles),
-        Arc::clone(&adapters.user_roles),
+        DeleteRoleReads {
+            roles: Arc::clone(&adapters.roles),
+            user_roles: Arc::clone(&adapters.user_roles),
+            rejected_attempts: Arc::clone(&adapters.rejected_attempts),
+        },
         Arc::clone(unit_of_work),
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),
@@ -568,12 +573,14 @@ fn register_role_commands(
         operations: Arc::clone(&adapters.bulk_operations),
         targets: Arc::clone(&adapters.bulk_targets),
         chunker: adapters.bulk.chunker,
+        guard: Arc::clone(guard),
     });
     let set_permissions = SetRolePermissionsCommandHandler::new(
         SetRolePermissionsReads {
             roles: Arc::clone(&adapters.roles),
             graphql_permissions: Arc::clone(&adapters.graphql_permissions),
             rest_permissions: Arc::clone(&adapters.rest_permissions),
+            rejected_attempts: Arc::clone(&adapters.rejected_attempts),
         },
         Arc::clone(unit_of_work),
         Arc::clone(&adapters.clock),
@@ -1150,20 +1157,9 @@ fn register_user_role_commands(
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),
     );
-    let safeguard = Arc::new(AdministratorSafeguard::new(
-        SafeguardPorts {
-            roles: Arc::clone(&adapters.roles),
-            user_roles: Arc::clone(&adapters.user_roles),
-            audit_log: Arc::clone(&adapters.security_audit_log),
-            startup_lock: Arc::clone(&adapters.startup_lock),
-        },
-        Arc::clone(&adapters.clock),
-        Arc::clone(&adapters.uuid_generator),
-    ));
     let update = UpdateUserRoleCommandHandler::new(
         Arc::clone(&adapters.user_roles),
         Arc::clone(unit_of_work),
-        Arc::clone(&safeguard),
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),
     );
@@ -1173,7 +1169,6 @@ fn register_user_role_commands(
             roles: Arc::clone(&adapters.roles),
         },
         Arc::clone(unit_of_work),
-        safeguard,
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),
     );
@@ -1211,8 +1206,19 @@ fn register_user_role_queries(
 }
 
 /// The unit of work of the administrative writes: it runs the escalation and specification-scope
-/// guards of a change against the stored policy of its actor before it commits.
-fn guarded_unit_of_work(adapters: &Adapters) -> Arc<dyn IamUnitOfWork> {
+/// guards of a change against the stored policy of its actor before it commits, and the safeguard
+/// of the last administrator after them. A refusal of a guard or of the safeguard goes to the
+/// bounded buffer of rejected attempts, never synchronously to the audit chain (FR-49).
+fn guarded_unit_of_work(adapters: &Adapters) -> Arc<GuardedUnitOfWork> {
+    let safeguard = AdministratorSafeguard::new(
+        SafeguardPorts {
+            roles: Arc::clone(&adapters.roles),
+            user_roles: Arc::clone(&adapters.user_roles),
+            rejected_attempts: Arc::clone(&adapters.rejected_attempts),
+            startup_lock: Arc::clone(&adapters.startup_lock),
+        },
+        Arc::clone(&adapters.clock),
+    );
     Arc::new(GuardedUnitOfWork::new(
         Arc::clone(&adapters.write_unit_of_work),
         GuardReads {
@@ -1220,10 +1226,10 @@ fn guarded_unit_of_work(adapters: &Adapters) -> Arc<dyn IamUnitOfWork> {
             roles: Arc::clone(&adapters.roles),
             rest_permissions: Arc::clone(&adapters.rest_permissions),
             graphql_permissions: Arc::clone(&adapters.graphql_permissions),
-            audit_log: Arc::clone(&adapters.security_audit_log),
+            rejected_attempts: Arc::clone(&adapters.rejected_attempts),
         },
+        Arc::new(safeguard),
         Arc::clone(&adapters.clock),
-        Arc::clone(&adapters.uuid_generator),
     ))
 }
 
@@ -1239,8 +1245,9 @@ fn register_buses(adapters: &Adapters, config: &Config) -> Result<Buses, Bootstr
         Arc::clone(&adapters.uuid_generator),
     );
     let commands = register_commands(InMemoryCommandBus::new(), create)?;
-    let guarded = guarded_unit_of_work(adapters);
-    let commands = register_role_commands(commands, adapters, &guarded)?;
+    let guard = guarded_unit_of_work(adapters);
+    let guarded: Arc<dyn IamUnitOfWork> = Arc::<GuardedUnitOfWork>::clone(&guard);
+    let commands = register_role_commands(commands, adapters, &guarded, &guard)?;
     let namespace = config.iam_namespace.as_deref();
     let commands = register_upstream_commands(commands, adapters, &guarded, namespace)?;
     let max_routes = config.route_configuration_max_routes;

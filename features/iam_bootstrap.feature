@@ -12,7 +12,7 @@ Feature: The first IAM administrator
     And the JSON pointer "/type" should equal "/problems/last-administrator"
     And the JSON pointer "/status" should equal the number 409
     And the role "iam-platform-admin" should have 1 active global assignment
-    And the audit log should hold 1 rejected "user_role.revoke" record with the reason "last_administrator"
+    And the audit log should hold 1 rejected "user_role.revoke" record with the reason "last_administrator" within one second
     And the audit log should hold 0 committed "user_role.revoke" records
 
   Scenario: The last administrator assignment cannot be given an expiry over REST and the refusal is audited
@@ -25,7 +25,7 @@ Feature: The first IAM administrator
     Then the response status code should be 409
     And the JSON pointer "/type" should equal "/problems/last-administrator"
     And the role "iam-platform-admin" should have 1 active global assignment
-    And the audit log should hold 1 rejected "user_role.update" record with the reason "last_administrator"
+    And the audit log should hold 1 rejected "user_role.update" record with the reason "last_administrator" within one second
     And the audit log should hold 0 committed "user_role.update" records
 
   Scenario: The last administrator assignment cannot be revoked over GraphQL and the refusal is audited
@@ -37,7 +37,7 @@ Feature: The first IAM administrator
       """
     Then the GraphQL error code should be "LAST_ADMINISTRATOR"
     And the role "iam-platform-admin" should have 1 active global assignment
-    And the audit log should hold 1 rejected "user_role.revoke" record with the reason "last_administrator"
+    And the audit log should hold 1 rejected "user_role.revoke" record with the reason "last_administrator" within one second
 
   Scenario: The last administrator assignment cannot be given an expiry over GraphQL
     Given a caller authenticated as the bootstrapped administrator
@@ -48,7 +48,7 @@ Feature: The first IAM administrator
       """
     Then the GraphQL error code should be "LAST_ADMINISTRATOR"
     And the role "iam-platform-admin" should have 1 active global assignment
-    And the audit log should hold 1 rejected "user_role.update" record with the reason "last_administrator"
+    And the audit log should hold 1 rejected "user_role.update" record with the reason "last_administrator" within one second
 
   Scenario: The bootstrapped system role cannot be renamed or deleted over either interface
     Given a caller authenticated as the bootstrapped administrator

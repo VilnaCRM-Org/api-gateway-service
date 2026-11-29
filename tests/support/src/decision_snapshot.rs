@@ -100,6 +100,10 @@ impl PolicySnapshot for DecisionSnapshot {
         None
     }
 
+    fn upstreams(&self) -> Vec<&UpstreamState> {
+        Vec::new()
+    }
+
     fn role_set(&self, role: RoleId) -> Option<&CompiledRoleSet> {
         self.role_sets.get(&role)
     }

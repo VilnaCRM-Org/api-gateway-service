@@ -115,6 +115,9 @@ jobs:
         with:
           tool: sqlx-cli@0.9.0
           fallback: cargo-binstall
+      # The e2e world reads the compose broker and its topics (Story 7.3), the Valkey rate counters and the Loki audit
+      # lane, as the unit-test job does.
+      - run: make start-deps DEPS="kafka kafka-topics valkey loki"
       - run: make e2e-tests
       - if: ${{ failure() }}
         run: docker compose logs --no-color

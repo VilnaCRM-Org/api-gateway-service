@@ -34,10 +34,11 @@ const TOMBSTONES: &str = "SELECT count(*) FROM (SELECT payload FROM iam_outbox \
     WHERE kind = 'state' AND record_key = 'upstream/' || $1 \
     ORDER BY position DESC LIMIT 1) AS newest WHERE payload IS NULL";
 
-/// The rejected audit records of the action that the route-scope guard refused: they are written
-/// in the request, not by the buffered writer.
-const ROUTE_SCOPE_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events \
-    WHERE outcome = 'rejected' AND action = $1 AND reason = 'route_scope.denied'";
+/// The rejected audit records with the action and the reason, joined by `|`: the buffered writer
+/// appends them after the response.
+const REJECTED_WITH_REASON: &str = "SELECT count(*) FROM iam_security_audit_events \
+    WHERE outcome = 'rejected' AND action = split_part($1, '|', 1) \
+    AND reason = split_part($1, '|', 2)";
 
 /// The rejected audit records of the action that refused a system entry: the buffered writer
 /// appends them.
@@ -88,9 +89,25 @@ async fn state_record_is_a_tombstone(world: &mut AppWorld, name: String) {
     assert_eq!(world.count(TOMBSTONES, &name).await, 1);
 }
 
-#[then(expr = "the audit log should hold {int} route-scope-denied {string} record(s)")]
-async fn route_scope_records(world: &mut AppWorld, count: i64, action: String) {
-    assert_eq!(world.count(ROUTE_SCOPE_RECORDS, &action).await, count);
+#[then(
+    expr = "the audit log should hold {int} rejected {string} record(s) with the reason {string} within one second"
+)]
+async fn rejected_records_with_reason(
+    world: &mut AppWorld,
+    count: i64,
+    action: String,
+    reason: String,
+) {
+    let value = format!("{action}|{reason}");
+    let mut found = world.count(REJECTED_WITH_REASON, &value).await;
+    for _ in 0..POLLS {
+        if found == count {
+            break;
+        }
+        tokio::time::sleep(POLL).await;
+        found = world.count(REJECTED_WITH_REASON, &value).await;
+    }
+    assert_eq!(found, count, "{value}");
 }
 
 #[then(expr = "the audit log should hold {int} system-entry {string} record(s) within one second")]

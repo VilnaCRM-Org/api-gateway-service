@@ -89,7 +89,7 @@ fn empty_head(topic: &str, version: i64) -> OutboxRow {
 
 /// Creates the state topic with one partition: the compose broker does not create topics on
 /// first use, so a producer would wait for its metadata forever.
-async fn create_topic(topic: &str) {
+pub(crate) async fn create_topic(topic: &str) {
     let kafka = Kafka::builder(stack_variable("KAFKA_BOOTSTRAP_SERVERS"))
         .client_id("iam-gateway-bootstrap-admin")
         .connect()
@@ -250,7 +250,7 @@ async fn a_record_above_the_highest_head_leaves_the_pod_not_started_after_one_re
 /// A pod that bootstraps and then follows `topic` in tail mode. Its snapshot builder runs on the
 /// boot clock of the host: the builder publishes the versions of the tail once its publish interval
 /// has passed, which a clock that never moves would never let happen.
-fn following_adapters(topic: &str) -> (PolicyAdapters, Arc<AtomicUsize>) {
+pub(crate) fn following_adapters(topic: &str) -> (PolicyAdapters, Arc<AtomicUsize>) {
     let (adapters, captures) = adapters_on(topic, Arc::new(LinuxBootClock));
     let mut tail_settings = settings(topic);
     tail_settings.client_id = "iam-gateway-integration".to_owned();

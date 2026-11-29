@@ -52,6 +52,7 @@ data:
   start-sentinel.sh: |
     #!/bin/sh
     set -eu
-    cp /etc/valkey/sentinel.conf /tmp/sentinel.conf
+    # cat, not cp: cp keeps the read-only mode (0555) of the ConfigMap file, so the appends below and a restart fail.
+    cat /etc/valkey/sentinel.conf > /tmp/sentinel.conf
     printf 'sentinel auth-pass iam %s\nrequirepass %s\n' "${VALKEY_PASSWORD}" "${VALKEY_PASSWORD}" >> /tmp/sentinel.conf
     exec valkey-sentinel /tmp/sentinel.conf

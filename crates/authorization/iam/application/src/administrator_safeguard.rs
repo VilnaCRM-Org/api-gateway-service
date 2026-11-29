@@ -5,13 +5,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iam_domain::{
-    ADMINISTRATORS_LOCK, ActorRef, AuditAction, AuditOutcome, AuditReason, AuditSummary,
-    AuditTarget, LastAdministratorGuard, LastAdministratorRefused, LockGuard, RoleParts,
-    RoleRepository, SecurityAuditEvent, SecurityAuditEventId, SecurityAuditEventParts,
-    SecurityAuditLog, StartupLock, UserRoleId, UserRolePageQuery, UserRoleParts,
-    UserRoleRepository,
+    ADMINISTRATORS_LOCK, ActorRef, AssignmentAttempt, AuditAction, AuditReason, AuditTarget,
+    LastAdministratorGuard, LastAdministratorRefused, LockGuard, RejectedAttempt,
+    RejectedAttemptLog, RoleParts, RoleRepository, StartupLock, UserRoleId, UserRolePageQuery,
+    UserRoleParts, UserRoleRepository,
 };
-use shared_domain::{Clock, UuidGenerator};
+use shared_domain::Clock;
 
 use crate::error::IamError;
 
@@ -27,33 +26,24 @@ const REASON: &str = "last_administrator";
 /// The number of assignments that one read of the other administrators asks for.
 const PAGE: u32 = 100;
 
-/// What a change of an administrator assignment is about to do.
-#[derive(Debug, Clone, Copy)]
-enum Attempt {
-    /// End the assignment.
-    Revoke,
-    /// Change the expiry to the given instant, or clear it.
-    Expire(Option<SystemTime>),
+/// The audited action of the refusal of `attempt`.
+const fn action_of(attempt: AssignmentAttempt) -> &'static str {
+    match attempt {
+        AssignmentAttempt::Revoke => REVOKE_ACTION,
+        AssignmentAttempt::Expire(_) => UPDATE_ACTION,
+    }
 }
 
-impl Attempt {
-    const fn action(self) -> &'static str {
-        match self {
-            Self::Revoke => REVOKE_ACTION,
-            Self::Expire(_) => UPDATE_ACTION,
-        }
-    }
-
-    fn check(
-        self,
-        guard: LastAdministratorGuard,
-        assignment: &UserRoleParts,
-        others: usize,
-    ) -> Result<(), LastAdministratorRefused> {
-        match self {
-            Self::Revoke => guard.check_revocation(others),
-            Self::Expire(new) => guard.check_expiry(assignment.expires_at, new, others),
-        }
+/// Whether the guard lets `attempt` through when `others` administrators stay active.
+fn check_attempt(
+    attempt: AssignmentAttempt,
+    guard: LastAdministratorGuard,
+    assignment: &UserRoleParts,
+    others: usize,
+) -> Result<(), LastAdministratorRefused> {
+    match attempt {
+        AssignmentAttempt::Revoke => guard.check_revocation(others),
+        AssignmentAttempt::Expire(new) => guard.check_expiry(assignment.expires_at, new, others),
     }
 }
 
@@ -72,8 +62,8 @@ pub struct SafeguardPorts {
     pub roles: Arc<dyn RoleRepository>,
     /// The assignments.
     pub user_roles: Arc<dyn UserRoleRepository>,
-    /// The audit log that receives the rejected record of a refusal.
-    pub audit_log: Arc<dyn SecurityAuditLog>,
+    /// The buffer that receives the refusal; the answer never waits for the audit chain (FR-49).
+    pub rejected_attempts: Arc<dyn RejectedAttemptLog>,
     /// The cross-instance lock that serializes the changes of administrator assignments.
     pub startup_lock: Arc<dyn StartupLock>,
 }
@@ -84,27 +74,21 @@ pub struct SafeguardPorts {
 pub struct AdministratorSafeguard {
     roles: Arc<dyn RoleRepository>,
     user_roles: Arc<dyn UserRoleRepository>,
-    audit_log: Arc<dyn SecurityAuditLog>,
+    rejected_attempts: Arc<dyn RejectedAttemptLog>,
     startup_lock: Arc<dyn StartupLock>,
     clock: Arc<dyn Clock>,
-    uuid_generator: Arc<dyn UuidGenerator>,
 }
 
 impl AdministratorSafeguard {
-    /// A safeguard over its ports, the clock and the identifier source.
+    /// A safeguard over its ports and the clock.
     #[must_use]
-    pub fn new(
-        ports: SafeguardPorts,
-        clock: Arc<dyn Clock>,
-        uuid_generator: Arc<dyn UuidGenerator>,
-    ) -> Self {
+    pub fn new(ports: SafeguardPorts, clock: Arc<dyn Clock>) -> Self {
         Self {
             roles: ports.roles,
             user_roles: ports.user_roles,
-            audit_log: ports.audit_log,
+            rejected_attempts: ports.rejected_attempts,
             startup_lock: ports.startup_lock,
             clock,
-            uuid_generator,
         }
     }
 
@@ -120,7 +104,8 @@ impl AdministratorSafeguard {
         assignment: &UserRoleParts,
         actor: &ActorRef,
     ) -> Result<Admission, IamError> {
-        self.admit(assignment, actor, Attempt::Revoke).await
+        self.admit(assignment, actor, AssignmentAttempt::Revoke)
+            .await
     }
 
     /// The permission to change the expiry of `assignment` to `expires_at` as `actor`.
@@ -136,15 +121,22 @@ impl AdministratorSafeguard {
         expires_at: Option<SystemTime>,
         actor: &ActorRef,
     ) -> Result<Admission, IamError> {
-        self.admit(assignment, actor, Attempt::Expire(expires_at))
+        self.admit(assignment, actor, AssignmentAttempt::Expire(expires_at))
             .await
     }
 
-    async fn admit(
+    /// The permission to make `attempt` on `assignment` as `actor`.
+    ///
+    /// # Errors
+    ///
+    /// [`IamError::LastAdministrator`] when the attempt would end the last active global
+    /// administrator assignment (the refusal is offered to the buffer of rejected attempts), and
+    /// [`IamError::Storage`] when the storage fails.
+    pub async fn admit(
         &self,
         assignment: &UserRoleParts,
         actor: &ActorRef,
-        attempt: Attempt,
+        attempt: AssignmentAttempt,
     ) -> Result<Admission, IamError> {
         let Some(role) = self.roles.find_by_id(assignment.role_id).await? else {
             return Ok(Admission { _lock: None });
@@ -158,11 +150,8 @@ impl AdministratorSafeguard {
         let others = self
             .has_other_administrator(role.parts(), assignment.id, now)
             .await?;
-        if attempt
-            .check(guard, assignment, usize::from(others))
-            .is_err()
-        {
-            self.record_refusal(assignment, actor, attempt).await?;
+        if check_attempt(attempt, guard, assignment, usize::from(others)).is_err() {
+            self.record_refusal(assignment, actor, attempt)?;
             return Err(IamError::LastAdministrator);
         }
         Ok(Admission { _lock: Some(lock) })
@@ -201,39 +190,22 @@ impl AdministratorSafeguard {
         }
     }
 
-    /// Appends the rejected record of the refusal to the audit log.
-    async fn record_refusal(
+    /// Offers the rejected attempt of the refusal to the buffer; it never waits for the audit
+    /// chain.
+    fn record_refusal(
         &self,
         assignment: &UserRoleParts,
         actor: &ActorRef,
-        attempt: Attempt,
+        attempt: AssignmentAttempt,
     ) -> Result<(), IamError> {
-        let held = format!(
-            "subject={} role={} scope={} version={}",
-            assignment.subject,
-            assignment.role_id,
-            assignment.scope,
-            assignment.version.value()
-        );
-        let parts = SecurityAuditEventParts {
-            id: SecurityAuditEventId::from_uuid(self.uuid_generator.generate()),
-            occurred_at: self.clock.now(),
+        self.rejected_attempts.offer(RejectedAttempt {
             actor: actor.clone(),
-            caller_service: None,
-            action: AuditAction::new(attempt.action())?,
+            action: AuditAction::new(action_of(attempt))?,
+            reason: AuditReason::new(REASON)?,
             target: AuditTarget::new("user_role", &assignment.id.to_string())?,
-            scope: Some(assignment.scope),
-            before: Some(AuditSummary::new(&held)?),
-            after: None,
-            idempotency_key: None,
-            outcome: AuditOutcome::Rejected,
-            reason: Some(AuditReason::new(REASON)?),
-            policy_version: None,
+            occurred_at: self.clock.now(),
             request_id: None,
-        };
-        self.audit_log
-            .append_batch(&[SecurityAuditEvent::record(parts)?])
-            .await?;
+        });
         Ok(())
     }
 }

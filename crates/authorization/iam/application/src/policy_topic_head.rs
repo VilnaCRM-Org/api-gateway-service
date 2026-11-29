@@ -52,13 +52,39 @@ impl PolicyTopicHead {
                 break;
             }
             let from = up_to.saturating_sub(WINDOW).max(0);
-            let records = self.tail.read_range(from, up_to).await?;
+            let records = self.read_window(from, up_to).await?;
             if let Some(version) = self.highest_in(&records) {
                 return Ok(Some(version));
             }
             up_to = from;
         }
         Ok(None)
+    }
+
+    /// The records of the window `from..up_to` that can be read. A resync is the repair of a topic
+    /// that holds an unreadable record, so the record at a malformed offset is left out and the
+    /// reads continue on both sides of it.
+    async fn read_window(
+        &self,
+        from: i64,
+        up_to: i64,
+    ) -> Result<Vec<TailRecord>, PolicyLogTailError> {
+        let mut records = Vec::new();
+        let mut pending = vec![(from, up_to)];
+        while let Some((start, end)) = pending.pop() {
+            if start >= end {
+                continue;
+            }
+            match self.tail.read_range(start, end).await {
+                Ok(mut found) => records.append(&mut found),
+                Err(PolicyLogTailError::Malformed { offset }) if (start..end).contains(&offset) => {
+                    pending.push((start, offset));
+                    pending.push((offset.saturating_add(1), end));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(records)
     }
 
     /// The highest head among `records`; a head that cannot be decoded does not count.

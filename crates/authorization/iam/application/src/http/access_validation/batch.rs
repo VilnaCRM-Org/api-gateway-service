@@ -65,12 +65,12 @@ impl ValidateAccessBatchRequest {
     /// Reads every item; an item that fails its validation or its parsing becomes a malformed one.
     #[must_use]
     pub fn parse(self) -> ParsedBatch {
-        let mut checks = Vec::with_capacity(self.checks.len());
-        let mut request_ids = Vec::with_capacity(self.checks.len());
-        for item in self.checks {
-            request_ids.push(item.request_id.clone());
-            checks.push(read_item(item));
-        }
+        // The list is already bounded to 100 items by its validation; collecting avoids sizing from it.
+        let (request_ids, checks) = self
+            .checks
+            .into_iter()
+            .map(|item| (item.request_id.clone(), read_item(item)))
+            .unzip();
         ParsedBatch {
             query: ValidateAccessBatchQuery { checks },
             request_ids,

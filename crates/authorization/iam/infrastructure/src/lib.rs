@@ -89,4 +89,6 @@ pub use token::caching_token_repository::CachingTokenRepository;
 pub use token::jwt_access_token_verifier::{JwtAccessTokenVerifier, JwtSettings};
 pub use token::jwt_key_set::{JwtKeyFileError, JwtKeySet};
 pub use token::moka_token_memo::{MokaTokenMemo, TokenMemoSettings};
-pub use valkey_rate_limit_store::{InvalidValkeyUrl, ValkeyEndpoint, ValkeyRateLimitStore};
+pub use valkey_rate_limit_store::{
+    InvalidValkeyCa, InvalidValkeyUrl, ValkeyCaCertificates, ValkeyEndpoint, ValkeyRateLimitStore,
+};

@@ -9,6 +9,7 @@ metadata:
   name: default-deny
   namespace: iam
 spec:
+  # prettier-ignore
   podSelector: { }
   policyTypes: [Ingress, Egress]
 ---
@@ -97,8 +98,8 @@ spec:
         - protocol: TCP
           port: 8444
 ---
-# Gateway egress: DNS, Kafka, Valkey, the Loki distributor, upstream namespaces, gateway pods on 9090 and the
-# Kubernetes API. The gateway holds no database Secret and has no rule for PostgreSQL, so that egress is denied.
+# Gateway egress: DNS, Kafka, Valkey, the Loki distributor, upstream namespaces, gateway pods on 9090, iam-control
+# on 8081 (the seeded IAM upstream) and the Kubernetes API. The gateway holds no database Secret and has no rule for PostgreSQL, so that egress is denied.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -153,6 +154,14 @@ spec:
       ports:
         - protocol: TCP
           port: 9090
+    # The seeded upstream iam-control: the pods of the namespace on the container port of the Service.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam-control
+      ports:
+        - protocol: TCP
+          port: 8081
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0

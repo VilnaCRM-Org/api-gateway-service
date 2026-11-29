@@ -140,7 +140,9 @@ pub use command::create_role::{CreateRoleCommand, CreateRoleCommandHandler};
 pub use command::create_route::{CreateRouteCommand, CreateRouteCommandHandler};
 pub use command::create_upstream::{CreateUpstreamCommand, CreateUpstreamCommandHandler};
 pub use command::delete_rate_policy::{DeleteRatePolicyCommand, DeleteRatePolicyCommandHandler};
-pub use command::delete_role::{BulkDeletionPath, DeleteRoleCommand, DeleteRoleCommandHandler};
+pub use command::delete_role::{
+    BulkDeletionPath, DeleteRoleCommand, DeleteRoleCommandHandler, DeleteRoleReads,
+};
 pub use command::delete_route::{DeleteRouteCommand, DeleteRouteCommandHandler, DeleteRoutePorts};
 pub use command::delete_upstream::{
     DeleteUpstreamCommand, DeleteUpstreamCommandHandler, DeleteUpstreamPorts,
@@ -183,7 +185,7 @@ pub use command::update_upstream::{
 pub use command::update_user_role::{UpdateUserRoleCommand, UpdateUserRoleCommandHandler};
 pub use derived_state_checker::{CheckOutcome, DerivedStateChecker};
 pub use endpoint_directory::{EndpointDirectory, EndpointView, ZoneSource};
-pub use endpoint_watcher::{EndpointWatcher, WatcherSettings};
+pub use endpoint_watcher::{EndpointWatcher, TargetFeed, WatcherSettings};
 pub use error::IamError;
 pub use freshness::{
     FreshnessProber, FreshnessReading, FreshnessState, PEER_LAG_TOLERANCE, PeerLag, PeerLagTracker,

@@ -10,6 +10,7 @@ pub mod csrf_rule;
 pub mod decision_policy;
 pub mod effective_permission_composer;
 pub mod escalation_guard;
+pub mod forward_credentials_guard;
 pub mod last_administrator_guard;
 pub mod orphan_policy;
 pub mod path_normalizer;

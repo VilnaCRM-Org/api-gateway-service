@@ -25,7 +25,8 @@ use iam_domain::{
     SessionId,
 };
 use iam_infrastructure::{
-    HyperAppliedPoller, KubernetesPodLister, KubernetesSettings, LinuxBootClock, StaticPodLister,
+    BufferedRejectedAttemptLog, HyperAppliedPoller, KubernetesPodLister, KubernetesSettings,
+    LinuxBootClock, StaticPodLister,
 };
 use serde_json::{Value, json};
 use shared_domain::{CommandHandler as _, Uuid, UuidGenerator as _};
@@ -409,6 +410,7 @@ fn replacement_handler(unit: Arc<dyn IamUnitOfWork>) -> SetRolePermissionsComman
             roles: Arc::new(FakeRoleRepository::holding(vec![role])),
             graphql_permissions: Arc::new(FakeGraphQlPermissionRepository::new()),
             rest_permissions: Arc::new(rest),
+            rejected_attempts: Arc::new(BufferedRejectedAttemptLog::new()),
         },
         unit,
         Arc::new(SystemClock),

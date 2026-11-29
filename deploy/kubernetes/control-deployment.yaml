@@ -116,6 +116,13 @@ spec:
                 secretKeyRef:
                   name: iam-control
                   key: password
+            - name: KAFKA_PROBE_SASL_USERNAME
+              value: iam-control-probe
+            - name: KAFKA_PROBE_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iam-control-probe
+                  key: password
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

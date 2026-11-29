@@ -1,4 +1,5 @@
 import http from 'k6/http';
+import { sleep } from 'k6';
 
 import { bearer, buildOptions, verify } from '../utils/gatewayLoad.js';
 import Utils from '../utils/utils.js';
@@ -28,11 +29,26 @@ function writeHeaders(extra = {}) {
   return bearer(adminToken, { 'Content-Type': 'application/json', ...extra });
 }
 
+// The management API decides a write against the policy version it read and commits it only while that version is
+// still current: another administrative write in between is answered 409, and the client repeats the request. The
+// version of the role is unchanged, so the same If-Match holds. With the writers of this scenario side by side
+// such a conflict is the normal case, not a failure of the service.
+const MAX_CONFLICT_RETRIES = 8;
+const CONFLICT_BACKOFF_SECONDS = 0.05;
+
 function permissionsWrite(roleId, version, mode) {
-  return http.put(`${baseUrl}/roles/${roleId}/permissions`, JSON.stringify({ keys: [] }), {
-    headers: writeHeaders({ 'If-Match': version, Prefer: `wait=${mode}` }),
-    tags: { kind: 'write', mode },
-  });
+  let response;
+  for (let attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt += 1) {
+    response = http.put(`${baseUrl}/roles/${roleId}/permissions`, JSON.stringify({ keys: [] }), {
+      headers: writeHeaders({ 'If-Match': version, Prefer: `wait=${mode}` }),
+      tags: { kind: 'write', mode },
+    });
+    if (response.status !== 409) {
+      break;
+    }
+    sleep(CONFLICT_BACKOFF_SECONDS * (attempt + 1));
+  }
+  return response;
 }
 
 export function management() {

@@ -32,7 +32,8 @@ fn secured(
     gateway(scratch, &variables)
 }
 
-/// One TLS handshake with `openssl s_client`; the text is what the client printed.
+/// One TLS handshake with `openssl s_client`; the text is what the client printed, with the spaces that OpenSSL
+/// 3.x puts around the `=` of a distinguished name removed (`CN = first` is read as `CN=first`).
 fn handshake(port: u16, flags: &[&str]) -> (Output, String) {
     let output = Command::new("openssl")
         .args(["s_client", "-connect"])
@@ -42,7 +43,7 @@ fn handshake(port: u16, flags: &[&str]) -> (Output, String) {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    let text = format!("{}{}", stdout(&output), stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output)).replace(" = ", "=");
     (output, text)
 }
 

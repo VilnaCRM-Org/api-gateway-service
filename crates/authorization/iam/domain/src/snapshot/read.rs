@@ -63,6 +63,9 @@ pub trait PolicySnapshot: std::fmt::Debug + Send + Sync {
     /// The upstream with the identifier `id`: the upstream table the routes point into.
     fn upstream_by_id(&self, id: UpstreamId) -> Option<&UpstreamState>;
 
+    /// Every upstream of the snapshot, in key order: the Services whose endpoints a gateway must watch.
+    fn upstreams(&self) -> Vec<&UpstreamState>;
+
     /// The compiled grants of a role.
     fn role_set(&self, role: RoleId) -> Option<&CompiledRoleSet>;
 

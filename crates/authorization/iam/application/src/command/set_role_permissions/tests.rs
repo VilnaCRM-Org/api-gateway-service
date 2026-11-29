@@ -19,6 +19,7 @@ use test_support::unit_of_work::FakeIamUnitOfWork;
 
 use super::{SetRolePermissionsCommand, SetRolePermissionsCommandHandler, SetRolePermissionsReads};
 use crate::error::IamError;
+use crate::rejected_attempt_fixtures::FakeRejectedAttemptLog;
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -69,6 +70,7 @@ struct World {
     graphql: FakeGraphQlPermissionRepository,
     rest: FakeRestPermissionRepository,
     unit_of_work: Arc<FakeIamUnitOfWork>,
+    attempts: Arc<FakeRejectedAttemptLog>,
 }
 
 impl World {
@@ -77,6 +79,7 @@ impl World {
             graphql: FakeGraphQlPermissionRepository::new(),
             rest: FakeRestPermissionRepository::new(),
             unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
+            attempts: Arc::new(FakeRejectedAttemptLog::new()),
         };
         world.rest_entry(1, "rest:billing:GET /invoices", true);
         world.rest_entry(2, "rest:billing:DELETE /invoices/{}", false);
@@ -126,6 +129,7 @@ impl World {
                 roles,
                 graphql_permissions: graphql,
                 rest_permissions: rest,
+                rejected_attempts: self.attempts,
             },
             work,
             Arc::new(FixedClock::at(at())),
@@ -346,6 +350,36 @@ async fn a_system_role_is_forbidden_and_nothing_is_committed() {
 }
 
 #[tokio::test]
+async fn the_refusal_of_a_system_role_is_offered_to_the_buffer_of_rejected_attempts() {
+    let world = World::new();
+    let attempts = Arc::clone(&world.attempts);
+    let (handler, _unit_of_work) = world.handler(vec![stored(RoleKind::System, 1, &[])]);
+
+    handler.handle(command(1, &[])).await.unwrap_err();
+
+    let offered = attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.actor, actor());
+    assert_eq!(attempt.action.as_str(), "role.permissions.set");
+    assert_eq!(attempt.reason.as_str(), "system_role");
+    assert_eq!(attempt.target.target_id(), ROLE);
+    assert_eq!(attempt.occurred_at, at());
+}
+
+#[tokio::test]
+async fn a_custom_role_offers_no_rejected_attempt() {
+    let world = World::new();
+    let attempts = Arc::clone(&world.attempts);
+    let (handler, _unit_of_work) = world.handler(vec![stored(RoleKind::Custom, 1, &[])]);
+
+    handler.handle(command(1, &[])).await.unwrap();
+
+    assert_eq!(attempts.offered(), Vec::new());
+}
+
+#[tokio::test]
 async fn a_system_role_is_forbidden_before_its_keys_are_validated() {
     let (handler, unit_of_work) = World::new().handler(vec![stored(RoleKind::System, 1, &[])]);
 
@@ -508,6 +542,7 @@ async fn a_failing_role_repository_is_a_storage_error() {
             roles: Arc::new(FakeRoleRepository::failing()),
             graphql_permissions: Arc::new(world.graphql),
             rest_permissions: Arc::new(world.rest),
+            rejected_attempts: world.attempts,
         },
         work,
         Arc::new(FixedClock::at(at())),
@@ -534,6 +569,7 @@ async fn a_failing_catalogue_is_a_storage_error() {
             roles: Arc::clone(&roles),
             graphql_permissions: Arc::new(world.graphql),
             rest_permissions: rest,
+            rejected_attempts: Arc::<FakeRejectedAttemptLog>::clone(&world.attempts),
         },
         Arc::clone(&work),
         Arc::new(FixedClock::at(at())),
@@ -554,6 +590,7 @@ async fn a_failing_catalogue_is_a_storage_error() {
             roles,
             graphql_permissions: Arc::clone(&graphql),
             rest_permissions: Arc::new(world.rest),
+            rejected_attempts: world.attempts,
         },
         work,
         Arc::new(FixedClock::at(at())),
@@ -586,6 +623,7 @@ async fn a_failing_unit_of_work_is_a_storage_error() {
             )])),
             graphql_permissions: Arc::new(world.graphql),
             rest_permissions: Arc::new(world.rest),
+            rejected_attempts: world.attempts,
         },
         Arc::new(FakeIamUnitOfWork::failing()),
         Arc::new(FixedClock::at(at())),

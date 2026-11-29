@@ -49,6 +49,36 @@ pub const BOOTSTRAP_TASK: &str = "policy-bootstrap";
 /// How often the verdict of the state topic is evaluated again while it fails.
 const TOPIC_RECHECK: Duration = Duration::from_secs(1);
 
+/// The pauses between the attempts of the first bootstrap.
+///
+/// The first failed attempt waits `initial`, every further one twice as long as the one before,
+/// never more than `max`. The pod stays not ready (and answers 503) until an attempt succeeds, so a pod whose topic was repaired
+/// recovers without a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootstrapBackoff {
+    /// The pause after the first failed attempt.
+    pub initial: Duration,
+    /// The longest pause.
+    pub max: Duration,
+}
+
+impl BootstrapBackoff {
+    /// One second doubling up to 30 seconds, as documented in `docs/operations.md`.
+    pub const DEFAULT: Self = Self {
+        initial: Duration::from_secs(1),
+        max: Duration::from_secs(30),
+    };
+
+    /// The pause after the `failures`-th failed attempt in a row (the first failure is 1).
+    #[must_use]
+    pub fn delay(self, failures: u32) -> Duration {
+        let doublings = failures.saturating_sub(1).min(32);
+        self.initial
+            .saturating_mul(2_u32.saturating_pow(doublings))
+            .min(self.max)
+    }
+}
+
 /// The pauses and bounds of the tail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TailSettings {
@@ -91,6 +121,8 @@ pub struct PolicyAdapters {
     pub snapshot: SnapshotPorts,
     /// Measures `policy_bootstrap_seconds`.
     pub boot_clock: Arc<dyn BootClock>,
+    /// The pauses between the attempts of the first bootstrap.
+    pub backoff: BootstrapBackoff,
     /// The tail and the topic verdict; `None` leaves the pod on the snapshot of its bootstrap.
     pub tail: Option<TailAdapters>,
     /// The proof of freshness and its probe; `None` leaves the pod without a proof (Story 9.5).
@@ -191,6 +223,7 @@ impl PolicyAdapters {
                 boot_clock: Arc::clone(&boot_clock),
             },
             boot_clock,
+            backoff: BootstrapBackoff::DEFAULT,
             tail: None,
             freshness: None,
             status: Arc::new(PodStatus::new()),
@@ -301,14 +334,38 @@ async fn policy_task(
         return;
     }
     policy.status.mark_config_gates_passed();
-    match (attempt(&policy, &thread).await, policy.tail.clone()) {
-        (Some(installed), Some(tail)) => {
-            if !follow(&policy, tail, &thread, installed, stopping).await {
-                log_tail_died();
-                tail_dead.send(()).unwrap_or_default();
-            }
+    let Some(installed) = bootstrap_until_started(&policy, &thread, &mut stopping).await else {
+        return;
+    };
+    if let Some(tail) = policy.tail.clone() {
+        if !follow(&policy, tail, &thread, installed, stopping).await {
+            log_tail_died();
+            tail_dead.send(()).unwrap_or_default();
         }
-        _ => drop(stopping.wait_for(|stopping| *stopping).await),
+    } else {
+        drop(stopping.wait_for(|stopping| *stopping).await);
+    }
+}
+
+/// Bootstraps until an attempt succeeds, pausing between the attempts by the bounded exponential
+/// backoff of the pod. Until then the pod has no snapshot and stays not ready, so it fails
+/// closed. `None` when the gateway stops first.
+async fn bootstrap_until_started(
+    policy: &PolicyAdapters,
+    thread: &ApplyThread,
+    stopping: &mut watch::Receiver<bool>,
+) -> Option<Installed> {
+    let mut failures = 0_u32;
+    loop {
+        if let Some(installed) = attempt(policy, thread).await {
+            return Some(installed);
+        }
+        failures = failures.saturating_add(1);
+        let delay = policy.backoff.delay(failures);
+        log_bootstrap_retry(failures, delay);
+        if paused(delay, stopping).await {
+            return None;
+        }
     }
 }
 
@@ -508,7 +565,16 @@ fn log_incomplete(trailing: i64) {
 }
 
 fn log_not_started(error: &StartError) {
-    tracing::error!(%error, "the gateway stays not started");
+    tracing::error!(%error, "the gateway bootstrap failed");
+}
+
+fn log_bootstrap_retry(failures: u32, delay: Duration) {
+    let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+    tracing::warn!(
+        failures,
+        delay_ms,
+        "the bootstrap failed; the pod stays not ready and tries again after the delay"
+    );
 }
 
 fn log_topic_broken(violations: &str) {

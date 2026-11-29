@@ -3,15 +3,14 @@
 use std::sync::Arc;
 
 use iam_domain::{
-    ActorRef, AuditAction, AuditOutcome, AuditSummary, AuditTarget, ChangeId, ChangeStatement,
-    DecisionEffect, EntityVersion, GuardCheck, IamChange, IamChangeParts, IamUnitOfWork,
-    IdempotencyRequest, RevocationCause, RoleName, RoleRepository, SecurityAuditEvent,
-    SecurityAuditEventId, SecurityAuditEventParts, UserRole, UserRoleId, UserRoleParts,
-    UserRoleRepository, UserRoleStamp, UserRoleStatement,
+    ActorRef, AssignmentAttempt, AuditAction, AuditOutcome, AuditSummary, AuditTarget, ChangeId,
+    ChangeStatement, DecisionEffect, EntityVersion, GuardCheck, IamChange, IamChangeParts,
+    IamUnitOfWork, IdempotencyRequest, RevocationCause, RoleName, RoleRepository,
+    SecurityAuditEvent, SecurityAuditEventId, SecurityAuditEventParts, UserRole, UserRoleId,
+    UserRoleParts, UserRoleRepository, UserRoleStamp, UserRoleStatement,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
-use crate::administrator_safeguard::AdministratorSafeguard;
 use crate::error::IamError;
 
 /// The audit action of a revoked assignment.
@@ -57,25 +56,25 @@ pub struct RevokeUserRoleReads {
 /// through the unit of work in one transaction. A revocation affects decisions, so the change takes
 /// the next policy version. An assignment that is unknown or already revoked is not found, and so
 /// is one whose role no longer exists. The last active global administrator assignment is refused
-/// as [`IamError::LastAdministrator`] and the refusal is audited, before anything is committed.
+/// as [`IamError::LastAdministrator`] and the refusal is audited, before anything is committed; the
+/// guarded unit of work asks the safeguard after the rights check of the actor (FR-25), so a
+/// caller without the grant keys is refused as forbidden first.
 #[derive(Debug)]
 pub struct RevokeUserRoleCommandHandler {
     user_roles: Arc<dyn UserRoleRepository>,
     roles: Arc<dyn RoleRepository>,
     unit_of_work: Arc<dyn IamUnitOfWork>,
-    safeguard: Arc<AdministratorSafeguard>,
     clock: Arc<dyn Clock>,
     uuid_generator: Arc<dyn UuidGenerator>,
 }
 
 impl RevokeUserRoleCommandHandler {
-    /// A handler over the repositories it reads, the unit of work, the safeguard of the last
-    /// administrator, the clock and the identifier source.
+    /// A handler over the repositories it reads, the unit of work, the clock and the identifier
+    /// source.
     #[must_use]
     pub fn new(
         reads: RevokeUserRoleReads,
         unit_of_work: Arc<dyn IamUnitOfWork>,
-        safeguard: Arc<AdministratorSafeguard>,
         clock: Arc<dyn Clock>,
         uuid_generator: Arc<dyn UuidGenerator>,
     ) -> Self {
@@ -83,7 +82,6 @@ impl RevokeUserRoleCommandHandler {
             user_roles: reads.user_roles,
             roles: reads.roles,
             unit_of_work,
-            safeguard,
             clock,
             uuid_generator,
         }
@@ -100,10 +98,7 @@ impl RevokeUserRoleCommandHandler {
             .find_by_id(user_role.parts().role_id)
             .await?
             .ok_or(IamError::NotFound)?;
-        let before = user_role.parts().clone();
-        let actor = command.actor.clone();
         let change = self.change_of(user_role, role.parts().name.clone(), command)?;
-        let _admission = self.safeguard.admit_revocation(&before, &actor).await?;
         // A revoked assignment removes a right, so the write waits for Sync-Fence unless the
         // request names a mode (FR-29).
         self.unit_of_work
@@ -127,9 +122,9 @@ impl RevokeUserRoleCommandHandler {
             ..
         } = command;
         let before = user_role.parts().clone();
-        let guard = GuardCheck::Assignment {
-            subject: before.subject.clone(),
-            role_id: before.role_id,
+        let guard = GuardCheck::AdministratorAssignment {
+            held: Box::new(before.clone()),
+            attempt: AssignmentAttempt::Revoke,
         };
         let stamp = UserRoleStamp {
             event_id: self.uuid_generator.generate(),

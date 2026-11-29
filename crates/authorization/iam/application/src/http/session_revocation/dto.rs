@@ -51,7 +51,7 @@ impl RevokeSessionsRequest {
                 "This value is not a valid UUID.",
             ));
         }
-        let mut session_ids = Vec::with_capacity(self.session_ids.len());
+        let mut session_ids = Vec::new();
         for (index, text) in self.session_ids.iter().enumerate() {
             match SessionId::new(text) {
                 Ok(session) => session_ids.push(session),

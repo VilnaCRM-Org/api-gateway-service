@@ -315,8 +315,11 @@ fn a_field_that_is_not_a_label_never_reaches_the_text() {
         );
     });
 
-    for secret in ["3d9b7c1e", "10.0.0.7", "session=abc"] {
-        assert!(!text.contains(secret), "{secret} leaked into\n{text}");
+    for (index, secret) in ["3d9b7c1e", "10.0.0.7", "session=abc"].iter().enumerate() {
+        assert!(
+            !text.contains(secret),
+            "forbidden value {index} leaked into the metrics text"
+        );
     }
 }
 

@@ -3,13 +3,14 @@
 use iam_domain::{
     ActorRef, AuditAction, AuditOutcome, AuditSummary, AuditTarget, ChangeId, ChangeStatement,
     DecisionEffect, EntityVersion, IamChange, IamChangeParts, IamUnitOfWork, IdempotencyRequest,
-    InvalidRole, Role, RoleDescription, RoleDescriptionChange, RoleId, RoleName, RoleParts,
-    RolePatch, RoleRepository, RoleStamp, RoleStatement, SecurityAuditEvent, SecurityAuditEventId,
-    SecurityAuditEventParts,
+    InvalidRole, RejectedAttemptLog, Role, RoleDescription, RoleDescriptionChange, RoleId,
+    RoleName, RoleParts, RolePatch, RoleRepository, RoleStamp, RoleStatement, SecurityAuditEvent,
+    SecurityAuditEventId, SecurityAuditEventParts,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 use std::sync::Arc;
 
+use super::system_role_refusal::{RoleAttempt, audited};
 use crate::error::IamError;
 
 /// The audit action of an updated role.
@@ -60,27 +61,32 @@ impl Command for UpdateRoleCommand {
 /// It reads the role, applies the validated patch (the aggregate checks the kind and the
 /// version) and commits the update, its `iam.role.updated` event and its audit record through the
 /// unit of work in one transaction. A role name or description does not affect any decision, so
-/// the change takes no policy version.
+/// the change takes no policy version. A system role is refused as [`IamError::Forbidden`] and the
+/// refusal is offered to the buffer of rejected attempts (reason `system_role`, FR-49).
 #[derive(Debug)]
 pub struct UpdateRoleCommandHandler {
     roles: Arc<dyn RoleRepository>,
     unit_of_work: Arc<dyn IamUnitOfWork>,
+    rejected_attempts: Arc<dyn RejectedAttemptLog>,
     clock: Arc<dyn Clock>,
     uuid_generator: Arc<dyn UuidGenerator>,
 }
 
 impl UpdateRoleCommandHandler {
-    /// A handler over the role repository, the unit of work, the clock and the identifier source.
+    /// A handler over the role repository, the unit of work, the buffer of rejected attempts, the
+    /// clock and the identifier source.
     #[must_use]
     pub const fn new(
         roles: Arc<dyn RoleRepository>,
         unit_of_work: Arc<dyn IamUnitOfWork>,
+        rejected_attempts: Arc<dyn RejectedAttemptLog>,
         clock: Arc<dyn Clock>,
         uuid_generator: Arc<dyn UuidGenerator>,
     ) -> Self {
         Self {
             roles,
             unit_of_work,
+            rejected_attempts,
             clock,
             uuid_generator,
         }
@@ -118,7 +124,14 @@ impl UpdateRoleCommandHandler {
             actor: actor.clone(),
             occurred_at: now,
         };
-        role.update(Some(expected), patch, stamp.clone())?;
+        let attempt = RoleAttempt {
+            action: AUDIT_ACTION,
+            role_id: before.id,
+            actor: &stamp.actor,
+            occurred_at: now,
+        };
+        let updated = role.update(Some(expected), patch, stamp.clone());
+        audited(self.rejected_attempts.as_ref(), updated, attempt)?;
         let events = role.pull_envelopes()?;
         let audit = self.audit(&before, role.parts(), &stamp, idempotency.as_ref())?;
         let statement = RoleStatement::update(&role, expected, actor);

@@ -1,5 +1,9 @@
 # Three pods, one per zone (hard spread). Every pod runs the server and a Sentinel. The password comes from the
-# Secret valkey-auth, which is created outside this repository and never committed.
+# Secret valkey-auth, which is created outside this repository and never committed. TLS (ADR 0029): the Secret
+# valkey-tls, also created outside this repository (for example by cert-manager), holds tls.crt, tls.key and ca.crt
+# for the names *.iam-valkey.valkey.svc and iam-valkey-sentinel.valkey.svc; both containers mount it read-only at
+# /etc/valkey-tls and serve TLS on 6380 (server) and 26380 (Sentinel). The directives that turn it on live in the
+# ConfigMap valkey-config (see docs/operations.md, Valkey TLS).
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -42,6 +46,8 @@ spec:
           ports:
             - name: valkey
               containerPort: 6379
+            - name: valkey-tls
+              containerPort: 6380
           env:
             - name: VALKEY_PASSWORD
               valueFrom:
@@ -68,12 +74,17 @@ spec:
               mountPath: /data
             - name: config
               mountPath: /etc/valkey
+            - name: tls
+              mountPath: /etc/valkey-tls
+              readOnly: true
         - name: sentinel
           image: valkey/valkey:8.0.2
           command: [/bin/sh, /etc/valkey/start-sentinel.sh]
           ports:
             - name: sentinel
               containerPort: 26379
+            - name: sentinel-tls
+              containerPort: 26380
           env:
             - name: VALKEY_PASSWORD
               valueFrom:
@@ -98,6 +109,9 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/valkey
+            - name: tls
+              mountPath: /etc/valkey-tls
+              readOnly: true
             - name: sentinel-state
               mountPath: /tmp
       volumes:
@@ -105,7 +119,13 @@ spec:
           configMap:
             name: valkey-config
             defaultMode: 365 # octal 0555: the scripts are read and executed, never written
+        - name: tls
+          secret:
+            secretName: valkey-tls
+            optional: true # until the ConfigMap carries the TLS directives; remove it then
+            defaultMode: 288 # octal 0440: the group of the pod (fsGroup 999) reads the key, nobody writes it
         - name: sentinel-state
+          # prettier-ignore
           emptyDir: { }
   volumeClaimTemplates:
     - metadata:

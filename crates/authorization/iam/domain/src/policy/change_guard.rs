@@ -1,10 +1,22 @@
 //! `GuardCheck`: the administrative-rights check that a change asks the unit of work to run
 //! against the stored policy before it commits (FR-24, FR-25, FR-30, FR-34).
 
+use std::time::SystemTime;
+
+use crate::user_role::UserRoleParts;
 use crate::value_object::identifier::RoleId;
 use crate::value_object::permission_grant::PermissionGrant;
 use crate::value_object::service_name::ServiceName;
 use crate::value_object::subject::SubjectRef;
+
+/// What a change of an assignment does to it, for the safeguard of the last administrator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignmentAttempt {
+    /// End the assignment.
+    Revoke,
+    /// Change the expiry to the given instant, or clear it.
+    Expire(Option<SystemTime>),
+}
 
 /// What a change needs its actor to be allowed to do. The actor is the actor of the change's audit
 /// record; an IAM component acts without a check.
@@ -19,6 +31,16 @@ pub enum GuardCheck {
         subject: SubjectRef,
         /// The assigned role.
         role_id: RoleId,
+    },
+    /// Revoke or change the expiry of the assignment `held`: the check of
+    /// [`GuardCheck::Assignment`] for its subject and role comes first, then the safeguard of the
+    /// last active global administrator (FR-5, FR-25). The order keeps a caller without the grant
+    /// keys from learning which assignment is the last administrator.
+    AdministratorAssignment {
+        /// The assignment as it was read.
+        held: Box<UserRoleParts>,
+        /// What the change does to it.
+        attempt: AssignmentAttempt,
     },
     /// Delete the role `role_id`, which revokes the assignment of every one of `subjects`:
     /// `EscalationGuard` over every grant the role holds, and never over an assignment whose
@@ -51,5 +73,14 @@ pub enum GuardCheck {
         services: Vec<ServiceName>,
         /// Whether the change needs `iam:route:anonymous`.
         anonymous_key: bool,
+    },
+    /// Create or change an upstream of these catalogue services: `RouteScopeGuard` for each of
+    /// them, and `ForwardCredentialsGuard` (`iam:upstream:credentials`) when the change turns
+    /// `forwardCredentials` on (FR-56).
+    Upstream {
+        /// The catalogue services of the upstream before and after the change, each once.
+        services: Vec<ServiceName>,
+        /// Whether the change needs `iam:upstream:credentials`.
+        credentials_key: bool,
     },
 }

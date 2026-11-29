@@ -6,25 +6,35 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use iam_application::{
-    PolicyTopicHead, ResyncChunkCommitter, ResyncPolicyCommand, ResyncPolicyCommandHandler,
-    ResyncPolicyPorts, ResyncPorts,
+    BootstrapMachine, BootstrapOutcome, BootstrapPorts, PolicyTopicHead, ResyncChunkCommitter,
+    ResyncPolicyCommand, ResyncPolicyCommandHandler, ResyncPolicyPorts, ResyncPorts, run_bootstrap,
 };
 use iam_domain::{
     BulkChunkCommitter as _, BulkChunker, BulkKind, BulkOperationId, BulkOperationRepository as _,
-    BulkStamp, BulkStatus, ChangeId, ChangeStatement, DecisionEffect, IamUnitOfWork as _,
-    PolicyDigestValue, RoleKind, RoleStatement, WriteMode,
+    BulkStamp, BulkStatus, CatalogueStatement, CatalogueStatementParts, ChangeId, ChangeStatement,
+    ContentHash, DecisionEffect, EntryInsert, FramedRecord, GraphQlSpecStatement,
+    IamUnitOfWork as _, LogEpoch, OpenApiSpecStatement, PermissionFlags, PermissionId,
+    PermissionKey, PermissionKeyKind, PolicyDigestValue, PolicyVersion, RelayEpoch, RoleKind,
+    RoleStatement, ServiceName, SpecId, SpecStatus, SpecTransition, StateKey, VersionedRecord,
+    WriteMode,
 };
 use iam_infrastructure::{
-    PgBulkOperationRepository, PgIamUnitOfWork, PgPolicyEpochRepository, PgPolicyStateInventory,
+    JsonStateRecordCodec, PgBulkOperationRepository, PgIamUnitOfWork, PgPolicyEpochRepository,
+    PgPolicyStateInventory, Sha256PolicyDigest,
 };
+use sha2::{Digest as _, Sha256};
 use shared_domain::{CommandHandler as _, Uuid};
 use shared_infrastructure::clock::SystemClock;
 use shared_infrastructure::id::UuidV7Generator;
 use sqlx::PgPool;
 use test_support::anti_entropy::{FakePolicyLogTail, TextHeadCodec, head_record};
+use test_support::catalogue::catalogue_change;
+use test_support::graphql_spec::{SDL_FIXTURE, graphql_spec, graphql_spec_change};
+use test_support::openapi_spec::{DOCUMENT_FIXTURE, openapi_spec, openapi_spec_change};
+use test_support::policy_bootstrap_log::FakePolicyBootstrapLog;
 use test_support::role::{role, role_writer};
 use test_support::seed::TestRng;
-use test_support::unit_of_work::{iam_change, rebuilt};
+use test_support::unit_of_work::{iam_change, rebuilt, uuid_v7};
 
 use crate::support::Scratch;
 
@@ -250,4 +260,179 @@ fn the_exported_contracts_have_the_policy_resync() {
     let graphql = String::from_utf8(graphql.stdout).unwrap();
     assert!(openapi.contains("/api/policy-resyncs:"));
     assert!(graphql.contains("resyncPolicy(input: ResyncPolicyInput!): BulkOperation!"));
+}
+
+fn at() -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(1_700_000_000))
+        .unwrap()
+}
+
+fn hash_of(text: &str) -> ContentHash {
+    ContentHash::new(&Sha256::digest(text.as_bytes())).unwrap()
+}
+
+/// The statement that activates the draft version `spec_id` of `service` with the `created` keys.
+fn activation(
+    kind: PermissionKeyKind,
+    service: &ServiceName,
+    spec_id: SpecId,
+    created: Vec<EntryInsert>,
+) -> CatalogueStatement {
+    CatalogueStatement::new(CatalogueStatementParts {
+        kind,
+        service: service.clone(),
+        transition: SpecTransition {
+            spec_id,
+            from: SpecStatus::Draft,
+            to: SpecStatus::Active,
+            activated_at: Some(at()),
+            retired_at: None,
+        },
+        created,
+        reflagged: Vec::new(),
+        reactivated: Vec::new(),
+        deactivated: Vec::new(),
+        orphaned: Vec::new(),
+        renames: Vec::new(),
+        at: at(),
+    })
+    .unwrap()
+}
+
+async fn commit_catalogue(pool: &PgPool, rng: &mut TestRng, statement: CatalogueStatement) {
+    PgIamUnitOfWork::new(pool.clone())
+        .commit(
+            catalogue_change(rng, DecisionEffect::Affected, vec![statement]),
+            WriteMode::Published,
+        )
+        .await
+        .unwrap();
+}
+
+/// Stores a draft GraphQL version of `service` and activates it with one entry of `key`.
+async fn activate_graphql(pool: &PgPool, rng: &mut TestRng, service: &ServiceName, key: &str) {
+    let spec = graphql_spec(rng, service, SpecStatus::Draft, hash_of(SDL_FIXTURE));
+    let change = graphql_spec_change(
+        rng,
+        vec![GraphQlSpecStatement::insert(&spec, SDL_FIXTURE.to_owned())],
+    );
+    PgIamUnitOfWork::new(pool.clone())
+        .commit(change, WriteMode::Published)
+        .await
+        .unwrap();
+    let entry = EntryInsert {
+        id: PermissionId::from_uuid(uuid_v7(rng)),
+        key: PermissionKey::parse(key).unwrap(),
+        flags: PermissionFlags::NONE,
+    };
+    let statement = activation(
+        PermissionKeyKind::Gql,
+        service,
+        spec.parts().id,
+        vec![entry],
+    );
+    commit_catalogue(pool, rng, statement).await;
+}
+
+/// Stores a draft `OpenAPI` version of `service` and activates it without a new entry, which moves
+/// the catalogue epoch and rewrites the manifest of the service only.
+async fn activate_openapi(pool: &PgPool, rng: &mut TestRng, service: &ServiceName) {
+    let spec = openapi_spec(rng, service, SpecStatus::Draft, hash_of(DOCUMENT_FIXTURE));
+    let change = openapi_spec_change(
+        rng,
+        vec![OpenApiSpecStatement::insert(
+            &spec,
+            DOCUMENT_FIXTURE.to_owned(),
+        )],
+    );
+    PgIamUnitOfWork::new(pool.clone())
+        .commit(change, WriteMode::Published)
+        .await
+        .unwrap();
+    let statement = activation(
+        PermissionKeyKind::Rest,
+        service,
+        spec.parts().id,
+        Vec::new(),
+    );
+    commit_catalogue(pool, rng, statement).await;
+}
+
+type OutboxState = (String, Option<String>, i64, i32, i32, Vec<u8>, i64);
+
+/// The state rows of the outbox as a compacted topic holds them: the newest row of every key, in
+/// the order the relay published them, framed as the bootstrap of a gateway reads them.
+async fn compacted_topic(pool: &PgPool) -> Vec<FramedRecord> {
+    let rows: Vec<OutboxState> = sqlx::query_as(
+        "SELECT record_key, payload, policy_version, seq, count, digest_after, log_epoch
+        FROM iam_outbox WHERE kind = 'state' ORDER BY position",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let newest: std::collections::BTreeMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.0.as_str(), index))
+        .collect();
+    let mut kept: Vec<usize> = newest.into_values().collect();
+    kept.sort_unstable();
+    kept.into_iter()
+        .zip(0_i64..)
+        .map(|(index, offset)| {
+            let (key, payload, version, seq, count, digest, log_epoch) = rows[index].clone();
+            FramedRecord {
+                offset,
+                record: VersionedRecord {
+                    key: StateKey::parse(&key).unwrap(),
+                    payload,
+                    version: PolicyVersion::new(version).unwrap(),
+                    seq: u32::try_from(seq).unwrap(),
+                    count: u32::try_from(count).unwrap(),
+                    digest_after: PolicyDigestValue::new(&digest).unwrap(),
+                    log_epoch: LogEpoch::new(log_epoch).unwrap(),
+                    relay_epoch: RelayEpoch::new(1).unwrap(),
+                },
+            }
+        })
+        .collect()
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_gateway_bootstraps_from_the_topic_that_a_resync_of_reactivated_catalogues_leaves(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let billing = ServiceName::new("billing").unwrap();
+    let orders = ServiceName::new("orders").unwrap();
+    activate_graphql(&pool, &mut rng, &billing, "gql:billing:Query.invoices").await;
+    activate_graphql(&pool, &mut rng, &orders, "gql:orders:Query.orders").await;
+    activate_openapi(&pool, &mut rng, &billing).await;
+    let change_id =
+        ChangeId::from_uuid(Uuid::parse("0190f2a8-7b3c-7d4e-8f10-1234567890ac").unwrap());
+    handler(&pool, None)
+        .handle(command(change_id))
+        .await
+        .unwrap();
+    run_to_the_end(
+        &pool,
+        &committer(&pool, 1),
+        BulkOperationId::from_uuid(change_id.as_uuid()),
+    )
+    .await;
+    let (_epoch, version, digest) = epoch_row(&pool).await;
+    let log = FakePolicyBootstrapLog::with(compacted_topic(&pool).await);
+    let machine = BootstrapMachine::new(BootstrapPorts {
+        codec: Arc::new(JsonStateRecordCodec),
+        digest: Arc::new(Sha256PolicyDigest),
+    });
+
+    let outcome = run_bootstrap(machine, &log).await;
+
+    let BootstrapOutcome::Started(snapshot) = outcome else {
+        panic!("the bootstrap did not start: {outcome:?}");
+    };
+    assert_eq!(snapshot.version.value(), version);
+    assert_eq!(snapshot.digest.as_bytes().to_vec(), digest);
 }

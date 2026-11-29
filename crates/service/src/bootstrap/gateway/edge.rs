@@ -145,7 +145,7 @@ impl<K: Eq + Hash + Clone> Counter<K> {
     }
 }
 
-/// One slot of a [`Counter`], given back when it is dropped.
+/// One slot of a `Counter`, given back when it is dropped.
 #[derive(Debug)]
 pub struct Permit<K: Eq + Hash + Clone> {
     counter: Arc<Counter<K>>,

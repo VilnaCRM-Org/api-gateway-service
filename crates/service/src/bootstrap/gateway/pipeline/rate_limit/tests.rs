@@ -309,6 +309,34 @@ fn the_production_gate_connects_to_nothing_until_the_first_request() {
     assert_ne!(format!("{gate:?}"), "");
 }
 
+/// The certificates of a throw-away authority, as `RATE_LIMIT_STORE_CA_FILE` names them.
+fn authority() -> iam_infrastructure::ValkeyCaCertificates {
+    let directory = std::env::temp_dir().join(format!(
+        "gateway-rate-limit-ca-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let files = test_support::tls::self_signed(&directory, "ca", "valkey");
+    let pem = std::fs::read(&files.cert).unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    iam_infrastructure::ValkeyCaCertificates::from_pem(&pem).unwrap()
+}
+
+#[test]
+fn the_store_is_built_with_or_without_the_configured_authority() {
+    let mut config = config();
+    config.rate_limit.store =
+        iam_infrastructure::ValkeyEndpoint::parse("rediss://127.0.0.1:1").unwrap();
+    let without = super::valkey_store(&config.rate_limit);
+    config.rate_limit.store_ca = Some(authority());
+    let with = super::valkey_store(&config.rate_limit);
+
+    for store in [without, with] {
+        assert!(format!("{store:?}").starts_with("ValkeyRateLimitStore"));
+    }
+}
+
 #[test]
 fn the_production_gate_guards_with_the_configured_limit_and_burst() {
     let mut config = config();

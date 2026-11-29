@@ -1,6 +1,8 @@
 # The Kafka cluster behind iam.policy.state.v1 (architecture.md sections 9.1 and 17.11): KRaft, three brokers
 # (one per zone, rack aware) and three controllers in a separate pool. The cluster is named iam, so Strimzi
 # publishes the bootstrap Service iam-kafka-bootstrap.kafka.svc:9093 that the ConfigMap iam-fleet points at.
+# Required operator version: Strimzi 0.47.0, the release that supports Kafka 4.0.x in KRaft mode (ADR 0029). A
+# Kafka version that the installed operator does not list leaves this resource NotReady.
 apiVersion: kafka.strimzi.io/v1beta2
 kind: Kafka
 metadata:
@@ -11,8 +13,8 @@ metadata:
     strimzi.io/kraft: enabled
 spec:
   kafka:
-    version: 3.9.0
-    metadataVersion: 3.9-IV0
+    version: 4.0.0
+    metadataVersion: 4.0-IV3
     rack:
       topologyKey: topology.kubernetes.io/zone
     listeners:
@@ -25,10 +27,8 @@ spec:
     authorization:
       type: simple
     config:
-      # KIP-848: the User service consumer joins with the consumer protocol. Kafka 3.9 has it only as an
-      # early-access preview that is off by default; move to Kafka 4.x (the line compose uses) and drop this key
-      # as soon as the chosen Strimzi operator supports it.
-      group.coordinator.rebalance.protocols: classic,consumer
+      # KIP-848: the User service consumer joins with the consumer protocol. It is generally available from
+      # Kafka 4.0, where group.coordinator.rebalance.protocols defaults to classic,consumer, so no key is set.
       default.replication.factor: 3
       min.insync.replicas: 2
       unclean.leader.election.enable: false
@@ -38,7 +38,9 @@ spec:
       transaction.state.log.replication.factor: 3
       transaction.state.log.min.isr: 2
   entityOperator:
+    # prettier-ignore
     topicOperator: { }
+    # prettier-ignore
     userOperator: { }
 ---
 # The three brokers, one per zone: the topology spread constraint is hard, so a zone without capacity leaves a

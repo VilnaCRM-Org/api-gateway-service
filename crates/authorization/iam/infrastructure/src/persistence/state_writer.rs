@@ -42,6 +42,8 @@ pub const POLICY_TOPIC: &str = "iam.policy.state.v1";
 /// The number of nanoseconds in one microsecond.
 const NANOS_PER_MICRO: i128 = 1_000;
 
+mod rebuild;
+
 type States = BTreeMap<StateKey, PolicyState>;
 
 /// Where a versioned transaction writes its rows.
@@ -57,6 +59,15 @@ pub(crate) struct Versioned<'topic> {
     pub(crate) changed_at: OffsetDateTime,
 }
 
+/// Which catalogue epoch the manifests of a read embed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatalogueEpochs {
+    /// The epoch the policy epoch row holds now: the state the tables hold.
+    Current,
+    /// The epoch of the manifest the topic holds for each service: the state before a change.
+    Published,
+}
+
 /// The entities that the statements of a change may change, with their state before the change.
 #[derive(Debug)]
 pub(crate) struct StateCapture {
@@ -64,6 +75,8 @@ pub(crate) struct StateCapture {
     services: BTreeSet<ServiceName>,
     republished: Republished,
     before: States,
+    /// Whether the transaction starts a resync, which recomputes the digest from the tables.
+    rebuild: bool,
 }
 
 /// The entities whose unchanged state a transaction writes again: a resync publishes the whole
@@ -144,7 +157,23 @@ impl StateCapture {
             services,
             republished,
             before,
+            rebuild: statements
+                .iter()
+                .any(|statement| matches!(statement, ChangeStatement::StartResync(_))),
         })
+    }
+
+    /// The digest the version starts from: the stored one, or for the start of a resync the digest
+    /// of the tables, which is the digest of exactly what the resync publishes.
+    async fn digest_before(
+        &self,
+        connection: &mut PgConnection,
+    ) -> Result<PolicyDigestValue, RepositoryError> {
+        if self.rebuild {
+            rebuild::digest_of_tables(connection).await
+        } else {
+            read_digest(connection).await
+        }
     }
 
     /// Reads the state after the statements ran, writes the state rows and the `__head` row of the
@@ -154,7 +183,13 @@ impl StateCapture {
         connection: &mut PgConnection,
         target: &Versioned<'_>,
     ) -> Result<(), RepositoryError> {
-        let after = read_all(connection, &self.keys, &self.services).await?;
+        let after = read_all(
+            connection,
+            &self.keys,
+            &self.services,
+            CatalogueEpochs::Current,
+        )
+        .await?;
         let keys: BTreeSet<&StateKey> = self.before.keys().chain(after.keys()).collect();
         let changes = keys.into_iter().map(|key| StateChange {
             key: key.clone(),
@@ -162,9 +197,10 @@ impl StateCapture {
             after: after.get(key).cloned(),
         });
         let republished = self.republished.among(&after);
+        let stored = self.digest_before(connection).await?;
         let batch = StateBatch::assemble_republishing(
             target.version,
-            read_digest(connection).await?,
+            stored,
             changes,
             &republished,
             (&JsonStateRecordCodec, &Sha256PolicyDigest),
@@ -172,7 +208,7 @@ impl StateCapture {
         .map_err(unusable)?;
         for row in batch.rows() {
             insert_row(connection, row, target).await?;
-            store_published_role(connection, row).await?;
+            store_published(connection, row).await?;
         }
         store_digest(connection, batch.digest()).await
     }
@@ -181,7 +217,8 @@ impl StateCapture {
 /// The state that the topic holds for the entities of `keys` and the catalogue records of
 /// `services` before the statements run. The tables hold it, except for a role: a change that does
 /// not affect decisions creates or renames a role without publishing it, so the state of a role
-/// is the one its last row on the topic carries, or none when it was never published.
+/// is the one its last row on the topic carries, or none when it was never published. A manifest
+/// carries the catalogue epoch of the activation that published it, not the current one.
 async fn read_before(
     connection: &mut PgConnection,
     keys: &BTreeSet<StateKey>,
@@ -196,7 +233,7 @@ async fn read_before(
             others.insert(key.clone());
         }
     }
-    let mut states = read_all(connection, &others, services).await?;
+    let mut states = read_all(connection, &others, services, CatalogueEpochs::Published).await?;
     for id in roles {
         let key = StateKey::Role(id);
         if let Some(state) = read_published_role(connection, &key, &id).await? {
@@ -226,31 +263,102 @@ async fn read_published_role(
         .transpose()
 }
 
-/// Keeps the state that a row of the topic carries for a role with the role, so that a later
-/// transaction takes away exactly what the topic holds; a tombstone clears it. Rows of other
+/// Keeps the state that a row of the topic carries for a role or for a catalogue with it, so that a
+/// later transaction takes away exactly what the topic holds; a tombstone clears it. Rows of other
 /// entities store nothing.
-async fn store_published_role(
+async fn store_published(
     connection: &mut PgConnection,
     row: &StateRow,
 ) -> Result<(), RepositoryError> {
-    let StateKey::Role(id) = row.key() else {
-        return Ok(());
-    };
+    match row.key() {
+        StateKey::Role(id) => store_published_role(connection, id, row.payload()).await,
+        StateKey::CatalogueManifest(service) => {
+            store_published_manifest(connection, service, row.payload()).await
+        }
+        StateKey::Subject(_)
+        | StateKey::Route(_)
+        | StateKey::Upstream(_)
+        | StateKey::RatePolicy(_)
+        | StateKey::CatalogueChunk { .. }
+        | StateKey::SessionRevocation(_)
+        | StateKey::UserRevocation(_)
+        | StateKey::GlobalRevocation
+        | StateKey::Head => Ok(()),
+    }
+}
+
+async fn store_published_role(
+    connection: &mut PgConnection,
+    id: &RoleId,
+    payload: Option<&str>,
+) -> Result<(), RepositoryError> {
     sqlx::query("UPDATE iam_roles SET published_state = $2 WHERE id = $1")
         .bind(id.as_uuid().as_uuid())
-        .bind(row.payload())
+        .bind(payload)
         .execute(&mut *connection)
         .await
         .map(|_done| ())
         .map_err(translate)
 }
 
+/// Stores the manifest of `service` as published, or removes it for a tombstone.
+async fn store_published_manifest(
+    connection: &mut PgConnection,
+    service: &ServiceName,
+    payload: Option<&str>,
+) -> Result<(), RepositoryError> {
+    let done = if let Some(payload) = payload {
+        sqlx::query(
+            "INSERT INTO iam_catalogue_published (service, published_state) VALUES ($1, $2)
+            ON CONFLICT (service) DO UPDATE SET published_state = EXCLUDED.published_state",
+        )
+        .bind(service.as_str())
+        .bind(payload)
+        .execute(&mut *connection)
+        .await
+    } else {
+        sqlx::query("DELETE FROM iam_catalogue_published WHERE service = $1")
+            .bind(service.as_str())
+            .execute(&mut *connection)
+            .await
+    };
+    done.map(|_done| ()).map_err(translate)
+}
+
+/// The catalogue epoch of the manifest that the topic holds for `service`, or `None` when the
+/// service has no published manifest.
+async fn read_published_epoch(
+    connection: &mut PgConnection,
+    service: &ServiceName,
+) -> Result<Option<i64>, RepositoryError> {
+    let published = sqlx::query_scalar::<_, String>(
+        "SELECT published_state FROM iam_catalogue_published WHERE service = $1",
+    )
+    .bind(service.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(translate)?;
+    let key = StateKey::CatalogueManifest(service.clone());
+    let state = published
+        .map(|payload| {
+            JsonStateRecordCodec
+                .decode(&key, &payload)
+                .map_err(unusable)
+        })
+        .transpose()?;
+    Ok(match state {
+        Some(PolicyState::Manifest(manifest)) => Some(manifest.catalog_epoch),
+        _ => None,
+    })
+}
+
 /// The state of the entities of `keys` that exist, and the catalogue records of `services`, as the
-/// tables hold them now; the catalogue epoch is the one the table holds now.
+/// tables hold them now; the manifests embed the catalogue epoch that `epochs` names.
 async fn read_all(
     connection: &mut PgConnection,
     keys: &BTreeSet<StateKey>,
     services: &BTreeSet<ServiceName>,
+    epochs: CatalogueEpochs,
 ) -> Result<States, RepositoryError> {
     let mut states = States::new();
     let entities = keys
@@ -261,19 +369,37 @@ async fn read_all(
             states.insert(key.clone(), state);
         }
     }
-    if !services.is_empty() {
-        let epoch = read_catalog_epoch(connection).await?;
-        for service in services {
-            let entries = read_entries(connection, service).await?;
-            let layout = CatalogueLayout::build(
-                service,
-                epoch,
-                entries,
-                (&JsonStateRecordCodec, &Sha256PolicyDigest),
-            )
-            .map_err(unusable)?;
-            states.extend(layout.states().iter().cloned());
-        }
+    states.extend(read_catalogues(connection, services, epochs).await?);
+    Ok(states)
+}
+
+/// The manifests and chunks of the catalogues of `services`.
+async fn read_catalogues(
+    connection: &mut PgConnection,
+    services: &BTreeSet<ServiceName>,
+    epochs: CatalogueEpochs,
+) -> Result<States, RepositoryError> {
+    let mut states = States::new();
+    if services.is_empty() {
+        return Ok(states);
+    }
+    let current = read_catalog_epoch(connection).await?;
+    for service in services {
+        let epoch = match epochs {
+            CatalogueEpochs::Current => current,
+            CatalogueEpochs::Published => read_published_epoch(connection, service)
+                .await?
+                .unwrap_or(current),
+        };
+        let entries = read_entries(connection, service).await?;
+        let layout = CatalogueLayout::build(
+            service,
+            epoch,
+            entries,
+            (&JsonStateRecordCodec, &Sha256PolicyDigest),
+        )
+        .map_err(unusable)?;
+        states.extend(layout.states().iter().cloned());
     }
     Ok(states)
 }

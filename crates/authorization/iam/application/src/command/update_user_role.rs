@@ -4,15 +4,14 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iam_domain::{
-    ActorRef, AssignmentExpiry, AuditAction, AuditOutcome, AuditSummary, AuditTarget, ChangeId,
-    ChangeStatement, DecisionEffect, EntityVersion, GuardCheck, IamChange, IamChangeParts,
-    IamUnitOfWork, IdempotencyRequest, SecurityAuditEvent, SecurityAuditEventId,
+    ActorRef, AssignmentAttempt, AssignmentExpiry, AuditAction, AuditOutcome, AuditSummary,
+    AuditTarget, ChangeId, ChangeStatement, DecisionEffect, EntityVersion, GuardCheck, IamChange,
+    IamChangeParts, IamUnitOfWork, IdempotencyRequest, SecurityAuditEvent, SecurityAuditEventId,
     SecurityAuditEventParts, UserRole, UserRoleId, UserRoleParts, UserRoleRepository,
     UserRoleStamp, UserRoleStatement,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
-use crate::administrator_safeguard::AdministratorSafeguard;
 use crate::error::IamError;
 
 /// The audit action of an updated assignment.
@@ -50,31 +49,30 @@ impl Command for UpdateUserRoleCommand {
 /// update, its `iam.user_role.updated` event and its audit record through the unit of work in one
 /// transaction. An expiry changes what the assignment grants, so the change takes the next policy
 /// version. An earlier expiry of the last active global administrator assignment is refused as
-/// [`IamError::LastAdministrator`] and audited, before anything is committed.
+/// [`IamError::LastAdministrator`] and audited, before anything is committed; the guarded unit of
+/// work asks the safeguard after the rights check of the actor (FR-25), so a caller without the
+/// grant keys is refused as forbidden first.
 #[derive(Debug)]
 pub struct UpdateUserRoleCommandHandler {
     user_roles: Arc<dyn UserRoleRepository>,
     unit_of_work: Arc<dyn IamUnitOfWork>,
-    safeguard: Arc<AdministratorSafeguard>,
     clock: Arc<dyn Clock>,
     uuid_generator: Arc<dyn UuidGenerator>,
 }
 
 impl UpdateUserRoleCommandHandler {
-    /// A handler over the assignment repository, the unit of work, the safeguard of the last
-    /// administrator, the clock and the identifier source.
+    /// A handler over the assignment repository, the unit of work, the clock and the identifier
+    /// source.
     #[must_use]
     pub const fn new(
         user_roles: Arc<dyn UserRoleRepository>,
         unit_of_work: Arc<dyn IamUnitOfWork>,
-        safeguard: Arc<AdministratorSafeguard>,
         clock: Arc<dyn Clock>,
         uuid_generator: Arc<dyn UuidGenerator>,
     ) -> Self {
         Self {
             user_roles,
             unit_of_work,
-            safeguard,
             clock,
             uuid_generator,
         }
@@ -87,7 +85,7 @@ impl UpdateUserRoleCommandHandler {
             .await?
             .ok_or(IamError::NotFound)?;
         let before = user_role.parts().clone();
-        let (expires_at, actor) = (command.expires_at, command.actor.clone());
+        let expires_at = command.expires_at;
         // An expiry that is newly set or shortened takes a right away sooner, so it is
         // revocation-class and waits for Sync-Fence unless the request names a mode (FR-28).
         let mode = iam_domain::WriteMode::revoking(shortens(
@@ -95,10 +93,6 @@ impl UpdateUserRoleCommandHandler {
             expires_at,
         ));
         let change = self.change_of(user_role, command)?;
-        let _admission = self
-            .safeguard
-            .admit_expiry(&before, expires_at, &actor)
-            .await?;
         self.unit_of_work.commit(change, mode).await?;
         Ok(())
     }
@@ -118,9 +112,9 @@ impl UpdateUserRoleCommandHandler {
             ..
         } = command;
         let before = user_role.parts().clone();
-        let guard = GuardCheck::Assignment {
-            subject: before.subject.clone(),
-            role_id: before.role_id,
+        let guard = GuardCheck::AdministratorAssignment {
+            held: Box::new(before.clone()),
+            attempt: AssignmentAttempt::Expire(expires_at),
         };
         let stamp = UserRoleStamp {
             event_id: self.uuid_generator.generate(),

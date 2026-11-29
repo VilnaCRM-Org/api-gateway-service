@@ -30,6 +30,7 @@ fn parse(text: &str) -> ReservedPermission {
 #[case("iam:revoke:global", ReservedPermission::RevokeGlobal)]
 #[case("iam:policy:resync", ReservedPermission::PolicyResync)]
 #[case("iam:route:anonymous", ReservedPermission::RouteAnonymous)]
+#[case("iam:upstream:credentials", ReservedPermission::UpstreamCredentials)]
 #[case("iam:route:core", ReservedPermission::Route(on("core")))]
 #[case("iam:route:*", ReservedPermission::Route(ServiceScope::All))]
 fn every_reserved_key_parses_and_prints_back(
@@ -107,6 +108,7 @@ fn an_explicit_iam_key_covers_iam(#[case] text: &str) {
 #[case("iam:revoke:global")]
 #[case("iam:policy:resync")]
 #[case("iam:route:anonymous")]
+#[case("iam:upstream:credentials")]
 fn a_key_without_a_service_segment_covers_no_service(#[case] text: &str) {
     assert!(!parse(text).covers_service(&service("core")));
 }

@@ -121,7 +121,7 @@ pub use policy::caller_token_rule::CallerTokenRule;
 pub use policy::catalogue_activation::{
     CatalogueActivation, FlagChange, GrantRecord, KeyRename, OrphanedGrant,
 };
-pub use policy::change_guard::GuardCheck;
+pub use policy::change_guard::{AssignmentAttempt, GuardCheck};
 pub use policy::compiled_role_set::{CompiledRoleSet, GrantStatus};
 pub use policy::cors_rule::{CorsGrant, CorsRule, PreflightGrant};
 pub use policy::csrf_rule::{CsrfRequest, CsrfRule};
@@ -132,6 +132,7 @@ pub use policy::effective_permission_composer::{
     EffectivePermission, EffectivePermissionComposer, EffectivePermissionFilter, UserRolePermission,
 };
 pub use policy::escalation_guard::{EscalationDenied, EscalationGuard, GrantedKey, GrantedKind};
+pub use policy::forward_credentials_guard::{ForwardCredentialsGuard, ForwardCredentialsRefused};
 pub use policy::last_administrator_guard::{LastAdministratorGuard, LastAdministratorRefused};
 pub use policy::orphan_policy::{OrphanPolicy, RenameMap};
 pub use policy::path_normalizer::{MalformedPath, PathNormalizer};

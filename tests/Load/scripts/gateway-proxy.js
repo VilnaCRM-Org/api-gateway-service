@@ -1,3 +1,4 @@
+import exec from 'k6/execution';
 import http from 'k6/http';
 import ws from 'k6/ws';
 
@@ -15,7 +16,8 @@ const environment = gatewayEnvironment(utils);
 
 export const options = buildOptions(utils, scenarioName, [
   { exec: 'proxy', share: 0.9 },
-  { exec: 'streams', share: 0.1 },
+  // A held stream lasts up to six seconds at two iterations a second: sixteen users cover those in flight.
+  { exec: 'streams', share: 0.1, minVus: 16 },
 ]);
 
 // One round of the proxied mix is 20 iterations: the weights below are the shares of a round.
@@ -28,7 +30,9 @@ const MIX = [
   'revocation',
 ];
 
-const GRAPHQL_HIT_DOCUMENT = 'query CacheHit { __typename }';
+// The gateway authorizes the coordinates that a document selects and refuses one that selects none (`{ __typename }`),
+// so both documents select `Query.items`, a field of the schema that the smoke environment's stub service declares.
+const GRAPHQL_HIT_DOCUMENT = 'query CacheHit { items }';
 const STREAM_HOLD_SECONDS = 12;
 
 function budgeted(kind) {
@@ -61,7 +65,7 @@ function graphqlHit() {
 
 function graphqlMiss() {
   // A document text that no earlier iteration sent: its alias is unique to the virtual user and iteration.
-  graphql(`query CacheMiss { miss_${__VU}_${__ITER}: __typename }`, 'graphql cache miss');
+  graphql(`query CacheMiss { miss_${__VU}_${__ITER}: items }`, 'graphql cache miss');
 }
 
 function anonymous() {
@@ -102,7 +106,9 @@ function revocation() {
 const HANDLERS = { rest, graphqlHit, graphqlMiss, anonymous, rateLimited, revocation };
 
 export function proxy() {
-  HANDLERS[MIX[__ITER % MIX.length]]();
+  // The iteration number of the scenario, not of the virtual user: with many preallocated users each one runs few
+  // iterations, and a per-user counter would send every request through the first entry of the mix.
+  HANDLERS[MIX[exec.scenario.iterationInTest % MIX.length]]();
 }
 
 /**

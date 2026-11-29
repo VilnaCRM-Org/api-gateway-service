@@ -1,4 +1,5 @@
 mod corpus;
+mod corpus_cases;
 mod properties;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

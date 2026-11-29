@@ -30,7 +30,7 @@ use iam_infrastructure::{
 use shared_application::http::Problem;
 
 use super::Refusal;
-use crate::config::GatewayConfig;
+use crate::config::{GatewayConfig, RateLimitSettings};
 
 /// The `type` of the 429 problem of a request over a rate limit.
 pub const TYPE_RATE_LIMITED: &str = "/problems/rate_limited";
@@ -95,7 +95,7 @@ pub fn gate_from_config(config: &GatewayConfig, peers: Arc<dyn ReadyPeers>) -> A
     let digester: Arc<dyn RequestDigester> = Arc::new(Sha256RequestDigester);
     Arc::new(RateLimitGate::new(
         RateLimitPorts {
-            store: Arc::new(ValkeyRateLimitStore::new(config.rate_limit.store.clone())),
+            store: Arc::new(valkey_store(&config.rate_limit)),
             local,
             digester,
             clock,
@@ -140,6 +140,15 @@ pub(super) async fn subject(
     let ip = client_ip(parts);
     let request = request_of(snapshot, route, ip.as_deref(), Some(&subject));
     refuse(gate.check(RateStage::Authenticated, &request).await)
+}
+
+/// The Valkey store of `RATE_LIMIT_STORE_URL`, trusting `RATE_LIMIT_STORE_CA_FILE` when it is set.
+fn valkey_store(settings: &RateLimitSettings) -> ValkeyRateLimitStore {
+    let store = ValkeyRateLimitStore::new(settings.store.clone());
+    match settings.store_ca.clone() {
+        Some(ca) => store.with_ca(ca),
+        None => store,
+    }
 }
 
 fn request_of<'request>(

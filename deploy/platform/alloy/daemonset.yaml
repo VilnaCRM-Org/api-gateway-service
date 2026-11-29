@@ -75,4 +75,5 @@ spec:
           configMap:
             name: alloy-config
         - name: state
+          # prettier-ignore
           emptyDir: { }

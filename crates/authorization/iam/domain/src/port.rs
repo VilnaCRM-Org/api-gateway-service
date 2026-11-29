@@ -87,6 +87,10 @@ pub enum RepositoryError {
     /// needs (the application answers 403).
     #[error("the actor lacks the administrative rights of the change")]
     Forbidden,
+    /// The change would end the last active global administrator assignment, or end it earlier
+    /// (the application answers 409).
+    #[error("the change would leave the platform without an active global administrator")]
+    LastAdministrator,
     /// A route still references the upstream or the rate policy that the change deletes: the
     /// transaction found the reference under the lock of the policy epoch (the application
     /// answers 409).

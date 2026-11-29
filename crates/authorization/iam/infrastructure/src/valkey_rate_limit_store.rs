@@ -26,7 +26,7 @@ use shared_domain::BoxError;
 
 mod endpoint;
 
-pub use endpoint::{InvalidValkeyUrl, ValkeyEndpoint};
+pub use endpoint::{InvalidValkeyCa, InvalidValkeyUrl, ValkeyCaCertificates, ValkeyEndpoint};
 
 /// The GCRA script, loaded by its digest.
 const GCRA_SCRIPT: &str = include_str!("valkey_rate_limit_store/script.lua");
@@ -34,6 +34,7 @@ const GCRA_SCRIPT: &str = include_str!("valkey_rate_limit_store/script.lua");
 /// The shared counter in Valkey.
 pub struct ValkeyRateLimitStore {
     endpoint: ValkeyEndpoint,
+    ca: Option<ValkeyCaCertificates>,
     script: Script,
     connection: Mutex<ConnectionSlot<MultiplexedConnection>>,
 }
@@ -75,9 +76,18 @@ impl ValkeyRateLimitStore {
     pub fn new(endpoint: ValkeyEndpoint) -> Self {
         Self {
             endpoint,
+            ca: None,
             script: Script::new(GCRA_SCRIPT),
             connection: Mutex::new(ConnectionSlot::empty()),
         }
+    }
+
+    /// The same store with `ca` as the trust of a `rediss://` endpoint, in place of the trust
+    /// store of the host.
+    #[must_use]
+    pub fn with_ca(mut self, ca: ValkeyCaCertificates) -> Self {
+        self.ca = Some(ca);
+        self
     }
 
     /// The key of one counter: the policy and the hash of the key parts, nothing else.
@@ -104,7 +114,7 @@ impl ValkeyRateLimitStore {
         if let Some(cached) = self.cached() {
             return Ok(cached);
         }
-        let fresh = self.endpoint.connect().await?;
+        let fresh = self.endpoint.connect(self.ca.as_ref()).await?;
         let generation = self.slot().store(fresh.clone());
         Ok((generation, fresh))
     }

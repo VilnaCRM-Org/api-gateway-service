@@ -11,14 +11,12 @@ use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
 use test_support::role::FakeRoleRepository;
-use test_support::security_audit::FakeSecurityAuditLog;
-use test_support::startup_lock::FakeStartupLock;
 use test_support::unit_of_work::FakeIamUnitOfWork;
 use test_support::user_role::FakeUserRoleRepository;
 
 use super::{UpdateUserRoleCommand, UpdateUserRoleCommandHandler};
-use crate::administrator_safeguard::{AdministratorSafeguard, SafeguardPorts};
 use crate::error::IamError;
+use crate::rejected_attempt_fixtures::{FakeRejectedAttemptLog, guarded_over};
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -78,35 +76,31 @@ fn handler(
     guarded(user_roles, FakeRoleRepository::new(), unit_of_work).0
 }
 
-/// The handler whose safeguard reads `roles` and the same assignments, with the audit log it
-/// writes refusals to.
+/// The handler over a guarded unit of work whose safeguard reads `roles` and the same
+/// assignments, with the buffer of rejected attempts it offers refusals to.
 fn guarded(
     user_roles: FakeUserRoleRepository,
     roles: FakeRoleRepository,
     unit_of_work: &Arc<FakeIamUnitOfWork>,
-) -> (UpdateUserRoleCommandHandler, Arc<FakeSecurityAuditLog>) {
+) -> (UpdateUserRoleCommandHandler, Arc<FakeRejectedAttemptLog>) {
     let user_roles = Arc::new(user_roles);
-    let audit = Arc::new(FakeSecurityAuditLog::new());
-    let safeguard = AdministratorSafeguard::new(
-        SafeguardPorts {
-            roles: Arc::new(roles),
-            user_roles: Arc::<FakeUserRoleRepository>::clone(&user_roles),
-            audit_log: Arc::<FakeSecurityAuditLog>::clone(&audit),
-            startup_lock: Arc::new(FakeStartupLock::new()),
-        },
-        Arc::new(FixedClock::at(at())),
-        Arc::new(SequenceUuidGenerator::starting_at(100)),
+    let attempts = Arc::new(FakeRejectedAttemptLog::new());
+    let guard = guarded_over(
+        Arc::clone(unit_of_work),
+        Arc::new(roles),
+        Arc::<FakeUserRoleRepository>::clone(&user_roles),
+        &attempts,
+        at(),
     );
     let user_roles: Arc<dyn UserRoleRepository> = user_roles;
-    let unit_of_work: Arc<dyn IamUnitOfWork> = Arc::<FakeIamUnitOfWork>::clone(unit_of_work);
+    let unit_of_work: Arc<dyn IamUnitOfWork> = guard;
     let handler = UpdateUserRoleCommandHandler::new(
         user_roles,
         unit_of_work,
-        Arc::new(safeguard),
         Arc::new(FixedClock::at(at())),
         Arc::new(SequenceUuidGenerator::starting_at(1)),
     );
-    (handler, audit)
+    (handler, attempts)
 }
 
 fn administrator_role() -> RoleParts {
@@ -148,7 +142,11 @@ async fn an_expiry_is_committed_as_one_guarded_update_that_affects_decisions() {
     assert_eq!(parts.effect, DecisionEffect::Affected);
     assert_eq!(parts.entity_version, version(3));
     assert_eq!(unit_of_work.policy_version(), 1);
-    let [ChangeStatement::SaveUserRole(statement)] = parts.statements.as_slice() else {
+    let [
+        ChangeStatement::SaveUserRole(statement),
+        ChangeStatement::ExpectPolicyVersion(_),
+    ] = parts.statements.as_slice()
+    else {
         panic!("one assignment update expected: {:?}", parts.statements);
     };
     assert_eq!(statement.expected(), Some(version(2)));
@@ -195,7 +193,10 @@ async fn clearing_the_expiry_stores_none() {
         .unwrap();
 
     let committed = unit_of_work.committed();
-    let [ChangeStatement::SaveUserRole(statement)] = committed[0].parts().statements.as_slice()
+    let [
+        ChangeStatement::SaveUserRole(statement),
+        ChangeStatement::ExpectPolicyVersion(_),
+    ] = committed[0].parts().statements.as_slice()
     else {
         panic!("one assignment update expected");
     };
@@ -350,13 +351,11 @@ async fn an_expiry_of_the_last_administrator_is_refused_audited_and_not_committe
 
     assert!(matches!(error, IamError::LastAdministrator), "{error:?}");
     assert_eq!(unit_of_work.committed().len(), 0);
-    let recorded = audit.recorded();
-    assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].event().parts().outcome, AuditOutcome::Rejected);
-    assert_eq!(
-        recorded[0].event().parts().action.as_str(),
-        "user_role.update"
-    );
+    let offered = audit.offered();
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].action.as_str(), "user_role.update");
+    assert_eq!(offered[0].reason.as_str(), "last_administrator");
+    assert_eq!(offered[0].target.target_id(), USER_ROLE);
 }
 
 #[tokio::test]
@@ -371,7 +370,7 @@ async fn clearing_the_expiry_of_the_last_administrator_is_committed() {
     handler.handle(command(None)).await.unwrap();
 
     assert_eq!(unit_of_work.committed().len(), 1);
-    assert_eq!(audit.recorded().len(), 0);
+    assert_eq!(audit.offered().len(), 0);
 }
 
 #[tokio::test]
@@ -390,7 +389,7 @@ async fn a_stale_version_wins_over_the_last_administrator_refusal() {
     let error = handler.handle(stale).await.unwrap_err();
 
     assert!(matches!(error, IamError::PreconditionFailed), "{error:?}");
-    assert_eq!(audit.recorded().len(), 0);
+    assert_eq!(audit.offered().len(), 0);
 }
 
 #[tokio::test]
@@ -404,9 +403,9 @@ async fn an_expiry_change_asks_for_the_escalation_check_of_the_stored_subject_an
 
     assert_eq!(
         unit_of_work.committed()[0].guard(),
-        Some(&iam_domain::GuardCheck::Assignment {
-            subject: stored(None).subject,
-            role_id: stored(None).role_id,
+        Some(&iam_domain::GuardCheck::AdministratorAssignment {
+            held: Box::new(stored(None)),
+            attempt: iam_domain::AssignmentAttempt::Expire(Some(later())),
         })
     );
 }

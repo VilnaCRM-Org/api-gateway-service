@@ -8,6 +8,7 @@ use std::time::Duration;
 use iam_domain::{
     ConfigGates, LogEpoch, OutboxKind, OutboxRow, PolicyDigestValue, PolicyLogProducer as _,
     PolicyLogRecord, PolicyLogTail as _, PolicyLogTailError, PolicyVersion, RelayEpoch, StateKey,
+    TailRecord,
 };
 use iam_infrastructure::{
     KafkaSecurity, KafkaSettings, KrafkaPolicyLogProducer, KrafkaPolicyLogTail, RelayMode,
@@ -131,14 +132,26 @@ async fn a_closed_reader_opens_a_new_connection_for_its_next_read() {
     let tail = KrafkaPolicyLogTail::new(settings);
     tail.close().await;
 
-    let first = tail.read_at(offsets[0]).await.unwrap();
+    let first = committed_read(&tail, offsets[0]).await;
     tail.close().await;
     let second = tail.read_at(offsets[0]).await.unwrap();
     tail.close().await;
     drop(tail);
 
-    assert_eq!(first.unwrap().key, "role/a");
+    assert_eq!(first.key, "role/a");
     assert_eq!(second.unwrap().key, "role/a");
+}
+
+/// The record at `offset` once the commit marker of its transaction is visible: a read-committed reader may answer
+/// `None` for a short moment after the producer's commit returned.
+async fn committed_read(tail: &KrafkaPolicyLogTail, offset: i64) -> TailRecord {
+    for _attempt in 0..50 {
+        if let Some(record) = tail.read_at(offset).await.unwrap() {
+            return record;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the committed record at offset {offset} never became readable");
 }
 
 #[tokio::test]

@@ -66,6 +66,10 @@ impl PolicySnapshot for EmptySnapshot {
         None
     }
 
+    fn upstreams(&self) -> Vec<&UpstreamState> {
+        Vec::new()
+    }
+
     fn role_set(&self, _role: RoleId) -> Option<&CompiledRoleSet> {
         None
     }
@@ -172,6 +176,10 @@ impl PolicySnapshot for RevocationSnapshot {
 
     fn upstream_by_id(&self, _id: UpstreamId) -> Option<&UpstreamState> {
         None
+    }
+
+    fn upstreams(&self) -> Vec<&UpstreamState> {
+        Vec::new()
     }
 
     fn role_set(&self, _role: RoleId) -> Option<&CompiledRoleSet> {

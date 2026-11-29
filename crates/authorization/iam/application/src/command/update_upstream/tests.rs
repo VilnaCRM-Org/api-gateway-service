@@ -222,17 +222,65 @@ async fn the_route_scope_check_covers_the_service_before_and_after_the_change() 
 
     assert_eq!(
         moved.unit_of_work.committed()[0].guard(),
-        Some(&GuardCheck::RouteScope {
+        Some(&GuardCheck::Upstream {
             services: vec![
                 ServiceName::new("core").unwrap(),
                 ServiceName::new("payment").unwrap()
-            ]
+            ],
+            credentials_key: false,
         })
     );
     assert_eq!(
         kept.unit_of_work.committed()[0].guard(),
-        Some(&GuardCheck::RouteScope {
-            services: vec![ServiceName::new("core").unwrap()]
+        Some(&GuardCheck::Upstream {
+            services: vec![ServiceName::new("core").unwrap()],
+            credentials_key: false,
+        })
+    );
+}
+
+fn forwarding(forward: bool) -> UpstreamParts {
+    let mut stored = upstream(1);
+    let mut draft = crate::upstream_fixtures::draft("core");
+    draft.forward_credentials = forward;
+    let (_, settings) = iam_domain::UpstreamFields::new("core", &draft)
+        .unwrap()
+        .into_parts();
+    stored.settings = settings;
+    stored
+}
+
+#[rstest::rstest]
+#[case::turned_on(false, Some(true), false, true)]
+#[case::turned_off(true, Some(false), false, false)]
+#[case::kept_on(true, None, false, false)]
+#[case::kept_off(false, None, false, false)]
+#[case::set_on_again(true, Some(true), false, false)]
+#[case::retargeted_while_on(true, None, true, true)]
+#[case::retargeted_while_off(false, None, true, false)]
+#[case::retargeted_and_turned_off(true, Some(false), true, false)]
+#[tokio::test]
+async fn forward_credentials_asks_for_the_credentials_key_when_it_turns_on_or_moves_the_destination(
+    #[case] stored: bool,
+    #[case] requested: Option<bool>,
+    #[case] retarget: bool,
+    #[case] needed: bool,
+) {
+    let world = world(forwarding(stored));
+    let patch = UpstreamPatch {
+        forward_credentials: requested,
+        port: retarget.then_some(9090),
+        connect_timeout_ms: Some(2_000),
+        ..UpstreamPatch::default()
+    };
+
+    world.handler.handle(command(1, patch)).await.unwrap();
+
+    assert_eq!(
+        world.unit_of_work.committed()[0].guard(),
+        Some(&GuardCheck::Upstream {
+            services: vec![ServiceName::new("core").unwrap()],
+            credentials_key: needed,
         })
     );
 }

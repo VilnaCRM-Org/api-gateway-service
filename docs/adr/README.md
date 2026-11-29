@@ -35,5 +35,6 @@ These records explain why the structure of the template is what it is. Each one 
 | [0029](0029-kafka-on-strimzi-and-the-configuration-gates.md) | Kafka on Strimzi and the configuration gates | IAM architecture sections 9.1, 17.11 and 17.12, FR-53, FR-72, FR-88, NFR-25 |
 | [0030](0030-streams-through-the-gateway-websocket-sse-and-graphql-subscriptions.md) | Streams through the gateway: WebSocket, SSE and GraphQL subscriptions | IAM architecture sections 8.5 and 8.6, FR-61, FR-62 |
 | [0031](0031-first-release-sizing-and-deferred-large-fleet-mechanisms.md) | First-release sizing for 1,000 rps and deferred large-fleet mechanisms (estimates until Stories 16.7 and 16.8 run) | IAM architecture sections 17.3, 17.4, 17.7, 20.2 and 20.6, NFR-33, NFR-34, NFR-38, NFR-39 |
+| [0032](0032-forwarding-client-credentials-needs-its-own-grant-key.md) | Forwarding client credentials needs its own grant key: `iam:upstream:credentials` | IAM requirements FR-4, FR-56, FR-68, owner decision of 2026-11-29 |
 
-A downstream service keeps its own records in this directory next to the twelve of the template and the nineteen of the IAM gateway (0013 to 0031). To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above.
+A downstream service keeps its own records in this directory next to the twelve of the template and the twenty of the IAM gateway (0013 to 0032). To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above.

@@ -1,25 +1,32 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     ActorRef, AssignmentExpiry, AssignmentScope, AuditOutcome, AuditSummary, BulkChunker, BulkKind,
     BulkOperationId, BulkOperationRepository as _, BulkRoleTargetStore as _, BulkStatus, ChangeId,
     ChangeStatement, DecisionEffect, EntityVersion, IamUnitOfWork, IdempotencyKey,
-    IdempotencyRequest, PermissionGrantSet, PolicyVersion, RequestDigest, RoleId, RoleKind,
-    RoleName, RoleParts, RoleRepository, SubjectRef, UserRoleId, UserRoleParts, UserRoleRepository,
+    IdempotencyRequest, PermissionGrant, PermissionGrantSet, PolicyReadRepository, PolicyVersion,
+    RejectedAttemptLog, RepositoryError, RequestDigest, RoleId, RoleKind, RoleName, RoleParts,
+    RoleRepository, ServiceCatalog, ServiceName, SubjectPolicy, SubjectRef, UserRoleId,
+    UserRoleParts, UserRoleRepository,
 };
 use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::bulk_operation::{FakeBulkOperationRepository, FakeBulkRoleTargetStore};
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
+use test_support::policy_read::FakePolicyReadRepository;
 use test_support::role::FakeRoleRepository;
 use test_support::unit_of_work::FakeIamUnitOfWork;
 use test_support::user_role::FakeUserRoleRepository;
 
 use super::{
-    BulkDeletionPath, DeleteRoleCommand, DeleteRoleCommandHandler, MAX_REVOKED_ASSIGNMENTS,
+    BulkDeletionPath, DeleteRoleCommand, DeleteRoleCommandHandler, DeleteRoleReads,
+    MAX_REVOKED_ASSIGNMENTS,
 };
 use crate::error::IamError;
+use crate::guarded_unit_of_work::GuardedUnitOfWork;
+use crate::rejected_attempt_fixtures::{FakeRejectedAttemptLog, guarded_over, guarded_reading};
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -93,16 +100,31 @@ fn handler(
     user_roles: FakeUserRoleRepository,
     unit_of_work: &Arc<FakeIamUnitOfWork>,
 ) -> DeleteRoleCommandHandler {
+    logging(roles, user_roles, unit_of_work).0
+}
+
+/// The handler with the buffer of rejected attempts that it offers refusals to.
+fn logging(
+    roles: FakeRoleRepository,
+    user_roles: FakeUserRoleRepository,
+    unit_of_work: &Arc<FakeIamUnitOfWork>,
+) -> (DeleteRoleCommandHandler, Arc<FakeRejectedAttemptLog>) {
+    let attempts = Arc::new(FakeRejectedAttemptLog::new());
+    let log: Arc<dyn RejectedAttemptLog> = Arc::<FakeRejectedAttemptLog>::clone(&attempts);
     let roles: Arc<dyn RoleRepository> = Arc::new(roles);
     let user_roles: Arc<dyn UserRoleRepository> = Arc::new(user_roles);
     let unit_of_work: Arc<dyn IamUnitOfWork> = Arc::<FakeIamUnitOfWork>::clone(unit_of_work);
-    DeleteRoleCommandHandler::new(
-        roles,
-        user_roles,
+    let handler = DeleteRoleCommandHandler::new(
+        DeleteRoleReads {
+            roles,
+            user_roles,
+            rejected_attempts: log,
+        },
         unit_of_work,
         Arc::new(FixedClock::at(at())),
         Arc::new(SequenceUuidGenerator::starting_at(1)),
-    )
+    );
+    (handler, attempts)
 }
 
 fn standard(
@@ -429,17 +451,57 @@ async fn the_largest_number_of_assignments_is_revoked_and_one_more_is_a_conflict
 async fn a_system_role_is_forbidden_before_any_commit() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
 
-    let error = handler(
+    let (handler, _attempts) = logging(
         FakeRoleRepository::holding(vec![role(RoleKind::System)]),
         FakeUserRoleRepository::holding(assignments(1)),
         &unit_of_work,
-    )
-    .handle(command())
-    .await
-    .unwrap_err();
+    );
+    let error = handler.handle(command()).await.unwrap_err();
 
     assert!(matches!(error, IamError::Forbidden), "{error:?}");
     assert_eq!(unit_of_work.committed().len(), 0);
+}
+
+#[tokio::test]
+async fn the_refusal_of_a_system_role_is_offered_to_the_buffer_of_rejected_attempts() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (handler, attempts) = logging(
+        FakeRoleRepository::holding(vec![role(RoleKind::System)]),
+        FakeUserRoleRepository::holding(assignments(1)),
+        &unit_of_work,
+    );
+
+    handler.handle(command()).await.unwrap_err();
+
+    let offered = attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.actor, actor());
+    assert_eq!(attempt.action.as_str(), "role.delete");
+    assert_eq!(attempt.reason.as_str(), "system_role");
+    assert_eq!(attempt.target.target_id(), ROLE);
+    assert_eq!(attempt.occurred_at, at());
+}
+
+#[tokio::test]
+async fn a_stale_version_offers_no_rejected_attempt() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (handler, attempts) = logging(
+        FakeRoleRepository::holding(vec![role(RoleKind::Custom)]),
+        FakeUserRoleRepository::holding(assignments(1)),
+        &unit_of_work,
+    );
+
+    handler
+        .handle(DeleteRoleCommand {
+            expected: version(7),
+            ..command()
+        })
+        .await
+        .unwrap_err();
+
+    assert_eq!(attempts.offered(), Vec::new());
 }
 
 #[tokio::test]
@@ -556,6 +618,23 @@ struct Bulk {
     operations: Arc<FakeBulkOperationRepository>,
     targets: Arc<FakeBulkRoleTargetStore>,
     unit_of_work: Arc<FakeIamUnitOfWork>,
+    attempts: Arc<FakeRejectedAttemptLog>,
+}
+
+/// The guard of the bulk path over the role and the assignments: the actor holds nothing, so it
+/// may delete a role without grants and no other.
+fn guard_over(
+    role: &RoleParts,
+    user_roles: &[UserRoleParts],
+    attempts: &Arc<FakeRejectedAttemptLog>,
+) -> Arc<GuardedUnitOfWork> {
+    guarded_over(
+        Arc::new(FakeIamUnitOfWork::new()),
+        Arc::new(FakeRoleRepository::holding(vec![role.clone()])),
+        Arc::new(FakeUserRoleRepository::holding(user_roles.to_vec())),
+        attempts,
+        at(),
+    )
 }
 
 fn with_bulk(role: RoleParts, user_roles: Vec<UserRoleParts>) -> (DeleteRoleCommandHandler, Bulk) {
@@ -563,16 +642,19 @@ fn with_bulk(role: RoleParts, user_roles: Vec<UserRoleParts>) -> (DeleteRoleComm
         operations: Arc::new(FakeBulkOperationRepository::new()),
         targets: Arc::new(FakeBulkRoleTargetStore::new()),
         unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
+        attempts: Arc::new(FakeRejectedAttemptLog::new()),
     };
-    let handler = handler(
+    let guard = guard_over(&role, &user_roles, &bulk.attempts);
+    let (handler, _attempts) = logging(
         FakeRoleRepository::holding(vec![role]),
         FakeUserRoleRepository::holding(user_roles),
         &bulk.unit_of_work,
-    )
-    .with_bulk(BulkDeletionPath {
+    );
+    let handler = handler.with_bulk(BulkDeletionPath {
         operations: Arc::<FakeBulkOperationRepository>::clone(&bulk.operations),
         targets: Arc::<FakeBulkRoleTargetStore>::clone(&bulk.targets),
         chunker: BulkChunker::new(1_000).unwrap(),
+        guard,
     });
     (handler, bulk)
 }
@@ -650,4 +732,179 @@ async fn a_system_role_or_a_stale_version_is_refused_before_any_operation_is_rec
         stale_bulk.operations.snapshot(),
         Vec::<iam_domain::BulkOperationParts>::new()
     );
+}
+
+/// The role with a grant that the actor does not hold.
+fn granting_role() -> RoleParts {
+    RoleParts {
+        grants: PermissionGrantSet::new([
+            PermissionGrant::parse("rest:payment:GET /invoices").unwrap()
+        ])
+        .unwrap(),
+        ..role(RoleKind::Custom)
+    }
+}
+
+#[tokio::test]
+async fn the_bulk_path_refuses_a_role_whose_grants_the_actor_lacks_before_recording_anything() {
+    let (handler, bulk) = with_bulk(granting_role(), assignments(2_500));
+
+    let error = handler.handle(command()).await.unwrap_err();
+
+    assert!(matches!(error, IamError::Forbidden), "{error:?}");
+    assert_eq!(
+        bulk.operations.snapshot(),
+        Vec::<iam_domain::BulkOperationParts>::new()
+    );
+    let id = BulkOperationId::from_uuid(command().change_id.as_uuid());
+    assert_eq!(bulk.targets.find(id).await.unwrap(), None);
+    let offered = bulk.attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.action.as_str(), "role.delete");
+    assert_eq!(attempt.reason.as_str(), "escalation.denied");
+    assert_eq!(attempt.target.target_id(), ROLE);
+}
+
+#[tokio::test]
+async fn the_bulk_path_refuses_a_deletion_that_revokes_an_assignment_of_the_actor() {
+    let mut held = assignments(2_500);
+    held.push(UserRoleParts {
+        subject: SubjectRef::user(Uuid::parse(USER).unwrap()),
+        ..assignment_of(ROLE, 2_501)
+    });
+    let (handler, bulk) = with_bulk(role(RoleKind::Custom), held);
+
+    let error = handler.handle(command()).await.unwrap_err();
+
+    assert!(matches!(error, IamError::Forbidden), "{error:?}");
+    assert_eq!(
+        bulk.operations.snapshot(),
+        Vec::<iam_domain::BulkOperationParts>::new()
+    );
+    assert_eq!(bulk.attempts.offered().len(), 1);
+}
+
+#[tokio::test]
+async fn the_bulk_path_records_the_operation_of_an_actor_without_an_assignment_of_the_role() {
+    let (handler, bulk) = with_bulk(role(RoleKind::Custom), assignments(2_500));
+
+    handler.handle(command()).await.unwrap();
+
+    assert_eq!(bulk.operations.snapshot().len(), 1);
+    assert_eq!(bulk.attempts.offered(), Vec::new());
+}
+
+#[tokio::test]
+async fn the_bulk_path_does_not_check_an_iam_component() {
+    let (handler, bulk) = with_bulk(granting_role(), assignments(2_500));
+
+    handler
+        .handle(DeleteRoleCommand {
+            actor: ActorRef::System(iam_domain::SystemComponent::Startup),
+            ..command()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(bulk.operations.snapshot().len(), 1);
+}
+
+#[tokio::test]
+async fn the_system_role_refusal_of_the_bulk_path_is_offered_to_the_buffer() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (handler, attempts) = logging(
+        FakeRoleRepository::holding(vec![role(RoleKind::System)]),
+        FakeUserRoleRepository::holding(assignments(2_500)),
+        &unit_of_work,
+    );
+    let guard_attempts = Arc::new(FakeRejectedAttemptLog::new());
+    let handler = handler.with_bulk(BulkDeletionPath {
+        operations: Arc::new(FakeBulkOperationRepository::new()),
+        targets: Arc::new(FakeBulkRoleTargetStore::new()),
+        chunker: BulkChunker::new(1_000).unwrap(),
+        guard: guard_over(&role(RoleKind::System), &[], &guard_attempts),
+    });
+
+    handler.handle(command()).await.unwrap_err();
+
+    assert_eq!(attempts.offered().len(), 1);
+    assert_eq!(attempts.offered()[0].reason.as_str(), "system_role");
+    assert_eq!(guard_attempts.offered(), Vec::new());
+}
+
+/// A policy reader that answers the first read and fails every later one: the policy store that
+/// becomes unreadable between the check of a bulk deletion and its confirmation.
+#[derive(Debug)]
+struct UnreadableAfterTheFirstRead {
+    inner: FakePolicyReadRepository,
+    read: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl PolicyReadRepository for UnreadableAfterTheFirstRead {
+    async fn read_subject_policy(
+        &self,
+        subject: &SubjectRef,
+    ) -> Result<SubjectPolicy, RepositoryError> {
+        if self.read.swap(true, Ordering::SeqCst) {
+            return FakePolicyReadRepository::failing()
+                .read_subject_policy(subject)
+                .await;
+        }
+        self.inner.read_subject_policy(subject).await
+    }
+
+    async fn read_service_catalog(
+        &self,
+        service: &ServiceName,
+    ) -> Result<Option<ServiceCatalog>, RepositoryError> {
+        self.inner.read_service_catalog(service).await
+    }
+}
+
+#[tokio::test]
+async fn a_confirmation_that_fails_after_the_recording_fails_the_recorded_operation() {
+    let role = role(RoleKind::Custom);
+    let user_roles = assignments(2_500);
+    let bulk = Bulk {
+        operations: Arc::new(FakeBulkOperationRepository::new()),
+        targets: Arc::new(FakeBulkRoleTargetStore::new()),
+        unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
+        attempts: Arc::new(FakeRejectedAttemptLog::new()),
+    };
+    let guard = guarded_reading(
+        Arc::new(FakeIamUnitOfWork::new()),
+        (
+            Arc::new(FakeRoleRepository::holding(vec![role.clone()])),
+            Arc::new(FakeUserRoleRepository::holding(user_roles.clone())),
+        ),
+        &bulk.attempts,
+        at(),
+        Arc::new(UnreadableAfterTheFirstRead {
+            inner: FakePolicyReadRepository::new(),
+            read: AtomicBool::new(false),
+        }),
+    );
+    let (handler, _attempts) = logging(
+        FakeRoleRepository::holding(vec![role]),
+        FakeUserRoleRepository::holding(user_roles),
+        &bulk.unit_of_work,
+    );
+    let handler = handler.with_bulk(BulkDeletionPath {
+        operations: Arc::<FakeBulkOperationRepository>::clone(&bulk.operations),
+        targets: Arc::<FakeBulkRoleTargetStore>::clone(&bulk.targets),
+        chunker: BulkChunker::new(1_000).unwrap(),
+        guard,
+    });
+
+    let error = handler.handle(command()).await.unwrap_err();
+
+    assert!(matches!(error, IamError::Storage(_)), "{error:?}");
+    let stored = bulk.operations.snapshot();
+    let [operation] = stored.as_slice() else {
+        panic!("one recorded operation expected: {stored:?}");
+    };
+    assert_eq!(operation.status, BulkStatus::Failed);
 }

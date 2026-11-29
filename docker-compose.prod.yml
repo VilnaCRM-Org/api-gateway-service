@@ -43,9 +43,21 @@ services:
     depends_on: !reset null
     environment:
       APP_ENV: prod
+      # The production cluster, as for `app`: SASL SCRAM over TLS and the enforced gates. The gateway tails the policy
+      # state topic as iam-gateway and bootstraps its snapshot as iam-gateway-bootstrap.
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:?KAFKA_BOOTSTRAP_SERVERS is required}
+      KAFKA_SECURITY_PROTOCOL: SASL_SSL
+      KAFKA_CONFIG_GATES: enforce
+      KAFKA_SASL_USERNAME: ${GATEWAY_KAFKA_SASL_USERNAME:-iam-gateway}
+      KAFKA_SASL_PASSWORD: ${GATEWAY_KAFKA_SASL_PASSWORD:?GATEWAY_KAFKA_SASL_PASSWORD is required}
+      KAFKA_BOOTSTRAP_SASL_USERNAME: ${KAFKA_BOOTSTRAP_SASL_USERNAME:-iam-gateway-bootstrap}
+      KAFKA_BOOTSTRAP_SASL_PASSWORD: ${KAFKA_BOOTSTRAP_SASL_PASSWORD:?KAFKA_BOOTSTRAP_SASL_PASSWORD is required}
       # The exact global quotas of the rate policies (Story 12.2): the Valkey of the deployment, or a Sentinel group as
       # redis+sentinel://<host>:<port>,<host>:<port>/<service>.
       RATE_LIMIT_STORE_URL: ${RATE_LIMIT_STORE_URL:?RATE_LIMIT_STORE_URL is required}
+      # A rediss:// or rediss+sentinel:// store whose certificate a private authority signed needs the PEM file of that
+      # authority: mount it with an override file and add `RATE_LIMIT_STORE_CA_FILE: ${RATE_LIMIT_STORE_CA_FILE}` to
+      # this environment. The variable stays out of this list because an empty value is a file that does not exist.
       # The log store of the audit lane (Story 14.2): the push endpoint of the Loki of the deployment, a plain http://
       # URL, and its tenant.
       LOKI_PUSH_URL: ${LOKI_PUSH_URL:?LOKI_PUSH_URL is required}

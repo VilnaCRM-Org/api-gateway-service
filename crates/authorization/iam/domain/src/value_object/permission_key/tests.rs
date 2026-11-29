@@ -185,6 +185,7 @@ fn reserved_keys() -> impl Strategy<Value = String> {
         "iam:policy:resync",
         "iam:route:anonymous",
         "iam:route:*",
+        "iam:upstream:credentials",
     ])
     .prop_map(str::to_owned);
     let scoped = (

@@ -2,20 +2,19 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    ADMINISTRATORS_LOCK, ActorRef, AssignmentExpiry, AssignmentScope, AuditOutcome, EntityVersion,
+    ADMINISTRATORS_LOCK, ActorRef, AssignmentExpiry, AssignmentScope, EntityVersion,
     PermissionGrantSet, ProjectId, RoleId, RoleKind, RoleName, RoleParts, SubjectRef, UserRoleId,
     UserRoleParts,
 };
 use shared_domain::Uuid;
 use test_support::clock::FixedClock;
-use test_support::id::SequenceUuidGenerator;
 use test_support::role::FakeRoleRepository;
-use test_support::security_audit::FakeSecurityAuditLog;
 use test_support::startup_lock::FakeStartupLock;
 use test_support::user_role::FakeUserRoleRepository;
 
 use super::{AdministratorSafeguard, SafeguardPorts};
 use crate::error::IamError;
+use crate::rejected_attempt_fixtures::FakeRejectedAttemptLog;
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ad";
@@ -71,7 +70,7 @@ fn assignment(id: &str) -> UserRoleParts {
 }
 
 struct Doubles {
-    audit: Arc<FakeSecurityAuditLog>,
+    attempts: Arc<FakeRejectedAttemptLog>,
     lock: Arc<FakeStartupLock>,
 }
 
@@ -80,18 +79,17 @@ fn safeguard(
     user_roles: FakeUserRoleRepository,
 ) -> (AdministratorSafeguard, Doubles) {
     let doubles = Doubles {
-        audit: Arc::new(FakeSecurityAuditLog::new()),
+        attempts: Arc::new(FakeRejectedAttemptLog::new()),
         lock: Arc::new(FakeStartupLock::new()),
     };
     let safeguard = AdministratorSafeguard::new(
         SafeguardPorts {
             roles: Arc::new(roles),
             user_roles: Arc::new(user_roles),
-            audit_log: Arc::<FakeSecurityAuditLog>::clone(&doubles.audit),
+            rejected_attempts: Arc::<FakeRejectedAttemptLog>::clone(&doubles.attempts),
             startup_lock: Arc::<FakeStartupLock>::clone(&doubles.lock),
         },
         Arc::new(FixedClock::at(at())),
-        Arc::new(SequenceUuidGenerator::starting_at(1)),
     );
     (safeguard, doubles)
 }
@@ -113,17 +111,14 @@ async fn the_last_administrator_cannot_be_revoked_and_the_refusal_is_audited() {
         .unwrap_err();
 
     assert!(matches!(error, IamError::LastAdministrator), "{error:?}");
-    let recorded = doubles.audit.recorded();
-    assert_eq!(recorded.len(), 1);
-    let audit = recorded[0].event().parts();
-    assert_eq!(audit.action.as_str(), "user_role.revoke");
-    assert_eq!(audit.outcome, AuditOutcome::Rejected);
-    assert_eq!(audit.actor, actor());
-    assert_eq!(
-        audit.reason.as_ref().map(iam_domain::AuditReason::as_str),
-        Some("last_administrator")
-    );
-    assert_eq!(audit.target.target_id(), FIRST);
+    let offered = doubles.attempts.offered();
+    assert_eq!(offered.len(), 1);
+    let attempt = &offered[0];
+    assert_eq!(attempt.action.as_str(), "user_role.revoke");
+    assert_eq!(attempt.actor, actor());
+    assert_eq!(attempt.reason.as_str(), "last_administrator");
+    assert_eq!(attempt.target.target_id(), FIRST);
+    assert_eq!(attempt.occurred_at, at());
     assert_eq!(doubles.lock.taken(), [ADMINISTRATORS_LOCK]);
     assert_eq!(doubles.lock.held(), Vec::<String>::new());
 }
@@ -140,7 +135,7 @@ async fn one_of_two_administrators_can_be_revoked_while_the_lock_is_held() {
     assert_eq!(doubles.lock.held(), [ADMINISTRATORS_LOCK]);
     drop(admission);
     assert_eq!(doubles.lock.held(), Vec::<String>::new());
-    assert_eq!(doubles.audit.recorded().len(), 0);
+    assert_eq!(doubles.attempts.offered().len(), 0);
 }
 
 #[tokio::test]
@@ -173,11 +168,8 @@ async fn an_earlier_expiry_of_the_last_administrator_is_refused_and_audited_as_a
         .unwrap_err();
 
     assert!(matches!(error, IamError::LastAdministrator), "{error:?}");
-    let recorded = doubles.audit.recorded();
-    assert_eq!(
-        recorded[0].event().parts().action.as_str(),
-        "user_role.update"
-    );
+    let offered = doubles.attempts.offered();
+    assert_eq!(offered[0].action.as_str(), "user_role.update");
 }
 
 #[tokio::test]
@@ -197,7 +189,7 @@ async fn clearing_or_extending_the_expiry_of_the_last_administrator_is_admitted(
         .await
         .unwrap();
 
-    assert_eq!(doubles.audit.recorded().len(), 0);
+    assert_eq!(doubles.attempts.offered().len(), 0);
 }
 
 #[tokio::test]
@@ -304,29 +296,23 @@ async fn unreadable_storage_is_a_storage_failure() {
 }
 
 #[tokio::test]
-async fn an_unavailable_lock_or_audit_log_is_a_storage_failure() {
-    let build = |lock: FakeStartupLock, audit: FakeSecurityAuditLog| {
-        AdministratorSafeguard::new(
-            SafeguardPorts {
-                roles: Arc::new(FakeRoleRepository::holding(vec![administrator_role()])),
-                user_roles: Arc::new(FakeUserRoleRepository::holding(vec![assignment(FIRST)])),
-                audit_log: Arc::new(audit),
-                startup_lock: Arc::new(lock),
-            },
-            Arc::new(FixedClock::at(at())),
-            Arc::new(SequenceUuidGenerator::starting_at(1)),
-        )
-    };
+async fn an_unavailable_lock_is_a_storage_failure_and_records_nothing() {
+    let attempts = Arc::new(FakeRejectedAttemptLog::new());
+    let safeguard = AdministratorSafeguard::new(
+        SafeguardPorts {
+            roles: Arc::new(FakeRoleRepository::holding(vec![administrator_role()])),
+            user_roles: Arc::new(FakeUserRoleRepository::holding(vec![assignment(FIRST)])),
+            rejected_attempts: Arc::<FakeRejectedAttemptLog>::clone(&attempts),
+            startup_lock: Arc::new(FakeStartupLock::failing()),
+        },
+        Arc::new(FixedClock::at(at())),
+    );
 
-    let lock = build(FakeStartupLock::failing(), FakeSecurityAuditLog::new())
-        .admit_revocation(&assignment(FIRST), &actor())
-        .await
-        .unwrap_err();
-    let audit = build(FakeStartupLock::new(), FakeSecurityAuditLog::failing())
+    let lock = safeguard
         .admit_revocation(&assignment(FIRST), &actor())
         .await
         .unwrap_err();
 
     assert!(matches!(lock, IamError::Storage(_)), "{lock:?}");
-    assert!(matches!(audit, IamError::Storage(_)), "{audit:?}");
+    assert_eq!(attempts.offered(), Vec::new());
 }

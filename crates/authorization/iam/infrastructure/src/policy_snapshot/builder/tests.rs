@@ -670,3 +670,33 @@ fn routes_that_name_a_parameter_differently_share_a_host() {
     assert_eq!(first.id, route_id(1));
     assert_eq!(second.id, route_id(2));
 }
+
+#[test]
+fn every_upstream_of_the_snapshot_is_listed() {
+    let mut rig = Rig::new();
+    rig.apply(vec![
+        upstream(1, 8_080),
+        upstream(2, 8_081),
+        rate_policy(1, 100),
+    ]);
+    rig.builder.flush();
+
+    let snapshot = rig.snapshot();
+    let mut ids: Vec<_> = snapshot
+        .upstreams()
+        .iter()
+        .map(|upstream| upstream.id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, [upstream_id(1), upstream_id(2)]);
+
+    rig.apply(vec![(upstream_key(1), None)]);
+    rig.builder.flush();
+    let remaining: Vec<_> = rig
+        .snapshot()
+        .upstreams()
+        .iter()
+        .map(|upstream| upstream.id)
+        .collect();
+    assert_eq!(remaining, [upstream_id(2)]);
+}

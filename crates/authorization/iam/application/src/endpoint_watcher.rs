@@ -6,6 +6,7 @@
 //! version after a pause; an expired version (HTTP 410) lists again. The loop never gives up
 //! while the service runs, and a failing source keeps the last known endpoints.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,6 +49,26 @@ enum Followed {
     Relist,
 }
 
+/// A source of further targets, read again every interval while the watcher runs: the Services of
+/// the upstreams of the published policy.
+pub type TargetFeed = Arc<dyn Fn() -> Vec<WatchTarget> + Send + Sync>;
+
+/// The feed of a watcher and how often it is read.
+#[derive(Clone)]
+struct Discovery {
+    feed: TargetFeed,
+    every: Duration,
+}
+
+impl std::fmt::Debug for Discovery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Discovery")
+            .field("every", &self.every)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The per-replica task that watches the endpoints of the targets.
 #[derive(Debug)]
 pub struct EndpointWatcher {
@@ -55,6 +76,7 @@ pub struct EndpointWatcher {
     directory: Arc<EndpointDirectory>,
     targets: Vec<WatchTarget>,
     settings: WatcherSettings,
+    discovery: Option<Discovery>,
 }
 
 impl EndpointWatcher {
@@ -71,7 +93,16 @@ impl EndpointWatcher {
             directory,
             targets,
             settings,
+            discovery: None,
         }
+    }
+
+    /// Also watches every target that `feed` names, read again every `every`. A target that was
+    /// once named stays watched, so a Service that leaves the policy keeps its last endpoints.
+    #[must_use]
+    pub fn discovering(mut self, feed: TargetFeed, every: Duration) -> Self {
+        self.discovery = Some(Discovery { feed, every });
+        self
     }
 
     /// The name of the task, for the log entries of the supervisor.
@@ -83,13 +114,18 @@ impl EndpointWatcher {
     /// Watches every target until the stop flag is set or its sender is gone.
     pub async fn run(self, shutdown: watch::Receiver<bool>) {
         let watcher = Arc::new(self);
-        let mut trackers = JoinSet::new();
-        for target in watcher.targets.clone() {
-            let watcher = Arc::clone(&watcher);
-            let shutdown = shutdown.clone();
-            trackers.spawn(async move { watcher.track(target, shutdown).await });
+        let mut trackers = Trackers::new(Arc::clone(&watcher), shutdown.clone());
+        trackers.start_all(watcher.targets.clone());
+        if let Some(discovery) = watcher.discovery.clone() {
+            let mut stopping = shutdown;
+            loop {
+                trackers.start_all((discovery.feed)());
+                if !pause(discovery.every, &mut stopping).await {
+                    break;
+                }
+            }
         }
-        while trackers.join_next().await.is_some() {}
+        trackers.finish().await;
     }
 
     async fn track(&self, target: WatchTarget, mut shutdown: watch::Receiver<bool>) {
@@ -163,6 +199,46 @@ impl EndpointWatcher {
         } else {
             Duration::ZERO
         }
+    }
+}
+
+/// The running trackers of a watcher and the targets that already have one.
+struct Trackers {
+    watcher: Arc<EndpointWatcher>,
+    shutdown: watch::Receiver<bool>,
+    running: JoinSet<()>,
+    tracked: HashSet<WatchTarget>,
+}
+
+impl Trackers {
+    fn new(watcher: Arc<EndpointWatcher>, shutdown: watch::Receiver<bool>) -> Self {
+        Self {
+            watcher,
+            shutdown,
+            running: JoinSet::new(),
+            tracked: HashSet::new(),
+        }
+    }
+
+    /// Starts a tracker for every target that has none yet.
+    fn start_all(&mut self, targets: Vec<WatchTarget>) {
+        for target in targets {
+            if self.tracked.insert(target.clone()) {
+                self.start(target);
+            }
+        }
+    }
+
+    fn start(&mut self, target: WatchTarget) {
+        let watcher = Arc::clone(&self.watcher);
+        let shutdown = self.shutdown.clone();
+        self.running
+            .spawn(async move { watcher.track(target, shutdown).await });
+    }
+
+    /// Waits until every tracker has ended.
+    async fn finish(mut self) {
+        while self.running.join_next().await.is_some() {}
     }
 }
 

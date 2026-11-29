@@ -9,6 +9,8 @@ mod fence_pods;
 #[cfg(test)]
 mod gateway_proxy;
 #[cfg(test)]
+mod gateway_state;
+#[cfg(test)]
 mod gateway_streams;
 #[cfg(test)]
 mod steps;

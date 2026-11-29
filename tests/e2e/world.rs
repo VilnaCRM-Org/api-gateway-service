@@ -36,6 +36,7 @@ use tower::ServiceExt as _;
 use crate::administrator_policy::AdministratorCallerPolicy;
 use crate::events_topic::{self, EventRecord};
 use crate::gateway_proxy::{GatewayHarness, GatewayPlan};
+use crate::gateway_state::StateGateway;
 use crate::gateway_streams::{StreamsHarness, StreamsPlan};
 use crate::tokens::{ADMINISTRATOR_ID, SigningKey, USER_ID, instant_after};
 
@@ -129,6 +130,9 @@ pub(crate) struct AppWorld {
     pub(crate) gateway_plan: Option<GatewayPlan>,
     /// The in-process gateway with its fake upstream, built at the first request.
     pub(crate) gateway: Option<GatewayHarness>,
+    /// The in-process gateway that is built from the state rows of the scenario database, at the
+    /// first request of the bootstrapped administrator through it.
+    state_gateway: Option<StateGateway>,
     /// The plan of the in-process streaming gateway of a stream scenario, until its first stream.
     pub(crate) streams_plan: Option<StreamsPlan>,
     /// The in-process streaming gateway with its fake upstream, built at the first stream.
@@ -932,7 +936,7 @@ impl AppWorld {
     }
 
     /// Makes the following requests carry the bearer token of the administrator that holds
-    /// `iam:route:core` and no other route key.
+    /// `iam:route:core`, no other route key and not `iam:upstream:credentials`.
     pub(crate) fn authenticate_as_route_scoped_administrator(&mut self) {
         self.caller_token = Some(self.signing_key().route_scoped_administrator_token());
     }
@@ -1303,6 +1307,32 @@ impl AppWorld {
             .await
             .send_from_browser(name, method, path, origin)
             .await;
+        self.remember_gateway_reply(answer);
+    }
+
+    /// Sends the request of the bootstrapped administrator (the user [`USER_ID`]) to the IAM host
+    /// `host` through an in-process gateway whose snapshot is built from the state rows of the
+    /// scenario database, and keeps the answer as the last reply. `iam-control` answers behind the
+    /// gateway.
+    ///
+    /// # Panics
+    ///
+    /// When the scenario database holds no policy state.
+    pub(crate) async fn send_as_administrator_through_state_gateway(
+        &mut self,
+        host: &str,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) {
+        let token = self.signing_key().user_token("e2e-bootstrap-session");
+        let config = self.config().await;
+        if self.state_gateway.is_none() {
+            self.state_gateway = Some(StateGateway::start(&config, host).await);
+        }
+        let body = self.substitute(body);
+        let gateway = self.state_gateway.as_ref().expect("the gateway is built");
+        let answer = gateway.send(&token, method, path, &body).await;
         self.remember_gateway_reply(answer);
     }
 

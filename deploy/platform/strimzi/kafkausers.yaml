@@ -84,6 +84,20 @@ spec:
   quotas:
     consumerByteRate: 33554432
 ---
+# The principal of the negative probe of the state-topic gate (KAFKA_PROBE_SASL_USERNAME): an authenticated user that
+# holds no ACL on any topic. The broker does not report allow.everyone.if.no.acl.found through DescribeConfigs, so the
+# gate proves the setting by showing that this principal is refused on iam.policy.state.v1.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: iam-control-probe
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: iam
+spec:
+  authentication:
+    type: scram-sha-512
+---
 apiVersion: kafka.strimzi.io/v1beta2
 kind: KafkaUser
 metadata:

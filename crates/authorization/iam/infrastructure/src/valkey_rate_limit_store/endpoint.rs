@@ -3,8 +3,13 @@
 use std::time::Duration;
 
 use redis::aio::MultiplexedConnection;
-use redis::sentinel::{SentinelClient, SentinelNodeConnectionInfo, SentinelServerType};
-use redis::{AsyncConnectionConfig, IntoConnectionInfo as _};
+use redis::sentinel::{
+    SentinelClient, SentinelClientBuilder, SentinelNodeConnectionInfo, SentinelServerType,
+};
+use redis::{AsyncConnectionConfig, IntoConnectionInfo as _, TlsCertificates, TlsMode};
+use rustls::crypto::aws_lc_rs::default_provider;
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject as _;
 
 /// The port Sentinel listens on when a node of `redis+sentinel://` names none.
 const DEFAULT_SENTINEL_PORT: u16 = 26379;
@@ -19,26 +24,88 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// The URL does not name a Valkey server or a Sentinel group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidValkeyUrl {
-    /// The scheme is neither `redis` nor `redis+sentinel`.
-    #[error("the scheme must be redis:// or redis+sentinel://")]
+    /// The scheme is none of `redis`, `rediss`, `redis+sentinel` and `rediss+sentinel`.
+    #[error("the scheme must be redis://, rediss://, redis+sentinel:// or rediss+sentinel://")]
     Scheme,
-    /// A `redis://` URL that the client cannot read.
+    /// A `redis://` or `rediss://` URL that the client cannot read.
     #[error("the URL does not name a server")]
     Server,
-    /// A `redis+sentinel://` URL without a node list, with a node that has no host or a bad port.
+    /// A Sentinel URL without a node list, with a node that has no host or a bad port.
     #[error("the Sentinel URL needs host[:port] nodes separated by commas")]
     SentinelNodes,
-    /// A `redis+sentinel://` URL without the name of the monitored service, or with more.
+    /// A Sentinel URL without the name of the monitored service, or with more.
     #[error("the Sentinel URL needs the service name as its only path segment")]
     SentinelService,
+    /// A URL with the `#insecure` fragment, which the client reads as "do not verify the
+    /// certificate of the server".
+    #[error("the URL must not carry the #insecure fragment: the certificate is always verified")]
+    Insecure,
 }
+
+/// The file of `RATE_LIMIT_STORE_CA_FILE` holds no PEM certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidValkeyCa {
+    /// A block of the file is not a readable PEM certificate.
+    #[error("the file holds a block that is not a PEM certificate")]
+    Unreadable,
+    /// The file holds no certificate at all.
+    #[error("the file holds no PEM certificate")]
+    Empty,
+}
+
+/// The PEM certificates that anchor the trust of a `rediss://` or `rediss+sentinel://` endpoint,
+/// instead of the trust store of the host.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ValkeyCaCertificates(Vec<u8>);
+
+impl ValkeyCaCertificates {
+    /// Checks that `pem` holds at least one certificate and nothing else that is unreadable.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidValkeyCa::Unreadable`] for a block that is not a certificate and
+    /// [`InvalidValkeyCa::Empty`] for no certificate.
+    pub fn from_pem(pem: &[u8]) -> Result<Self, InvalidValkeyCa> {
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in CertificateDer::pem_slice_iter(pem) {
+            let certificate = certificate.map_err(|_unreadable| InvalidValkeyCa::Unreadable)?;
+            roots
+                .add(certificate)
+                .map_err(|_unusable| InvalidValkeyCa::Unreadable)?;
+        }
+        if roots.is_empty() {
+            return Err(InvalidValkeyCa::Empty);
+        }
+        Ok(Self(pem.to_vec()))
+    }
+
+    fn certificates(&self) -> TlsCertificates {
+        TlsCertificates {
+            client_tls: None,
+            root_cert: Some(self.0.clone()),
+        }
+    }
+}
+
+impl std::fmt::Debug for ValkeyCaCertificates {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ValkeyCaCertificates")
+            .field("pem_bytes", &self.0.len())
+            .finish()
+    }
+}
+
+/// The scheme of a URL that is read over TLS.
+const TLS_SCHEME: &str = "rediss";
 
 /// A validated `RATE_LIMIT_STORE_URL`. Its `Debug` text never holds the credentials of the URL.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ValkeyEndpoint {
-    /// One server at a `redis://` URL.
+    /// One server at a `redis://` or `rediss://` URL.
     Direct(String),
-    /// The master of `service` as the Sentinel `nodes` (each a `redis://` URL) report it.
+    /// The master of `service` as the Sentinel `nodes` (each a `redis://` or `rediss://` URL)
+    /// report it.
     Sentinel {
         /// The Sentinel nodes.
         nodes: Vec<String>,
@@ -78,48 +145,146 @@ fn redacted(url: &str) -> String {
 }
 
 impl ValkeyEndpoint {
-    /// Reads `redis://host[:port][/db]` or
-    /// `redis+sentinel://[user]:password@host[:port],host[:port]/service`. The credentials of a
+    /// Reads `redis://host[:port][/db]`, `rediss://host[:port][/db]` (TLS) or
+    /// `redis+sentinel://[user]:password@host[:port],host[:port]/service`, and
+    /// `rediss+sentinel://` for Sentinels and servers that speak TLS. The credentials of a
     /// Sentinel URL are those of the Sentinels and of the master they name.
     ///
     /// # Errors
     ///
     /// The [`InvalidValkeyUrl`] of the first part that is wrong.
     pub fn parse(url: &str) -> Result<Self, InvalidValkeyUrl> {
+        if disables_verification(url) {
+            return Err(InvalidValkeyUrl::Insecure);
+        }
         if let Some(rest) = url.strip_prefix("redis+sentinel://") {
-            return sentinel(rest);
+            return sentinel(rest, "redis");
         }
-        if url.starts_with("redis://") && url.into_connection_info().is_ok() {
-            return Ok(Self::Direct(url.to_owned()));
+        if let Some(rest) = url.strip_prefix("rediss+sentinel://") {
+            return sentinel(rest, TLS_SCHEME);
         }
-        if url.starts_with("redis://") {
-            return Err(InvalidValkeyUrl::Server);
+        if url.starts_with("redis://") || url.starts_with("rediss://") {
+            return if url.into_connection_info().is_ok() {
+                Ok(Self::Direct(url.to_owned()))
+            } else {
+                Err(InvalidValkeyUrl::Server)
+            };
         }
         Err(InvalidValkeyUrl::Scheme)
     }
 
-    /// Opens a connection to the server, or to the master that Sentinel reports now.
-    pub(super) async fn connect(&self) -> redis::RedisResult<MultiplexedConnection> {
+    /// Whether the endpoint speaks TLS, so that `RATE_LIMIT_STORE_CA_FILE` applies to it.
+    #[must_use]
+    pub fn is_tls(&self) -> bool {
+        match self {
+            Self::Direct(url) => is_tls_url(url),
+            Self::Sentinel { nodes, .. } => nodes.first().is_some_and(|node| is_tls_url(node)),
+        }
+    }
+
+    /// Opens a connection to the server, or to the master that Sentinel reports now. `ca`
+    /// replaces the trust store of the host for a TLS endpoint and is ignored for a plain one.
+    pub(super) async fn connect(
+        &self,
+        ca: Option<&ValkeyCaCertificates>,
+    ) -> redis::RedisResult<MultiplexedConnection> {
         let config = AsyncConnectionConfig::new()
             .set_connection_timeout(CONNECTION_TIMEOUT)
             .set_response_timeout(RESPONSE_TIMEOUT);
         match self {
             Self::Direct(url) => {
-                redis::Client::open(url.as_str())?
+                direct_client(url, ca)?
                     .get_multiplexed_async_connection_with_config(&config)
                     .await
             }
             Self::Sentinel { nodes, service } => {
-                let mut client = SentinelClient::build(
-                    nodes.clone(),
-                    service.clone(),
-                    master_connection_info(nodes),
-                    SentinelServerType::Master,
-                )?;
+                let mut client = if self.is_tls() {
+                    tls_sentinel_client(nodes, service, ca)?
+                } else {
+                    SentinelClient::build(
+                        nodes.clone(),
+                        service.clone(),
+                        master_connection_info(nodes),
+                        SentinelServerType::Master,
+                    )?
+                };
                 client.get_async_connection_with_config(&config).await
             }
         }
     }
+}
+
+/// Whether the client would read `url`, a direct URL or a Sentinel URL with its nodes, as a request
+/// to skip the verification of the certificate: it does so for the fragment `insecure`.
+fn disables_verification(url: &str) -> bool {
+    url.split_once('#')
+        .is_some_and(|(_address, fragment)| fragment.eq_ignore_ascii_case("insecure"))
+}
+
+fn is_tls_url(url: &str) -> bool {
+    url.strip_prefix(TLS_SCHEME)
+        .is_some_and(|rest| rest.starts_with("://"))
+}
+
+/// rustls needs a process-wide crypto provider before the redis client builds its configuration;
+/// the gateway uses `aws-lc-rs` everywhere else, so it is the one installed.
+fn install_crypto_provider() {
+    if let Err(_already_installed) = default_provider().install_default() {
+        // Another caller installed one first; the process keeps that one.
+    }
+}
+
+fn direct_client(
+    url: &str,
+    ca: Option<&ValkeyCaCertificates>,
+) -> redis::RedisResult<redis::Client> {
+    if !is_tls_url(url) {
+        return redis::Client::open(url);
+    }
+    install_crypto_provider();
+    ca.map_or_else(
+        || redis::Client::open(url),
+        |ca| redis::Client::build_with_tls(url, ca.certificates()),
+    )
+}
+
+/// A Sentinel client that reaches the Sentinels and the master over TLS, verified against `ca`
+/// or the trust store of the host, with the credentials of the node URLs for both.
+fn tls_sentinel_client(
+    nodes: &[String],
+    service: &str,
+    ca: Option<&ValkeyCaCertificates>,
+) -> redis::RedisResult<SentinelClient> {
+    install_crypto_provider();
+    let infos = nodes
+        .iter()
+        .map(|node| node.as_str().into_connection_info())
+        .collect::<redis::RedisResult<Vec<_>>>()?;
+    let credentials = infos.first().map(|info| info.redis.clone());
+    let addresses = infos.into_iter().map(|info| info.addr);
+    let master = SentinelServerType::Master;
+    let mut builder = SentinelClientBuilder::new(addresses, service.to_owned(), master)?
+        .set_client_to_sentinel_tls_mode(TlsMode::Secure)
+        .set_client_to_redis_tls_mode(TlsMode::Secure);
+    if let Some(username) = credentials
+        .as_ref()
+        .and_then(|redis| redis.username.clone())
+    {
+        builder = builder
+            .set_client_to_sentinel_username(username.clone())
+            .set_client_to_redis_username(username);
+    }
+    if let Some(password) = credentials.and_then(|redis| redis.password) {
+        builder = builder
+            .set_client_to_sentinel_password(password.clone())
+            .set_client_to_redis_password(password);
+    }
+    if let Some(ca) = ca {
+        builder = builder
+            .set_client_to_sentinel_certificates(ca.certificates())
+            .set_client_to_redis_certificates(ca.certificates());
+    }
+    builder.build()
 }
 
 /// How to authenticate to the master that Sentinel names: the credentials of the node URLs, which
@@ -137,7 +302,7 @@ fn master_connection_info(nodes: &[String]) -> Option<SentinelNodeConnectionInfo
     })
 }
 
-fn sentinel(rest: &str) -> Result<ValkeyEndpoint, InvalidValkeyUrl> {
+fn sentinel(rest: &str, scheme: &str) -> Result<ValkeyEndpoint, InvalidValkeyUrl> {
     let (authority, path) = rest
         .split_once('/')
         .ok_or(InvalidValkeyUrl::SentinelService)?;
@@ -151,7 +316,7 @@ fn sentinel(rest: &str) -> Result<ValkeyEndpoint, InvalidValkeyUrl> {
     };
     let nodes = hosts
         .split(',')
-        .map(|text| node(userinfo, text))
+        .map(|text| node(scheme, userinfo, text))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ValkeyEndpoint::Sentinel {
         nodes,
@@ -159,8 +324,8 @@ fn sentinel(rest: &str) -> Result<ValkeyEndpoint, InvalidValkeyUrl> {
     })
 }
 
-/// One `host[:port]` of the node list as a `redis://` URL that carries the shared credentials.
-fn node(userinfo: Option<&str>, text: &str) -> Result<String, InvalidValkeyUrl> {
+/// One `host[:port]` of the node list as a `scheme://` URL that carries the shared credentials.
+fn node(scheme: &str, userinfo: Option<&str>, text: &str) -> Result<String, InvalidValkeyUrl> {
     let (host, port) = text
         .rsplit_once(':')
         .map_or((text, None), |(host, port)| (host, Some(port)));
@@ -168,7 +333,7 @@ fn node(userinfo: Option<&str>, text: &str) -> Result<String, InvalidValkeyUrl> 
     match port {
         Ok(port) if !host.is_empty() && !host.contains(['@', '/', '?']) => {
             let credentials = userinfo.map_or_else(String::new, |userinfo| format!("{userinfo}@"));
-            let url = format!("redis://{credentials}{host}:{port}");
+            let url = format!("{scheme}://{credentials}{host}:{port}");
             if url.as_str().into_connection_info().is_err() {
                 return Err(InvalidValkeyUrl::SentinelNodes);
             }

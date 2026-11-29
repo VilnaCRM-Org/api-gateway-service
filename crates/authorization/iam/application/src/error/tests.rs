@@ -460,6 +460,14 @@ fn the_last_administrator_is_the_409_problem_of_its_own_type() {
 }
 
 #[test]
+fn a_change_that_the_safeguard_refused_is_the_last_administrator_conflict() {
+    let error = IamError::from(RepositoryError::LastAdministrator);
+
+    assert!(matches!(error, IamError::LastAdministrator));
+    assert_eq!(Problem::from(error).status, 409);
+}
+
+#[test]
 fn a_change_that_a_guard_refused_is_forbidden() {
     let error = IamError::from(RepositoryError::Forbidden);
 

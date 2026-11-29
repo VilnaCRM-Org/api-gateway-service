@@ -13,7 +13,7 @@ impl PlatformAdministrator {
 
     /// The grants of the role as text: the wildcards over IAM's own operations and every reserved
     /// key.
-    pub const GRANTS: [&'static str; 13] = [
+    pub const GRANTS: [&'static str; 14] = [
         "rest:iam:*",
         "gql:iam:*",
         "iam:validate:*",
@@ -27,6 +27,7 @@ impl PlatformAdministrator {
         "iam:policy:resync",
         "iam:route:anonymous",
         "iam:route:*",
+        "iam:upstream:credentials",
     ];
 
     /// Whether the role is the administrator role: a system role of that name.

@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     ActorRef, AuditOutcome, AuditSummary, ChangeId, ChangeStatement, DecisionEffect, EntityVersion,
-    IamUnitOfWork, IdempotencyKey, IdempotencyRequest, PermissionGrantSet, RequestDigest,
-    RoleDescription, RoleId, RoleKind, RoleName, RoleParts, RoleRepository,
+    IamUnitOfWork, IdempotencyKey, IdempotencyRequest, PermissionGrantSet, RejectedAttemptLog,
+    RequestDigest, RoleDescription, RoleId, RoleKind, RoleName, RoleParts, RoleRepository,
 };
 use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::clock::FixedClock;
@@ -14,6 +14,7 @@ use test_support::unit_of_work::FakeIamUnitOfWork;
 
 use super::{DescriptionUpdate, UpdateRoleCommand, UpdateRoleCommandHandler};
 use crate::error::IamError;
+use crate::rejected_attempt_fixtures::FakeRejectedAttemptLog;
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -59,14 +60,26 @@ fn handler(
     roles: Vec<RoleParts>,
     unit_of_work: &Arc<FakeIamUnitOfWork>,
 ) -> UpdateRoleCommandHandler {
+    logging(roles, unit_of_work).0
+}
+
+/// The handler with the buffer of rejected attempts that it offers refusals to.
+fn logging(
+    roles: Vec<RoleParts>,
+    unit_of_work: &Arc<FakeIamUnitOfWork>,
+) -> (UpdateRoleCommandHandler, Arc<FakeRejectedAttemptLog>) {
+    let attempts = Arc::new(FakeRejectedAttemptLog::new());
+    let log: Arc<dyn RejectedAttemptLog> = Arc::<FakeRejectedAttemptLog>::clone(&attempts);
     let unit_of_work: Arc<dyn IamUnitOfWork> = Arc::<FakeIamUnitOfWork>::clone(unit_of_work);
     let roles: Arc<dyn RoleRepository> = Arc::new(FakeRoleRepository::holding(roles));
-    UpdateRoleCommandHandler::new(
+    let handler = UpdateRoleCommandHandler::new(
         roles,
         unit_of_work,
+        log,
         Arc::new(FixedClock::at(at())),
         Arc::new(SequenceUuidGenerator::starting_at(1)),
-    )
+    );
+    (handler, attempts)
 }
 
 #[test]
@@ -249,13 +262,39 @@ async fn an_unknown_role_is_not_found() {
 async fn a_system_role_is_forbidden_and_nothing_is_committed() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
 
-    let error = handler(vec![stored(RoleKind::System, 1)], &unit_of_work)
-        .handle(command(1))
-        .await
-        .unwrap_err();
+    let (handler, _attempts) = logging(vec![stored(RoleKind::System, 1)], &unit_of_work);
+    let error = handler.handle(command(1)).await.unwrap_err();
 
     assert!(matches!(error, IamError::Forbidden), "{error:?}");
     assert_eq!(unit_of_work.committed().len(), 0);
+}
+
+#[tokio::test]
+async fn the_refusal_of_a_system_role_is_offered_to_the_buffer_of_rejected_attempts() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (handler, attempts) = logging(vec![stored(RoleKind::System, 1)], &unit_of_work);
+
+    handler.handle(command(1)).await.unwrap_err();
+
+    let offered = attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.actor, actor());
+    assert_eq!(attempt.action.as_str(), "role.update");
+    assert_eq!(attempt.reason.as_str(), "system_role");
+    assert_eq!(attempt.target.target_id(), ROLE);
+    assert_eq!(attempt.occurred_at, at());
+}
+
+#[tokio::test]
+async fn a_stale_version_or_a_custom_role_offers_no_rejected_attempt() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (handler, attempts) = logging(vec![stored(RoleKind::Custom, 2)], &unit_of_work);
+
+    handler.handle(command(1)).await.unwrap_err();
+
+    assert_eq!(attempts.offered(), Vec::new());
 }
 
 #[tokio::test]
@@ -303,6 +342,7 @@ async fn a_failing_role_repository_is_a_storage_failure() {
     let handler = UpdateRoleCommandHandler::new(
         Arc::new(FakeRoleRepository::failing()),
         unit,
+        Arc::new(FakeRejectedAttemptLog::new()),
         Arc::new(FixedClock::at(at())),
         Arc::new(SequenceUuidGenerator::starting_at(1)),
     );

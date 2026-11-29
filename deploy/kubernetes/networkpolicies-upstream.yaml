@@ -8,6 +8,7 @@ metadata:
   name: default-deny-ingress
   namespace: user-service
 spec:
+  # prettier-ignore
   podSelector: { }
   policyTypes: [Ingress]
 ---
@@ -17,6 +18,7 @@ metadata:
   name: allow-ingress-from-iam-gateway
   namespace: user-service
 spec:
+  # prettier-ignore
   podSelector: { }
   policyTypes: [Ingress]
   ingress:
@@ -34,6 +36,7 @@ metadata:
   name: default-deny-ingress
   namespace: core-service
 spec:
+  # prettier-ignore
   podSelector: { }
   policyTypes: [Ingress]
 ---
@@ -43,6 +46,7 @@ metadata:
   name: allow-ingress-from-iam-gateway
   namespace: core-service
 spec:
+  # prettier-ignore
   podSelector: { }
   policyTypes: [Ingress]
   ingress:

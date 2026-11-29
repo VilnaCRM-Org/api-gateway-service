@@ -201,12 +201,22 @@ impl AntiEntropyStore for FakeAntiEntropyStore {
     }
 }
 
+/// What a read of the topic cannot do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unreadable {
+    Nothing,
+    /// A read of a single offset fails.
+    Offsets,
+    /// A read of a range fails.
+    Ranges,
+}
+
 #[derive(Debug)]
 struct TailBook {
     records: Vec<TailRecord>,
     watermark: Option<i64>,
     unavailable: bool,
-    unreadable_offsets: bool,
+    unreadable: Unreadable,
     watermark_calls: usize,
     watermark_fails_from: Option<usize>,
     malformed_at: Option<i64>,
@@ -228,7 +238,7 @@ impl FakePolicyLogTail {
                 records,
                 watermark: None,
                 unavailable: false,
-                unreadable_offsets: false,
+                unreadable: Unreadable::Nothing,
                 watermark_calls: 0,
                 watermark_fails_from: None,
                 malformed_at: None,
@@ -261,7 +271,14 @@ impl FakePolicyLogTail {
     /// The same topic whose reads of a single offset fail while every other read succeeds.
     #[must_use]
     pub fn unreadable_offsets(self) -> Self {
-        locked(&self.book).unreadable_offsets = true;
+        locked(&self.book).unreadable = Unreadable::Offsets;
+        self
+    }
+
+    /// The same topic whose reads of a range fail while its watermark answers.
+    #[must_use]
+    pub fn unreadable_ranges(self) -> Self {
+        locked(&self.book).unreadable = Unreadable::Ranges;
         self
     }
 
@@ -328,6 +345,9 @@ impl PolicyLogTail for FakePolicyLogTail {
     ) -> Result<Vec<TailRecord>, PolicyLogTailError> {
         let (mut found, malformed) = {
             let book = self.check()?;
+            if book.unreadable == Unreadable::Ranges {
+                return Err(PolicyLogTailError::Unavailable("the range failed".into()));
+            }
             let end = up_to.min(end_of(&book));
             let found: Vec<TailRecord> = book
                 .records
@@ -355,7 +375,7 @@ impl PolicyLogTail for FakePolicyLogTail {
                 .iter()
                 .find(|record| record.offset == offset)
                 .cloned();
-            (book.unreadable_offsets, found)
+            (book.unreadable == Unreadable::Offsets, found)
         };
         if unreadable {
             return Err(PolicyLogTailError::Unavailable(

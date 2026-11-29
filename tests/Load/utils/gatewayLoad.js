@@ -32,12 +32,14 @@ export function loadEndpointConfig(utils, name) {
 
 /**
  * Builds the k6 options of a scenario: for each selected profile one executor per entry of `workloads`
- * (a function name and the share of the profile's rate it receives), the thresholds of the profile and the
+ * (a function name, the share of the profile's rate it receives and, optionally, `minVus`, the least number of
+ * preallocated virtual users: a workload whose iterations last seconds, such as a held stream, needs one per
+ * iteration in flight or k6 drops iterations while it starts virtual users), the thresholds of the profile and the
  * threshold of 0 for `dropped_iterations`.
  *
  * @param {Utils} utils
  * @param {string} name the scenario name
- * @param {Array<{exec: string, share: number}>} workloads
+ * @param {Array<{exec: string, share: number, minVus?: number}>} workloads
  * @param {object} extraThresholds thresholds that belong to the scenario, not to a profile
  * @returns {object} the k6 `options`
  */
@@ -53,15 +55,15 @@ export function buildOptions(utils, name, workloads, extraThresholds = {}) {
       if (typeof config.threshold !== 'number' || config.threshold <= 0) {
         throw new Error('Invalid threshold value');
       }
-      workloads.forEach(({ exec, share }) => {
+      workloads.forEach(({ exec, share, minVus = 1 }) => {
         scenarios[`${profile}_${exec}`] = {
           executor: 'constant-arrival-rate',
           exec,
           rate: Math.max(1, Math.round(config.rps * share)),
           timeUnit: '1s',
           duration: `${config.duration}s`,
-          preAllocatedVUs: Math.max(1, Math.round(config.vus * share)),
-          maxVUs: config.maxVus ?? config.vus * 4,
+          preAllocatedVUs: Math.max(minVus, Math.round(config.vus * share)),
+          maxVUs: Math.max(minVus, config.maxVus ?? config.vus * 4),
           startTime: `${startTime}s`,
           tags: { test_type: profile },
         };

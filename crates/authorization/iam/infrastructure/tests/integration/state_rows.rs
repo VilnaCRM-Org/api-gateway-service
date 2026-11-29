@@ -88,7 +88,10 @@ fn at() -> SystemTime {
         .unwrap()
 }
 
-fn with_statements(rng: &mut TestRng, statements: Vec<ChangeStatement>) -> iam_domain::IamChange {
+pub(crate) fn with_statements(
+    rng: &mut TestRng,
+    statements: Vec<ChangeStatement>,
+) -> iam_domain::IamChange {
     rebuilt(&iam_change(rng, DecisionEffect::Affected, 0), |parts| {
         parts.statements = statements;
     })
@@ -417,7 +420,7 @@ async fn a_change_that_changes_no_entity_writes_only_the_head(pool: PgPool) {
 }
 
 /// The log epoch and the version of the policy epoch row.
-async fn epoch_row(pool: &PgPool) -> (i64, i64) {
+pub(crate) async fn epoch_row(pool: &PgPool) -> (i64, i64) {
     sqlx::query_as("SELECT log_epoch, version FROM iam_policy_epoch WHERE id = 1")
         .fetch_one(pool)
         .await
@@ -425,7 +428,7 @@ async fn epoch_row(pool: &PgPool) -> (i64, i64) {
 }
 
 /// The start of a resync from the log epoch `from` with the version floor `floor`.
-fn resync_start(from: i64, floor: i64) -> ChangeStatement {
+pub(crate) fn resync_start(from: i64, floor: i64) -> ChangeStatement {
     let epoch = EpochChange::new(
         LogEpoch::new(from).unwrap(),
         PolicyVersion::new(floor).unwrap(),
@@ -511,6 +514,31 @@ async fn a_new_log_epoch_raises_the_version_above_the_floor_and_stamps_the_rows(
     .unwrap();
     assert_ne!(epochs.len(), 0);
     assert!(epochs.iter().all(|row| *row == (1, 501)));
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_digest_a_resync_starts_from_counts_the_revocations_of_the_tables(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    seeded(&pool, &mut rng).await;
+    let digest = epoch_digest(&pool).await;
+    sqlx::query(
+        "INSERT INTO iam_revoked_sessions (session_id, id, user_id, source, revoked_by, revoked_at,
+            prune_after)
+        VALUES ('session-1', gen_random_uuid(), gen_random_uuid(), 'operator', 'system:test', now(),
+            now())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (log_epoch, version) = epoch_row(&pool).await;
+
+    let start = with_statements(&mut rng, vec![resync_start(log_epoch, version)]);
+    PgIamUnitOfWork::new(pool.clone())
+        .commit(start, iam_domain::WriteMode::Published)
+        .await
+        .unwrap();
+
+    assert_ne!(epoch_digest(&pool).await, digest);
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
@@ -608,7 +636,7 @@ async fn commit(pool: &PgPool, change: iam_domain::IamChange) {
 }
 
 /// The head digest and the digest of the records on the topic must be the same digest.
-async fn assert_head_matches_records(pool: &PgPool) {
+pub(crate) async fn assert_head_matches_records(pool: &PgPool) {
     let stored = rows(pool).await;
     assert_eq!(replayed_digest(&stored), epoch_digest(pool).await);
     if let Some(last) = stored.last() {

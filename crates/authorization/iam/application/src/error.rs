@@ -233,6 +233,7 @@ impl From<RepositoryError> for IamError {
         match error {
             RepositoryError::NotFound => Self::NotFound,
             RepositoryError::Forbidden => Self::Forbidden,
+            RepositoryError::LastAdministrator => Self::LastAdministrator,
             RepositoryError::AlreadyExists | RepositoryError::Conflict => Self::Conflict,
             RepositoryError::ReferencedByRoute(refusal) => Self::from(refusal),
             RepositoryError::RouteTable(conflict) => Self::from(conflict),

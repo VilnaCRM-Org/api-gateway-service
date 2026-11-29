@@ -86,6 +86,10 @@ impl PolicySnapshot for SnapshotData {
         self.working.upstream_by_id(id)
     }
 
+    fn upstreams(&self) -> Vec<&UpstreamState> {
+        self.working.upstreams()
+    }
+
     fn role_set(&self, role: RoleId) -> Option<&CompiledRoleSet> {
         self.working.role_set(role)
     }

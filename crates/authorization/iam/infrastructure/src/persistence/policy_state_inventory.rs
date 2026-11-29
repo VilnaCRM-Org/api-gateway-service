@@ -36,6 +36,13 @@ macro_rules! entries {
     };
 }
 
+/// Every entry, in no particular order: the rows a resync start rebuilds the digest from.
+pub(crate) const ALL: &str = concat!(
+    "SELECT kind, key_a, key_b FROM (",
+    entries!(),
+    ") AS entries"
+);
+
 /// The number of entries.
 const COUNT: &str = concat!("SELECT count(*) FROM (", entries!(), ") AS entries");
 
@@ -83,7 +90,7 @@ impl PgPolicyStateInventory {
 }
 
 /// The entry of one row: the key of a record, or the service of a catalogue.
-fn entry_of(row: &PgRow) -> Result<InventoryEntry, RepositoryError> {
+pub(crate) fn entry_of(row: &PgRow) -> Result<InventoryEntry, RepositoryError> {
     let kind: String = row.try_get("kind").map_err(translate)?;
     let first: String = row.try_get("key_a").map_err(translate)?;
     let second: String = row.try_get("key_b").map_err(translate)?;

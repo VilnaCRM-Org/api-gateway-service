@@ -105,8 +105,27 @@ async fn the_change_asks_for_the_route_scope_check_of_the_catalogue_service() {
     let committed = world.unit_of_work.committed();
     assert_eq!(
         committed[0].guard(),
-        Some(&GuardCheck::RouteScope {
-            services: vec![ServiceName::new("payment").unwrap()]
+        Some(&GuardCheck::Upstream {
+            services: vec![ServiceName::new("payment").unwrap()],
+            credentials_key: false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_upstream_that_forwards_the_credentials_asks_for_the_credentials_key() {
+    let world = world(FakeIamUnitOfWork::new());
+    let mut forwarding = command("core", "core");
+    forwarding.settings.forward_credentials = true;
+
+    world.handler.handle(forwarding).await.unwrap();
+
+    let committed = world.unit_of_work.committed();
+    assert_eq!(
+        committed[0].guard(),
+        Some(&GuardCheck::Upstream {
+            services: vec![ServiceName::new("core").unwrap()],
+            credentials_key: true,
         })
     );
 }

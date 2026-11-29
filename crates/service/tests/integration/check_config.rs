@@ -1230,7 +1230,7 @@ fn a_rate_limit_store_url_that_names_no_valkey_exits_2_without_echoing_it() {
     );
 
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).starts_with("RATE_LIMIT_STORE_URL: must be a redis:// or "));
+    assert!(stderr(&output).starts_with("RATE_LIMIT_STORE_URL: must be a redis://, rediss://, "));
     assert!(!stderr(&output).contains("hunter2-cache"));
 }
 

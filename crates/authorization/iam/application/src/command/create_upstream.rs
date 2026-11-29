@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iam_domain::{
-    ActorRef, ChangeId, DecisionEffect, EntityVersion, GuardCheck, IamChange, IamChangeParts,
-    IamGatewaySeed, IamUnitOfWork, IdempotencyRequest, RejectedAttemptLog, RouteScopeGuard,
-    Upstream, UpstreamFields, UpstreamId, UpstreamSettingsDraft, UpstreamStamp, UpstreamStatement,
+    ActorRef, ChangeId, DecisionEffect, EntityVersion, ForwardCredentialsGuard, GuardCheck,
+    IamChange, IamChangeParts, IamGatewaySeed, IamUnitOfWork, IdempotencyRequest,
+    RejectedAttemptLog, RouteScopeGuard, Upstream, UpstreamFields, UpstreamId,
+    UpstreamSettingsDraft, UpstreamStamp, UpstreamStatement,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
@@ -50,7 +51,8 @@ impl Command for CreateUpstreamCommand {
 /// as a rejected attempt) and commits the insert, its `iam.upstream.created` event and its audit
 /// record through the unit of work in one transaction; the unit of work writes the
 /// `upstream/<name>` state record and takes the next policy version. The change asks the unit of
-/// work to check `RouteScopeGuard` against the stored policy of the actor.
+/// work to check `RouteScopeGuard` against the stored policy of the actor and, for an upstream that
+/// forwards the credentials of the caller, `ForwardCredentialsGuard` (`iam:upstream:credentials`).
 #[derive(Debug)]
 pub struct CreateUpstreamCommandHandler {
     unit_of_work: Arc<dyn IamUnitOfWork>,
@@ -117,6 +119,7 @@ impl CreateUpstreamCommandHandler {
         {
             return Err(self.refuse(upstream_id, &actor, now));
         }
+        let credentials_key = ForwardCredentialsGuard::needs_key_on_create(fields.settings());
         let stamp = self.stamp(&actor, now);
         let mut upstream = Upstream::create(upstream_id, fields, false, stamp);
         let events = upstream.pull_envelopes()?;
@@ -141,8 +144,9 @@ impl CreateUpstreamCommandHandler {
             entity_version: EntityVersion::INITIAL,
             idempotency,
         })?;
-        Ok(change.with_guard(GuardCheck::RouteScope {
+        Ok(change.with_guard(GuardCheck::Upstream {
             services: vec![service],
+            credentials_key,
         }))
     }
 

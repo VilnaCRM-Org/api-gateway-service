@@ -6,11 +6,6 @@ use cucumber::{given, then};
 use crate::tokens::USER_ID;
 use crate::world::AppWorld;
 
-/// The rejected audit records with the action and the reason, joined by `|`.
-const REJECTED_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events \
-     WHERE outcome = 'rejected' AND action = split_part($1, '|', 1) \
-     AND reason = split_part($1, '|', 2)";
-
 /// The active global assignments of `iam-platform-admin`.
 const ADMINISTRATORS: &str = "SELECT count(*) FROM iam_user_roles assignments \
      JOIN iam_roles roles ON roles.id = assignments.role_id \
@@ -30,14 +25,6 @@ async fn first_administrator_with_iam_host(world: &mut AppWorld, host: String) {
 #[given(expr = "the seeded IAM route {string} is remembered")]
 async fn seeded_route_remembered(world: &mut AppWorld, path_pattern: String) {
     world.remember_seeded_route(&path_pattern).await;
-}
-
-#[then(
-    expr = "the audit log should hold {int} rejected {string} record(s) with the reason {string}"
-)]
-async fn rejected_records(world: &mut AppWorld, count: i64, action: String, reason: String) {
-    let value = format!("{action}|{reason}");
-    assert_eq!(world.count(REJECTED_RECORDS, &value).await, count);
 }
 
 #[then(expr = "the role {string} should have {int} active global assignment(s)")]

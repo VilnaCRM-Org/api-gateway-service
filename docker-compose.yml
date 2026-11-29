@@ -65,6 +65,9 @@ services:
         condition: service_healthy
       loki:
         condition: service_healthy
+      # The state topic must exist before the bootstrap read of the snapshot.
+      kafka-topics:
+        condition: service_completed_successfully
     environment:
       APP_ENV: dev
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -82,6 +85,17 @@ services:
       JWT_PUBLIC_KEYS_FILE: /etc/service/jwt-public-keys.pem
       UPSTREAM_DISCOVERY: static
       UPSTREAM_STATIC_ENDPOINTS_FILE: /etc/service/upstream-endpoints.json
+      # The zone of the static endpoints file, so that zone-aware routing treats iam-control as local.
+      GATEWAY_ZONE: ${GATEWAY_ZONE:-local}
+      # The compose broker at its in-network PLAINTEXT listener with the relaxed gates of a single node, as for `app`
+      # (the gateway bootstraps its snapshot from the state topic and tails it): both are refused outside APP_ENV dev
+      # and test.
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_SECURITY_PROTOCOL: PLAINTEXT
+      KAFKA_CONFIG_GATES: relaxed
+      # The bootstrap principal, read only when KAFKA_SECURITY_PROTOCOL is SASL_SSL.
+      KAFKA_BOOTSTRAP_SASL_USERNAME: ${KAFKA_BOOTSTRAP_SASL_USERNAME:-iam-gateway-bootstrap}
+      KAFKA_BOOTSTRAP_SASL_PASSWORD: ${KAFKA_BOOTSTRAP_SASL_PASSWORD:-}
       # The compose Valkey at its in-network port: the exact global quotas of the rate policies (Story 12.2).
       RATE_LIMIT_STORE_URL: redis://valkey:6379
       # The compose Loki at its in-network port: the audit lane of the access log (Story 14.2).
@@ -100,6 +114,27 @@ services:
       start_interval: 1s
     restart: unless-stopped
     stop_grace_period: 15s
+
+  # The stub streaming upstream of the gateway smoke load tests (Story 16.6, scripts/ci/gateway-load-stub.py): the
+  # REST, GraphQL, anonymous, rate-limited, WebSocket and SSE paths that tests/Load/scripts/gateway-proxy.js calls.
+  # Only the `gateway` profile starts it, and docker-compose.prod.yml does not know it. The gateway reaches it through
+  # config/upstream/gateway-load-endpoints.json (UPSTREAM_ENDPOINTS_HOST_FILE) as the Service `load-stub`.
+  gateway-stub:
+    <<: *hardening
+    image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+    command: ['python', '-u', '/stub/gateway-load-stub.py', '8080']
+    profiles: [gateway]
+    volumes:
+      - ./scripts/ci/gateway-load-stub.py:/stub/gateway-load-stub.py:ro
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/health']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 2s
+      start_interval: 1s
+    restart: unless-stopped
+    stop_grace_period: 5s
 
   migrate:
     <<: *hardening
@@ -235,7 +270,11 @@ services:
       - '127.0.0.1:${KAFKA_PORT:-9092}:9092'
       - '127.0.0.1:${KAFKA_SASL_SSL_PORT:-9094}:9094'
     healthcheck:
-      test: ['CMD-SHELL', '/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null']
+      test:
+        [
+          'CMD-SHELL',
+          '/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null',
+        ]
       interval: 5s
       timeout: 10s
       retries: 20
@@ -296,7 +335,11 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
       KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE: 'false'
     healthcheck:
-      test: ['CMD-SHELL', '/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null']
+      test:
+        [
+          'CMD-SHELL',
+          '/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null',
+        ]
       interval: 5s
       timeout: 10s
       retries: 30

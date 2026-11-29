@@ -151,7 +151,7 @@ fn an_identifier_that_is_not_a_uuid_is_a_violation_of_its_property(
     let error = request.into_draft().unwrap_err();
 
     let IamError::Invalid(violations) = error else {
-        panic!("violations expected: {error:?}");
+        panic!("violations expected");
     };
     assert_eq!(violations[0].property_path, expected);
     assert_eq!(violations[0].code, "uuid");

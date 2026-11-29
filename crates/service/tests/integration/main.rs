@@ -17,6 +17,8 @@ mod configuration;
 #[cfg(test)]
 mod decision;
 #[cfg(test)]
+mod decision_corpus;
+#[cfg(test)]
 mod derived_state;
 #[cfg(test)]
 mod export;
@@ -26,6 +28,8 @@ mod fault_support;
 mod gateway;
 #[cfg(test)]
 mod gateway_bootstrap;
+#[cfg(test)]
+mod gateway_bootstrap_equivalence;
 #[cfg(test)]
 mod gateway_drain;
 #[cfg(test)]
@@ -74,3 +78,5 @@ mod support;
 mod sync_fence;
 #[cfg(test)]
 mod template_seams;
+#[cfg(test)]
+mod user_events;

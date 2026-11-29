@@ -38,6 +38,9 @@ pub struct EndpointAdapters {
     pub directory: Arc<EndpointDirectory>,
     /// The Services the `EndpointWatcher` task follows.
     pub targets: Vec<WatchTarget>,
+    /// Whether the Services of the upstreams of the published policy are watched too, which
+    /// `kubernetes` discovery does and `static` discovery (every Service of its file) does not.
+    pub follows_policy_upstreams: bool,
 }
 
 impl std::fmt::Debug for EndpointAdapters {
@@ -46,6 +49,7 @@ impl std::fmt::Debug for EndpointAdapters {
             .debug_struct("EndpointAdapters")
             .field("watch", &self.watch)
             .field("targets", &self.targets)
+            .field("follows_policy_upstreams", &self.follows_policy_upstreams)
             .finish_non_exhaustive()
     }
 }
@@ -60,6 +64,8 @@ impl EndpointAdapters {
     /// [`EndpointSetupError`] when the file or the client cannot be set up.
     pub fn from_config(config: &GatewayConfig) -> Result<Self, EndpointSetupError> {
         let peers = peers_target(config);
+        let follows_policy_upstreams =
+            matches!(config.endpoints.discovery, UpstreamDiscovery::Kubernetes);
         let (watch, targets) = match &config.endpoints.discovery {
             UpstreamDiscovery::Static(file) => static_source(file, &peers)?,
             UpstreamDiscovery::Kubernetes => {
@@ -75,6 +81,7 @@ impl EndpointAdapters {
             watch,
             directory: Arc::new(directory),
             targets,
+            follows_policy_upstreams,
         })
     }
 }
@@ -122,8 +129,9 @@ pub fn peers_target(config: &GatewayConfig) -> WatchTarget {
 
 /// The Services to watch under Kubernetes discovery: the peers Service, whenever the pod knows its
 /// own name and namespace. Its slices give the pod its zone (unless `GATEWAY_ZONE` sets it) and
-/// the peers it compares itself with (Story 15.1). The upstream Services are added with the
-/// snapshot of the routes.
+/// the peers it compares itself with (Story 15.1). The upstream Services are added while the
+/// gateway runs, from the upstreams of the published snapshot (`EndpointAdapters::
+/// follows_policy_upstreams`, `bootstrap::gateway::start_tasks`).
 fn kubernetes_targets(config: &GatewayConfig, peers: &WatchTarget) -> Vec<WatchTarget> {
     let identified = config.pod_name.is_some() && config.pod_namespace.is_some();
     if identified {

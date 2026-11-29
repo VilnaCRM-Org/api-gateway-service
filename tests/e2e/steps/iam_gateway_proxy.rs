@@ -1,6 +1,7 @@
 //! The steps of the gateway proxy scenarios: a route and its subjects in an in-process gateway
 //! that forwards to a fake upstream, and the number of requests that upstream received.
 
+use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 
 use crate::gateway_proxy::GatewayPlan;
@@ -82,6 +83,23 @@ async fn subject_sends_from_browser(
     world
         .send_through_gateway_from_browser(&name, &method, &path, &origin)
         .await;
+}
+
+#[when(
+    expr = "the bootstrapped administrator sends {word} request to {string} of the host {string} through the gateway built from the state rows with body:"
+)]
+async fn administrator_sends_through_the_state_gateway(
+    world: &mut AppWorld,
+    step: &Step,
+    method: String,
+    path: String,
+    host: String,
+) {
+    let body = step
+        .docstring
+        .as_deref()
+        .expect("the step has a doc string");
+    Box::pin(world.send_as_administrator_through_state_gateway(&host, &method, &path, body)).await;
 }
 
 #[then(expr = "the fake upstream should have received {int} request(s)")]

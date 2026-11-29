@@ -75,6 +75,10 @@ fn the_static_discovery_watches_every_service_of_the_file() {
             .all(|target| target.namespace == "default")
     );
     assert!(format!("{adapters:?}").starts_with("EndpointAdapters"));
+    assert!(
+        !adapters.follows_policy_upstreams,
+        "static discovery already watches every Service of its file"
+    );
 }
 
 #[test]

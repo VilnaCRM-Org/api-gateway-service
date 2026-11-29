@@ -5,9 +5,10 @@
 //! plane needs, none of which touches a database.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use iam_application::{EndpointWatcher, WatcherSettings};
-use iam_domain::Rng;
+use iam_application::{EndpointWatcher, TargetFeed, WatcherSettings};
+use iam_domain::{PolicyView as _, Rng, WatchTarget};
 use iam_infrastructure::{JwtKeyFileError, JwtKeySet, SeededRng};
 use shared_domain::Clock;
 use shared_infrastructure::clock::SystemClock;
@@ -123,20 +124,51 @@ impl std::fmt::Debug for GatewayAdapters {
     }
 }
 
-/// The per-replica tasks of the gateway: the `EndpointWatcher`, when there is a Service to watch.
+/// How often the upstreams of the published policy are read for Services that are not watched yet.
+const UPSTREAM_DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The Services of the upstreams of the policy that is published now, none before the first
+/// snapshot.
+fn policy_upstream_targets(policy: &PolicyAdapters) -> Vec<WatchTarget> {
+    policy
+        .cell
+        .current()
+        .map(|snapshot| {
+            snapshot
+                .upstreams()
+                .into_iter()
+                .map(|upstream| WatchTarget {
+                    namespace: upstream.settings.namespace().to_owned(),
+                    service: upstream.settings.service_name().to_owned(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The per-replica tasks of the gateway.
+///
+/// It starts the `EndpointWatcher`, when there is a Service to watch. Under `kubernetes` discovery
+/// the watcher also follows the Service of every upstream of the policy as the upstreams appear,
+/// since no other component adds them to the watched set.
 ///
 /// `shutdown` is the stop flag of the service: tasks end when it is set.
 #[must_use]
 pub fn start_tasks(adapters: &GatewayAdapters, shutdown: watch::Receiver<bool>) -> TaskSupervisor {
     let mut supervisor = TaskSupervisor::new(TaskMode::Serve, shutdown);
     let endpoints = &adapters.endpoints;
-    if !endpoints.targets.is_empty() {
-        let watcher = EndpointWatcher::new(
+    if !endpoints.targets.is_empty() || endpoints.follows_policy_upstreams {
+        let mut watcher = EndpointWatcher::new(
             Arc::clone(&endpoints.watch),
             Arc::clone(&endpoints.directory),
             endpoints.targets.clone(),
             WatcherSettings::default(),
         );
+        if endpoints.follows_policy_upstreams {
+            let policy = adapters.policy.clone();
+            let feed: TargetFeed = Arc::new(move || policy_upstream_targets(&policy));
+            watcher = watcher.discovering(feed, UPSTREAM_DISCOVERY_INTERVAL);
+        }
         supervisor.spawn(EndpointWatcher::name(), move |stopping| {
             watcher.run(stopping)
         });

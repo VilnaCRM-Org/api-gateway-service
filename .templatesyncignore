@@ -90,3 +90,9 @@ crates/service/src/telemetry.rs
 crates/service/tests/integration/export.rs
 crates/shared/application/src/graphql.rs
 crates/shared/application/src/http/problem/tests.rs
+crates/authorization/iam/infrastructure/tests/integration/migration.rs
+crates/service/tests/integration/derived_state.rs
+crates/service/tests/integration/gateway_bootstrap.rs
+crates/service/tests/integration/outbox_listener.rs
+crates/service/tests/integration/serve/faults.rs
+crates/service/tests/integration/user_events.rs

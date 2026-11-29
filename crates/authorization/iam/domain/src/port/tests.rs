@@ -13,6 +13,10 @@ use crate::error::ReferencedByRoute;
     RepositoryError::Forbidden,
     "the actor lacks the administrative rights of the change"
 )]
+#[case(
+    RepositoryError::LastAdministrator,
+    "the change would leave the platform without an active global administrator"
+)]
 fn displays_its_errors_without_a_source(#[case] error: RepositoryError, #[case] message: &str) {
     assert_eq!(error.to_string(), message);
     assert!(error.source().is_none());

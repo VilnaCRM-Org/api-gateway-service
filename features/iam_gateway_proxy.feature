@@ -34,3 +34,14 @@ Feature: Gateway request forwarding
     When the gateway subject "administrator" sends POST request to "/api/roles" through the gateway from the origin "https://evil.example.test" with the session cookie
     Then the response status code should be 403
     And the fake upstream should have received 1 request
+
+  Scenario: The bootstrapped administrator creates a role through the gateway built from the bootstrapped state
+    Given the first administrator is bootstrapped with the IAM host "iam.example.test"
+    When the bootstrapped administrator sends POST request to "/api/roles" of the host "iam.example.test" through the gateway built from the state rows with body:
+      """
+      {"name": "Gateway administrator", "description": "Created through the gateway."}
+      """
+    Then the response status code should be 201
+    And the response header "location" should contain "/api/roles/"
+    And the JSON pointer "/name" should equal "Gateway administrator"
+    And the role "Gateway administrator" should be stored once

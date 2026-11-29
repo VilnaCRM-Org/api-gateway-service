@@ -7,13 +7,14 @@ use iam_domain::{
     ActorRef, AuditAction, AuditOutcome, AuditSummary, AuditTarget, ChangeId, ChangeStatement,
     DecisionEffect, EntityVersion, GraphQlPermission, GraphQlPermissionRepository, GuardCheck,
     IamChange, IamChangeParts, IamUnitOfWork, IdempotencyRequest, PermissionGrant,
-    PermissionGrantSet, PermissionKey, PermissionKeyKind, RestPermission, RestPermissionRepository,
-    Role, RoleId, RoleKind, RoleParts, RoleRepository, RoleStamp, RoleStatement,
-    SecurityAuditEvent, SecurityAuditEventId, SecurityAuditEventParts, ServiceName,
+    PermissionGrantSet, PermissionKey, PermissionKeyKind, RejectedAttemptLog, RestPermission,
+    RestPermissionRepository, Role, RoleId, RoleKind, RoleParts, RoleRepository, RoleStamp,
+    RoleStatement, SecurityAuditEvent, SecurityAuditEventId, SecurityAuditEventParts, ServiceName,
 };
 use shared_application::http::Violation;
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
+use super::system_role_refusal::{RoleAttempt, refuse_system_role};
 use crate::error::IamError;
 
 /// The audit action of a replaced grant set.
@@ -65,12 +66,15 @@ pub struct SetRolePermissionsReads {
     pub graphql_permissions: Arc<dyn GraphQlPermissionRepository>,
     /// The REST catalogue.
     pub rest_permissions: Arc<dyn RestPermissionRepository>,
+    /// The buffer that receives the refusal of a system role (FR-49).
+    pub rejected_attempts: Arc<dyn RejectedAttemptLog>,
 }
 
 /// Handles [`SetRolePermissionsCommand`].
 ///
-/// It reads the role, refuses a system role (the grants of `iam-platform-admin` and every other
-/// system role are fixed by the bootstrap, FR-22), checks every key against the active catalogue of its service (a wildcard
+/// It reads the role, refuses a system role as [`IamError::Forbidden`] and offers the refusal to the buffer of rejected attempts
+/// (the grants of `iam-platform-admin` and every other system role are fixed by the bootstrap,
+/// FR-22), checks every key against the active catalogue of its service (a wildcard
 /// needs a service that has a catalogue), replaces the grant set through the aggregate (which checks
 /// the version) and commits the role statement, `iam.role_permissions.changed` and the audit record
 /// through the unit of work in one transaction. The change affects decisions, so it takes the next
@@ -81,6 +85,7 @@ pub struct SetRolePermissionsCommandHandler {
     roles: Arc<dyn RoleRepository>,
     graphql_permissions: Arc<dyn GraphQlPermissionRepository>,
     rest_permissions: Arc<dyn RestPermissionRepository>,
+    rejected_attempts: Arc<dyn RejectedAttemptLog>,
     unit_of_work: Arc<dyn IamUnitOfWork>,
     clock: Arc<dyn Clock>,
     uuid_generator: Arc<dyn UuidGenerator>,
@@ -100,6 +105,7 @@ impl SetRolePermissionsCommandHandler {
             roles: reads.roles,
             graphql_permissions: reads.graphql_permissions,
             rest_permissions: reads.rest_permissions,
+            rejected_attempts: reads.rejected_attempts,
             unit_of_work,
             clock,
             uuid_generator,
@@ -113,7 +119,13 @@ impl SetRolePermissionsCommandHandler {
             .await?
             .ok_or(IamError::NotFound)?;
         if role.parts().kind == RoleKind::System {
-            return Err(IamError::Forbidden);
+            let attempt = RoleAttempt {
+                action: AUDIT_ACTION,
+                role_id: command.role_id,
+                actor: &command.actor,
+                occurred_at: self.clock.now(),
+            };
+            return Err(refuse_system_role(self.rejected_attempts.as_ref(), attempt));
         }
         let grants = self.checked_grants(&command.keys).await?;
         // A replacement that removes a key is revocation-class and waits for Sync-Fence unless the

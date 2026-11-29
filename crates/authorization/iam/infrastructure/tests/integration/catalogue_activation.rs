@@ -5,14 +5,14 @@
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    ActorRef, CatalogueStatement, CatalogueStatementParts, ContentHash, DecisionEffect, EntryFlags,
-    EntryInsert, EventEnvelope, GrantRecord, GrantStatus, GraphQlPermissionRepository as _,
-    GraphQlPermissionsCreated, GraphQlSpecRepository as _, GraphQlSpecStatement,
-    IamUnitOfWork as _, KeyRename, OpenApiSpecRepository as _, OpenApiSpecStatement, OrphanedGrant,
-    PermissionFlags, PermissionId, PermissionKey, PermissionKeyKind, PermissionPageQuery,
-    PolicyEpochRepository as _, RepositoryError, RestPermissionRepository as _,
-    RestPermissionsCreated, RoleId, RoleRepository as _, ServiceName, SpecId, SpecStatus,
-    SpecTransition,
+    ActorRef, CatalogueStatement, CatalogueStatementParts, ChangeStatement, ContentHash,
+    DecisionEffect, EntryFlags, EntryInsert, EventEnvelope, GrantRecord, GrantStatus,
+    GraphQlPermissionRepository as _, GraphQlPermissionsCreated, GraphQlSpecRepository as _,
+    GraphQlSpecStatement, IamUnitOfWork as _, KeyRename, OpenApiSpecRepository as _,
+    OpenApiSpecStatement, OrphanedGrant, PermissionFlags, PermissionId, PermissionKey,
+    PermissionKeyKind, PermissionPageQuery, PolicyEpochRepository as _, RepositoryError,
+    Republication, RestPermissionRepository as _, RestPermissionsCreated, RoleId,
+    RoleRepository as _, ServiceName, SpecId, SpecStatus, SpecTransition,
 };
 use iam_infrastructure::{
     PgGraphQlPermissionRepository, PgGraphQlSpecRepository, PgIamUnitOfWork,
@@ -25,6 +25,8 @@ use test_support::graphql_spec::{SDL_FIXTURE, graphql_spec, graphql_spec_change}
 use test_support::openapi_spec::{DOCUMENT_FIXTURE, openapi_spec, openapi_spec_change};
 use test_support::seed::TestRng;
 use test_support::unit_of_work::{rebuilt, uuid_v7};
+
+use crate::state_rows::{assert_head_matches_records, epoch_row, resync_start, with_statements};
 
 const SERVICE: &str = "billing";
 const PAY: &str = "gql:billing:Mutation.pay";
@@ -782,4 +784,106 @@ async fn an_activation_that_orphans_a_grant_writes_the_state_of_the_role(pool: P
         rows.iter()
             .any(|row| row.2 == "catalog/billing/manifest" && row.3.is_none())
     );
+}
+
+/// Stores a draft GraphQL version of `service` and activates it with one entry of `key`.
+async fn activate_graphql(pool: &PgPool, rng: &mut TestRng, service: &ServiceName, key: &str) {
+    let spec = graphql_spec(rng, service, SpecStatus::Draft, hash_of(SDL_FIXTURE));
+    let change = graphql_spec_change(
+        rng,
+        vec![GraphQlSpecStatement::insert(&spec, SDL_FIXTURE.to_owned())],
+    );
+    PgIamUnitOfWork::new(pool.clone())
+        .commit(change, iam_domain::WriteMode::Published)
+        .await
+        .unwrap();
+    let mut activation = parts(PermissionKeyKind::Gql, spec.parts().id);
+    activation.service = service.clone();
+    activation.created = vec![entry(rng, key, PermissionFlags::NONE)];
+    commit(pool, rng, vec![activation]).await.unwrap();
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_resync_after_another_services_activation_keeps_the_head_digest_equal_to_the_records(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let orders = ServiceName::new("orders").unwrap();
+    activate_graphql(&pool, &mut rng, &service(), INVOICES).await;
+    activate_graphql(&pool, &mut rng, &orders, "gql:orders:Query.orders").await;
+    assert_head_matches_records(&pool).await;
+    let (log_epoch, version) = epoch_row(&pool).await;
+    let unit = PgIamUnitOfWork::new(pool.clone());
+
+    let start = with_statements(&mut rng, vec![resync_start(log_epoch, version)]);
+    unit.commit(start, iam_domain::WriteMode::Published)
+        .await
+        .unwrap();
+    let republish = ChangeStatement::RepublishState(Box::new(Republication::new(
+        Vec::new(),
+        vec![service(), orders],
+    )));
+    let chunk = with_statements(&mut rng, vec![republish]);
+    unit.commit(chunk, iam_domain::WriteMode::Published)
+        .await
+        .unwrap();
+
+    assert_head_matches_records(&pool).await;
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_service_activated_again_after_another_keeps_the_head_digest_equal_to_the_records(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let orders = ServiceName::new("orders").unwrap();
+    activate_graphql(&pool, &mut rng, &service(), INVOICES).await;
+    activate_graphql(&pool, &mut rng, &orders, "gql:orders:Query.orders").await;
+
+    let openapi = draft_openapi(&pool, &mut rng).await;
+    commit(
+        &pool,
+        &mut rng,
+        vec![parts(PermissionKeyKind::Rest, openapi)],
+    )
+    .await
+    .unwrap();
+
+    assert_head_matches_records(&pool).await;
+    let manifest: String = sqlx::query_scalar(
+        "SELECT published_state FROM iam_catalogue_published WHERE service = 'billing'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(manifest.contains(r#""catalogEpoch":3"#));
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn an_activation_between_the_start_of_a_resync_and_its_chunks_keeps_the_head_digest_equal_to_the_records(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let orders = ServiceName::new("orders").unwrap();
+    let shipping = ServiceName::new("shipping").unwrap();
+    activate_graphql(&pool, &mut rng, &service(), INVOICES).await;
+    activate_graphql(&pool, &mut rng, &orders, "gql:orders:Query.orders").await;
+    let (log_epoch, version) = epoch_row(&pool).await;
+    let unit = PgIamUnitOfWork::new(pool.clone());
+    let start = with_statements(&mut rng, vec![resync_start(log_epoch, version)]);
+    unit.commit(start, iam_domain::WriteMode::Published)
+        .await
+        .unwrap();
+
+    activate_graphql(&pool, &mut rng, &shipping, "gql:shipping:Query.parcels").await;
+    let republish = ChangeStatement::RepublishState(Box::new(Republication::new(
+        Vec::new(),
+        vec![service(), orders],
+    )));
+    let chunk = with_statements(&mut rng, vec![republish]);
+    unit.commit(chunk, iam_domain::WriteMode::Published)
+        .await
+        .unwrap();
+
+    assert_head_matches_records(&pool).await;
 }

@@ -237,6 +237,7 @@ The suite tests the targets that are not gates and the surface behaviour; the pa
 - `build-prod-image`: minutes of image build. Stage 6 of `make ci` runs it, and the hosted jobs build the production image with the cached build action instead.
 - `format`, `format-repo`, `static-analysis-fix`, `unused-dependencies-fix` and `sqlx-prepare`: fix-style targets that rewrite tracked files.
 - `ci` in full: tested with `CI_STAGES` and a Make dry run (`-n`).
+- `bench-spikes` and `schemathesis-iam` (service targets, see [make-targets-service.md](make-targets-service.md)): `bench-spikes` is a minutes-long benchmark run and `schemathesis-iam` needs the isolated environment and Docker; neither is part of `make ci`.
 
 The aliases and helper targets have no test of their own either; the target they point at, or the target that calls them, carries the test:
 

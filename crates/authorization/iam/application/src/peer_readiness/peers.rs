@@ -1,7 +1,7 @@
 //! The peers a pod compares itself with (FR-85, FR-73).
 //!
 //! A [`PeerSet`] reads the ready pods of `iam-gateway-peers` from the endpoint directory, samples
-//! them through [`select_peers`](super::select_peers) and asks each sampled pod for its freshness.
+//! them through [`select_peers`] and asks each sampled pod for its freshness.
 //! It serves the readiness verdict with the [`PeerReport`] of every answer and the cross-check of
 //! the freshness proof (Story 9.5) with their versions.
 

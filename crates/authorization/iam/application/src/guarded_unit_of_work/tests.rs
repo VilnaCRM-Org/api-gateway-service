@@ -1,33 +1,41 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use iam_domain::IamUnitOfWork as _;
 use iam_domain::{
-    ActorRef, AssignmentScope, AuditOutcome, ChangeStatement, CompiledRoleSet, DecisionEffect,
-    GraphQlPermission, GuardCheck, IamChange, PermissionFlags, PermissionGrant, PermissionGrantSet,
-    PermissionId, PermissionKey, PolicyVersion, ProjectId, RepositoryError, RestPermission,
-    RoleAssignment, RoleId, RoleKind, RoleParts, SecurityAuditEvent, ServiceName, SubjectPolicy,
-    SubjectRef, SystemComponent, WriteMode,
+    ActorRef, AssignmentAttempt, AssignmentScope, AuditOutcome, ChangeStatement, CompiledRoleSet,
+    DecisionEffect, EntityVersion, GraphQlPermission, GuardCheck, IamChange, LockGuard,
+    PermissionFlags, PermissionGrant, PermissionGrantSet, PermissionId, PermissionKey,
+    PolicyVersion, ProjectId, RepositoryError, RestPermission, RoleAssignment, RoleId, RoleKind,
+    RoleParts, SecurityAuditEvent, ServiceName, StartupLock, SubjectPolicy, SubjectRef,
+    SystemComponent, UserRoleId, UserRoleParts, WriteMode,
 };
+use iam_domain::{PolicyReadRepository, ServiceCatalog};
 use shared_domain::Uuid;
 use test_support::clock::FixedClock;
 use test_support::graphql_permission::FakeGraphQlPermissionRepository;
-use test_support::id::SequenceUuidGenerator;
-use test_support::policy_epoch::seeded_policy_epoch;
+use test_support::policy_epoch::{policy_epoch, seeded_policy_epoch};
 use test_support::policy_read::FakePolicyReadRepository;
 use test_support::rest_permission::FakeRestPermissionRepository;
 use test_support::role::{FakeRoleRepository, role};
-use test_support::security_audit::FakeSecurityAuditLog;
 use test_support::seed::TestRng;
+use test_support::startup_lock::FakeStartupLock;
 use test_support::unit_of_work::{FakeIamUnitOfWork, audit_parts, iam_change, rebuilt};
+use test_support::user_role::FakeUserRoleRepository;
 
 use super::{GuardReads, GuardedUnitOfWork};
+use crate::administrator_safeguard::{AdministratorSafeguard, SafeguardPorts};
+use crate::rejected_attempt_fixtures::FakeRejectedAttemptLog;
 
 const ACTOR: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const SUBJECT: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
 const GRANTOR_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-000000000a01";
 const PAYER_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-000000000a02";
+const ADMIN_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-000000000a03";
+const FIRST_ADMIN: &str = "0190f2a8-7b3c-7d4e-8f10-000000000c01";
+const SECOND_ADMIN: &str = "0190f2a8-7b3c-7d4e-8f10-000000000c02";
 const PROJECT: &str = "0190f2a8-7b3c-7d4e-8f10-000000000b01";
 
 fn now() -> SystemTime {
@@ -65,7 +73,49 @@ fn policy_of(grants: &[&str], scope: AssignmentScope) -> SubjectPolicy {
 struct World {
     unit: GuardedUnitOfWork,
     committed: Arc<FakeIamUnitOfWork>,
-    audit: Arc<FakeSecurityAuditLog>,
+    attempts: Arc<FakeRejectedAttemptLog>,
+}
+
+/// The unit of work over `inner` with a safeguard of the last administrator that reads the roles
+/// and the assignments given.
+fn unit_over(
+    inner: Arc<FakeIamUnitOfWork>,
+    reads: GuardReads,
+    (roles, assignments): (Arc<FakeRoleRepository>, Vec<UserRoleParts>),
+    clock: SystemTime,
+) -> GuardedUnitOfWork {
+    unit_locking(
+        inner,
+        reads,
+        (roles, assignments),
+        clock,
+        Arc::new(FakeStartupLock::new()),
+    )
+}
+
+/// [`unit_over`] whose safeguard takes its lock from `startup_lock`.
+fn unit_locking(
+    inner: Arc<FakeIamUnitOfWork>,
+    reads: GuardReads,
+    (roles, assignments): (Arc<FakeRoleRepository>, Vec<UserRoleParts>),
+    clock: SystemTime,
+    startup_lock: Arc<dyn StartupLock>,
+) -> GuardedUnitOfWork {
+    let safeguard = AdministratorSafeguard::new(
+        SafeguardPorts {
+            roles,
+            user_roles: Arc::new(FakeUserRoleRepository::holding(assignments)),
+            rejected_attempts: Arc::clone(&reads.rejected_attempts),
+            startup_lock,
+        },
+        Arc::new(FixedClock::at(clock)),
+    );
+    GuardedUnitOfWork::new(
+        inner,
+        reads,
+        Arc::new(safeguard),
+        Arc::new(FixedClock::at(clock)),
+    )
 }
 
 /// What the stores hold before the unit of work runs.
@@ -74,7 +124,9 @@ struct Setup {
     roles: Vec<RoleParts>,
     sensitive: Vec<&'static str>,
     sensitive_graphql: Vec<&'static str>,
+    assignments: Vec<UserRoleParts>,
     clock: SystemTime,
+    startup_lock: Arc<dyn StartupLock>,
 }
 
 impl Setup {
@@ -89,7 +141,9 @@ impl Setup {
             roles: Vec::new(),
             sensitive: Vec::new(),
             sensitive_graphql: Vec::new(),
+            assignments: Vec::new(),
             clock: now(),
+            startup_lock: Arc::new(FakeStartupLock::new()),
         }
     }
 
@@ -114,9 +168,19 @@ impl Setup {
         self
     }
 
-    /// A clock that reads `clock`.
-    const fn at(mut self, clock: SystemTime) -> Self {
-        self.clock = clock;
+    /// The platform administrator role with `grants`, and its `assignments`.
+    fn with_administrators(mut self, grants: &[&str], assignments: Vec<UserRoleParts>) -> Self {
+        let mut parts = role(
+            &mut TestRng::from_seed(9),
+            "iam-platform-admin",
+            RoleKind::System,
+        )
+        .parts()
+        .clone();
+        parts.id = RoleId::parse(ADMIN_ROLE).unwrap();
+        parts.grants = PermissionGrantSet::new(grants.iter().map(|text| grant(text))).unwrap();
+        self.roles.push(parts);
+        self.assignments = assignments;
         self
     }
 
@@ -149,23 +213,25 @@ impl Setup {
                 FakePolicyReadRepository::new().with_subject(actor(), policy)
             });
         let committed = Arc::new(FakeIamUnitOfWork::new());
-        let audit = Arc::new(FakeSecurityAuditLog::new());
-        let unit = GuardedUnitOfWork::new(
+        let attempts = Arc::new(FakeRejectedAttemptLog::new());
+        let roles = Arc::new(FakeRoleRepository::holding(self.roles));
+        let unit = unit_locking(
             Arc::<FakeIamUnitOfWork>::clone(&committed),
             GuardReads {
                 policy: Arc::new(policy),
-                roles: Arc::new(FakeRoleRepository::holding(self.roles)),
+                roles: Arc::<FakeRoleRepository>::clone(&roles),
                 rest_permissions: Arc::new(rest),
                 graphql_permissions: Arc::new(graphql),
-                audit_log: Arc::<FakeSecurityAuditLog>::clone(&audit),
+                rejected_attempts: Arc::<FakeRejectedAttemptLog>::clone(&attempts),
             },
-            Arc::new(FixedClock::at(self.clock)),
-            Arc::new(SequenceUuidGenerator::starting_at(100)),
+            (roles, self.assignments),
+            self.clock,
+            self.startup_lock,
         );
         World {
             unit,
             committed,
-            audit,
+            attempts,
         }
     }
 }
@@ -231,6 +297,13 @@ fn route(names: &[&str], anonymous_key: bool) -> GuardCheck {
     }
 }
 
+fn upstream(names: &[&str], credentials_key: bool) -> GuardCheck {
+    GuardCheck::Upstream {
+        services: names.iter().map(|name| service(name)).collect(),
+        credentials_key,
+    }
+}
+
 async fn commit(world: &World, change: IamChange) -> Result<(), RepositoryError> {
     world
         .unit
@@ -245,15 +318,13 @@ fn assert_refused(world: &World, result: &Result<(), RepositoryError>, reason: &
         "{result:?}"
     );
     assert_eq!(world.committed.committed(), Vec::<IamChange>::new());
-    let recorded = world.audit.recorded();
-    let [record] = recorded.as_slice() else {
-        panic!("one rejected record expected: {recorded:?}");
+    let offered = world.attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
     };
-    let parts = record.event().parts();
-    assert_eq!(parts.outcome, AuditOutcome::Rejected);
-    assert_eq!(parts.reason.as_ref().unwrap().as_str(), reason);
-    assert_eq!(parts.actor, ActorRef::User(Uuid::parse(ACTOR).unwrap()));
-    assert_eq!(parts.occurred_at, now());
+    assert_eq!(attempt.reason.as_str(), reason);
+    assert_eq!(attempt.actor, ActorRef::User(Uuid::parse(ACTOR).unwrap()));
+    assert_eq!(attempt.occurred_at, now());
 }
 
 #[tokio::test]
@@ -264,10 +335,7 @@ async fn a_change_that_asks_for_no_check_commits_unchanged() {
     commit(&world, change.clone()).await.unwrap();
 
     assert_eq!(world.committed.committed(), vec![change]);
-    assert_eq!(
-        world.audit.recorded(),
-        Vec::<iam_domain::StoredSecurityAuditEvent>::new()
-    );
+    assert_eq!(world.attempts.offered(), Vec::new());
 }
 
 #[tokio::test]
@@ -301,10 +369,7 @@ async fn a_grant_by_an_actor_that_holds_the_key_of_the_service_commits_with_the_
             PolicyVersion::new(0).unwrap()
         )]
     );
-    assert_eq!(
-        world.audit.recorded(),
-        Vec::<iam_domain::StoredSecurityAuditEvent>::new()
-    );
+    assert_eq!(world.attempts.offered(), Vec::new());
 }
 
 #[tokio::test]
@@ -374,28 +439,6 @@ async fn a_reserved_key_among_the_grants_is_checked_without_a_catalogue_read() {
     let result = commit(&world, user_change(grants(&["iam:grant:core"]))).await;
 
     assert_refused(&world, &result, "escalation.denied");
-}
-
-#[tokio::test]
-async fn a_refusal_whose_record_breaks_an_invariant_is_unavailable_and_commits_nothing() {
-    let before_1970 = SystemTime::UNIX_EPOCH
-        .checked_sub(Duration::from_secs(1))
-        .unwrap();
-    let world = Setup::holding(&["iam:grant:billing"])
-        .at(before_1970)
-        .build();
-
-    let result = commit(&world, user_change(grants(&["rest:core:GET /users"]))).await;
-
-    assert!(
-        matches!(result, Err(RepositoryError::Unavailable(_))),
-        "{result:?}"
-    );
-    assert_eq!(world.committed.committed(), Vec::<IamChange>::new());
-    assert_eq!(
-        world.audit.recorded(),
-        Vec::<iam_domain::StoredSecurityAuditEvent>::new()
-    );
 }
 
 #[tokio::test]
@@ -501,18 +544,19 @@ async fn a_service_principal_cannot_assign_a_role_to_itself() {
         policy_of(&["iam:grant:*"], AssignmentScope::Global),
     );
     let committed = Arc::new(FakeIamUnitOfWork::new());
-    let audit = Arc::new(FakeSecurityAuditLog::new());
-    let unit = GuardedUnitOfWork::new(
+    let attempts = Arc::new(FakeRejectedAttemptLog::new());
+    let roles = Arc::new(FakeRoleRepository::new());
+    let unit = unit_over(
         Arc::<FakeIamUnitOfWork>::clone(&committed),
         GuardReads {
             policy: Arc::new(policy),
-            roles: Arc::new(FakeRoleRepository::new()),
+            roles: Arc::<FakeRoleRepository>::clone(&roles),
             rest_permissions: Arc::new(FakeRestPermissionRepository::new()),
             graphql_permissions: Arc::new(FakeGraphQlPermissionRepository::new()),
-            audit_log: Arc::<FakeSecurityAuditLog>::clone(&audit),
+            rejected_attempts: Arc::<FakeRejectedAttemptLog>::clone(&attempts),
         },
-        Arc::new(FixedClock::at(now())),
-        Arc::new(SequenceUuidGenerator::starting_at(100)),
+        (roles, Vec::new()),
+        now(),
     );
     let check = GuardCheck::Assignment {
         subject: SubjectRef::service(principal.clone()),
@@ -528,7 +572,7 @@ async fn a_service_principal_cannot_assign_a_role_to_itself() {
 
     assert!(matches!(result, Err(RepositoryError::Forbidden)));
     assert_eq!(committed.committed(), Vec::<IamChange>::new());
-    assert_eq!(audit.recorded().len(), 1);
+    assert_eq!(attempts.offered().len(), 1);
 }
 
 #[tokio::test]
@@ -542,14 +586,11 @@ async fn a_pipeline_with_the_spec_key_of_a_service_stores_its_version_and_no_oth
 
     assert!(matches!(refused, Err(RepositoryError::Forbidden)));
     assert_eq!(world.committed.committed().len(), 1);
-    let recorded = world.audit.recorded();
-    let [record] = recorded.as_slice() else {
-        panic!("one rejected record expected: {recorded:?}");
+    let offered = world.attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
     };
-    assert_eq!(
-        record.event().parts().reason.as_ref().unwrap().as_str(),
-        "spec_scope.denied"
-    );
+    assert_eq!(attempt.reason.as_str(), "spec_scope.denied");
 }
 
 #[tokio::test]
@@ -602,34 +643,7 @@ async fn a_policy_that_cannot_be_read_fails_the_change_without_a_refusal_record(
 
     assert!(matches!(result, Err(RepositoryError::Unavailable(_))));
     assert_eq!(world.committed.committed(), Vec::<IamChange>::new());
-    assert_eq!(
-        world.audit.recorded(),
-        Vec::<iam_domain::StoredSecurityAuditEvent>::new()
-    );
-}
-
-#[tokio::test]
-async fn a_refusal_that_cannot_be_recorded_fails_the_change() {
-    let committed = Arc::new(FakeIamUnitOfWork::new());
-    let unit = GuardedUnitOfWork::new(
-        Arc::<FakeIamUnitOfWork>::clone(&committed),
-        GuardReads {
-            policy: Arc::new(FakePolicyReadRepository::new()),
-            roles: Arc::new(FakeRoleRepository::new()),
-            rest_permissions: Arc::new(FakeRestPermissionRepository::new()),
-            graphql_permissions: Arc::new(FakeGraphQlPermissionRepository::new()),
-            audit_log: Arc::new(FakeSecurityAuditLog::failing()),
-        },
-        Arc::new(FixedClock::at(now())),
-        Arc::new(SequenceUuidGenerator::starting_at(100)),
-    );
-
-    let result = unit
-        .commit(user_change(spec("core", false)), WriteMode::Published)
-        .await;
-
-    assert!(matches!(result, Err(RepositoryError::Unavailable(_))));
-    assert_eq!(committed.committed(), Vec::<IamChange>::new());
+    assert_eq!(world.attempts.offered(), Vec::new());
 }
 
 #[tokio::test]
@@ -643,19 +657,11 @@ async fn a_change_of_an_entry_of_a_service_needs_the_route_key_of_each_of_its_se
 
     assert!(matches!(refused, Err(RepositoryError::Forbidden)));
     assert_eq!(world.committed.committed().len(), 1);
-    let recorded = world.audit.recorded();
-    let [record] = recorded.as_slice() else {
-        panic!("one rejected record expected: {recorded:?}");
+    let offered = world.attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
     };
-    let parts = record.event().parts();
-    assert_eq!(
-        parts.reason.as_ref().unwrap().as_str(),
-        "route_scope.denied"
-    );
-    assert_eq!(
-        parts.before.as_ref().unwrap().as_str(),
-        "missing=iam:route:payment"
-    );
+    assert_eq!(attempt.reason.as_str(), "route_scope.denied");
 }
 
 #[tokio::test]
@@ -707,9 +713,6 @@ async fn a_route_change_that_needs_the_anonymous_key_is_refused_without_it_and_a
     let result = commit(&world, user_change(route(&["core"], true))).await;
 
     assert_refused(&world, &result, "anonymous_route_forbidden");
-    let recorded = world.audit.recorded();
-    let before = recorded[0].event().parts().before.clone().unwrap();
-    assert_eq!(before.as_str(), "missing=iam:route:anonymous");
 }
 
 #[tokio::test]
@@ -721,4 +724,542 @@ async fn a_holder_of_the_anonymous_key_commits_the_route_change() {
         .unwrap();
 
     assert_eq!(world.committed.committed().len(), 1);
+}
+
+#[tokio::test]
+async fn an_upstream_change_that_needs_no_credentials_key_is_decided_by_the_route_keys_alone() {
+    let world = Setup::holding(&["iam:route:core"]).build();
+
+    commit(&world, user_change(upstream(&["core"], false)))
+        .await
+        .unwrap();
+
+    assert_eq!(world.committed.committed().len(), 1);
+}
+
+#[tokio::test]
+async fn an_upstream_change_in_a_service_without_the_key_is_refused_before_the_credentials_key() {
+    let world = Setup::holding(&["iam:route:core"]).build();
+
+    let result = commit(&world, user_change(upstream(&["core", "payment"], true))).await;
+
+    assert_refused(&world, &result, "route_scope.denied");
+}
+
+#[tokio::test]
+async fn an_upstream_change_that_needs_the_credentials_key_is_refused_without_it_and_audited() {
+    let world = Setup::holding(&["iam:route:core", "iam:route:anonymous"]).build();
+
+    let result = commit(&world, user_change(upstream(&["core"], true))).await;
+
+    assert_refused(&world, &result, "forward_credentials_forbidden");
+}
+
+#[tokio::test]
+async fn a_holder_of_the_credentials_key_commits_the_upstream_change() {
+    let world = Setup::holding(&["iam:route:core", "iam:upstream:credentials"]).build();
+
+    commit(&world, user_change(upstream(&["core"], true)))
+        .await
+        .unwrap();
+
+    assert_eq!(world.committed.committed().len(), 1);
+}
+
+/// The global assignment `id` of the administrator role to the user `id`.
+fn admin_assignment(id: &str) -> UserRoleParts {
+    UserRoleParts {
+        id: UserRoleId::parse(id).unwrap(),
+        subject: SubjectRef::user(Uuid::parse(id).unwrap()),
+        role_id: RoleId::parse(ADMIN_ROLE).unwrap(),
+        scope: AssignmentScope::Global,
+        expires_at: None,
+        version: EntityVersion::INITIAL,
+        created_by: ActorRef::User(Uuid::parse(ACTOR).unwrap()),
+        created_at: SystemTime::UNIX_EPOCH,
+        updated_at: SystemTime::UNIX_EPOCH,
+        revoked_at: None,
+    }
+}
+
+fn administrator_change(id: &str, attempt: AssignmentAttempt) -> IamChange {
+    user_change(GuardCheck::AdministratorAssignment {
+        held: Box::new(admin_assignment(id)),
+        attempt,
+    })
+}
+
+#[tokio::test]
+async fn the_rights_check_of_an_assignment_comes_before_the_last_administrator_safeguard() {
+    let world = Setup::holding(&["iam:grant:core"])
+        .with_administrators(
+            &["rest:payment:GET /invoices"],
+            vec![admin_assignment(FIRST_ADMIN)],
+        )
+        .build();
+
+    let result = commit(
+        &world,
+        administrator_change(FIRST_ADMIN, AssignmentAttempt::Revoke),
+    )
+    .await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn the_last_administrator_is_refused_as_such_to_an_actor_with_the_grant_keys() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_administrators(&[], vec![admin_assignment(FIRST_ADMIN)])
+        .build();
+
+    let result = commit(
+        &world,
+        administrator_change(FIRST_ADMIN, AssignmentAttempt::Revoke),
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::LastAdministrator)),
+        "{result:?}"
+    );
+    assert_eq!(world.committed.committed(), Vec::<IamChange>::new());
+    let offered = world.attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.reason.as_str(), "last_administrator");
+    assert_eq!(attempt.action.as_str(), "user_role.revoke");
+}
+
+#[tokio::test]
+async fn an_earlier_expiry_of_the_last_administrator_is_refused_by_the_safeguard() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_administrators(&[], vec![admin_assignment(FIRST_ADMIN)])
+        .build();
+    let sooner = now().checked_add(Duration::from_hours(1)).unwrap();
+
+    let result = commit(
+        &world,
+        administrator_change(FIRST_ADMIN, AssignmentAttempt::Expire(Some(sooner))),
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::LastAdministrator)),
+        "{result:?}"
+    );
+    assert_eq!(
+        world.attempts.offered()[0].action.as_str(),
+        "user_role.update"
+    );
+}
+
+#[tokio::test]
+async fn an_administrator_is_revoked_while_another_one_is_active() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_administrators(
+            &[],
+            vec![
+                admin_assignment(FIRST_ADMIN),
+                admin_assignment(SECOND_ADMIN),
+            ],
+        )
+        .build();
+
+    commit(
+        &world,
+        administrator_change(FIRST_ADMIN, AssignmentAttempt::Revoke),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(world.committed.committed().len(), 1);
+    assert_eq!(world.attempts.offered(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_iam_component_is_held_to_the_safeguard_of_the_last_administrator() {
+    let world = Setup::holding(&[])
+        .with_administrators(&[], vec![admin_assignment(FIRST_ADMIN)])
+        .build();
+    let change = change_by(
+        ActorRef::System(SystemComponent::Startup),
+        Some(GuardCheck::AdministratorAssignment {
+            held: Box::new(admin_assignment(FIRST_ADMIN)),
+            attempt: AssignmentAttempt::Revoke,
+        }),
+    );
+
+    let result = commit(&world, change).await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::LastAdministrator)),
+        "{result:?}"
+    );
+    assert_eq!(world.committed.committed(), Vec::<IamChange>::new());
+}
+
+#[tokio::test]
+async fn an_assignment_of_the_actor_is_refused_before_the_safeguard() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_administrators(&[], vec![admin_assignment(ACTOR)])
+        .build();
+
+    let result = commit(
+        &world,
+        administrator_change(ACTOR, AssignmentAttempt::Revoke),
+    )
+    .await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn the_deletion_of_a_role_that_the_actor_may_delete_passes_the_check() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_payer_role(&["rest:payment:GET /invoices"])
+        .build();
+
+    let result = world
+        .unit
+        .check_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)])
+        .await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(world.attempts.offered(), Vec::new());
+}
+
+#[tokio::test]
+async fn the_deletion_of_a_role_with_grant_keys_the_actor_lacks_is_refused_and_offered() {
+    let world = Setup::holding(&["iam:grant:core"])
+        .with_payer_role(&["rest:payment:GET /invoices"])
+        .build();
+
+    let result = world
+        .unit
+        .check_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)])
+        .await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::Forbidden)),
+        "{result:?}"
+    );
+    let offered = world.attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.action.as_str(), "role.delete");
+    assert_eq!(attempt.reason.as_str(), "escalation.denied");
+    assert_eq!(attempt.target.target_id(), PAYER_ROLE);
+    assert_eq!(attempt.actor, user_actor());
+    assert_eq!(attempt.occurred_at, now());
+}
+
+#[tokio::test]
+async fn the_deletion_of_a_role_that_revokes_an_assignment_of_the_actor_is_refused() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_payer_role(&["rest:payment:GET /invoices"])
+        .build();
+
+    let result = world
+        .unit
+        .check_role_deletion(&user_actor(), payer_role(), vec![subject(ACTOR)])
+        .await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::Forbidden)),
+        "{result:?}"
+    );
+    assert_eq!(world.attempts.offered().len(), 1);
+}
+
+#[tokio::test]
+async fn an_iam_component_deletes_a_role_without_a_check() {
+    let world = Setup::holding(&[]).build();
+
+    let result = world
+        .unit
+        .check_role_deletion(
+            &ActorRef::System(SystemComponent::Startup),
+            payer_role(),
+            vec![subject(ACTOR)],
+        )
+        .await;
+
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_role_deletion_check_that_cannot_read_the_policy_is_unavailable() {
+    let mut setup = Setup::holding(&[]);
+    setup.policy = None;
+    let world = setup.build();
+
+    let result = world
+        .unit
+        .check_role_deletion(&user_actor(), payer_role(), vec![])
+        .await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::Unavailable(_))),
+        "{result:?}"
+    );
+    assert_eq!(world.attempts.offered(), Vec::new());
+}
+
+fn user_actor() -> ActorRef {
+    ActorRef::User(Uuid::parse(ACTOR).unwrap())
+}
+
+fn payer_role() -> RoleId {
+    RoleId::parse(PAYER_ROLE).unwrap()
+}
+
+fn subject(id: &str) -> SubjectRef {
+    SubjectRef::user(Uuid::parse(id).unwrap())
+}
+
+/// A policy reader that answers each read with the next policy of its queue and then repeats the
+/// last one: the policy of an actor that changes between two reads.
+#[derive(Debug)]
+struct SequencedPolicyRead(Mutex<VecDeque<SubjectPolicy>>);
+
+#[async_trait::async_trait]
+impl PolicyReadRepository for SequencedPolicyRead {
+    async fn read_subject_policy(
+        &self,
+        _subject: &SubjectRef,
+    ) -> Result<SubjectPolicy, RepositoryError> {
+        let mut queue = self.0.lock().unwrap();
+        let policy = if queue.len() > 1 {
+            queue.pop_front()
+        } else {
+            queue.front().cloned()
+        };
+        policy.ok_or(RepositoryError::NotFound)
+    }
+
+    async fn read_service_catalog(
+        &self,
+        _service: &ServiceName,
+    ) -> Result<Option<ServiceCatalog>, RepositoryError> {
+        Ok(None)
+    }
+}
+
+/// The policy of the actor after a change of its roles: no grant, another policy version.
+fn revoked_policy() -> SubjectPolicy {
+    SubjectPolicy::new(
+        policy_epoch(&mut TestRng::from_seed(11)),
+        Vec::new(),
+        BTreeMap::new(),
+    )
+}
+
+/// A unit of work that reads the policies in `sequence`, one per read.
+fn unit_reading(sequence: Vec<SubjectPolicy>) -> (GuardedUnitOfWork, Arc<FakeRejectedAttemptLog>) {
+    let attempts = Arc::new(FakeRejectedAttemptLog::new());
+    let mut payer = role(&mut TestRng::from_seed(7), "Payer", RoleKind::Custom)
+        .parts()
+        .clone();
+    payer.id = RoleId::parse(PAYER_ROLE).unwrap();
+    payer.grants = PermissionGrantSet::new([grant("rest:payment:GET /invoices")]).unwrap();
+    let roles = Arc::new(FakeRoleRepository::holding(vec![payer]));
+    let unit = unit_over(
+        Arc::new(FakeIamUnitOfWork::new()),
+        GuardReads {
+            policy: Arc::new(SequencedPolicyRead(Mutex::new(sequence.into()))),
+            roles: Arc::<FakeRoleRepository>::clone(&roles),
+            rest_permissions: Arc::new(FakeRestPermissionRepository::new()),
+            graphql_permissions: Arc::new(FakeGraphQlPermissionRepository::new()),
+            rejected_attempts: Arc::<FakeRejectedAttemptLog>::clone(&attempts),
+        },
+        (roles, Vec::new()),
+        now(),
+    );
+    (unit, attempts)
+}
+
+#[tokio::test]
+async fn a_role_deletion_check_returns_the_policy_version_it_decided_on() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_payer_role(&[])
+        .build();
+
+    let decided = world
+        .unit
+        .check_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)])
+        .await
+        .unwrap();
+
+    assert_eq!(decided, Some(seeded_policy_epoch().version()));
+}
+
+#[tokio::test]
+async fn a_confirmation_over_the_same_policy_version_reads_the_policy_once_and_passes() {
+    let (unit, attempts) = unit_reading(vec![policy_of(&["iam:grant:*"], AssignmentScope::Global)]);
+    let decided = unit
+        .check_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)])
+        .await
+        .unwrap();
+
+    let result = unit
+        .confirm_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)], decided)
+        .await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(attempts.offered(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_confirmation_after_a_revocation_of_the_grant_keys_is_refused_and_offered() {
+    let (unit, attempts) = unit_reading(vec![
+        policy_of(&["iam:grant:*"], AssignmentScope::Global),
+        revoked_policy(),
+    ]);
+    let decided = unit
+        .check_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)])
+        .await
+        .unwrap();
+
+    let result = unit
+        .confirm_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)], decided)
+        .await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::Forbidden)),
+        "{result:?}"
+    );
+    assert_eq!(attempts.offered().len(), 1);
+}
+
+#[tokio::test]
+async fn an_iam_component_needs_no_confirmation() {
+    let (unit, attempts) = unit_reading(vec![revoked_policy()]);
+
+    let result = unit
+        .confirm_role_deletion(
+            &ActorRef::System(SystemComponent::Startup),
+            payer_role(),
+            vec![subject(ACTOR)],
+            None,
+        )
+        .await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(attempts.offered(), Vec::new());
+}
+
+/// A lock whose storage answers with a conflict, an error that is neither a failure of the storage
+/// nor a refusal of the safeguard.
+#[derive(Debug)]
+struct ConflictingLock;
+
+#[async_trait::async_trait]
+impl StartupLock for ConflictingLock {
+    async fn acquire(&self, _name: &str) -> Result<Box<dyn LockGuard>, RepositoryError> {
+        Err(RepositoryError::Conflict)
+    }
+}
+
+fn last_administrator_world(lock: Arc<dyn StartupLock>) -> World {
+    let mut setup = Setup::holding(&["iam:grant:*"])
+        .with_administrators(&[], vec![admin_assignment(FIRST_ADMIN)]);
+    setup.startup_lock = lock;
+    setup.build()
+}
+
+#[tokio::test]
+async fn a_safeguard_whose_lock_storage_is_down_is_unavailable_with_the_cause() {
+    let world = last_administrator_world(Arc::new(FakeStartupLock::failing()));
+
+    let result = commit(
+        &world,
+        administrator_change(FIRST_ADMIN, AssignmentAttempt::Revoke),
+    )
+    .await;
+
+    let Err(RepositoryError::Unavailable(source)) = result else {
+        panic!("unavailable expected: {result:?}");
+    };
+    assert!(
+        format!("{source:?}").contains("the lock storage is down"),
+        "{source:?}"
+    );
+    assert_eq!(world.committed.committed(), Vec::<IamChange>::new());
+}
+
+#[tokio::test]
+async fn any_other_failure_of_the_safeguard_is_unavailable_and_commits_nothing() {
+    let world = last_administrator_world(Arc::new(ConflictingLock));
+
+    let result = commit(
+        &world,
+        administrator_change(FIRST_ADMIN, AssignmentAttempt::Revoke),
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::Unavailable(_))),
+        "{result:?}"
+    );
+    assert_eq!(world.committed.committed(), Vec::<IamChange>::new());
+}
+
+#[test]
+fn only_the_checks_of_assignments_name_assignments() {
+    let role_id = payer_role();
+    let held = admin_assignment(FIRST_ADMIN);
+    let named = [
+        role_deletion(&[SUBJECT, ACTOR]),
+        assignment(SUBJECT),
+        GuardCheck::AdministratorAssignment {
+            held: Box::new(held.clone()),
+            attempt: AssignmentAttempt::Revoke,
+        },
+    ];
+    let unnamed = [
+        grants(&["iam:grant:*"]),
+        spec("payment", false),
+        route_scope(&["payment"]),
+        route(&["payment"], false),
+        upstream(&["payment"], false),
+    ];
+
+    let subjects: Vec<usize> = named
+        .iter()
+        .map(|check| super::assignments_named(check).unwrap().0.len())
+        .collect();
+
+    assert_eq!(subjects, vec![2, 1, 1]);
+    assert_eq!(super::assignments_named(&named[1]).unwrap().1, role_id);
+    assert_eq!(super::assignments_named(&named[2]).unwrap().1, held.role_id);
+    for check in &unnamed {
+        assert!(super::assignments_named(check).is_none(), "{check:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_check_that_names_no_assignment_has_no_assignment_verdict() {
+    let world = Setup::holding(&[]).build();
+    let policy = policy_of(&[], AssignmentScope::Global);
+
+    let verdict = world
+        .unit
+        .assignment_verdict(&spec("payment", false), &actor(), &policy, now())
+        .await
+        .unwrap();
+
+    assert!(verdict.is_none());
+}
+
+#[test]
+fn a_value_that_breaks_a_domain_invariant_is_unavailable() {
+    let error = super::unusable(iam_domain::InvalidIamValue::AuditActionFormat);
+
+    assert!(
+        matches!(error, RepositoryError::Unavailable(_)),
+        "{error:?}"
+    );
 }

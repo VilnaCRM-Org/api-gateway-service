@@ -5940,7 +5940,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: The caller lacks the operation key or the route key of the catalogue service.
+          description: The caller lacks the operation key, the route key of the catalogue service or, to turn `forwardCredentials` on, `iam:upstream:credentials`.
           content:
             application/problem+json:
               schema:
@@ -6322,7 +6322,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: The caller lacks the operation key or the route key of the catalogue service.
+          description: The caller lacks the operation key, the route key of the catalogue service or, to turn `forwardCredentials` on, `iam:upstream:credentials`.
           content:
             application/problem+json:
               schema:
@@ -7930,7 +7930,7 @@ components:
           minimum: 1
         forwardCredentials:
           type: boolean
-          description: Whether the credentials of the caller are forwarded to the upstream.
+          description: Whether the credentials of the caller are forwarded to the upstream; `true` needs `iam:upstream:credentials`.
           default: false
         name:
           type: string
@@ -10171,7 +10171,7 @@ components:
           type:
           - boolean
           - 'null'
-          description: Whether the credentials of the caller are forwarded to the upstream.
+          description: Whether the credentials of the caller are forwarded to the upstream; turning it on needs `iam:upstream:credentials`.
         name:
           type:
           - string

@@ -64,12 +64,14 @@ pub enum ReservedPermission {
     PolicyResync,
     /// `iam:route:anonymous`.
     RouteAnonymous,
+    /// `iam:upstream:credentials`: forwarding the caller's credentials to an upstream.
+    UpstreamCredentials,
     /// `iam:route:{service}` or `iam:route:*` (every service except `iam`).
     Route(ServiceScope),
 }
 
 impl ReservedPermission {
-    /// Parses a reserved key. The fixed words `sensitive`, `wildcard` and `anonymous` win over a
+    /// Parses a reserved key. The fixed words `sensitive`, `wildcard`, `anonymous` and `credentials` win over a
     /// service of the same name.
     ///
     /// # Errors
@@ -90,6 +92,7 @@ impl ReservedPermission {
             ("revoke", "global") => Ok(Self::RevokeGlobal),
             ("policy", "resync") => Ok(Self::PolicyResync),
             ("route", "anonymous") => Ok(Self::RouteAnonymous),
+            ("upstream", "credentials") => Ok(Self::UpstreamCredentials),
             ("validate", scope) => ServiceScope::parse(scope).map(Self::Validate),
             ("grant", scope) => ServiceScope::parse(scope).map(Self::Grant),
             ("spec", scope) => ServiceScope::parse(scope).map(Self::Spec),
@@ -116,7 +119,8 @@ impl ReservedPermission {
             | Self::RevokeSessions
             | Self::RevokeGlobal
             | Self::PolicyResync
-            | Self::RouteAnonymous => false,
+            | Self::RouteAnonymous
+            | Self::UpstreamCredentials => false,
         }
     }
 
@@ -151,6 +155,7 @@ impl std::fmt::Display for ReservedPermission {
             Self::RevokeGlobal => f.write_str("iam:revoke:global"),
             Self::PolicyResync => f.write_str("iam:policy:resync"),
             Self::RouteAnonymous => f.write_str("iam:route:anonymous"),
+            Self::UpstreamCredentials => f.write_str("iam:upstream:credentials"),
             Self::Route(scope) => write!(f, "iam:route:{scope}"),
         }
     }

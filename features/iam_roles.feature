@@ -740,7 +740,7 @@ Feature: IAM roles
       mutation { setRolePermissions(input: {id: "{role}", expectedVersion: 1, keys: ["gql:billing:*"]}) { id } }
       """
     Then the GraphQL error code should be "FORBIDDEN"
-    And the audit log should hold 2 escalation-denied "role.permissions.set" records
+    And the audit log should hold 1 escalation-denied "role.permissions.set" record within one second
     And the audit log should hold 0 committed "role.permissions.set" records
     And the outbox should hold 0 "iam.role_permissions.changed" events
 

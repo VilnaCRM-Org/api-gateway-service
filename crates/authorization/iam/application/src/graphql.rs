@@ -440,7 +440,7 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Registers an upstream at version 1, writes its `upstream/<name>` state record, takes the next policy version and records `iam.upstream.created`. The caller needs `iam:route:{catalogService}` or `iam:route:*`; an upstream of the `iam` service is refused with `CONFLICT`. A repeated `idempotencyKey` with the same input within 24 hours returns the original result.
+    /// Registers an upstream at version 1, writes its `upstream/<name>` state record, takes the next policy version and records `iam.upstream.created`. The caller needs `iam:route:{catalogService}` or `iam:route:*`, and `iam:upstream:credentials` to forward the credentials of the caller (`forwardCredentials: true`); an upstream of the `iam` service is refused with `CONFLICT`. A repeated `idempotencyKey` with the same input within 24 hours returns the original result.
     async fn create_upstream(
         &self,
         ctx: &Context<'_>,
@@ -451,7 +451,7 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Changes the settings named in the input when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change; a system upstream and one of the `iam` service are refused with `CONFLICT`.
+    /// Changes the settings named in the input when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change, and `iam:upstream:credentials` to turn `forwardCredentials` on; a system upstream and one of the `iam` service are refused with `CONFLICT`.
     async fn update_upstream(
         &self,
         ctx: &Context<'_>,

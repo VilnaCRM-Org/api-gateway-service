@@ -17,8 +17,8 @@ const POLLS: u32 = 30;
 const FORBIDDEN_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events \
      WHERE outcome = 'rejected' AND action = $1 AND reason = 'forbidden'";
 
-/// The rejected audit records of the action that the escalation guard refused: they are written
-/// in the request, not by the buffered writer.
+/// The rejected audit records of the action that the escalation guard refused: the buffered
+/// writer appends them after the response.
 const ESCALATION_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events \
      WHERE outcome = 'rejected' AND action = $1 AND reason = 'escalation.denied'";
 
@@ -51,7 +51,9 @@ async fn no_rejected_record(world: &mut AppWorld) {
     assert_eq!(world.count(ANY_REJECTED_RECORDS, "").await, 0);
 }
 
-#[then(expr = "the audit log should hold {int} escalation-denied {string} record(s)")]
+#[then(
+    expr = "the audit log should hold {int} escalation-denied {string} record(s) within one second"
+)]
 async fn escalation_denied_records(world: &mut AppWorld, count: i64, action: String) {
-    assert_eq!(world.count(ESCALATION_RECORDS, &action).await, count);
+    wait_for_count(world, ESCALATION_RECORDS, &action, count).await;
 }

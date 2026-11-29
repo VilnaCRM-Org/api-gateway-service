@@ -188,6 +188,10 @@ impl PolicySnapshot for GatewaySnapshot {
         self.upstreams.iter().find(|upstream| upstream.id == id)
     }
 
+    fn upstreams(&self) -> Vec<&UpstreamState> {
+        self.upstreams.iter().collect()
+    }
+
     fn role_set(&self, role: RoleId) -> Option<&CompiledRoleSet> {
         self.role_sets.get(&role)
     }

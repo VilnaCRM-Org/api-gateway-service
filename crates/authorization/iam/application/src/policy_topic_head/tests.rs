@@ -130,3 +130,56 @@ async fn a_head_that_decodes_to_another_entity_does_not_count() {
 
     assert_eq!(reader.highest_version().await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn a_malformed_record_does_not_hide_the_heads_around_it() {
+    let records = vec![
+        head_record(0, 4, digest(), 1),
+        head_record(1, 9, digest(), 1),
+        tail_record(2, "role/x", Some("{ not a record"), 9, 1),
+        head_record(3, 6, digest(), 1),
+    ];
+    let (reader, _tail) = reader(FakePolicyLogTail::with(records).malformed_at(2));
+
+    let version = reader.highest_version().await.unwrap();
+
+    assert_eq!(version.map(PolicyVersion::value), Some(9));
+}
+
+#[tokio::test]
+async fn a_head_after_the_malformed_record_is_found() {
+    let records = vec![
+        head_record(0, 4, digest(), 1),
+        tail_record(1, "role/x", Some("{ not a record"), 4, 1),
+        head_record(2, 8, digest(), 1),
+    ];
+    let (reader, _tail) = reader(FakePolicyLogTail::with(records).malformed_at(1));
+
+    let version = reader.highest_version().await.unwrap();
+
+    assert_eq!(version.map(PolicyVersion::value), Some(8));
+}
+
+#[tokio::test]
+async fn a_malformed_first_record_leaves_an_empty_range_before_it() {
+    let records = vec![
+        tail_record(0, "role/x", Some("{ not a record"), 4, 1),
+        head_record(1, 8, digest(), 1),
+    ];
+    let (reader, _tail) = reader(FakePolicyLogTail::with(records).malformed_at(0));
+
+    let version = reader.highest_version().await.unwrap();
+
+    assert_eq!(version.map(PolicyVersion::value), Some(8));
+}
+
+#[tokio::test]
+async fn a_range_that_cannot_be_read_is_a_storage_failure_and_the_connection_is_released() {
+    let records = vec![head_record(0, 4, digest(), 1)];
+    let (reader, tail) = reader(FakePolicyLogTail::with(records).unreadable_ranges());
+
+    let error = reader.highest_version().await.unwrap_err();
+
+    assert!(matches!(error, IamError::Storage(_)), "{error:?}");
+    assert_eq!(tail.closes(), 1);
+}

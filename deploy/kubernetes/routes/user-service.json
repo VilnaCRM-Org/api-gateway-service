@@ -1,9 +1,7 @@
 {
   "routes": [
     {
-      "methods": [
-        "POST"
-      ],
+      "methods": ["POST"],
       "pathPattern": "/api/signin",
       "service": "user-service",
       "upstreamId": "UPSTREAM",
@@ -14,24 +12,15 @@
       "idleTimeoutMs": 60000,
       "retryPolicy": "none",
       "cors": {
-        "origins": [
-          "https://crm.example.test"
-        ],
-        "methods": [
-          "POST"
-        ],
-        "headers": [
-          "Accept",
-          "Content-Type"
-        ],
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type"],
         "allowCredentials": true,
         "maxAgeSeconds": 600
       }
     },
     {
-      "methods": [
-        "POST"
-      ],
+      "methods": ["POST"],
       "pathPattern": "/api/signin/2fa",
       "service": "user-service",
       "upstreamId": "UPSTREAM",
@@ -42,24 +31,15 @@
       "idleTimeoutMs": 60000,
       "retryPolicy": "none",
       "cors": {
-        "origins": [
-          "https://crm.example.test"
-        ],
-        "methods": [
-          "POST"
-        ],
-        "headers": [
-          "Accept",
-          "Content-Type"
-        ],
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type"],
         "allowCredentials": true,
         "maxAgeSeconds": 600
       }
     },
     {
-      "methods": [
-        "POST"
-      ],
+      "methods": ["POST"],
       "pathPattern": "/api/token",
       "service": "user-service",
       "upstreamId": "UPSTREAM",
@@ -70,26 +50,16 @@
       "idleTimeoutMs": 60000,
       "retryPolicy": "none",
       "cors": {
-        "origins": [
-          "https://crm.example.test"
-        ],
-        "methods": [
-          "POST"
-        ],
-        "headers": [
-          "Accept",
-          "Content-Type"
-        ],
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type"],
         "allowCredentials": true,
         "maxAgeSeconds": 600
       }
     },
     {
-      "methods": [
-        "GET",
-        "POST"
-      ],
-      "pathPattern": "/api/oauth/{rest:*}",
+      "methods": ["POST"],
+      "pathPattern": "/api/oauth/token",
       "service": "user-service",
       "upstreamId": "UPSTREAM",
       "anonymous": true,
@@ -99,25 +69,39 @@
       "idleTimeoutMs": 60000,
       "retryPolicy": "none",
       "cors": {
-        "origins": [
-          "https://crm.example.test"
-        ],
-        "methods": [
-          "GET",
-          "POST"
-        ],
-        "headers": [
-          "Accept",
-          "Content-Type"
-        ],
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type"],
         "allowCredentials": true,
         "maxAgeSeconds": 600
       }
     },
     {
-      "methods": [
-        "POST"
-      ],
+      "methods": ["GET"],
+      "pathPattern": "/api/auth/social/{provider}",
+      "service": "user-service",
+      "upstreamId": "UPSTREAM",
+      "anonymous": true,
+      "enforcement": "enforce",
+      "bodyLimitBytes": 1024,
+      "requestTimeoutMs": 30000,
+      "idleTimeoutMs": 60000,
+      "retryPolicy": "none"
+    },
+    {
+      "methods": ["GET"],
+      "pathPattern": "/api/auth/social/{provider}/callback",
+      "service": "user-service",
+      "upstreamId": "UPSTREAM",
+      "anonymous": true,
+      "enforcement": "enforce",
+      "bodyLimitBytes": 1024,
+      "requestTimeoutMs": 30000,
+      "idleTimeoutMs": 60000,
+      "retryPolicy": "none"
+    },
+    {
+      "methods": ["POST"],
       "pathPattern": "/api/reset-password",
       "service": "user-service",
       "upstreamId": "UPSTREAM",
@@ -128,24 +112,15 @@
       "idleTimeoutMs": 60000,
       "retryPolicy": "none",
       "cors": {
-        "origins": [
-          "https://crm.example.test"
-        ],
-        "methods": [
-          "POST"
-        ],
-        "headers": [
-          "Accept",
-          "Content-Type"
-        ],
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type"],
         "allowCredentials": true,
         "maxAgeSeconds": 600
       }
     },
     {
-      "methods": [
-        "POST"
-      ],
+      "methods": ["POST"],
       "pathPattern": "/api/reset-password/confirm",
       "service": "user-service",
       "upstreamId": "UPSTREAM",
@@ -156,24 +131,15 @@
       "idleTimeoutMs": 60000,
       "retryPolicy": "none",
       "cors": {
-        "origins": [
-          "https://crm.example.test"
-        ],
-        "methods": [
-          "POST"
-        ],
-        "headers": [
-          "Accept",
-          "Content-Type"
-        ],
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type"],
         "allowCredentials": true,
         "maxAgeSeconds": 600
       }
     },
     {
-      "methods": [
-        "POST"
-      ],
+      "methods": ["POST"],
       "pathPattern": "/api/users",
       "service": "user-service",
       "upstreamId": "UPSTREAM",
@@ -184,24 +150,15 @@
       "idleTimeoutMs": 60000,
       "retryPolicy": "none",
       "cors": {
-        "origins": [
-          "https://crm.example.test"
-        ],
-        "methods": [
-          "POST"
-        ],
-        "headers": [
-          "Accept",
-          "Content-Type"
-        ],
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type"],
         "allowCredentials": true,
         "maxAgeSeconds": 600
       }
     },
     {
-      "methods": [
-        "POST"
-      ],
+      "methods": ["POST"],
       "pathPattern": "/api/users/confirm",
       "service": "user-service",
       "upstreamId": "UPSTREAM",
@@ -212,24 +169,15 @@
       "idleTimeoutMs": 60000,
       "retryPolicy": "none",
       "cors": {
-        "origins": [
-          "https://crm.example.test"
-        ],
-        "methods": [
-          "POST"
-        ],
-        "headers": [
-          "Accept",
-          "Content-Type"
-        ],
+        "origins": ["https://crm.example.test"],
+        "methods": ["POST"],
+        "headers": ["Accept", "Content-Type"],
         "allowCredentials": true,
         "maxAgeSeconds": 600
       }
     },
     {
-      "methods": [
-        "GET"
-      ],
+      "methods": ["GET"],
       "pathPattern": "/api/health",
       "service": "user-service",
       "upstreamId": "UPSTREAM",

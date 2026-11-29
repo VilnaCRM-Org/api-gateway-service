@@ -112,7 +112,7 @@ pub struct CreateUpstreamRequest {
         message = "This value must contain between 1 and 63 characters."
     ))]
     pub catalog_service: String,
-    /// Whether the credentials of the caller are forwarded to the upstream.
+    /// Whether the credentials of the caller are forwarded to the upstream; `true` needs `iam:upstream:credentials`.
     #[serde(default)]
     #[schema(default = false)]
     pub forward_credentials: bool,
@@ -190,7 +190,7 @@ pub struct UpdateUpstreamRequest {
         message = "This value must contain between 1 and 63 characters."
     ))]
     pub catalog_service: Option<String>,
-    /// Whether the credentials of the caller are forwarded to the upstream.
+    /// Whether the credentials of the caller are forwarded to the upstream; turning it on needs `iam:upstream:credentials`.
     pub forward_credentials: Option<bool>,
     /// The port of the Service.
     #[schema(minimum = 1, maximum = 65535, example = 8080)]

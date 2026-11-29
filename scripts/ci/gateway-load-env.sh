@@ -7,7 +7,8 @@
 # the gateway and of the service under test, JWT_PUBLIC_KEYS_HOST_FILE) and signs four short-lived tokens:
 # an administrator (subject `load-admin`, bootstrapped by tests/Load/execute-load-test.sh through
 # IAM_BOOTSTRAP_ADMIN), a caller without rights (`load-nobody`, the refused flood), a reader for the proxied
-# routes (`load-reader`). No key or token is committed; the tokens live for one hour and are masked in the log.
+# routes (`load-reader`). No key or token is committed; the tokens live for 15 minutes (900 s, the
+# default of JWT_SERVICE_TOKEN_MAX_LIFETIME: IAM's own API refuses a service token that lives longer) and are masked in the log.
 # Reads JWT_ISSUER, JWT_AUDIENCE and JWT_CALLER_AUDIENCE (defaults as in docs/environment.md).
 # Exit status: 0, or 2 when the key or a token cannot be made.
 set -euo pipefail
@@ -31,7 +32,7 @@ header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url)"
 sign_token() {
   local payload signature
   payload="$(printf '{"iss":"%s","aud":["%s","%s"],"sub":"%s","sid":"%s-session","jti":"%s-%s","roles":["%s"],"iat":%s,"nbf":%s,"exp":%s}' \
-    "$issuer" "$audience" "$caller_audience" "$1" "$1" "$1" "$now" "$2" "$now" "$now" "$((now + 3600))" | base64url)"
+    "$issuer" "$audience" "$caller_audience" "$1" "$1" "$1" "$now" "$2" "$now" "$now" "$((now + 900))" | base64url)"
   signature="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$workdir/private.pem" | base64url)"
   [ -n "$signature" ] || { echo "gateway-load-env.sh: could not sign the token of $1" >&2; exit 2; }
   printf '%s.%s.%s' "$header" "$payload" "$signature"

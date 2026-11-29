@@ -5,5 +5,6 @@ metadata:
   name: alloy-default-deny-ingress
   namespace: alloy
 spec:
+  # prettier-ignore
   podSelector: { }
   policyTypes: [Ingress]

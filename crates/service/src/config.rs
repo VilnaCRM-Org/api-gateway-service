@@ -21,7 +21,7 @@ use iam_domain::{
 };
 use iam_infrastructure::{
     JwtKeySet, JwtSettings, KafkaSecret, KafkaSecurity, KafkaSettings, ProbeCredentials,
-    SaslMechanism, StaticEndpointWatch, TokenMemoSettings, ValkeyEndpoint,
+    SaslMechanism, StaticEndpointWatch, TokenMemoSettings, ValkeyCaCertificates, ValkeyEndpoint,
 };
 use shared_infrastructure::messaging::SqsSettings;
 use shared_infrastructure::persistence::{
@@ -877,6 +877,9 @@ fn graphql_parse_budget(
 pub struct RateLimitSettings {
     /// `RATE_LIMIT_STORE_URL`: the Valkey server, or the Sentinel group that names its master.
     pub store: ValkeyEndpoint,
+    /// `RATE_LIMIT_STORE_CA_FILE`: the PEM certificates that anchor the trust of a TLS store,
+    /// read at start-up; `None` trusts the certificate store of the host.
+    pub store_ca: Option<ValkeyCaCertificates>,
     /// `RATE_LIMIT_STORE_TIMEOUT`: the longest one call of the shared store may take.
     pub store_timeout: Duration,
     /// `RATE_LIMIT_BREAKER_OPEN_DURATION`: how long the breaker of the store stays open before one
@@ -929,7 +932,8 @@ const MIN_RATE_LIMIT_BREAKER_OPEN_DURATION: Duration = Duration::from_secs(1);
 /// The longest accepted `RATE_LIMIT_BREAKER_OPEN_DURATION`.
 const MAX_RATE_LIMIT_BREAKER_OPEN_DURATION: Duration = Duration::from_secs(300);
 
-/// `RATE_LIMIT_STORE_URL` (`redis://` or `redis+sentinel://`, default the local Valkey),
+/// `RATE_LIMIT_STORE_URL` (`redis://`, `rediss://`, `redis+sentinel://` or `rediss+sentinel://`,
+/// default the local Valkey), `RATE_LIMIT_STORE_CA_FILE` (a PEM file, only with a TLS URL),
 /// `RATE_LIMIT_STORE_TIMEOUT` (1ms to 50ms, default 10ms) and `RATE_LIMIT_BREAKER_OPEN_DURATION`
 /// (1s to 5m, default 5s).
 ///
@@ -939,6 +943,7 @@ fn rate_limit_settings(collector: &mut Collector, args: &GatewayArgs) -> Option<
         "RATE_LIMIT_STORE_URL",
         rate_limit_store(args.rate_limit_store_url.as_deref()),
     );
+    let store_ca = rate_limit_store_ca(collector, args, store.as_ref());
     let timeout = collector.collect(
         "RATE_LIMIT_STORE_TIMEOUT",
         rate_limit_store_timeout(args.rate_limit_store_timeout.as_deref()),
@@ -951,6 +956,7 @@ fn rate_limit_settings(collector: &mut Collector, args: &GatewayArgs) -> Option<
     let graphql_parse = graphql_parse_budget(collector, args);
     Some(RateLimitSettings {
         store: store?,
+        store_ca: store_ca?.certificates(),
         store_timeout: timeout?,
         breaker_open_duration: breaker?,
         guard: guard?,
@@ -1001,8 +1007,66 @@ fn rate_limit_guard_period(raw: Option<&str>) -> Parsed<Duration> {
 }
 
 fn rate_limit_store(raw: Option<&str>) -> Parsed<ValkeyEndpoint> {
-    ValkeyEndpoint::parse(raw.unwrap_or(DEFAULT_RATE_LIMIT_STORE_URL))
-        .map_err(|error| format!("must be a redis:// or redis+sentinel:// URL: {error}"))
+    ValkeyEndpoint::parse(raw.unwrap_or(DEFAULT_RATE_LIMIT_STORE_URL)).map_err(|error| {
+        format!(
+            "must be a redis://, rediss://, redis+sentinel:// or rediss+sentinel:// URL: {error}"
+        )
+    })
+}
+
+/// What `RATE_LIMIT_STORE_CA_FILE` resolved to.
+enum StoreCa {
+    /// The variable is unset: the store is verified against the system roots.
+    Absent,
+    /// The CA certificates of the file.
+    Present(ValkeyCaCertificates),
+}
+
+impl StoreCa {
+    /// The certificates, when the variable named a file.
+    fn certificates(self) -> Option<ValkeyCaCertificates> {
+        match self {
+            Self::Absent => None,
+            Self::Present(ca) => Some(ca),
+        }
+    }
+}
+
+/// `RATE_LIMIT_STORE_CA_FILE`: unset, or a readable file of PEM certificates and a TLS store URL
+/// (`rediss://` or `rediss+sentinel://`) to apply them to.
+///
+/// `None` when a problem was reported.
+fn rate_limit_store_ca(
+    collector: &mut Collector,
+    args: &GatewayArgs,
+    store: Option<&ValkeyEndpoint>,
+) -> Option<StoreCa> {
+    let Some(raw) = args.rate_limit_store_ca_file.as_deref() else {
+        return Some(StoreCa::Absent);
+    };
+    if store.is_some_and(|endpoint| !endpoint.is_tls()) {
+        return collector.reject(
+            "RATE_LIMIT_STORE_CA_FILE",
+            "is only used with a rediss:// or rediss+sentinel:// RATE_LIMIT_STORE_URL",
+        );
+    }
+    let path = collector.collect("RATE_LIMIT_STORE_CA_FILE", required(Some(raw)))?;
+    let pem = match std::fs::read(&path) {
+        Ok(pem) => pem,
+        Err(error) => {
+            return collector.reject(
+                "RATE_LIMIT_STORE_CA_FILE",
+                &format!("must name a readable file: {}", error.kind()),
+            );
+        }
+    };
+    match ValkeyCaCertificates::from_pem(&pem) {
+        Ok(ca) => Some(StoreCa::Present(ca)),
+        Err(error) => collector.reject(
+            "RATE_LIMIT_STORE_CA_FILE",
+            &format!("must name a PEM file of CA certificates: {error}"),
+        ),
+    }
 }
 
 fn rate_limit_store_timeout(raw: Option<&str>) -> Parsed<Duration> {

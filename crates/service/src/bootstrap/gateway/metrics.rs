@@ -1,7 +1,7 @@
 //! The metrics registry (Story 16.2, NFR-20, NFR-27).
 //!
 //! Every metric of NFR-27 is a `tracing` event that carries a `metric` field and the reading in
-//! the field that [`catalogue`] names for it. The [`MetricsLayer`] of the process subscriber folds
+//! the field that [`catalogue`] names for it. The `MetricsLayer` of the process subscriber folds
 //! those events into a registry, and `GET /metrics` renders the registry in the Prometheus text
 //! format: on the probe listener of the gateway and, outside `/api`, on `iam-control`. The route
 //! is no part of the REST or GraphQL contract, so the contract snapshots do not change.

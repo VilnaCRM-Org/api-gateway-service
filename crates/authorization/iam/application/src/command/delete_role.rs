@@ -1,17 +1,24 @@
 //! Deletes a custom role and revokes every assignment of it (FR-23).
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use iam_domain::{
     ActorRef, BulkChunker, BulkKind, BulkOperation, BulkOperationId, BulkOperationRepository,
     BulkRoleTargetStore, ChangeId, ChangeStatement, DecisionEffect, EntityVersion, GuardCheck,
-    IamChange, IamChangeParts, IamUnitOfWork, IdempotencyRequest, Role, RoleId, RoleName,
-    RoleRepository, RoleStamp, RoleStatement, UserRole, UserRoleId, UserRoleRepository,
+    IamChange, IamChangeParts, IamUnitOfWork, IdempotencyRequest, PolicyVersion,
+    RejectedAttemptLog, Role, RoleId, RoleName, RoleRepository, RoleStamp, RoleStatement,
+    SubjectRef, UserRole, UserRoleId, UserRolePageQuery, UserRoleRepository,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
 use super::role_deletion::{self, PAGE_LIMIT, Revocation, page_query};
+use super::system_role_refusal::{RoleAttempt, audited};
 use crate::error::IamError;
+use crate::guarded_unit_of_work::{GuardedUnitOfWork, subject_of};
+
+/// The audit action of a deleted role.
+const AUDIT_ACTION: &str = "role.delete";
 
 /// The largest number of assignments that one deletion revokes in one transaction when no bulk
 /// path is configured.
@@ -31,6 +38,31 @@ pub struct BulkDeletionPath {
     pub targets: Arc<dyn BulkRoleTargetStore>,
     /// The chunk size: `BULK_CHUNK_ENTITIES`.
     pub chunker: BulkChunker,
+    /// The guard that checks the rights of the actor before the operation is recorded, as the
+    /// unit of work does for the single change (FR-25).
+    pub guard: Arc<GuardedUnitOfWork>,
+}
+
+/// The repositories and the buffer that a deletion reads and writes before it decides.
+#[derive(Debug, Clone)]
+pub struct DeleteRoleReads {
+    /// The roles.
+    pub roles: Arc<dyn RoleRepository>,
+    /// The assignments of the role.
+    pub user_roles: Arc<dyn UserRoleRepository>,
+    /// The buffer that receives the refusal of a system role (FR-49).
+    pub rejected_attempts: Arc<dyn RejectedAttemptLog>,
+}
+
+/// The attempt to delete the role `role_id` as `actor` at `occurred_at`, for the refusal of a
+/// system role.
+const fn attempt_of(role_id: RoleId, actor: &ActorRef, occurred_at: SystemTime) -> RoleAttempt<'_> {
+    RoleAttempt {
+        action: AUDIT_ACTION,
+        role_id,
+        actor,
+        occurred_at,
+    }
 }
 
 /// The assignments of a role that a deletion revokes.
@@ -71,32 +103,35 @@ impl Command for DeleteRoleCommand {
 /// the aggregates check the kind and the version and record `iam.role.deleted` and one
 /// `iam.user_role.revoked` per assignment, and commits the deletion, the revocations, the events
 /// and the audit records through the unit of work in one transaction. The change takes the next
-/// policy version, because former holders lose access.
+/// policy version, because former holders lose access. A system role is refused as
+/// [`IamError::Forbidden`] and the refusal is offered to the buffer of rejected attempts (reason
+/// `system_role`, FR-49).
 #[derive(Debug)]
 pub struct DeleteRoleCommandHandler {
     roles: Arc<dyn RoleRepository>,
     user_roles: Arc<dyn UserRoleRepository>,
     unit_of_work: Arc<dyn IamUnitOfWork>,
+    rejected_attempts: Arc<dyn RejectedAttemptLog>,
     clock: Arc<dyn Clock>,
     uuid_generator: Arc<dyn UuidGenerator>,
     bulk: Option<BulkDeletionPath>,
 }
 
 impl DeleteRoleCommandHandler {
-    /// A handler over the role and assignment repositories, the unit of work, the clock and the
-    /// identifier source.
+    /// A handler over the repositories and the buffer of rejected attempts it reads and writes, the
+    /// unit of work, the clock and the identifier source.
     #[must_use]
-    pub const fn new(
-        roles: Arc<dyn RoleRepository>,
-        user_roles: Arc<dyn UserRoleRepository>,
+    pub fn new(
+        reads: DeleteRoleReads,
         unit_of_work: Arc<dyn IamUnitOfWork>,
         clock: Arc<dyn Clock>,
         uuid_generator: Arc<dyn UuidGenerator>,
     ) -> Self {
         Self {
-            roles,
-            user_roles,
+            roles: reads.roles,
+            user_roles: reads.user_roles,
             unit_of_work,
+            rejected_attempts: reads.rejected_attempts,
             clock,
             uuid_generator,
             bulk: None,
@@ -181,12 +216,19 @@ impl DeleteRoleCommandHandler {
             actor: command.actor.clone(),
             occurred_at: now,
         };
-        Role::restore(role.parts().clone()).delete(Some(command.expected), 0, stamp)?;
+        let attempt = attempt_of(role.parts().id, &command.actor, now);
+        let deleted = Role::restore(role.parts().clone()).delete(Some(command.expected), 0, stamp);
+        audited(self.rejected_attempts.as_ref(), deleted, attempt)?;
+        let held = self.own_assignment(&command.actor, command.role_id).await?;
+        let decided = bulk
+            .guard
+            .check_role_deletion(&command.actor, command.role_id, held)
+            .await?;
         let id = BulkOperationId::from_uuid(command.change_id.as_uuid());
         let total = u64::try_from(assignments)
             .unwrap_or(u64::MAX)
             .saturating_add(1);
-        let operation = BulkOperation::pending(
+        let mut operation = BulkOperation::pending(
             id,
             BulkKind::RoleDeletion,
             total,
@@ -196,7 +238,60 @@ impl DeleteRoleCommandHandler {
         .map_err(|_invalid| IamError::Conflict)?;
         bulk.targets.insert(id, command.role_id).await?;
         bulk.operations.insert(&operation).await?;
-        Ok(())
+        self.confirm_bulk(bulk, &mut operation, decided, command)
+            .await
+    }
+
+    /// Checks the actor's policy again when its version moved since the guard decided, so that a
+    /// revocation of the grant keys between the check and the recording cannot let the deletion
+    /// run: a refusal fails the recorded operation before the runner commits a chunk.
+    async fn confirm_bulk(
+        &self,
+        bulk: &BulkDeletionPath,
+        operation: &mut BulkOperation,
+        decided: Option<PolicyVersion>,
+        command: &DeleteRoleCommand,
+    ) -> Result<(), IamError> {
+        let held = self.own_assignment(&command.actor, command.role_id).await?;
+        let confirmed = bulk
+            .guard
+            .confirm_role_deletion(&command.actor, command.role_id, held, decided)
+            .await;
+        if confirmed.is_err() {
+            operation
+                .fail("the guard refused the deletion", self.clock.now())
+                .map_err(|_refused| IamError::Conflict)?;
+            bulk.operations.save(operation).await?;
+        }
+        Ok(confirmed?)
+    }
+
+    /// The subject of `actor` when it holds an assignment of the role, so that the guard refuses
+    /// the deletion that would revoke the assignment of the actor itself (FR-25).
+    async fn own_assignment(
+        &self,
+        actor: &ActorRef,
+        role_id: RoleId,
+    ) -> Result<Vec<SubjectRef>, IamError> {
+        let Some(subject) = subject_of(actor) else {
+            return Ok(Vec::new());
+        };
+        let query = UserRolePageQuery {
+            limit: 1,
+            after: None,
+            subject_kind: Some(subject.kind()),
+            subject_id: Some(subject.id().to_string()),
+            role_id: Some(role_id),
+            project_id: None,
+            include_expired: true,
+            now: self.clock.now(),
+        };
+        let held = self.user_roles.find_page(&query).await?;
+        Ok(if held.is_empty() {
+            Vec::new()
+        } else {
+            vec![subject]
+        })
     }
 
     /// The change that deletes the role: the deletion, the revocations, the events and the audit
@@ -229,7 +324,9 @@ impl DeleteRoleCommandHandler {
             actor: actor.clone(),
             occurred_at: self.clock.now(),
         };
-        role.delete(Some(expected), revoked, stamp.clone())?;
+        let attempt = attempt_of(before.id, &stamp.actor, stamp.occurred_at);
+        let deleted = role.delete(Some(expected), revoked, stamp.clone());
+        audited(self.rejected_attempts.as_ref(), deleted, attempt)?;
         let mut events = role.pull_envelopes()?;
         let summaries = role_deletion::summaries(&before, role.parts(), revoked);
         let key = idempotency.as_ref().map(|request| &request.key);

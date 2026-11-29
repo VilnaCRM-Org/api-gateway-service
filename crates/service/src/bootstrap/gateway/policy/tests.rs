@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use iam_domain::{
@@ -15,7 +15,9 @@ use test_support::rng::FakeRng;
 use test_support::topic_inspector::FakeTopicInspector;
 use tokio::sync::watch;
 
-use super::{BOOTSTRAP_TASK, PolicyAdapters, TailAdapters, TailSettings, start_policy};
+use super::{
+    BOOTSTRAP_TASK, BootstrapBackoff, PolicyAdapters, TailAdapters, TailSettings, start_policy,
+};
 use crate::bootstrap::{TaskMode, TaskSupervisor};
 
 const BOUND: Duration = Duration::from_secs(5);
@@ -733,4 +735,92 @@ async fn a_rebootstrap_over_a_shorter_topic_lowers_the_high_water() {
         !adapters.high_water.covers(40),
         "an old end must not cover the head offsets of a recreated topic"
     );
+}
+
+/// A topic that cannot be read until it is repaired.
+#[derive(Debug)]
+struct RepairableLog {
+    inner: FakePolicyBootstrapLog,
+    broken: AtomicBool,
+    attempts: AtomicUsize,
+}
+
+impl RepairableLog {
+    fn refusing(&self) -> Option<PolicyLogTailError> {
+        self.broken.load(Ordering::SeqCst).then(|| {
+            PolicyLogTailError::Unavailable(Box::new(std::io::Error::other(
+                "the topic holds a malformed record",
+            )))
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl iam_domain::PolicyBootstrapLog for RepairableLog {
+    async fn stable_end(&self) -> Result<i64, PolicyLogTailError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        match self.refusing() {
+            Some(error) => Err(error),
+            None => self.inner.stable_end().await,
+        }
+    }
+
+    async fn read_framed(
+        &self,
+        from: i64,
+        up_to: i64,
+    ) -> Result<Vec<iam_domain::FramedRecord>, PolicyLogTailError> {
+        match self.refusing() {
+            Some(error) => Err(error),
+            None => self.inner.read_framed(from, up_to).await,
+        }
+    }
+
+    async fn close(&self) {
+        self.inner.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_pod_whose_bootstrap_failed_recovers_once_the_topic_is_repaired() {
+    let log = Arc::new(RepairableLog {
+        inner: FakePolicyBootstrapLog::with(Vec::new()),
+        broken: AtomicBool::new(true),
+        attempts: AtomicUsize::new(0),
+    });
+    let mut adapters = adapters(FakePolicyBootstrapLog::with(Vec::new()));
+    adapters.log = Arc::<RepairableLog>::clone(&log);
+    adapters.backoff = BootstrapBackoff {
+        initial: Duration::from_millis(5),
+        max: Duration::from_millis(20),
+    };
+    let (stop, mut tasks) = supervisor();
+
+    let death = start_policy(&adapters, &mut tasks).unwrap();
+
+    eventually(|| log.attempts.load(Ordering::SeqCst) >= 4).await;
+    assert!(
+        adapters.cell.current().is_none(),
+        "the pod stays without a snapshot while the topic is broken"
+    );
+    assert!(!adapters.status.is_bootstrapped());
+    log.broken.store(false, Ordering::SeqCst);
+    wait_for_snapshot(&adapters).await;
+    assert!(adapters.status.is_bootstrapped());
+    stop.send_replace(true);
+    assert_eq!(tasks.stop(BOUND).await, crate::bootstrap::TaskStop::Drained);
+    drop(death);
+}
+
+#[test]
+fn the_bootstrap_backoff_doubles_from_its_start_and_stops_at_its_bound() {
+    let backoff = BootstrapBackoff::DEFAULT;
+
+    let seconds: Vec<u64> = (1..=8)
+        .map(|failure| backoff.delay(failure).as_secs())
+        .collect();
+
+    assert_eq!(seconds, [1, 2, 4, 8, 16, 30, 30, 30]);
+    assert_eq!(backoff.delay(0), backoff.initial);
+    assert_eq!(backoff.delay(u32::MAX), backoff.max);
 }

@@ -670,15 +670,23 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub readiness_az_floor: Option<String>,
-    /// `redis://` URL of the Valkey that holds the shared rate counters, or
-    /// `redis+sentinel://host[:port],host[:port]/service` for a Sentinel group (default
-    /// `redis://localhost:6379`).
+    /// `redis://` or `rediss://` (TLS) URL of the Valkey that holds the shared rate counters, or
+    /// `redis+sentinel://host[:port],host[:port]/service` (`rediss+sentinel://` for TLS) for a
+    /// Sentinel group (default `redis://localhost:6379`).
     #[arg(
         long = "rate-limit-store-url",
         env = "RATE_LIMIT_STORE_URL",
         hide_env_values = true
     )]
     pub rate_limit_store_url: Option<String>,
+    /// PEM file of the CA certificates that anchor the TLS of the shared rate counters, only with
+    /// a `rediss://` or `rediss+sentinel://` URL (default: the certificate store of the host).
+    #[arg(
+        long = "rate-limit-store-ca-file",
+        env = "RATE_LIMIT_STORE_CA_FILE",
+        hide_env_values = true
+    )]
+    pub rate_limit_store_ca_file: Option<String>,
     /// The longest one call of the shared rate counters may take, 1ms to 50ms (default `10ms`).
     #[arg(
         long = "rate-limit-store-timeout",

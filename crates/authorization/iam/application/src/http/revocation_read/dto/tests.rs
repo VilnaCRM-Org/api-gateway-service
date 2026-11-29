@@ -20,7 +20,7 @@ fn params(value: serde_json::Value) -> ListSessionRevocationsParams {
 
 fn violation_of(error: IamError) -> (String, String) {
     let IamError::Invalid(violations) = error else {
-        panic!("not a validation failure: {error:?}");
+        panic!("not a validation failure");
     };
     (
         violations[0].property_path.clone(),

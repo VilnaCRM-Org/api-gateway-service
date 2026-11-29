@@ -55,6 +55,7 @@ metadata:
   name: default-deny-ingress
   namespace: loki
 spec:
+  # prettier-ignore
   podSelector: { }
   policyTypes: [Ingress]
 ---
@@ -64,10 +65,12 @@ metadata:
   name: loki-internal
   namespace: loki
 spec:
+  # prettier-ignore
   podSelector: { }
   policyTypes: [Ingress]
   ingress:
     - from:
+        # prettier-ignore
         - podSelector: { }
       ports:
         - protocol: TCP

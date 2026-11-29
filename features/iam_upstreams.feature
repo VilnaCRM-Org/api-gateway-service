@@ -334,7 +334,7 @@ Feature: IAM upstreams
     Then the GraphQL error code should be "FORBIDDEN"
     And the upstream "payment" should be stored 0 times
     And the outbox should hold 1 "iam.upstream.created" event
-    And the audit log should hold 2 route-scope-denied "upstream.create" records
+    And the audit log should hold 1 route-scope-denied "upstream.create" record within one second
 
   Scenario: Any write on a system upstream is a conflict and is audited over REST and GraphQL
     Given a caller authenticated as an administrator that holds iam:route:core only
@@ -357,3 +357,83 @@ Feature: IAM upstreams
     And the audit log should hold 1 system-entry "upstream.delete" record within one second
     And the outbox should hold 0 "iam.upstream.updated" events
     And the outbox should hold 0 "iam.upstream.deleted" events
+
+  Scenario: Only a holder of iam:upstream:credentials creates an upstream that forwards the credentials over REST and GraphQL
+    Given a caller authenticated as an administrator that holds iam:route:core only
+    When POST request is sent to "/api/upstreams" with body:
+      """
+      {"name": "core", "namespace": "platform", "service": "core-service", "catalogService": "core", "forwardCredentials": true, "port": 8080, "protocol": "h2c"}
+      """
+    Then the response status code should be 403
+    When the GraphQL operation is sent:
+      """
+      mutation { createUpstream(input: {name: "core", namespace: "platform", service: "core-service", catalogService: "core", forwardCredentials: true, port: 8080, protocol: "h2c"}) { id } }
+      """
+    Then the GraphQL error code should be "FORBIDDEN"
+    And the upstream "core" should be stored 0 times
+    And the audit log should hold 1 rejected "upstream.create" record with the reason "forward_credentials_forbidden" within one second
+    And the outbox should hold 0 "iam.upstream.created" events
+    When POST request is sent to "/api/upstreams" with body:
+      """
+      {"name": "core", "namespace": "platform", "service": "core-service", "catalogService": "core", "forwardCredentials": false, "port": 8080, "protocol": "h2c"}
+      """
+    Then the response status code should be 201
+    And the JSON boolean at "/forwardCredentials" should be false
+
+  Scenario: A holder of iam:upstream:credentials creates an upstream that forwards the credentials
+    Given a caller authenticated as the bootstrapped administrator
+    When POST request is sent to "/api/upstreams" with body:
+      """
+      {"name": "core", "namespace": "platform", "service": "core-service", "catalogService": "core", "forwardCredentials": true, "port": 8080, "protocol": "h2c"}
+      """
+    Then the response status code should be 201
+    And the JSON boolean at "/forwardCredentials" should be true
+    And the outbox should hold 1 "iam.upstream.created" event
+
+  Scenario: Only a holder of iam:upstream:credentials turns forwardCredentials on, and turning it off needs no extra key
+    Given a caller authenticated as the bootstrapped administrator
+    And an upstream exists with name "core"
+    And the If-Match header is the ETag of the last response
+    When PATCH request is sent to "/api/upstreams/{id}" with body:
+      """
+      {"forwardCredentials": true}
+      """
+    Then the response status code should be 200
+    Given a caller authenticated as an administrator that holds iam:route:core only
+    And the If-Match header '"2"'
+    When PATCH request is sent to "/api/upstreams/{id}" with body:
+      """
+      {"port": 9090}
+      """
+    Then the response status code should be 403
+    When PATCH request is sent to "/api/upstreams/{id}" with body:
+      """
+      {"service": "other-service"}
+      """
+    Then the response status code should be 403
+    And the audit log should hold 1 rejected "upstream.update" record with the reason "forward_credentials_forbidden" within one second
+    When PATCH request is sent to "/api/upstreams/{id}" with body:
+      """
+      {"connectTimeoutMs": 2000}
+      """
+    Then the response status code should be 200
+    And the JSON boolean at "/forwardCredentials" should be true
+    Given the If-Match header '"3"'
+    When PATCH request is sent to "/api/upstreams/{id}" with body:
+      """
+      {"forwardCredentials": false}
+      """
+    Then the response status code should be 200
+    And the JSON boolean at "/forwardCredentials" should be false
+    Given the If-Match header '"4"'
+    When PATCH request is sent to "/api/upstreams/{id}" with body:
+      """
+      {"forwardCredentials": true}
+      """
+    Then the response status code should be 403
+    When the GraphQL operation is sent:
+      """
+      mutation { updateUpstream(input: {id: "{id}", expectedVersion: 4, forwardCredentials: true}) { id } }
+      """
+    Then the GraphQL error code should be "FORBIDDEN"
+    And the audit log should hold 1 rejected "upstream.update" record with the reason "forward_credentials_forbidden" within one second

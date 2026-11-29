@@ -298,7 +298,7 @@ pub(crate) async fn list_upstreams(
             content_type = "application/problem+json",
             headers(("www-authenticate" = String, description = "The `Bearer` challenge."))
         ),
-        (status = 403, description = "The caller lacks the operation key or the route key of the catalogue service.", body = Problem, content_type = "application/problem+json"),
+        (status = 403, description = "The caller lacks the operation key, the route key of the catalogue service or, to turn `forwardCredentials` on, `iam:upstream:credentials`.", body = Problem, content_type = "application/problem+json"),
         (status = 409, description = "An upstream with this name exists, or the upstream belongs to the `iam` service.", body = Problem, content_type = "application/problem+json"),
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),
@@ -425,7 +425,7 @@ pub async fn get_one(
             content_type = "application/problem+json",
             headers(("www-authenticate" = String, description = "The `Bearer` challenge."))
         ),
-        (status = 403, description = "The caller lacks the operation key or the route key of the catalogue service.", body = Problem, content_type = "application/problem+json"),
+        (status = 403, description = "The caller lacks the operation key, the route key of the catalogue service or, to turn `forwardCredentials` on, `iam:upstream:credentials`.", body = Problem, content_type = "application/problem+json"),
         (status = 404, description = "Upstream not found.", body = Problem, content_type = "application/problem+json"),
         (status = 409, description = "The upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.", body = Problem, content_type = "application/problem+json"),
         (status = 412, description = "`If-Match` is not the current version.", body = Problem, content_type = "application/problem+json"),

@@ -36,7 +36,7 @@ pub struct CreateUpstreamInput {
     pub service: String,
     /// The catalogue service whose keys authorize the routes of this upstream.
     pub catalog_service: String,
-    /// Whether the credentials of the caller are forwarded to the upstream; default `false`.
+    /// Whether the credentials of the caller are forwarded to the upstream; default `false`; `true` needs `iam:upstream:credentials`.
     pub forward_credentials: Option<bool>,
     /// The port of the Service, from 1 to 65,535.
     pub port: i64,
@@ -74,7 +74,7 @@ pub struct UpdateUpstreamInput {
     pub service: Option<String>,
     /// The catalogue service whose keys authorize the routes of this upstream.
     pub catalog_service: Option<String>,
-    /// Whether the credentials of the caller are forwarded to the upstream.
+    /// Whether the credentials of the caller are forwarded to the upstream; turning it on needs `iam:upstream:credentials`.
     pub forward_credentials: Option<bool>,
     /// The port of the Service, from 1 to 65,535.
     pub port: Option<i64>,

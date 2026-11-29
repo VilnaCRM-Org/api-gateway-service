@@ -77,9 +77,16 @@ jobs:
     env:
       APP_IMAGE: service-under-test:prod
       BUILD_IMAGE: '0'
+      # PLAINTEXT Kafka of the compose broker is accepted only with APP_ENV dev or test (the gateway service sets dev).
+      APP_ENV: test
       GATEWAY_URL: http://localhost:8443
       GATEWAY_EXPECT_1001: 'true'
       STREAM_IDLE_TIMEOUT: 2s
+      # The gateway reaches the stub upstream `load-stub` (service gateway-stub of the profile gateway) through this file.
+      UPSTREAM_ENDPOINTS_HOST_FILE: ./config/upstream/gateway-load-endpoints.json
+      # Without the development override (it would replace the image of `app` with the development build): every
+      # compose call of the job runs the image under test from docker-compose.yml alone.
+      COMPOSE_FILE: docker-compose.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,7 +100,15 @@ jobs:
           tags: ${{ env.APP_IMAGE }}
           cache-from: type=gha,scope=prod-image
       - run: scripts/ci/gateway-load-env.sh >> "$GITHUB_ENV"
-      - run: make start-deps DEPS="iam-gateway valkey loki"
+      # The control plane first (`app` brings the database, the migrations, the broker and its topics): the gateway
+      # bootstraps its snapshot from the state topic, so the first administrator and the seeded IAM routes (written to
+      # the outbox, published by the relay of `app`) must exist before the gateway starts and is waited for.
+      - run: make start-deps DEPS="app valkey loki gateway-stub"
+      - run: docker compose exec -T app /app/service iam-bootstrap --admin-service "$IAM_BOOTSTRAP_ADMIN" --iam-host iam.load.test
+      # The stub upstream, its routes (host localhost), its catalogue and the grants of the reader token, written
+      # through the management API of `app` as the bootstrapped administrator.
+      - run: scripts/ci/gateway-load-seed.sh
+      - run: make start-deps DEPS="iam-gateway"
       - run: make smoke-load-tests
       - if: ${{ failure() }}
         run: docker compose --profile gateway logs --no-color

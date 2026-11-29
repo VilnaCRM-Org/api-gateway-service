@@ -406,7 +406,7 @@ input CreateUpstreamInput {
   connectTimeoutMs: Int
   "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
-  "Whether the credentials of the caller are forwarded to the upstream; default `false`."
+  "Whether the credentials of the caller are forwarded to the upstream; default `false`; `true` needs `iam:upstream:credentials`."
   forwardCredentials: Boolean
   "Makes the creation safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
   idempotencyKey: String
@@ -744,7 +744,7 @@ type Mutation {
   createRole(input: CreateRoleInput!): Role!
   "Registers a route of one host, a set of methods and a path pattern that the gateway forwards to an upstream, at version 1, writes its `route/<id>` state record, takes the next policy version and records `iam.route.created`. The caller needs `iam:route:{service}` or `iam:route:*`, and `iam:route:anonymous` to make the route anonymous or audit-only. The route `service` must equal the `catalogService` of its upstream. A route that overlaps another route of its host, or whose candidate route table the gateway could not build, is refused with `CONFLICT`, and so is a route of the `iam` service. A repeated `idempotencyKey` with the same input within 24 hours returns the original result."
   createRoute(input: CreateRouteInput!): Route!
-  "Registers an upstream at version 1, writes its `upstream/<name>` state record, takes the next policy version and records `iam.upstream.created`. The caller needs `iam:route:{catalogService}` or `iam:route:*`; an upstream of the `iam` service is refused with `CONFLICT`. A repeated `idempotencyKey` with the same input within 24 hours returns the original result."
+  "Registers an upstream at version 1, writes its `upstream/<name>` state record, takes the next policy version and records `iam.upstream.created`. The caller needs `iam:route:{catalogService}` or `iam:route:*`, and `iam:upstream:credentials` to forward the credentials of the caller (`forwardCredentials: true`); an upstream of the `iam` service is refused with `CONFLICT`. A repeated `idempotencyKey` with the same input within 24 hours returns the original result."
   createUpstream(input: CreateUpstreamInput!): Upstream!
   "Deletes a rate policy when `expectedVersion` is the current version and no route references it: the rate policy leaves the listings at once, the next policy version is committed, and `iam.rate_policy.deleted` and an audit record are written. A rate policy that a route references fails with `CONFLICT`."
   deleteRatePolicy(input: DeleteRatePolicyInput!): DeleteRatePolicyPayload!
@@ -778,7 +778,7 @@ type Mutation {
   updateRole(input: UpdateRoleInput!): Role!
   "Changes the members named in the input when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.route.updated`. The caller needs `iam:route:{service}` or `iam:route:*` for the service before and after the change, and `iam:route:anonymous` to change `anonymous` or `enforcement`; a system route and one of the `iam` service are refused with `CONFLICT`. A null `cors` removes the CORS policy."
   updateRoute(input: UpdateRouteInput!): Route!
-  "Changes the settings named in the input when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change; a system upstream and one of the `iam` service are refused with `CONFLICT`."
+  "Changes the settings named in the input when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change, and `iam:upstream:credentials` to turn `forwardCredentials` on; a system upstream and one of the `iam` service are refused with `CONFLICT`."
   updateUpstream(input: UpdateUpstreamInput!): Upstream!
   "Sets, extends, shortens or clears the expiry of an assignment when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.user_role.updated`. `expiresAt` is required: a time in the future, or null to clear the expiry."
   updateUserRole(input: UpdateUserRoleInput!): UserRole!
@@ -1800,7 +1800,7 @@ input UpdateUpstreamInput {
   consistency: String
   "The version the caller read; required, and the update is refused when it is not the current one."
   expectedVersion: Int
-  "Whether the credentials of the caller are forwarded to the upstream."
+  "Whether the credentials of the caller are forwarded to the upstream; turning it on needs `iam:upstream:credentials`."
   forwardCredentials: Boolean
   "The upstream to change."
   id: ID!

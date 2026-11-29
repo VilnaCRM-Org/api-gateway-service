@@ -36,6 +36,7 @@ pub mod seed_iam_gateway;
 pub mod set_global_token_cutoff;
 pub mod set_role_permissions;
 pub(crate) mod spec_retirement;
+pub(crate) mod system_role_refusal;
 pub mod update_rate_policy;
 pub mod update_role;
 pub mod update_route;

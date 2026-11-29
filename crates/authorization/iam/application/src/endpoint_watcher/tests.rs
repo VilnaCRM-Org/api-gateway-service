@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iam_domain::{
@@ -9,7 +9,7 @@ use test_support::endpoint_watch::FakeEndpointWatch;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::{EndpointWatcher, WatcherSettings};
+use super::{EndpointWatcher, TargetFeed, WatcherSettings};
 use crate::endpoint_directory::{EndpointDirectory, EndpointView, ZoneSource};
 
 const SETTLE: Duration = Duration::from_secs(5);
@@ -287,4 +287,96 @@ fn the_default_settings_hold_a_watch_longer_than_the_source_does() {
 
     assert!(settings.watch_timeout > Duration::from_secs(300));
     assert_eq!(EndpointWatcher::name(), "endpoint-watcher");
+}
+
+fn upstream_target(service: &str) -> WatchTarget {
+    WatchTarget {
+        namespace: "core-service".to_owned(),
+        service: service.to_owned(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn services_named_by_the_feed_are_watched_when_they_appear() {
+    let source = Arc::new(FakeEndpointWatch::new());
+    source.set_slice(&upstream_target("echo"), "a", vec![healthy("10.0.1.1")]);
+    source.set_slice(&upstream_target("slow"), "a", vec![healthy("10.0.2.1")]);
+    let wanted = Arc::new(Mutex::new(Vec::<WatchTarget>::new()));
+    let feed: TargetFeed = {
+        let wanted = Arc::clone(&wanted);
+        Arc::new(move || wanted.lock().unwrap().clone())
+    };
+    let directory = Arc::new(EndpointDirectory::new(ZoneSource {
+        peers: target(),
+        pod: None,
+        explicit: None,
+    }));
+    let view = directory.view();
+    let (stop, shutdown) = watch::channel(false);
+    let port: Arc<dyn EndpointWatch> = Arc::<FakeEndpointWatch>::clone(&source);
+    let watcher = EndpointWatcher::new(port, directory, Vec::new(), settings())
+        .discovering(feed, Duration::from_millis(200));
+    let task = tokio::spawn(watcher.run(shutdown));
+
+    Running::settle().await;
+    assert_eq!(source.list_calls().len(), 0);
+    assert_eq!(view.offered(&upstream_target("echo")).len(), 0);
+
+    wanted.lock().unwrap().push(upstream_target("echo"));
+    Running::settle().await;
+    assert_eq!(view.offered(&upstream_target("echo")).len(), 1);
+    assert_eq!(view.offered(&upstream_target("slow")).len(), 0);
+
+    wanted.lock().unwrap().push(upstream_target("slow"));
+    wanted.lock().unwrap().push(upstream_target("echo"));
+    Running::settle().await;
+    assert_eq!(view.offered(&upstream_target("slow")).len(), 1);
+    let echo_lists = source
+        .list_calls()
+        .iter()
+        .filter(|call| **call == upstream_target("echo"))
+        .count();
+    assert_eq!(echo_lists, 1, "a named Service is tracked once");
+
+    stop.send_replace(true);
+    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_a_watcher_that_discovers_targets() {
+    let source = Arc::new(FakeEndpointWatch::new());
+    let feed: TargetFeed = Arc::new(Vec::new);
+    let directory = Arc::new(EndpointDirectory::new(ZoneSource {
+        peers: target(),
+        pod: None,
+        explicit: None,
+    }));
+    let (stop, shutdown) = watch::channel(false);
+    let port: Arc<dyn EndpointWatch> = Arc::<FakeEndpointWatch>::clone(&source);
+    let watcher = EndpointWatcher::new(port, directory, Vec::new(), settings())
+        .discovering(feed, Duration::from_millis(200));
+    let task = tokio::spawn(watcher.run(shutdown));
+    Running::settle().await;
+
+    stop.send_replace(true);
+    task.await.unwrap();
+}
+
+#[test]
+fn the_debug_form_of_a_discovering_watcher_names_the_interval_and_hides_the_feed() {
+    let source: Arc<dyn EndpointWatch> = Arc::new(FakeEndpointWatch::new());
+    let feed: TargetFeed = Arc::new(Vec::new);
+    let directory = Arc::new(EndpointDirectory::new(ZoneSource {
+        peers: target(),
+        pod: None,
+        explicit: None,
+    }));
+    let watcher = EndpointWatcher::new(source, directory, Vec::new(), settings())
+        .discovering(feed, Duration::from_millis(200));
+
+    let shown = format!("{watcher:?}");
+
+    assert!(shown.contains("Discovery"), "{shown}");
+    assert!(shown.contains("every: 200ms"), "{shown}");
+    assert!(!shown.contains("feed"), "{shown}");
 }

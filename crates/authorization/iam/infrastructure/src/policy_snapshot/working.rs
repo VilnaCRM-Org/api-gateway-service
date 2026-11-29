@@ -84,6 +84,13 @@ impl Working {
         self.upstream(self.upstream_ids.get(&id)?)
     }
 
+    pub(super) fn upstreams(&self) -> Vec<&UpstreamState> {
+        self.upstream_ids
+            .values()
+            .filter_map(|name| self.upstream(name))
+            .collect()
+    }
+
     pub(super) fn role_set(&self, role: RoleId) -> Option<&CompiledRoleSet> {
         let Derived::Role(compiled) = &self.shards.get(&StateKey::Role(role))?.derived else {
             return None;

@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iam_domain::{
-    ActorRef, ChangeId, DecisionEffect, EntityVersion, GuardCheck, IamChange, IamChangeParts,
-    IamGatewaySeed, IamUnitOfWork, IdempotencyRequest, RejectedAttemptLog, RouteScopeGuard,
-    ServiceName, Upstream, UpstreamFields, UpstreamId, UpstreamParts, UpstreamProtocol,
-    UpstreamRepository, UpstreamSettingsDraft, UpstreamStamp, UpstreamStatement,
+    ActorRef, ChangeId, DecisionEffect, EntityVersion, ForwardCredentialsGuard, GuardCheck,
+    IamChange, IamChangeParts, IamGatewaySeed, IamUnitOfWork, IdempotencyRequest,
+    RejectedAttemptLog, RouteScopeGuard, ServiceName, Upstream, UpstreamFields, UpstreamId,
+    UpstreamParts, UpstreamProtocol, UpstreamRepository, UpstreamSettingsDraft, UpstreamStamp,
+    UpstreamStatement,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
@@ -121,7 +122,8 @@ impl Command for UpdateUpstreamCommand {
 /// checks the version and the name) and commits the update, its `iam.upstream.updated` event and
 /// its audit record through the unit of work in one transaction. The change asks the unit of work
 /// to check `RouteScopeGuard` for the catalogue service of the upstream before and after the
-/// change.
+/// change and, for an update that turns `forwardCredentials` on, `ForwardCredentialsGuard`
+/// (`iam:upstream:credentials`).
 #[derive(Debug)]
 pub struct UpdateUpstreamCommandHandler {
     upstreams: Arc<dyn UpstreamRepository>,
@@ -201,6 +203,7 @@ impl UpdateUpstreamCommandHandler {
         if RouteScopeGuard::check_changeable(&after_service, false).is_err() {
             return Err(self.refuse(upstream_id, &actor, now));
         }
+        let guard = guard_of(&before, &fields);
         let stamp = self.stamp(&actor, now);
         upstream.update(Some(expected), fields, stamp)?;
         let events = upstream.pull_envelopes()?;
@@ -217,7 +220,6 @@ impl UpdateUpstreamCommandHandler {
         };
         let audit = committed(self.uuid_generator.as_ref(), record)?;
         let statement = UpstreamStatement::update(&upstream, expected);
-        let services = services_of(before.settings.catalog_service(), after_service);
         let change = IamChange::new(IamChangeParts {
             change_id,
             effect: DecisionEffect::Affected,
@@ -227,7 +229,7 @@ impl UpdateUpstreamCommandHandler {
             entity_version: upstream.parts().version,
             idempotency,
         })?;
-        Ok(change.with_guard(GuardCheck::RouteScope { services }))
+        Ok(change.with_guard(guard))
     }
 
     /// The stamp of the change: a fresh event id, the actor and the time.
@@ -289,6 +291,21 @@ fn after_summary(before: &UpstreamParts, after: &UpstreamParts) -> String {
         changed.join(",")
     };
     format!("{} changed={names}", summary_of(after))
+}
+
+/// The check of the update: the route key of the catalogue service before and after the change,
+/// and the credentials key when the update turns `forwardCredentials` on.
+fn guard_of(before: &UpstreamParts, after: &UpstreamFields) -> GuardCheck {
+    GuardCheck::Upstream {
+        services: services_of(
+            before.settings.catalog_service(),
+            after.settings().catalog_service().clone(),
+        ),
+        credentials_key: ForwardCredentialsGuard::needs_key_on_update(
+            &before.settings,
+            after.settings(),
+        ),
+    }
 }
 
 /// The catalogue services of the entry before and after the change, each once.
