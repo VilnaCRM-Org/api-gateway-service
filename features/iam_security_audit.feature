@@ -15,6 +15,7 @@ Feature: IAM security audit log
     Given the first administrator is bootstrapped
     When DELETE request is sent to "/api/user-roles/{id}"
     Then the response status code should be 409
+    And the audit log should hold 1 rejected "user_role.revoke" record with reason "last_administrator" within one second
     When GET request is sent to "/api/security-audit-events?action=role.update"
     Then the response status code should be 200
     And the JSON array at "/items" should have 1 items
@@ -55,6 +56,7 @@ Feature: IAM security audit log
     Given the first administrator is bootstrapped
     When DELETE request is sent to "/api/user-roles/{id}"
     Then the response status code should be 409
+    And the audit log should hold 1 rejected "user_role.revoke" record with reason "last_administrator" within one second
     When the GraphQL operation is sent:
       """
       { securityAuditEvents(filter: {action: "role.update"}) { items { id seq actor action targetType targetId before after outcome policyVersion hash } nextCursor } }

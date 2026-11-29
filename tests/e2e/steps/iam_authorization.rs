@@ -22,6 +22,11 @@ const FORBIDDEN_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events 
 const ESCALATION_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events \
      WHERE outcome = 'rejected' AND action = $1 AND reason = 'escalation.denied'";
 
+/// The rejected audit records of an action and a reason, joined by `|`: the buffered writer
+/// appends them after the response.
+const REJECTED_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events \
+     WHERE outcome = 'rejected' AND action || '|' || reason = $1";
+
 /// Every rejected audit record, whatever the action; the value is not used.
 const ANY_REJECTED_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events WHERE outcome = 'rejected' AND $1::text = $1::text";
 
@@ -56,4 +61,17 @@ async fn no_rejected_record(world: &mut AppWorld) {
 )]
 async fn escalation_denied_records(world: &mut AppWorld, count: i64, action: String) {
     wait_for_count(world, ESCALATION_RECORDS, &action, count).await;
+}
+
+#[then(
+    expr = "the audit log should hold {int} rejected {string} record(s) with reason {string} within one second"
+)]
+async fn rejected_records(world: &mut AppWorld, count: i64, action: String, reason: String) {
+    wait_for_count(
+        world,
+        REJECTED_RECORDS,
+        &format!("{action}|{reason}"),
+        count,
+    )
+    .await;
 }
