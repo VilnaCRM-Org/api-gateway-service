@@ -44,6 +44,7 @@ use tower::ServiceExt as _;
 mod anonymous;
 mod cors;
 mod edge;
+mod faults;
 mod graphql;
 mod headers;
 mod mesh;

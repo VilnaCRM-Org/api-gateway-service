@@ -21,6 +21,8 @@ mod derived_state;
 #[cfg(test)]
 mod export;
 #[cfg(test)]
+mod fault_support;
+#[cfg(test)]
 mod gateway;
 #[cfg(test)]
 mod gateway_bootstrap;

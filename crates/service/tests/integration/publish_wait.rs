@@ -28,6 +28,8 @@ use crate::authentication::config;
 use crate::authentication::test_keys::{NOW, TestKey, service_claims};
 use crate::support::database_url;
 
+mod faults;
+
 /// How long the writes of these tests wait for the acknowledgement on the controlled clock.
 const WAIT: Duration = Duration::from_secs(5);
 

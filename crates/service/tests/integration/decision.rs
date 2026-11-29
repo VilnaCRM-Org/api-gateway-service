@@ -32,6 +32,8 @@ use crate::authentication::test_keys::{
     AUDIENCE, ISSUER, NOW, TestKey, key_file, scratch_dir, service_claims, user_claims,
 };
 
+mod faults;
+
 const CALLER_AUDIENCE: &str = "vilnacrm-iam";
 const HARD_BOUND: Duration = Duration::from_secs(15);
 

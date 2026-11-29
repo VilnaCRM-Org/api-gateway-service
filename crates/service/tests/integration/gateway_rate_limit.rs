@@ -62,6 +62,8 @@ const OTHER: &str = "other.token.value";
 const INVALID: &str = "invalid.token.value";
 const STORE_TIMEOUT: Duration = Duration::from_millis(50);
 
+mod faults;
+
 #[expect(
     clippy::disallowed_methods,
     reason = "the test stack is described by the environment"

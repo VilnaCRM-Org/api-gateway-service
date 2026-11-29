@@ -13,6 +13,8 @@ use crate::support::{
 
 const REQUEST_ID: &str = "serve-test-1";
 
+mod faults;
+
 /// The configuration of a service whose dependencies do not answer.
 const DEAD_DEPENDENCIES: [(&str, &str); 3] = [
     ("DATABASE_URL", DEAD_DATABASE_URL),
