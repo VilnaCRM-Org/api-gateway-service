@@ -104,6 +104,13 @@ async fn topic_with_records() -> (String, KafkaSettings, Vec<i64>) {
     .publish(&records)
     .await
     .unwrap();
+    // Every test reads right after the commit: wait until the last record is visible to a read-committed reader, so
+    // that no test races the commit marker of the transaction.
+    let last = *offsets.last().unwrap();
+    let probe = KrafkaPolicyLogTail::new(settings.clone());
+    committed_read(&probe, last).await;
+    probe.close().await;
+    drop(probe);
     (topic, settings, offsets)
 }
 
