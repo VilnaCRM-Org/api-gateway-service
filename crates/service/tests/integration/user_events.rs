@@ -90,9 +90,15 @@ async fn config(pool: &PgPool, topics: &Topics, consumer: bool) -> Config {
 }
 
 async fn create_topics(topics: &Topics) {
-    for topic in [&topics.user, &topics.policy, &topics.events] {
+    for (index, topic) in [&topics.user, &topics.policy, &topics.events]
+        .into_iter()
+        .enumerate()
+    {
         let created = tokio::time::timeout(BOUND, create_topic(topic)).await;
-        assert!(created.is_ok(), "the topic {topic} was not created in time");
+        assert!(
+            created.is_ok(),
+            "topic {index} (user, policy, events) was not created in time"
+        );
     }
 }
 
