@@ -1,18 +1,38 @@
-workspace "Service architecture" "C4 model of the service: system context, containers and components." {
+workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: system context, containers and components." {
     !identifiers hierarchical
     model {
         properties {
             "structurizr.groupSeparator" "/"
         }
-        apiClient = person "API client" "A person or program that calls the REST and GraphQL API."
+        customer = person "Customer" "The subject of authorization: a person whose User service token the gateway verifies on every request."
+        administrator = person "Administrator" "Manages roles, assignments, specifications, permissions, upstreams, routes, rate policies and revocations, and reads the logs, through the CRM frontend."
         messageBroker = softwareSystem "Message broker" "Amazon SQS, or LocalStack in development." {
             tags "External"
         }
-        system = softwareSystem "Service" "A VilnaCRM service built from the Rust service template." {
-            database = container "Database" "Stores the data of every bounded context." "PostgreSQL 16" {
+        userService = softwareSystem "User service" "Issues the RS256 tokens that IAM verifies and publishes session and user events to user.events.v1; IAM never calls it." {
+            tags "External"
+        }
+        notificationService = softwareSystem "Notification service" "Tails iam.events.v1 and selects events by type." {
+            tags "External"
+        }
+        upstreamServices = softwareSystem "Upstream services" "Core, Payment, Analytics, Webhook, Integration, IP telephony: receive authorized requests with principal headers." {
+            tags "External"
+        }
+        system = softwareSystem "IAM API gateway" "VilnaCRM's API gateway and authorization service: authenticates, authorizes and proxies REST, GraphQL and streaming traffic; manages roles, permissions and routes; keeps security and access logs." {
+            loadBalancer = container "AWS NLB" "Layer 4 entry point: balances connections, not requests; forwards TCP with Proxy Protocol v2 to gateway pod IPs, TLS ends in the pod." "AWS Network Load Balancer"
+            gateway = container "iam-gateway" "Data plane: terminates TLS, verifies tokens offline, authorizes from the in-process policy snapshot, rate-limits, proxies REST, GraphQL and streams, and logs decisions. Runs as service gateway from the image that also runs the control plane; it opens no PostgreSQL pool." "Rust, hyper, tokio"
+            database = container "PostgreSQL 16" "Stores roles, assignments, the permission catalogue, specifications, upstreams, routes, rate policies, revocations, the outbox and the security audit log." "PostgreSQL 16" {
                 tags "Database"
             }
-            service = container "Service binary" "Serves REST under /api, GraphQL at /api/graphql, /api/health and /ping; also runs migrations and exports the API contracts." "Rust, axum, tokio" {
+            kafka = container "Kafka on Strimzi" "Carries iam.policy.state.v1, iam.events.v1 and user.events.v1." "Apache Kafka, Strimzi"
+            valkey = container "Valkey" "Rate-limit counters; never on the authorization path." "Valkey, Sentinel" {
+                tags "Database"
+            }
+            loki = container "Loki" "Access-decision log: the audit lane pushed by the gateway and the access lane shipped by Grafana Alloy." "Loki, Grafana Alloy"
+            kubernetesApi = container "Kubernetes API" "EndpointSlices for upstream discovery and the pod list for Sync-Fence." "Kubernetes" {
+                tags "External"
+            }
+            control = container "iam-control" "Control plane: owns PostgreSQL; serves the management API and the decision API; publishes policy state and events; consumes User service events; coordinates Sync-Fence; also runs migrations and exports the API contracts. The component view shows the crates that both run modes are built from." "Rust, axum, tokio" {
                 compositionRoot = component "service" "Composition root: CLI, configuration, wiring, router, middleware, OpenAPI document, GraphQL schema." "Rust crate"
                 group "Shared" {
                     group "Shared/Domain" {
@@ -119,20 +139,37 @@ workspace "Service architecture" "C4 model of the service: system context, conta
                 someModuleInfrastructure -> database "Reads and writes example_api_resources" "SQL over TCP"
                 iamInfrastructure -> database "Reads and versions iam_policy_epoch, appends to and reads the security audit chain, writes the outbox, writes and reads change receipts and idempotency keys" "SQL over TCP"
             }
+            customer -> loadBalancer "Uses VilnaCRM" "HTTPS"
+            administrator -> loadBalancer "Administers IAM" "HTTPS"
+            loadBalancer -> gateway "Forwards connections of the public listener" "TCP, TLS in the pod"
+            gateway -> kafka "Reads iam.policy.state.v1" "Kafka, SASL SCRAM over TLS"
+            control -> kafka "Produces iam.policy.state.v1 and iam.events.v1; consumes user.events.v1" "Kafka, SASL SCRAM over TLS"
+            control -> database "Reads and writes iam_* tables" "SQL over TCP"
+            gateway -> valkey "Rate-limit counters" "RESP"
+            gateway -> loki "Pushes the audit lane; Alloy ships stdout" "HTTPS"
+            control -> loki "Queries access decisions" "LogQL over HTTP"
+            gateway -> kubernetesApi "Watches EndpointSlices" "HTTPS"
+            control -> kubernetesApi "Lists gateway pods" "HTTPS"
+            control -> gateway "Sync-Fence long polls" "HTTP"
+            gateway -> control "Proxies authorized requests" "HTTP/1.1 or h2c"
         }
-        apiClient -> system.service "Calls the REST and GraphQL API" "HTTP, JSON"
-        system.service.healthCheckInfrastructure -> messageBroker "Calls ListQueues" "HTTPS, AWS SDK"
+        userService -> system.kafka "Produces user.events.v1" "Kafka"
+        system.kafka -> notificationService "iam.events.v1" "Kafka"
+        system.gateway -> upstreamServices "Proxies authorized requests" "HTTP/1.1 or h2c"
+        system.gateway -> userService "Proxies authorized requests" "HTTP/1.1 or h2c"
+        system.gateway -> notificationService "Proxies authorized requests" "HTTP/1.1 or h2c"
+        system.control.healthCheckInfrastructure -> messageBroker "Calls ListQueues" "HTTPS, AWS SDK"
     }
     views {
-        systemContext system "SystemContext" "The service, its callers and the systems it depends on." {
+        systemContext system "SystemContext" "The IAM API gateway, its callers and the systems it depends on." {
             include *
             autolayout lr
         }
-        container system "Containers" "The service binary and its database." {
+        container system "Containers" "The gateway, the control plane and the systems they depend on." {
             include *
             autolayout lr
         }
-        component system.service "Components" "One component per workspace crate, grouped by bounded context and layer." {
+        component system.control "Components" "One component per workspace crate, grouped by bounded context and layer." {
             include *
             autolayout tb
         }

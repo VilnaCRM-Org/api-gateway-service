@@ -1,6 +1,6 @@
 # 0017. Policy state topic, transactional outbox and fenced Kafka relay
 
-Status: draft. Story 2.3 adds the unit of work and the outbox with event rows only; Story 7.2 adds the state rows, the policy digest and the `__head` row, Story 7.4 adds the relay and its wake-up, and spike Stories 1.2 and 1.4 decided the fencing layer (ADR 0026: capability 7 passed, so the relay is transactional and carries the relay-epoch header).
+Status: accepted. Story 2.3 added the unit of work and the outbox with event rows; Story 7.2 added the state rows, the policy digest and the `__head` row; Story 7.4 added the relay and its wake-up; Story 7.10 added the resync; spike Stories 1.2 and 1.4 decided the fencing layer (ADR 0026: capability 7 passed, so the relay is transactional and carries the relay-epoch header). The zombie-relay and relay-stall behaviour on EKS is the subject of Story 16.8 test T20 and has not run.
 
 Planning decisions: sections 6.1, 9.1 to 9.3 and 15.1 of `specs/8-iam-scaffolding-and-spikes/architecture.md` (unit of work, topics, framing, relay and fencing, event envelope) and requirements FR-2, FR-46, FR-47, FR-49 and FR-70 of its `prd.md`.
 

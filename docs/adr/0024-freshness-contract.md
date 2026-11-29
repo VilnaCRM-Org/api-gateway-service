@@ -1,6 +1,6 @@
 # 0024. Freshness contract: watermark proof, replica-quorum epoch check, `T_hard` and Sync-Fence
 
-Status: proposed. The bound it declares stays conditional until the results of Story 1.3 (the replica-quorum observation on the three-broker profile) and test T15 (Story 16.8, one zone isolated with the old partition leader) confirm the replica-quorum argument below. Story 9.5 builds the proof, the attachment, the staleness rule and the endpoint; Sync-Fence (Story 13.x) builds on it.
+Status: proposed (design complete, Story 9.5 built the proof; the proposal becomes accepted when T15 confirms the argument). The bound it declares stays conditional until the results of Story 1.3 (the replica-quorum observation on the three-broker profile) and test T15 (Story 16.8, one zone isolated with the old partition leader) confirm the replica-quorum argument below. Story 9.5 builds the proof, the attachment, the staleness rule and the endpoint; Sync-Fence (Story 13.x) builds on it.
 
 Planning decisions: sections 9.5 to 9.8 of `specs/8-iam-scaffolding-and-spikes/architecture.md` (freshness proof, guarantees, choosing `T_hard`, write modes and Sync-Fence) and requirements FR-73 and NFR-36 of its `prd.md`.
 

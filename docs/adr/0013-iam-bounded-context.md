@@ -1,5 +1,7 @@
 # 0013. IAM bounded context `authorization/iam`, with the gateway as modules inside it
 
+Status: accepted. Story 1.1 of the pull request of issue #8 creates the context and its three crates; the owner decided it as item D19.
+
 Planning decisions: section 3 of `specs/8-iam-scaffolding-and-spikes/architecture.md` (bounded context and crates, owner item D19) and section 2.5 of its `research.md` (naming).
 
 ## Context

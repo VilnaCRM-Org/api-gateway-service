@@ -1,5 +1,7 @@
 # 0014. PostgreSQL as system of record and an in-process replicated policy snapshot instead of DynamoDB and DAX
 
+Status: accepted. Story 1.1 records it; the stories of Epics 2, 6 and 9 build the repositories, the snapshot and its replication. The revisit triggers below are measured against the results of Stories 16.7 and 16.8, which need an EKS cluster and have not run.
+
 Planning decisions: section 13 of `specs/8-iam-scaffolding-and-spikes/architecture.md` (data model and migrations) and section 5 of its `research.md` (datastore decision).
 
 ## Context

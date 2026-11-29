@@ -4,13 +4,13 @@ The jobs that api-gateway-service adds to the workflows of the template. [Reposi
 
 None of these jobs is a required check yet: the required checks are protected configuration (`.claude/rust-sdlc.yml` and the branch rules), and adding a check needs the label `approved-config-change`.
 
-### `tests.yml` (Tests)
+## `tests.yml` (Tests)
 
 | Job | Check name | Gate | Required |
 | --- | --- | --- | --- |
 | `gateway-e2e-tests` | Gateway end-to-end tests | G13 (`make e2e-tests` with the data plane running) | no |
 
-### `load-tests.yml` (Load tests)
+## `load-tests.yml` (Load tests)
 
 | Job | Check name | Gate | Required |
 | --- | --- | --- | --- |
