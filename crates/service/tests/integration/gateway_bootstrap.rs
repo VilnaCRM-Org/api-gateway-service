@@ -30,7 +30,7 @@ use tokio::sync::watch;
 
 use crate::support::stack_variable;
 use service::bootstrap::gateway::policy::{
-    PolicyAdapters, TailAdapters, TailSettings, start_policy,
+    BootstrapBackoff, PolicyAdapters, TailAdapters, TailSettings, start_policy,
 };
 use service::bootstrap::{TaskMode, TaskStop, TaskSupervisor};
 
@@ -251,7 +251,13 @@ async fn a_record_above_the_highest_head_leaves_the_pod_not_started_after_one_re
 /// boot clock of the host: the builder publishes the versions of the tail once its publish interval
 /// has passed, which a clock that never moves would never let happen.
 pub(crate) fn following_adapters(topic: &str) -> (PolicyAdapters, Arc<AtomicUsize>) {
-    let (adapters, captures) = adapters_on(topic, Arc::new(LinuxBootClock));
+    let (mut adapters, captures) = adapters_on(topic, Arc::new(LinuxBootClock));
+    // A first bootstrap can run before the commit marker of the published transaction is visible; the production
+    // backoff (1 s doubling to 30 s) would then outlast BOUND on a slow runner.
+    adapters.backoff = BootstrapBackoff {
+        initial: Duration::from_millis(100),
+        max: Duration::from_millis(500),
+    };
     let mut tail_settings = settings(topic);
     tail_settings.client_id = "iam-gateway-integration".to_owned();
     let adapters = adapters.following(TailAdapters {
