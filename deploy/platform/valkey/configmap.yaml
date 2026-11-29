@@ -25,10 +25,22 @@ data:
     sentinel parallel-syncs iam 1
   start-valkey.sh: |
     #!/bin/sh
+    # Fails closed: when a Sentinel answers but the primary cannot be read, the pod exits and restarts instead of
+    # starting as a second primary. Only a cold start, with no Sentinel reachable at all, lets pod 0 be primary.
     set -eu
+    export REDISCLI_AUTH="${VALKEY_PASSWORD}"
     ordinal="${HOSTNAME##*-}"
-    primary="$(valkey-cli -h iam-valkey-sentinel -p 26379 sentinel get-master-addr-by-name iam 2>/dev/null | head -n 1 || true)"
-    if [ -z "${primary}" ] && [ "${ordinal}" != "0" ]; then
+    sentinel() { valkey-cli -h iam-valkey-sentinel -p 26379 "$@"; }
+    primary=""
+    if [ "$(sentinel ping 2>/dev/null || true)" = "PONG" ]; then
+      primary="$(sentinel sentinel get-master-addr-by-name iam | head -n 1)"
+      case "${primary}" in
+        '' | *[!A-Za-z0-9.:-]*)
+          echo "Sentinel answered but returned no valid primary: '${primary}'" >&2
+          exit 1
+          ;;
+      esac
+    elif [ "${ordinal}" != "0" ]; then
       primary="iam-valkey-0.iam-valkey.valkey.svc"
     fi
     if [ -n "${primary}" ] && [ "${primary}" != "${HOSTNAME}.iam-valkey.valkey.svc" ]; then
