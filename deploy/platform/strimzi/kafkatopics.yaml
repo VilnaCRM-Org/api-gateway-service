@@ -1,0 +1,40 @@
+# The two IAM topics (architecture.md section 9.1). The Topic Operator reconciles them, and the service never
+# creates a topic: the startup gates of FR-72 only detect drift from these settings.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: iam.policy.state.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: iam
+spec:
+  topicName: iam.policy.state.v1
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: 2
+    message.timestamp.type: LogAppendTime
+    min.compaction.lag.ms: 3600000
+    max.compaction.lag.ms: 86400000
+    delete.retention.ms: 604800000
+    max.message.bytes: 1048576
+    segment.bytes: 67108864
+    segment.ms: 3600000
+    min.cleanable.dirty.ratio: 0.1
+    unclean.leader.election.enable: false
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: iam.events.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: iam
+spec:
+  topicName: iam.events.v1
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: 604800000

@@ -1,0 +1,83 @@
+# The log pipeline of the gateway (architecture.md section 17.12). Each Alloy pod tails the gateway containers of
+# its own node, parses the JSON lines of the ordinary access lane and sets exactly five labels: app, env, lane,
+# decision and upstream. Everything else (subject, request and route ids) stays in the line, because a label per
+# id would explode the index. The audit lane never passes through here: the gateway pushes it to Loki itself.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-config
+  namespace: alloy
+  labels:
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/part-of: iam
+data:
+  config.alloy: |
+    discovery.kubernetes "pods" {
+      role = "pod"
+      namespaces {
+        names = ["iam"]
+      }
+    }
+
+    discovery.relabel "gateway" {
+      targets = discovery.kubernetes.pods.targets
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        regex         = "iam"
+        action        = "keep"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+        regex         = "iam-gateway"
+        action        = "keep"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_node_name"]
+        regex         = sys.env("NODE_NAME")
+        action        = "keep"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_name"]
+        regex         = "gateway"
+        action        = "keep"
+      }
+    }
+
+    loki.source.kubernetes "gateway" {
+      targets    = discovery.relabel.gateway.output
+      forward_to = [loki.process.gateway.receiver]
+    }
+
+    loki.process "gateway" {
+      stage.json {
+        expressions = {
+          lane     = "lane",
+          decision = "decision",
+          upstream = "upstream",
+        }
+      }
+      stage.static_labels {
+        values = {
+          app = "iam-gateway",
+          env = sys.env("IAM_ENV"),
+        }
+      }
+      stage.labels {
+        values = {
+          lane     = "",
+          decision = "",
+          upstream = "",
+        }
+      }
+      stage.label_keep {
+        values = ["app", "env", "lane", "decision", "upstream"]
+      }
+      forward_to = [loki.write.default.receiver]
+    }
+
+    loki.write "default" {
+      endpoint {
+        url       = "http://loki-distributor.loki.svc:3100/loki/api/v1/push"
+        tenant_id = sys.env("LOKI_TENANT_ID")
+      }
+    }

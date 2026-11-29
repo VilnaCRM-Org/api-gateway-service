@@ -1,0 +1,48 @@
+# The push API admits the gateway pods and Alloy. The query frontend admits iam-control only (operators reach
+# it through their own reviewed route).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loki-distributor-ingress
+  namespace: loki
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: distributor
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: iam
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: iam-gateway
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: alloy
+      ports:
+        - protocol: TCP
+          port: 3100
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loki-query-frontend-ingress
+  namespace: loki
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: query-frontend
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: iam
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam-control
+      ports:
+        - protocol: TCP
+          port: 3100

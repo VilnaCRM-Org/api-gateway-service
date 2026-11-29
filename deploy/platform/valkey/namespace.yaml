@@ -1,0 +1,7 @@
+# The namespace of the rate-limit store (architecture.md section 17.12).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: valkey
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

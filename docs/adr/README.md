@@ -31,6 +31,7 @@ These records explain why the structure of the template is what it is. Each one 
 | [0026](0026-krafka-as-the-kafka-client.md) | krafka as the Kafka client: phase-0 spike results and rdkafka fallback | IAM architecture section 20.4, NFR-30 |
 | [0027](0027-rate-limiting-with-valkey-and-its-degradation.md) | Rate limiting with Valkey and its degradation: GCRA script, store timeout, breaker and conservative local limit | IAM architecture section on rate limiting, FR-63, FR-65, NFR-42 |
 | [0028](0028-kubernetes-on-eks-nlb-with-tls-in-the-pod.md) | Kubernetes on EKS: NLB with TLS in the pod, probes, AZ-aware readiness, zone-aware routing | IAM architecture sections 17.1 to 17.10, FR-88, NFR-39 |
+| [0029](0029-kafka-on-strimzi-and-the-configuration-gates.md) | Kafka on Strimzi and the configuration gates | IAM architecture sections 9.1, 17.11 and 17.12, FR-53, FR-72, FR-88, NFR-25 |
 | [0030](0030-streams-through-the-gateway-websocket-sse-and-graphql-subscriptions.md) | Streams through the gateway: WebSocket, SSE and GraphQL subscriptions | IAM architecture sections 8.5 and 8.6, FR-61, FR-62 |
 
 A downstream service keeps its own records in this directory next to the twelve of the template. To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above.

@@ -9,7 +9,7 @@ metadata:
   name: default-deny
   namespace: iam
 spec:
-  podSelector: {}
+  podSelector: { }
   policyTypes: [Ingress, Egress]
 ---
 # iam-control admits ingress only from gateway pods and from Jobs.
