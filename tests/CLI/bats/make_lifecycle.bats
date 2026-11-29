@@ -258,7 +258,8 @@ services:
 OVERRIDE
   # Every published port is its own (the stack of the first test holds the others) and is drawn right before use.
   PROJECT_NAME="${SICK_PROJECT}" DB_PORT="$(free_port)" LOCALSTACK_PORT="$(free_port)" APP_PORT="$(free_port)" \
-    STRUCTURIZR_PORT="$(free_port)" \
+    STRUCTURIZR_PORT="$(free_port)" VALKEY_PORT="$(free_port)" LOKI_PORT="$(free_port)" KAFKA_PORT="$(free_port)" \
+    KAFKA_SASL_SSL_PORT="$(free_port)" \
     COMPOSE_FILE="docker-compose.yml:docker-compose.override.yml:${tmp}/unhealthy.yml" BUILD_IMAGE=0 \
     run make --no-print-directory start
   assert_failure
