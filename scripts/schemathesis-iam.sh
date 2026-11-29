@@ -51,10 +51,11 @@ flags="${base_flags} -H 'Authorization: Bearer ${token}'"
 if [ -n "${SCHEMATHESIS_URL-}" ]; then
   make schemathesis-validate "SCHEMATHESIS_FLAGS=${flags}"
 else
-  scripts/with-load-test-stack.sh -- bash -c '
+  # The inner script expands LOAD_TEST_PROJECT, LOAD_TEST_APP_PORT and $1 inside the load-test stack, not here.
+  scripts/with-load-test-stack.sh -- bash -c "
     set -euo pipefail
-    docker compose -p "$LOAD_TEST_PROJECT" -f docker-compose.yml -f docker-compose.load_test.override.yml \
+    docker compose -p \"\$LOAD_TEST_PROJECT\" -f docker-compose.yml -f docker-compose.load_test.override.yml \\
       exec -T app /app/service iam-bootstrap --admin-service schemathesis
-    make schemathesis-validate "SCHEMATHESIS_URL=http://localhost:${LOAD_TEST_APP_PORT}" "SCHEMATHESIS_FLAGS=$1"
-  ' bash "$flags"
+    make schemathesis-validate \"SCHEMATHESIS_URL=http://localhost:\${LOAD_TEST_APP_PORT}\" \"SCHEMATHESIS_FLAGS=\$1\"
+  " bash "$flags"
 fi

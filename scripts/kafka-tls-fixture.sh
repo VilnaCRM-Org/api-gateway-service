@@ -20,7 +20,7 @@ set -eu
 out="${1:?usage: kafka-tls-fixture.sh <output-directory>}"
 days=30
 
-complete() {
+fixture_complete() {
     for file in ca.pem broker.pem broker-keystore.pem untrusted-ca.pem; do
         [ -s "$out/$file" ] || return 1
     done
@@ -29,7 +29,7 @@ complete() {
     openssl x509 -in "$out/ca.pem" -noout -checkend 86400 > /dev/null 2>&1 || return 1
 }
 
-if complete; then
+if fixture_complete; then
     echo "kafka-tls-fixture: keeping the valid TLS material in $out"
     exit 0
 fi
