@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use iam_domain::{
     BootClock, ConfigGates, FramedRecord, LogEpoch, OutboxKind, OutboxRow, PolicyBootstrapLog,
-    PolicyDigestValue, PolicyHead, PolicyLogProducer as _, PolicyLogRecord, PolicyLogTailError,
-    PolicyState, PolicyVersion, PolicyView as _, RelayEpoch, StateRecordCodec as _,
+    PolicyDigestValue, PolicyHead, PolicyLogProducer as _, PolicyLogRecord, PolicyLogTail,
+    PolicyLogTailError, PolicyState, PolicyVersion, PolicyView as _, RelayEpoch,
+    StateRecordCodec as _,
 };
 use iam_infrastructure::{
     JsonStateRecordCodec, KafkaSecurity, KafkaSettings, KrafkaPolicyLogProducer,
@@ -130,10 +131,32 @@ async fn publish_more(topic: &str, rows: &[OutboxRow]) {
         .with_transactional_id(format!("iam-it-relay-{}", UuidV7Generator.generate()))
         .publish(&records)
         .await
-        .unwrap();
+        .unwrap()
     })
     .await;
     assert!(published.is_ok(), "the records were not published in time");
+    if let Some(last) = published.unwrap().last() {
+        committed(topic, *last).await;
+    }
+}
+
+/// Waits until the record at `offset` is visible to a read-committed reader, within [`BOUND`]: a
+/// pod started right after the producer's commit returned could otherwise bootstrap before the
+/// commit marker and fail its first attempt.
+async fn committed(topic: &str, offset: i64) {
+    let probe = KrafkaPolicyLogTail::new(settings(topic));
+    let visible = tokio::time::timeout(BOUND, async {
+        while !matches!(PolicyLogTail::read_at(&probe, offset).await, Ok(Some(_))) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    PolicyLogTail::close(&probe).await;
+    drop(probe);
+    assert!(
+        visible.is_ok(),
+        "the published records never became readable"
+    );
 }
 
 /// The bootstrap connection that counts how often the pod captured the stable end.
