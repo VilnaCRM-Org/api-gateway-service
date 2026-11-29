@@ -80,9 +80,53 @@ image_content_findings() {
   '
 }
 
-# `docker compose config` of the production reference with the given variables set and no .env file read.
+# The variables that docker-compose.prod.yml requires (`${NAME:?...}`): app and migrate need the first seven, the
+# gateway the rest and the shared Kafka and Loki settings. A new `:?` entry of the file must be listed here: the
+# test "every variable that docker-compose.prod.yml requires is listed" compares both.
+PROD_REQUIRED_VARIABLES=(
+  DATABASE_URL AWS_REGION KAFKA_BOOTSTRAP_SERVERS KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD LOKI_QUERY_URL
+  JWT_PUBLIC_KEYS_HOST_FILE GATEWAY_KAFKA_SASL_PASSWORD KAFKA_BOOTSTRAP_SASL_PASSWORD RATE_LIMIT_STORE_URL
+  LOKI_PUSH_URL UPSTREAM_ENDPOINTS_HOST_FILE GATEWAY_TLS_HOST_DIR
+)
+
+# `docker compose config` of the production reference (with the gateway profile) and no .env file read. Every required variable gets a valid
+# placeholder value (compose only substitutes: no path is opened and no host is contacted). A `NAME=value` argument
+# replaces the placeholder of NAME and a `-NAME` argument leaves NAME unset, so a case names exactly what it changes.
 render_production_reference() {
-  env -u DATABASE_URL -u AWS_REGION "$@" docker compose --env-file /dev/null \
+  local -A values=(
+    [DATABASE_URL]=postgres://app:unused@db.example.invalid:5432/app
+    [AWS_REGION]=eu-west-1
+    [KAFKA_BOOTSTRAP_SERVERS]=kafka.example.invalid:9093
+    [KAFKA_SASL_USERNAME]=iam-control
+    [KAFKA_SASL_PASSWORD]=unused-control-password
+    [LOKI_QUERY_URL]=http://loki.example.invalid:3100
+    [JWT_PUBLIC_KEYS_HOST_FILE]=/etc/service/host/jwt-public-keys.pem
+    [GATEWAY_KAFKA_SASL_PASSWORD]=unused-gateway-password
+    [KAFKA_BOOTSTRAP_SASL_PASSWORD]=unused-bootstrap-password
+    [RATE_LIMIT_STORE_URL]=redis://valkey.example.invalid:6379
+    [LOKI_PUSH_URL]=http://loki.example.invalid:3100/loki/api/v1/push
+    [UPSTREAM_ENDPOINTS_HOST_FILE]=/etc/service/host/upstream-endpoints.json
+    [GATEWAY_TLS_HOST_DIR]=/etc/service/host/tls
+  )
+  local -a environment=() unset_names=()
+  local argument name
+  for argument in "$@"; do
+    case "${argument}" in
+      -*) unset_names+=("${argument#-}") ;;
+      *=*) values["${argument%%=*}"]="${argument#*=}" ;;
+      *) fail "render_production_reference: unusable argument ${argument}" ;;
+    esac
+  done
+  for name in "${PROD_REQUIRED_VARIABLES[@]}"; do
+    environment+=(-u "${name}")
+  done
+  for name in "${unset_names[@]}"; do
+    unset "values[${name}]"
+  done
+  for name in "${!values[@]}"; do
+    environment+=("${name}=${values[${name}]}")
+  done
+  env "${environment[@]}" docker compose --env-file /dev/null --profile gateway \
     -f docker-compose.yml -f docker-compose.prod.yml config --format json
 }
 
@@ -330,30 +374,49 @@ LISTING
   assert_success
 }
 
-@test "the production image becomes healthy through its own healthcheck with a read-only root and no capabilities" {
+# `serve` does not open its sockets until the database, the broker and the log store answer (the floor of the token
+# lifetime is raised in PostgreSQL first), so a container without those dependencies can never become healthy and
+# this test asserts what the image alone guarantees under the hardening of the production reference: the binary, the
+# configuration of the production reference settings and the healthcheck command run with a read-only root and no
+# capabilities, and the healthcheck fails closed when nothing answers. The healthy state with real dependencies is
+# covered by the lifecycle tests of the running stack.
+@test "the production image runs its configuration check and healthcheck with a read-only root and no capabilities" {
   require_docker
-  local image status
+  local image jwt_file="${BATS_TEST_TMPDIR}/jwt-public-keys.pem"
   image="$(production_image)"
-  # The liveness probe does not need the database or LocalStack: the connections are opened lazily.
-  container="$(docker run --detach --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    -e APP_ENV=prod -e DATABASE_URL=postgres://app:unused@127.0.0.1:1/app -e AWS_REGION=us-east-1 \
-    -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test -e AWS_ENDPOINT_URL_SQS=http://127.0.0.1:1 \
-    "${image}")"
-  run docker inspect --format '{{json .HostConfig}}' "${container}"
+  require_command openssl
+  openssl genrsa 2048 2>/dev/null | openssl rsa -pubout -out "${jwt_file}" 2>/dev/null
+  chmod 0644 "${jwt_file}"
+  local -a hardening=(--read-only --cap-drop ALL --security-opt no-new-privileges:true)
+  local -a settings=(
+    -e APP_ENV=prod -e DATABASE_URL=postgres://app:unused@127.0.0.1:1/app -e AWS_REGION=us-east-1
+    -e KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1 -e KAFKA_SASL_USERNAME=iam-control -e KAFKA_SASL_PASSWORD=unused
+    -e LOKI_QUERY_URL=http://127.0.0.1:1 -e JWT_PUBLIC_KEYS_FILE=/etc/service/jwt-public-keys.pem
+    -v "${jwt_file}:/etc/service/jwt-public-keys.pem:ro"
+  )
+  # The settings of the production reference are complete: the configuration of `serve` validates.
+  run docker run --rm "${hardening[@]}" "${settings[@]}" "${image}" check-config
   assert_success
-  run json_query 'data.ReadonlyRootfs === true && JSON.stringify(data.CapDrop) === JSON.stringify(["ALL"])
-    && data.CapAdd === null && data.SecurityOpt.includes("no-new-privileges:true")' <<<"${output}"
-  assert_success
-  status=''
-  for _ in $(seq 1 40); do
-    status="$(docker inspect --format '{{.State.Health.Status}}' "${container}")"
-    [[ "${status}" == healthy || "${status}" == unhealthy ]] && break
-    sleep 2
+  assert_output 'configuration OK'
+  # Without the settings that the production image requires, check-config names each of them.
+  run docker run --rm "${hardening[@]}" -e APP_ENV=prod -e DATABASE_URL=postgres://app:unused@127.0.0.1:1/app \
+    -e AWS_REGION=us-east-1 "${image}" check-config
+  assert_failure 2
+  for name in JWT_PUBLIC_KEYS_FILE KAFKA_BOOTSTRAP_SERVERS KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD LOKI_QUERY_URL; do
+    assert_output --partial "${name}: is required"
   done
-  if [[ "${status}" != healthy ]]; then
-    docker logs "${container}" >&2 || true
-  fi
-  assert_equal "${status}" healthy
+  # `serve` starts under the hardening and stops at its first unreachable dependency, not at the filesystem or a
+  # missing capability.
+  run docker run --rm "${hardening[@]}" "${settings[@]}" -e SYNC_FENCE_POD_DISCOVERY=static \
+    -e SYNC_FENCE_STATIC_PODS=127.0.0.1:1 "${image}" serve
+  assert_failure 1
+  assert_output --partial '"message":"serve failed"'
+  refute_output --partial 'Read-only file system'
+  refute_output --partial 'Permission denied'
+  # The healthcheck of the image runs under the same hardening and fails closed, silently, when nothing listens.
+  run docker run --rm "${hardening[@]}" -e APP_PORT=1 "${image}" healthcheck
+  assert_failure 1
+  assert_output ''
 }
 
 # --- production reference ----------------------------------------------------------------------------------------
@@ -363,6 +426,12 @@ LISTING
   run render_production_reference DATABASE_URL=postgres://app:unused@db.example.invalid:5432/app AWS_REGION=eu-west-1
   assert_success
   local rendered="${output}"
+  # Both services that take their settings from the reference carry the production values of the architecture.
+  run json_query 'data.services.app.environment.KAFKA_SECURITY_PROTOCOL === "SASL_SSL"
+    && data.services.app.environment.KAFKA_CONFIG_GATES === "enforce"
+    && data.services["iam-gateway"].environment.KAFKA_SECURITY_PROTOCOL === "SASL_SSL"
+    && data.services["iam-gateway"].environment.KAFKA_CONFIG_GATES === "enforce"' <<<"${rendered}"
+  assert_success
   run json_query 'data.services.app.deploy.resources.limits.cpus === 1
     && data.services.app.deploy.resources.limits.memory === "268435456"
     && data.services.app.deploy.resources.limits.pids === 256' <<<"${rendered}"
@@ -409,14 +478,24 @@ LISTING
   assert_success
 }
 
+@test "every variable that docker-compose.prod.yml requires is listed" {
+  local listed required
+  listed="$(printf '%s\n' "${PROD_REQUIRED_VARIABLES[@]}" | sort -u)"
+  required="$(grep -oE '[$][{][A-Z_]+:[?]' docker-compose.prod.yml | sed -E 's/^[$][{]//; s/:[?]$//' | sort -u)"
+  assert_equal "${listed}" "${required}"
+}
+
 @test "the production reference rendered with --env-file /dev/null fails and names each required variable" {
   require_docker
+  # With every placeholder the reference renders.
+  run render_production_reference
+  assert_success
   # Compose stops at the first missing variable and its order is not fixed, so each case leaves exactly one
-  # required variable unset.
-  run render_production_reference AWS_REGION=eu-west-1
-  assert_failure
-  assert_output --partial 'DATABASE_URL is required'
-  run render_production_reference DATABASE_URL=postgres://app:unused@db.example.invalid:5432/app
-  assert_failure
-  assert_output --partial 'AWS_REGION is required'
+  # required variable unset. The pattern keeps KAFKA_SASL_PASSWORD from matching GATEWAY_KAFKA_SASL_PASSWORD.
+  local name
+  for name in "${PROD_REQUIRED_VARIABLES[@]}"; do
+    run render_production_reference "-${name}"
+    assert_failure
+    assert_output --regexp "(^|[^A-Z_])${name} is required"
+  done
 }

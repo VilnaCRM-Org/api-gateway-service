@@ -50,9 +50,9 @@ block() {
   ' <<<"$1"
 }
 
-# Succeeds when <text> holds the line <expected>, ignoring its indentation.
+# Succeeds when <text> holds the line <expected>, ignoring its indentation and a leading "- " of a list item.
 has_line() {
-  if ! sed -E 's/^ +//' <<<"$1" | grep -Fxq -- "$2"; then
+  if ! sed -E 's/^ +//; s/^- //' <<<"$1" | grep -Fxq -- "$2"; then
     echo "missing line: $2" >&2
     return 1
   fi
@@ -202,7 +202,7 @@ rule_for_port() {
   has_line "${zone}" "matchLabelKeys: [pod-template-hash]"
   has_line "${host}" "matchLabelKeys: [pod-template-hash]"
   tolerations="$(block "${deployment}" tolerations:)"
-  has_line "${tolerations}" "- key: vilnacrm.io/dedicated"
+  has_line "${tolerations}" "key: vilnacrm.io/dedicated"
   has_line "${tolerations}" "value: iam-gateway"
   has_line "${tolerations}" "effect: NoSchedule"
 }
@@ -299,13 +299,13 @@ rule_for_port() {
 }
 
 @test "both Deployments read FRESHNESS_HARD_BOUND from the same key of the ConfigMap iam-fleet" {
-  expected="- name: FRESHNESS_HARD_BOUND valueFrom: configMapKeyRef: name: iam-fleet key: FRESHNESS_HARD_BOUND"
+  hard_bound_item="- name: FRESHNESS_HARD_BOUND valueFrom: configMapKeyRef: name: iam-fleet key: FRESHNESS_HARD_BOUND"
   for file in gateway-deployment.yaml control-deployment.yaml; do
     name="${file%-deployment.yaml}"
     run manifest "${file}" Deployment "iam-${name}" iam
     assert_success
     env="$(block "${output}" env:)"
-    [[ "$(env_item "${env}" FRESHNESS_HARD_BOUND 4)" == "${expected}" ]]
+    [[ "$(env_item "${env}" FRESHNESS_HARD_BOUND 4)" == "${hard_bound_item}" ]]
   done
   run manifest configmap-iam-fleet.yaml ConfigMap iam-fleet iam
   assert_success
@@ -319,9 +319,9 @@ rule_for_port() {
   run manifest job-iam-bootstrap.yaml Job iam-bootstrap iam
   assert_success
   args="$(block "${output}" args:)"
-  has_line "${args}" "- iam-bootstrap"
-  has_line "${args}" "- --iam-host"
-  has_line "${args}" "- --admin-user"
+  has_line "${args}" "iam-bootstrap"
+  has_line "${args}" "--iam-host"
+  has_line "${args}" "--admin-user"
 }
 
 # --- Autoscaling, disruption budgets ------------------------------------------------------------------------
@@ -393,7 +393,7 @@ rule_for_port() {
 @test "network policy: traffic in namespace iam is denied by default" {
   run manifest networkpolicies.yaml NetworkPolicy default-deny iam
   assert_success
-  has_line "${output}" "podSelector: {}"
+  has_line "${output}" "podSelector: { }"
   has_line "${output}" "policyTypes: [Ingress, Egress]"
   lacks "${output}" "ingress:"
   lacks "${output}" "egress:"
@@ -453,6 +453,12 @@ rule_for_port() {
   has_line "${rule}" "app.kubernetes.io/part-of: iam-gateway"
   lacks "${policy}" "port: 5432"
   has_line "${policy}" "policyTypes: [Egress]"
+  # SX-01: the seeded IAM upstream is iam-control, reached on the container port of its Service.
+  rule="$(rule_for_port "${policy}" "    - to:" 8081)"
+  has_line "${rule}" "app.kubernetes.io/name: iam-control"
+  has_line "${rule}" "protocol: TCP"
+  lacks "${rule}" namespaceSelector
+  lacks "${rule}" ipBlock
   run manifest networkpolicies.yaml NetworkPolicy iam-control-egress iam
   assert_success
   rule="$(rule_for_port "${output}" "    - to:" 5432)"
