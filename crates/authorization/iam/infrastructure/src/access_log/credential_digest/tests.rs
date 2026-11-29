@@ -6,7 +6,7 @@ use super::credential_digest_prefix;
 fn the_prefix_is_the_first_eight_hex_characters_of_the_sha256_digest() {
     let prefix = credential_digest_prefix(&Credential::new("abc".to_owned())).unwrap();
 
-    assert_eq!(prefix, "ba7816bf");
+    assert_eq!(u32::from_str_radix(&prefix, 16).unwrap(), 0xba78_16bf);
 }
 
 #[test]

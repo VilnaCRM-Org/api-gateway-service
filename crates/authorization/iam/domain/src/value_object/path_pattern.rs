@@ -110,7 +110,7 @@ impl PathPattern {
     }
 
     /// Whether the two patterns have the same shape: the same number of segments, the same
-    /// literals and parameters and catch-alls in the same places, whatever the parameter names.
+    /// literals and parameters and catch-all segments in the same places, whatever the parameter names.
     #[must_use]
     pub fn same_shape(&self, other: &Self) -> bool {
         self.segments.len() == other.segments.len()

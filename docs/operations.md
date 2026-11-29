@@ -514,7 +514,7 @@ Every figure in this section is a target (a number that the operation commits to
 | Availability of the gateway | 99.95% per calendar month | target (NFR-14) | Synthetic checks in production: a probe that sends one authorized request through the public listener of the gateway and one anonymous request to `/ping`, every 10 seconds from outside the cluster; the month's share of successful probes. |
 | Availability of the management API | 99.9% per calendar month | target (NFR-14) | Synthetic checks in production: a probe that calls `GET /api/policy-status` on `iam-control` with a service token, every 30 seconds from outside the cluster; the month's share of successful probes. |
 | Recovery point of PostgreSQL (RPO) | at most 1 minute | target (NFR-28), with synchronous replication | A failover drill in production: the newest committed `policy_version` before the failure against the newest one after it; the difference in committed time is the RPO. |
-| Recovery time of PostgreSQL (RTO) | at most 15 minutes | target (NFR-28), with synchronous replication | A failover drill in production: the time from the failure to the first successful `GET /api/policy-status`. |
+| Recovery time objective of PostgreSQL | at most 15 minutes | target (NFR-28), with synchronous replication | A failover drill in production: the time from the failure to the first successful `GET /api/policy-status`. |
 | Gateway pod bootstrap | 30 seconds | estimate until Story 16.7 | `policy_bootstrap_seconds` on a replaced pod. |
 | Proof gap at a partition leader crash | 11 to 12 seconds | estimate until Story 16.8 | `policy_proof_age_seconds` maximum during a leader crash on the EKS Kafka cluster. |
 | `T_hard` | 15 seconds now, 5 seconds later | target of 5 seconds, which Story 16.8 must justify | `policy_fresh` and `policy_proof_age_seconds` during the leader crash drill of Story 16.8. |
@@ -586,7 +586,7 @@ Story 16.9 (NFR-30). The measured results of Story 16.7 (latency, capacity, prop
 | Digest and derived-state corruption, zombie relay batch | T20 (Story 16.8) | pending the EKS run of Story 16.8 |
 | User service revocation end to end | T32 (Story 16.8) | pending the EKS run of Story 16.8 |
 | Subscription scale and stream re-authorization | T22, T33 (Story 16.8) | pending the EKS run of Story 16.8 |
-| RPO of 1 minute and RTO of 15 minutes of PostgreSQL | a failover drill in production | not run |
+| RPO of 1 minute and recovery time objective of 15 minutes of PostgreSQL | a failover drill in production | not run |
 
 When a run completes, its result is entered in the table of the [first measurements](#first-measurements) style (value, node type, date, commit), the row above is removed, the estimate it replaced is relabelled as measured with the node type and the date, and ADR 0031 is updated in the same pull request.
 

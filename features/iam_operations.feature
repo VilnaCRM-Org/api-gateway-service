@@ -155,5 +155,5 @@ Feature: IAM operations
     Then the operations guide should label "Availability of the gateway" as a target and name how it is measured
     And the operations guide should label "Availability of the management API" as a target and name how it is measured
     And the operations guide should label "Recovery point of PostgreSQL (RPO)" as a target and name how it is measured
-    And the operations guide should label "Recovery time of PostgreSQL (RTO)" as a target and name how it is measured
+    And the operations guide should label "Recovery time objective of PostgreSQL" as a target and name how it is measured
     And the operations guide should label "Gateway pod bootstrap" as an estimate and name how it is measured

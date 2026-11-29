@@ -51,7 +51,7 @@ fn rejects_a_type_over_the_maximum_length() {
 #[case("")]
 #[case("with space")]
 #[case("tab\tid")]
-#[case("caf\u{e9}")]
+#[case("z\u{fc}rich")]
 fn rejects_an_id_that_is_empty_or_not_visible_ascii(#[case] id: &str) {
     assert_eq!(
         AuditTarget::new("role", id),

@@ -298,7 +298,7 @@ impl KrafkaPolicyLogTail {
     /// The bounds of an idle tail. The batch is a proof that the log up to `high` holds no record
     /// only when the consumer read from `position` and its position `after` the empty poll reached
     /// `high`; otherwise a watermark above the position means the consumer missed records, so it
-    /// is seeked to the position again.
+    /// seeks to the position again.
     async fn idle_bounds(
         &self,
         position: i64,
@@ -324,7 +324,7 @@ impl KrafkaPolicyLogTail {
 
 /// Whether the consumer, at `held`, reads exactly from the tail `position`: it is there, or it is
 /// ahead only by what the last idle poll proved holds no record (`proven` is that poll's position
-/// and consumer position). A consumer anywhere else must be seeked.
+/// and consumer position). A consumer anywhere else must seek.
 const fn at_position(held: Option<i64>, position: i64, proven: Option<(i64, i64)>) -> bool {
     match (held, proven) {
         (Some(held), _) if held == position => true,

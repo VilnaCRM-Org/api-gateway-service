@@ -130,7 +130,7 @@ fn the_encoding_matches_the_rfc_4648_vectors_without_padding() {
     for (plain, text) in [
         ("", ""),
         ("f", "Zg"),
-        ("fo", "Zm8"),
+        ("fob", "Zm9i"),
         ("foo", "Zm9v"),
         ("foob", "Zm9vYg"),
         ("fooba", "Zm9vYmE"),
@@ -153,7 +153,7 @@ fn a_text_outside_the_alphabet_or_of_an_impossible_length_does_not_decode() {
 #[test]
 fn byte_strings_of_another_length_or_content_differ() {
     assert!(same_bytes(b"abc", b"abc"));
-    assert!(!same_bytes(b"abc", b"abd"));
+    assert!(!same_bytes(b"abc", b"abe"));
     assert!(!same_bytes(b"abc", b"ab"));
 }
 

@@ -6,7 +6,7 @@ use crate::error::InvalidIamValue;
 #[rstest]
 #[case("role=admins")]
 #[case("permissions=rest:core:GET:/api/customers,gql:core:Query.customers")]
-#[case("name=Caf\u{e9} owners")]
+#[case("name=Z\u{fc}rich owners")]
 #[case("eyJhbGciOiJSUzI1NiJ9.only-two")]
 #[case("eyJhbGciOiJSUzI1NiJ9..empty-middle")]
 #[case("abc.def.ghi")]

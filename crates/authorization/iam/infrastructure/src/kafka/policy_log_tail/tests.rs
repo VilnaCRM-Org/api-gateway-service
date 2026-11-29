@@ -320,13 +320,13 @@ fn a_consumer_at_the_tail_position_needs_no_seek() {
 }
 
 #[test]
-fn a_consumer_without_a_position_or_behind_it_is_seeked() {
+fn a_consumer_without_a_position_or_behind_it_seeks() {
     assert!(!at_position(None, 5, None));
     assert!(!at_position(Some(4), 5, Some((5, 7))));
 }
 
 #[test]
-fn a_consumer_ahead_of_the_position_is_seeked_unless_an_idle_poll_proved_the_gap_empty() {
+fn a_consumer_ahead_of_the_position_seeks_unless_an_idle_poll_proved_the_gap_empty() {
     assert!(!at_position(Some(7), 5, None));
     assert!(!at_position(Some(8), 5, Some((5, 7))));
     assert!(!at_position(Some(7), 6, Some((5, 7))));
