@@ -162,7 +162,9 @@ impl IamAccessGuard {
         request: &GraphQlOperationRequest<'_>,
     ) -> Result<(), IamError> {
         for coordinate in request.coordinates {
-            let Some(rule) = OperationRules::find_graphql(coordinate) else {
+            let Some(rule) = OperationRules::find_graphql(coordinate)
+                .or_else(|| OperationRules::find_nested_graphql(coordinate))
+            else {
                 return self
                     .refuse_unlisted(principal, coordinate, request.request_id)
                     .await;

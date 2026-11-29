@@ -124,6 +124,15 @@ const fn field(
     }
 }
 
+/// The rows of the nested GraphQL fields that IAM owns and that carry data a root row does not
+/// protect: the resolver of the field enforces its row, because the extension reads root fields
+/// only. The row needs what the REST operation of the same action needs.
+const NESTED_GRAPHQL_RULES: &[GraphQlRule] = &[field(
+    "Role.permissions",
+    "role_permission.read",
+    Requirement::Catalogue,
+)];
+
 /// The rows of every GraphQL root field that IAM owns.
 const GRAPHQL_RULES: &[GraphQlRule] = &[
     field(
@@ -836,6 +845,15 @@ impl OperationRules {
     #[must_use]
     pub const fn graphql() -> &'static [GraphQlRule] {
         GRAPHQL_RULES
+    }
+
+    /// The row of the nested field at `coordinate` (`Role.permissions`) that its resolver
+    /// enforces; `None` for any other.
+    #[must_use]
+    pub fn find_nested_graphql(coordinate: &str) -> Option<&'static GraphQlRule> {
+        NESTED_GRAPHQL_RULES
+            .iter()
+            .find(|rule| rule.coordinate == coordinate)
     }
 
     /// The row of the root field at `coordinate` (`Query.roles`); `None` for a field that IAM

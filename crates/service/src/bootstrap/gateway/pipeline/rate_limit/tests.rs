@@ -348,3 +348,15 @@ fn the_subject_of_a_user_and_of_a_service_is_the_one_its_token_proved() {
         iam_domain::SubjectRef::service(service)
     );
 }
+
+#[rstest::rstest]
+#[case::native_v6_cut_to_its_64("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::")]
+#[case::another_address_of_the_same_64("2001:db8:1:2:1::9", "2001:db8:1:2::")]
+#[case::v4_mapped_is_its_v4("::ffff:203.0.113.9", "203.0.113.9")]
+#[case::v4_stays("203.0.113.9", "203.0.113.9")]
+fn the_rate_key_is_canonical_and_masks_ipv6_to_a_64(#[case] raw: &str, #[case] key: &str) {
+    assert_eq!(
+        super::rate_key(raw.parse().unwrap()),
+        key.parse::<std::net::IpAddr>().unwrap()
+    );
+}

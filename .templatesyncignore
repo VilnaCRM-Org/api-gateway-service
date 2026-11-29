@@ -85,3 +85,8 @@ docker-compose.prod.yml
 docs/extension-seams.md
 docs/operations.md
 docs/make-targets.md
+.gitignore
+crates/service/src/telemetry.rs
+crates/service/tests/integration/export.rs
+crates/shared/application/src/graphql.rs
+crates/shared/application/src/http/problem/tests.rs

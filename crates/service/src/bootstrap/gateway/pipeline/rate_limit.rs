@@ -50,6 +50,23 @@ impl ClientAddress {
     }
 }
 
+/// The bits of an IPv6 address that name its /64.
+const IPV6_PREFIX_64: u128 = !0 << 64;
+
+/// The address that the per-IP guard, the address-scoped limits and the per-IP connection cap count
+/// a client by.
+///
+/// An IPv4-mapped IPv6 address is its IPv4 form, and a native IPv6 address is cut to its /64, so a
+/// client that holds a whole /64 cannot rotate addresses to escape a limit. The full address stays
+/// in `X-Forwarded-For` and the access log.
+#[must_use]
+pub const fn rate_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from_bits(v6.to_bits() & IPV6_PREFIX_64)),
+        v4 @ IpAddr::V4(_) => v4,
+    }
+}
+
 impl From<SocketAddr> for ClientAddress {
     fn from(peer: SocketAddr) -> Self {
         Self(peer.ip())
@@ -145,7 +162,7 @@ fn client_ip(parts: &Parts) -> Option<String> {
     parts
         .extensions
         .get::<ClientAddress>()
-        .map(|client| client.ip().to_string())
+        .map(|client| rate_key(client.ip()).to_string())
 }
 
 /// The subject that the token of a principal proved.

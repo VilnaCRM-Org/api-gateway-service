@@ -11,7 +11,8 @@
 //! 1. `connection_init` within `GRAPHQL_WS_INIT_TIMEOUT` (silence: 4408);
 //! 2. the token of the upgrade request, or else the `authorization` member of the payload,
 //!    verified on the published snapshot (missing or invalid: 4401);
-//! 3. the route decision on the authenticated principal (denied: 4403);
+//! 3. the route decision on the authenticated principal (denied: 4403; over the per-subject
+//!    connection limit or the rate limit of the route: 4429);
 //! 4. only now the upstream WebSocket, the `connection_init` without `authorization` (unless the
 //!    upstream has `forwardCredentials = true`), the relay of its `connection_ack` and the
 //!    registration of the connection in the stream registry.
@@ -19,7 +20,8 @@
 //! After that every `subscribe` or `start` message, and every query or mutation sent over the
 //! socket, is authorized before it is forwarded and registered as an operation of the registry;
 //! a denial answers its id with an `error` carrying `extensions.code = FORBIDDEN` and the socket
-//! stays open. The registry decides an operation again like a stream (Story 11.2): when it is
+//! stays open, while an operation over the per-subject rate limit closes it with 4429. Every
+//! decision, refusals before the upstream included, writes one access record. The registry decides an operation again like a stream (Story 11.2): when it is
 //! denied the gateway sends `complete` upstream and `error` downstream, and a revoked session
 //! closes the socket with 4403.
 
@@ -357,21 +359,28 @@ impl Session {
         if credential.is_blank() {
             return Err(self.refuse(started, seen, Refusal::Unauthorized));
         }
-        let snapshot = fresh_snapshot(&self.pipeline).ok_or(UNAVAILABLE)?;
+        let current = self.pipeline.view.current();
+        seen.published(current.as_ref().map(|snapshot| snapshot.version().value()));
+        let Some(snapshot) = current.filter(|_| self.pipeline.freshness.is_fresh()) else {
+            return Err(self.refuse(started, seen, Refusal::Stale));
+        };
         seen.snapshot(&snapshot);
         let resolved = resolve_credential(&self.pipeline, &snapshot, &credential, &mut seen).await;
         let principal = match resolved {
             Ok(principal) => principal,
             Err(refusal) => return Err(self.refuse(started, seen, refusal)),
         };
-        connection_limit::claim(&self.parts, &principal)
-            .map_err(|_limit| Ending::Close(CLOSE_TOO_MANY, "too many connections"))?;
-        let path = self.path()?;
+        seen.subject(principal.subject());
+        if connection_limit::claim(&self.parts, &principal).is_err() {
+            return Err(self.refuse(started, seen, Refusal::ConnectionLimit));
+        }
+        let Ok(path) = PathNormalizer::normalize(self.parts.uri.path()) else {
+            return Err(self.refuse(started, seen, Refusal::MalformedPath));
+        };
         let Some(route) = route_for_host(&snapshot, &self.host, HttpMethod::Get, &path) else {
             return Err(self.refuse(started, seen, Refusal::NoRoute));
         };
         seen.route(&snapshot, route);
-        seen.subject(principal.subject());
         let key = self
             .decide_connection(started, seen, (&snapshot, route, &path), &principal)
             .await?;
@@ -387,13 +396,7 @@ impl Session {
             Some(&refusal),
             StatusCode::SWITCHING_PROTOCOLS,
         );
-        if matches!(refusal, Refusal::Unauthorized) {
-            Ending::Close(CLOSE_UNAUTHORIZED, "unauthorized")
-        } else if matches!(refusal, Refusal::NoRoute) {
-            Ending::Close(CLOSE_FORBIDDEN, "forbidden")
-        } else {
-            UNAVAILABLE
-        }
+        ending_of(refusal)
     }
 
     /// What the connection knows once its client is authenticated and allowed.
@@ -445,7 +448,7 @@ impl Session {
             decided.as_ref().err(),
             StatusCode::SWITCHING_PROTOCOLS,
         );
-        decided.map(|()| key).map_err(route_ending)
+        decided.map(|()| key).map_err(ending_of)
     }
 
     /// The per-subject rate limit and the authorization of the route for the authenticated
@@ -733,14 +736,29 @@ const fn refusal_of(traced: &TracedOperation) -> Refusal {
     }
 }
 
-/// How the socket ends when the decision of its route refuses the connection.
-const fn route_ending(refusal: Refusal) -> Ending {
-    if matches!(refusal, Refusal::Forbidden(_)) {
-        Ending::Close(CLOSE_FORBIDDEN, "forbidden")
-    } else if matches!(refusal, Refusal::RateLimited(_)) {
-        RATE_LIMITED_CLOSE
-    } else {
-        UNAVAILABLE
+/// How the socket ends for a refusal: a missing or refused credential is 4401, a denial, an
+/// unknown route, a malformed path or a cross-site request is 4403, a rate limit or a subject at
+/// its connection limit is 4429, and every refusal that says the gateway cannot answer now is 1013.
+/// The match names every variant, so a new refusal cannot end the socket by accident.
+const fn ending_of(refusal: Refusal) -> Ending {
+    match refusal {
+        Refusal::Unauthorized => Ending::Close(CLOSE_UNAUTHORIZED, "unauthorized"),
+        Refusal::NoRoute
+        | Refusal::MalformedPath
+        | Refusal::CorsRejected
+        | Refusal::CsrfRejected
+        | Refusal::Forbidden(_) => Ending::Close(CLOSE_FORBIDDEN, "forbidden"),
+        Refusal::RateLimited(_) => RATE_LIMITED_CLOSE,
+        Refusal::ConnectionLimit => Ending::Close(CLOSE_TOO_MANY, "too many connections"),
+        Refusal::Stale
+        | Refusal::Propagating
+        | Refusal::AuditUnavailable
+        | Refusal::BadRequest(_)
+        | Refusal::MethodNotAllowed
+        | Refusal::UnsupportedMediaType
+        | Refusal::PayloadTooLarge
+        | Refusal::Preflight
+        | Refusal::Failed(_) => UNAVAILABLE,
     }
 }
 

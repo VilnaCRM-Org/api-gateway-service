@@ -33,7 +33,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
 use super::proxy::proxy_over;
-use super::{GOOD, HOST, snapshot};
+use super::{GOOD, HOST, USER, snapshot};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -432,7 +432,8 @@ async fn a_hop_by_hop_header_named_by_connection_never_reaches_the_upstream() {
     assert_eq!(status_line(&answer), "HTTP/1.1 200 OK");
     let received = rig.upstream.received();
     let headers = received.first().unwrap();
-    assert!(headers.get("x-iam-subject").is_none());
+    // The token named by `Connection` is removed before the gateway sets its own value.
+    assert_eq!(headers.get("x-iam-subject").unwrap(), USER);
     assert!(headers.get("keep-alive").is_none());
     assert!(
         headers

@@ -19,6 +19,8 @@ data:
   sentinel.conf: |
     port 26379
     dir /tmp
+    sentinel resolve-hostnames yes
+    sentinel announce-hostnames yes
     sentinel monitor iam iam-valkey-0.iam-valkey.valkey.svc 6379 2
     sentinel down-after-milliseconds iam 5000
     sentinel failover-timeout iam 15000
@@ -44,9 +46,9 @@ data:
       primary="iam-valkey-0.iam-valkey.valkey.svc"
     fi
     if [ -n "${primary}" ] && [ "${primary}" != "${HOSTNAME}.iam-valkey.valkey.svc" ]; then
-      exec valkey-server /etc/valkey/valkey.conf --requirepass "${VALKEY_PASSWORD}" --masterauth "${VALKEY_PASSWORD}" --replicaof "${primary}" 6379
+      exec valkey-server /etc/valkey/valkey.conf --requirepass "${VALKEY_PASSWORD}" --masterauth "${VALKEY_PASSWORD}" --replica-announce-ip "${HOSTNAME}.iam-valkey.valkey.svc" --replicaof "${primary}" 6379
     fi
-    exec valkey-server /etc/valkey/valkey.conf --requirepass "${VALKEY_PASSWORD}" --masterauth "${VALKEY_PASSWORD}"
+    exec valkey-server /etc/valkey/valkey.conf --requirepass "${VALKEY_PASSWORD}" --masterauth "${VALKEY_PASSWORD}" --replica-announce-ip "${HOSTNAME}.iam-valkey.valkey.svc"
   start-sentinel.sh: |
     #!/bin/sh
     set -eu

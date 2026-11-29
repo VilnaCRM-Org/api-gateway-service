@@ -17,7 +17,7 @@
 
 use std::net::IpAddr;
 
-use axum::http::header::{AUTHORIZATION, COOKIE};
+use axum::http::header::{AUTHORIZATION, CONNECTION, COOKIE, UPGRADE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::Response;
@@ -61,6 +61,7 @@ pub(super) fn rewrite(parts: &mut Parts, propagated: &Propagated<'_>) {
         .get::<ClientAddress>()
         .map(|client| client.ip());
     let headers = &mut parts.headers;
+    strip_connection_named(headers);
     strip_client_claims(headers);
     set_principal(headers, propagated, client);
     if !propagated.forward_credentials {
@@ -80,6 +81,7 @@ pub(super) fn rewrite_anonymous(parts: &mut Parts, forward_credentials: bool) {
         .get::<ClientAddress>()
         .map(|client| client.ip());
     let headers = &mut parts.headers;
+    strip_connection_named(headers);
     strip_client_claims(headers);
     if let Some(client) = client {
         set_text(headers, FORWARDED_FOR_HEADER, &client.to_string());
@@ -100,7 +102,28 @@ pub(super) fn stamp_version(response: &mut Response, version: Option<i64>) {
     }
 }
 
-/// Removes every header with which a client could claim an identity or an address.
+/// Removes the headers that the `Connection` header of the client names. It runs before the
+/// gateway sets any header, so a token such as `x-iam-subject` can never delete a value the
+/// gateway owns; the upstream template later drops `Connection` itself. `Upgrade` stays, because
+/// a handshake needs it and the template decides about it, and so does `X-Request-Id`, which the
+/// request-id layers set before this runs.
+fn strip_connection_named(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|token| {
+            HeaderName::from_bytes(token.trim().to_ascii_lowercase().as_bytes()).ok()
+        })
+        .filter(|name| name != UPGRADE && name.as_str() != "x-request-id")
+        .collect();
+    for name in named {
+        headers.remove(name);
+    }
+}
+
+/// Removes every header with which a client could claim an identity, an address or a method.
 fn strip_client_claims(headers: &mut HeaderMap) {
     let claimed: Vec<HeaderName> = headers
         .keys()
@@ -112,12 +135,37 @@ fn strip_client_claims(headers: &mut HeaderMap) {
     }
 }
 
-/// Whether `name` claims an identity or an address. Upstream frameworks that read headers through
-/// CGI-style variables fold `_` into `-`, so `x_iam_subject` is read as `x-iam-subject` there; the
-/// spelling is judged after the same fold.
+/// The headers, after the `_` fold, that name the client address to an upstream or to a middleware.
+const CLIENT_ADDRESS_HEADERS: [&str; 8] = [
+    "x-real-ip",
+    "true-client-ip",
+    "x-client-ip",
+    "client-ip",
+    "cf-connecting-ip",
+    "x-original-forwarded-for",
+    "x-cluster-client-ip",
+    "fastly-client-ip",
+];
+
+/// The headers, after the `_` fold, with which a client asks an upstream framework to run another
+/// method than the one of the request line, which is the one the gateway authorized.
+const METHOD_OVERRIDE_HEADERS: [&str; 3] = [
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+];
+
+/// Whether `name` claims an identity, an address or another method. Upstream frameworks that read
+/// headers through CGI-style variables fold `_` into `-`, so `x_iam_subject` is read as
+/// `x-iam-subject` there; the spelling is judged after the same fold.
 fn is_claim(name: &str) -> bool {
     let folded = name.replace('_', "-");
-    folded.starts_with("x-iam-") || folded == "forwarded" || folded.starts_with("x-forwarded-")
+    folded.starts_with("x-iam-")
+        || folded == "forwarded"
+        || folded.starts_with("x-forwarded-")
+        || folded.starts_with("x-envoy-")
+        || CLIENT_ADDRESS_HEADERS.contains(&folded.as_str())
+        || METHOD_OVERRIDE_HEADERS.contains(&folded.as_str())
 }
 
 fn set_principal(headers: &mut HeaderMap, propagated: &Propagated<'_>, client: Option<IpAddr>) {

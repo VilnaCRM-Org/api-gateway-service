@@ -2,6 +2,7 @@ use async_graphql::{EmptySubscription, Request, Schema, Value, Variables};
 use serde_json::json;
 use shared_application::http::Violation;
 
+use crate::access_guard_fixtures::caller_check_over;
 use crate::error::IamError;
 use crate::fixtures::{ROLE, principal};
 use crate::graphql::{IamMutation, IamQuery};
@@ -14,6 +15,8 @@ type IamSchema = Schema<IamQuery, IamMutation, EmptySubscription>;
 const SET: &str = "mutation($input: SetRolePermissionsInput!) { \
     setRolePermissions(input: $input) { id version grantCount \
     permissions { key kind service active wildcard } } }";
+
+const IAM_SDL: &str = "type Query { role: Role } type Role { permissions: [String] }";
 
 const READ: &str =
     "query($id: ID!) { role(id: $id) { id permissions { key kind service active wildcard } } }";
@@ -38,7 +41,20 @@ async fn run(
     query: &str,
     variables: serde_json::Value,
 ) -> async_graphql::Response {
-    let mut request = Request::new(query).variables(Variables::from_json(variables));
+    run_granting(schema, caller, &["gql:iam:*"], query, variables).await
+}
+
+/// Like [`run`], for a caller that holds exactly `grants`.
+async fn run_granting(
+    schema: &IamSchema,
+    caller: Caller,
+    grants: &[&str],
+    query: &str,
+    variables: serde_json::Value,
+) -> async_graphql::Response {
+    let mut request = Request::new(query)
+        .variables(Variables::from_json(variables))
+        .data(caller_check_over(&[IAM_SDL], grants).0);
     if let Caller::Data(caller) = caller {
         request = request.data(caller);
     }
@@ -423,4 +439,48 @@ fn the_input_is_read_from_a_graphql_object_and_rejects_other_values() {
             "{field}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_role_holder_without_the_permission_read_key_gets_forbidden_on_the_nested_field() {
+    let (state, ..) = scenario(Answers::default());
+
+    let response = run_granting(
+        &schema(Some(state)),
+        Caller::Data(Some(principal())),
+        &["gql:iam:Query.role"],
+        READ,
+        json!({ "id": ROLE }),
+    )
+    .await;
+
+    assert_eq!(error_code(&response), Some(code_of("FORBIDDEN")));
+}
+
+#[tokio::test]
+async fn a_caller_holding_the_permission_read_key_reads_the_grants_of_the_role() {
+    let (state, ..) = scenario(Answers::default());
+
+    let response = run_granting(
+        &schema(Some(state)),
+        Caller::Data(Some(principal())),
+        &["gql:iam:Query.role", "gql:iam:Role.permissions"],
+        READ,
+        json!({ "id": ROLE }),
+    )
+    .await;
+
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+}
+
+#[tokio::test]
+async fn a_request_without_the_caller_rule_gets_forbidden_on_the_nested_field() {
+    let (state, ..) = scenario(Answers::default());
+    let request = Request::new(READ)
+        .variables(Variables::from_json(json!({ "id": ROLE })))
+        .data(Some(principal()));
+
+    let response = schema(Some(state)).execute(request).await;
+
+    assert_eq!(error_code(&response), Some(code_of("FORBIDDEN")));
 }

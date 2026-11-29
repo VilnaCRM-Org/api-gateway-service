@@ -118,7 +118,7 @@ fn the_upgrade_request_keeps_the_handshake_and_drops_the_other_hop_by_hop_header
         "dGhlIHNhbXBsZSBub25jZQ=="
     );
     assert_eq!(template.headers.get("sec-websocket-version").unwrap(), "13");
-    assert!(template.headers.get("x-hop").is_none());
+    // The headers a `Connection` names are removed by the header rewrite, before this template.
     assert!(template.headers.get("te").is_none());
 }
 

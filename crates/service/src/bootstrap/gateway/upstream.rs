@@ -512,7 +512,7 @@ impl Template {
     /// hop-by-hop headers.
     fn of(parts: Parts, target: &UpstreamTarget) -> Self {
         let mut headers = parts.headers;
-        strip_hop_by_hop(&mut headers);
+        strip_fixed_hop_by_hop(&mut headers);
         Self {
             method: parts.method,
             uri: parts.uri,
@@ -602,8 +602,17 @@ fn absolute(endpoint: &UpstreamEndpoint, uri: &Uri) -> Option<Uri> {
         .ok()
 }
 
+/// Removes the fixed list of connection headers from a request. The headers that the client's
+/// `Connection` names are removed earlier, before the gateway sets its own, so that a token can
+/// never delete a header the gateway owns.
+fn strip_fixed_hop_by_hop(headers: &mut HeaderMap) {
+    for name in HOP_BY_HOP {
+        headers.remove(name);
+    }
+}
+
 /// Removes the headers of the connection: the fixed list and every header that `Connection`
-/// names.
+/// names. It is used for responses.
 fn strip_hop_by_hop(headers: &mut HeaderMap) {
     let named: Vec<String> = headers
         .get_all("connection")

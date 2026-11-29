@@ -17,7 +17,7 @@ use test_support::policy_epoch::seeded_policy_epoch;
 use test_support::policy_read::FakePolicyReadRepository;
 use test_support::token::FakeTokenRepository;
 
-use super::{IamAuthorizationExtension, selected_fields};
+use super::{GraphQlRequestId, IamAuthorizationExtension, selected_fields};
 use crate::access_decision_service::AccessDecisionService;
 use crate::command::record_rejected_attempt::RecordRejectedAttemptCommand;
 use crate::error::IamError;
@@ -489,4 +489,33 @@ async fn token_resolution_with_an_unresolved_variable_needs_the_wildcard() {
 
     assert_eq!(code(&refused).as_deref(), Some("FORBIDDEN"));
     assert_eq!(recorded_actions(&recorded), ["token.resolve"]);
+}
+
+#[tokio::test]
+async fn the_refusal_of_a_forbidden_root_field_carries_the_request_id_of_the_request() {
+    let (schema, recorded) = schema(&["gql:iam:Query.role"]);
+    let forbidden =
+        GraphQlRequestId::attach(request("{ roles }", Some(principal())), Some("req-9"));
+
+    let response = schema.execute(forbidden).await;
+
+    assert_eq!(code(&response).as_deref(), Some("FORBIDDEN"));
+    let ids: Vec<_> = recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|command| command.request_id.as_ref().map(|id| id.as_str().to_owned()))
+        .collect();
+    assert_eq!(ids, [Some("req-9".to_owned())]);
+}
+
+#[test]
+fn a_request_without_an_id_stays_as_it_is_and_one_with_an_id_carries_it() {
+    let bare = GraphQlRequestId::attach(request("{ roles }", Some(principal())), None);
+    let named = GraphQlRequestId::attach(request("{ roles }", Some(principal())), Some("req-3"));
+
+    assert_eq!(GraphQlRequestId::of(&bare), None);
+    assert_eq!(GraphQlRequestId::of(&named), Some("req-3"));
+    let id = GraphQlRequestId("req-4".to_owned());
+    assert_eq!(id.as_str(), "req-4");
 }

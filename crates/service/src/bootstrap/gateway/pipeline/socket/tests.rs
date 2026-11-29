@@ -43,6 +43,7 @@ use tokio_tungstenite::tungstenite::error::CapacityError;
 
 use super::super::{PipelineAccessLog, UnauditedCommands, UnreachableUpstreams, from_config};
 use super::*;
+use crate::bootstrap::gateway::edge::{Edge, EdgeLimits};
 use crate::bootstrap::gateway::streams::StreamSettings;
 use crate::cli::GatewayArgs;
 use crate::config::GatewayConfig;
@@ -674,11 +675,19 @@ fn a_refusal_of_the_route_decision_ends_the_socket_by_its_kind() {
     let forbidden = iam_domain::DecisionReason::PermissionMissing;
 
     assert_eq!(
-        route_ending(Refusal::Forbidden(forbidden)),
+        ending_of(Refusal::Forbidden(forbidden)),
         Ending::Close(CLOSE_FORBIDDEN, "forbidden")
     );
-    assert_eq!(route_ending(Refusal::RateLimited(1)), RATE_LIMITED_CLOSE);
-    assert_eq!(route_ending(Refusal::Stale), UNAVAILABLE);
+    assert_eq!(ending_of(Refusal::RateLimited(1)), RATE_LIMITED_CLOSE);
+    assert_eq!(ending_of(Refusal::Stale), UNAVAILABLE);
+    assert_eq!(
+        ending_of(Refusal::ConnectionLimit),
+        Ending::Close(CLOSE_TOO_MANY, "too many connections")
+    );
+    assert_eq!(
+        ending_of(Refusal::MalformedPath),
+        Ending::Close(CLOSE_FORBIDDEN, "forbidden")
+    );
 }
 
 #[test]
@@ -706,4 +715,64 @@ async fn a_pipeline_without_an_access_log_decides_without_a_record() {
     let decided = session.decide(&admission(), operation()).await;
 
     assert!(decided.is_ok());
+}
+
+#[tokio::test]
+async fn a_pod_without_a_snapshot_closes_1013_and_writes_one_deny_record() {
+    let view: Arc<dyn PolicyView> = Arc::new(CountingPolicyView::empty());
+    let (session, records) = authenticating_session(view);
+
+    let admitted = session.admit(Some(GOOD)).await;
+
+    assert_eq!(admitted.err(), Some(UNAVAILABLE));
+    let record = records.try_next().unwrap().record;
+    assert_eq!(record.decision, AccessDecision::Error);
+    assert_eq!(record.status, 503);
+    assert!(records.try_next().is_none());
+}
+
+#[tokio::test]
+async fn a_subject_at_its_connection_limit_closes_4429_and_writes_one_deny_record() {
+    let (view, _route) = socket_view((true, false));
+    let (mut session, records) = authenticating_session(view);
+    let edge = Edge::new(
+        EdgeLimits {
+            connections_per_subject: 1,
+            ..EdgeLimits::default()
+        },
+        false,
+        None,
+    );
+    let holder = edge.claims();
+    assert!(holder.claim(&principal().subject().to_string()));
+    session.parts.extensions.insert(edge.claims());
+
+    let admitted = session.admit(Some(GOOD)).await;
+
+    assert_eq!(
+        admitted.err(),
+        Some(Ending::Close(CLOSE_TOO_MANY, "too many connections"))
+    );
+    let record = records.try_next().unwrap().record;
+    assert_eq!(record.decision, AccessDecision::Deny);
+    assert_eq!(record.status, 429);
+    assert!(records.try_next().is_none());
+}
+
+#[tokio::test]
+async fn a_malformed_path_closes_4403_and_writes_one_deny_record() {
+    let (view, _route) = socket_view((true, false));
+    let (mut session, records) = authenticating_session(view);
+    session.parts.uri = "/graphql/%2e%2e/x".parse().unwrap();
+
+    let admitted = session.admit(Some(GOOD)).await;
+
+    assert_eq!(
+        admitted.err(),
+        Some(Ending::Close(CLOSE_FORBIDDEN, "forbidden"))
+    );
+    let record = records.try_next().unwrap().record;
+    assert_eq!(record.decision, AccessDecision::Deny);
+    assert_eq!(record.status, 400);
+    assert!(records.try_next().is_none());
 }

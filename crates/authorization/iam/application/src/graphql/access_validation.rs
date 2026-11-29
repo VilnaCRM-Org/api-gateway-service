@@ -7,7 +7,7 @@ use async_graphql::{Context, ID, InputObject, SimpleObject};
 use shared_application::http::Problem;
 use validator::Validate as _;
 
-use super::authorization::CallerRuleCheck;
+use super::authorization::{CallerRuleCheck, GraphQlRequestId};
 use super::{require_caller, state};
 use crate::error::IamError;
 use crate::http::access_validation::batch::ValidateAccessBatchRequest;
@@ -184,7 +184,13 @@ async fn enforce_caller_rule(
         .data_opt::<CallerRuleCheck>()
         .ok_or_else(|| Problem::from(IamError::Forbidden))?;
     check
-        .enforce(principal, coordinate, services)
+        .enforce(
+            principal,
+            coordinate,
+            services,
+            ctx.data_opt::<GraphQlRequestId>()
+                .map(GraphQlRequestId::as_str),
+        )
         .await
         .map_err(Problem::from)
 }

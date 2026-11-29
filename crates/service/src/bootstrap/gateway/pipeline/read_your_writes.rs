@@ -55,8 +55,14 @@ fn parse(raw: &str) -> Option<PolicyVersion> {
 }
 
 /// Sets the version cookie on a response that carries `Iam-Policy-Version`; any other response
-/// stays as it is.
-pub(super) fn carry_version(response: &mut Response) {
+/// stays as it is. Only the IAM upstream speaks for the policy version: `from_iam` false removes the
+/// header of any other upstream, so one of them can never pin the browser to a version that does not
+/// exist.
+pub(super) fn carry_version(response: &mut Response, from_iam: bool) {
+    if !from_iam {
+        response.headers_mut().remove(&WRITE_VERSION_HEADER);
+        return;
+    }
     let Some(version) = response
         .headers()
         .get(&WRITE_VERSION_HEADER)

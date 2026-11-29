@@ -157,6 +157,27 @@ async fn a_deletion_is_one_change_that_updates_the_role_and_every_assignment() {
 }
 
 #[tokio::test]
+async fn a_deletion_asks_for_the_escalation_check_of_the_role_and_every_revoked_subject() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+
+    standard(assignments(2), &unit_of_work)
+        .handle(command())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        unit_of_work.committed()[0].guard(),
+        Some(&iam_domain::GuardCheck::RoleDeletion {
+            role_id: RoleId::parse(ROLE).unwrap(),
+            subjects: assignments(2)
+                .into_iter()
+                .map(|assignment| assignment.subject)
+                .collect(),
+        })
+    );
+}
+
+#[tokio::test]
 async fn the_receipt_reports_the_number_of_revoked_assignments() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
 

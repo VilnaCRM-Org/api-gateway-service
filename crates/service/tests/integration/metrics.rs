@@ -102,6 +102,10 @@ fn emit_every_metric() {
         reason = "malformed",
         "a user event could not be decoded"
     );
+    tracing::warn!(
+        metric = "user_events_future_clamped_total",
+        "a user event claims a time beyond the tolerance"
+    );
     tracing::info!(
         metric = "revocation_propagation_seconds",
         seconds = 0.2_f64,
@@ -131,7 +135,7 @@ fn emit_every_metric() {
 }
 
 /// The line of the text that each metric must hold after [`emit_every_metric`].
-const EXPECTED: [&str; 26] = [
+const EXPECTED: [&str; 27] = [
     "gateway_residence_seconds_count 1",
     "gateway_decisions_total{reason=\"allowed\"} 1",
     "policy_applied_version 12",
@@ -154,6 +158,7 @@ const EXPECTED: [&str; 26] = [
     "relay_published_offset 41",
     "user_events_consumer_lag_seconds_count 1",
     "user_events_dead_letters_total 1",
+    "user_events_future_clamped_total 1",
     "revocation_propagation_seconds_count{status=\"complete\"} 1",
     "anti_entropy_repairs_total 1",
     "sync_fence_outcomes_total{status=\"complete\"} 1",

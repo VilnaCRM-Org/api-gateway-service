@@ -392,6 +392,19 @@ Steps for the fleet:
 
 Recovery check: the replaced pods are ready, `policy_fresh` is 1 on every pod, `policy_proof_age_seconds` stays below half of `FRESHNESS_HARD_BOUND`, all pods report one `policy_applied_version` with one `policy_digest_info` and one `policy_derived_hash_info`, and `policy_bootstrap_seconds` of each new pod is below 30 seconds (an estimate pending Story 16.7).
 
+### Kafka credentials and the cluster CA in namespace `iam`
+
+Strimzi creates the Secrets of the KafkaUsers and the cluster CA in namespace `kafka`, and a pod can mount a Secret of its own namespace only. The pods of namespace `iam` therefore need copies, kept current by a replicator (for example reflector, or External Secrets reading the `kafka` namespace as its store); the manifests do not create them, and a pod whose Secret is missing stays in `CreateContainerConfigError`.
+
+| Source in namespace `kafka` | Copy in namespace `iam` | Used by |
+| --- | --- | --- |
+| `iam-control` (KafkaUser) | `iam-control` | `iam-control`, key `password` |
+| `iam-gateway` (KafkaUser) | `iam-gateway` | the gateway tail and probe fetches, key `password` |
+| `iam-gateway-bootstrap` (KafkaUser) | `iam-gateway-bootstrap` | the gateway bootstrap read, key `password` |
+| `iam-cluster-ca-cert` | `iam-cluster-ca-cert` | every pod that verifies the brokers, key `ca.crt` |
+
+The copy keeps the name of the source, which is the name of the KafkaUser. After a password rotation or a CA renewal check that each copy changed before the pods are restarted.
+
 ### Valkey degraded
 
 Symptom: rate-limited routes may admit less than their global limit, because the pods fall back to the conservative local limiter (`limit / N_ready` per pod, or the full limit per pod for a policy with `fallback = full`). Authorization is unchanged and the limiter never answers 503.
@@ -401,7 +414,7 @@ Metric or alert: `rate_limit_store_degraded` grows for 5 minutes (warn); `rate_l
 Steps:
 
 1. Confirm the symptom is Valkey and not the gateway: `rate_limit_store_latency_seconds` by `outcome` and the state of the Valkey primary and its Sentinels.
-2. Check that `RATE_LIMIT_STORE_URL` names the Sentinel group and that the `url` key of the Secret `iam-valkey` carries the current Valkey password. A failover of the primary loses recent counters (replication is asynchronous), so a short over-admission after a failover is expected and not an incident.
+2. Check that `RATE_LIMIT_STORE_URL` names the Sentinel group and that the `url` key of the Secret `iam-valkey` carries the current Valkey password in the form `redis+sentinel://:<password>@host:26379,host:26379/iam` (the Sentinels and the servers share the password, so the gateway authenticates to both with it). A failover of the primary loses recent counters (replication is asynchronous), so a short over-admission after a failover is expected and not an incident.
 3. Restore the primary: wait for the Sentinel failover, or restart the failed Valkey pod. Do not restart gateway pods: the breaker closes by itself after `RATE_LIMIT_BREAKER_OPEN_DURATION` once a probe call succeeds.
 4. Where a stricter limit hurts a sticky client for long, switch the policy to `fallback = full` through the management API of rate policies, and switch it back afterwards.
 

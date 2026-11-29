@@ -26,13 +26,15 @@ fn an_offset_below_the_captured_end_is_covered_and_the_end_itself_is_not() {
 }
 
 #[test]
-fn a_lower_capture_never_lowers_the_record() {
+fn a_later_capture_replaces_the_record_so_a_truncated_topic_is_not_overclaimed() {
     let high_water = BootstrapHighWater::new();
     high_water.capture(10);
 
     high_water.capture(4);
 
-    assert!(high_water.covers(9));
+    assert!(high_water.covers(3));
+    assert!(!high_water.covers(4));
+    assert!(!high_water.covers(9));
 }
 
 #[tokio::test(start_paused = true)]

@@ -8,6 +8,7 @@ use iam_domain::RoleGrant;
 use shared_application::http::Problem;
 use validator::Validate as _;
 
+use super::authorization::{CallerRuleCheck, GraphQlRequestId};
 use super::propagation::{WriteOutcomeMapper, write_mode};
 use super::{RoleObject, expected_version, idempotency_key, require_caller, state};
 use crate::error::IamError;
@@ -94,7 +95,20 @@ pub(super) async fn role_permissions_field(
     ctx: &Context<'_>,
     id: &ID,
 ) -> Result<Vec<RolePermissionObject>, Problem> {
-    require_caller(ctx)?;
+    let principal = require_caller(ctx)?;
+    // The extension decides root fields only, so this nested field enforces its own row, as the
+    // REST operation `GET /api/roles/{id}/permissions` does.
+    ctx.data_opt::<CallerRuleCheck>()
+        .ok_or_else(|| Problem::from(IamError::Forbidden))?
+        .enforce(
+            principal,
+            "Role.permissions",
+            &[],
+            ctx.data_opt::<GraphQlRequestId>()
+                .map(GraphQlRequestId::as_str),
+        )
+        .await
+        .map_err(Problem::from)?;
     let permissions = find_role_permissions(state(ctx)?, parse_role_id(id.as_str())?)
         .await?
         .ok_or(IamError::NotFound)?;

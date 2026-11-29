@@ -13,6 +13,7 @@
 //! batch of at most [`MAX_BATCH_OPERATIONS`] operations.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::access::Observed;
 use super::{Identified, Matched, Pipeline, Refusal, permitted, route_of};
@@ -26,7 +27,7 @@ use iam_application::{
     Authorization, GraphQlAuthorization, GraphQlOperation, MAX_BATCH_OPERATIONS, Principal,
     TracedAuthorization,
 };
-use iam_domain::{HttpMethod, NormalizedPath, PolicySnapshot, RouteState};
+use iam_domain::{ForwardError, HttpMethod, NormalizedPath, PolicySnapshot, RouteState};
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
@@ -81,7 +82,12 @@ async fn authorize(
     seen: &mut Observed,
 ) -> Result<(Body, Option<Arc<GraphQlOperation>>), Refusal> {
     content_type(&matched.parts.headers)?;
-    let bytes = buffer(body, matched.route.fields.body_limit().bytes()).await?;
+    let bytes = buffer(
+        body,
+        matched.route.fields.body_limit().bytes(),
+        body_read_timeout(matched.route),
+    )
+    .await?;
     let operations = decode(&bytes)?;
     one_operation_per_stream(matched.route.fields.flags().streaming(), operations.len())?;
     let decided = pipeline
@@ -168,10 +174,28 @@ fn content_type(headers: &HeaderMap) -> Result<(), Refusal> {
     }
 }
 
-/// The body in memory: 413 when it is above `limit` bytes, 400 when it cannot be read.
-async fn buffer(body: Body, limit: u64) -> Result<Bytes, Refusal> {
+/// How long the body of a request on a streaming GraphQL route may take to arrive: the route has no
+/// request timeout then, and a client must still not hold the task and the buffer for ever.
+const STREAMING_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The time the whole body may take to arrive: the request timeout of the route, which is what the
+/// forwarder holds every other body to, or a fixed time on a streaming route.
+fn body_read_timeout(route: &RouteState) -> Duration {
+    if route.fields.flags().streaming() {
+        STREAMING_BODY_READ_TIMEOUT
+    } else {
+        Duration::from_millis(u64::from(route.fields.timeouts().request_ms()))
+    }
+}
+
+/// The body in memory: 413 when it is above `limit` bytes, 400 when it cannot be read, and the
+/// response timeout of the forwarder when it has not arrived within `timeout`.
+async fn buffer(body: Body, limit: u64, timeout: Duration) -> Result<Bytes, Refusal> {
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    match Limited::new(body, limit).collect().await {
+    let collected = tokio::time::timeout(timeout, Limited::new(body, limit).collect())
+        .await
+        .map_err(|_elapsed| Refusal::Failed(ForwardError::ResponseTimeout))?;
+    match collected {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(error) if error.downcast_ref::<LengthLimitError>().is_some() => {
             Err(Refusal::PayloadTooLarge)

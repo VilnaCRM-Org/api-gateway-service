@@ -135,7 +135,7 @@ pub const BUCKETS: [f64; 17] = [
 ];
 
 /// Every metric of NFR-27: 18 of the gateway and 8 of the control plane.
-pub static CATALOGUE: [Spec; 26] = [
+pub static CATALOGUE: [Spec; 27] = [
     histogram(
         "gateway_residence_seconds",
         "Time a request spends in the gateway itself: accept to upstream write, plus upstream first byte to last client byte.",
@@ -267,7 +267,14 @@ pub static CATALOGUE: [Spec; 26] = [
     ),
     counter(
         "user_events_dead_letters_total",
-        "User service events that could not be decoded and were skipped.",
+        "User service events that could not be decoded, or that the handler refused for good, and were skipped.",
+        Plane::Control,
+        None,
+        &[],
+    ),
+    counter(
+        "user_events_future_clamped_total",
+        "User service revocations whose occurredAt lay beyond the tolerance and was clamped.",
         Plane::Control,
         None,
         &[],

@@ -354,6 +354,7 @@ async fn an_administrator_is_revoked_while_another_one_is_active() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
     let other = UserRoleParts {
         id: UserRoleId::parse("0190f2a8-7b3c-7d4e-8f10-1234567890b0").unwrap(),
+        expires_at: None,
         ..stored()
     };
     let (handler, audit) = guarded(
@@ -366,6 +367,24 @@ async fn an_administrator_is_revoked_while_another_one_is_active() {
 
     assert_eq!(unit_of_work.committed().len(), 1);
     assert_eq!(audit.recorded().len(), 0);
+}
+
+#[tokio::test]
+async fn an_administrator_that_expires_does_not_keep_the_platform_administered() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let other = UserRoleParts {
+        id: UserRoleId::parse("0190f2a8-7b3c-7d4e-8f10-1234567890b0").unwrap(),
+        ..stored()
+    };
+    let (handler, _audit) = guarded(
+        FakeUserRoleRepository::holding(vec![stored(), other]),
+        FakeRoleRepository::holding(vec![administrator_role()]),
+        &unit_of_work,
+    );
+
+    let error = handler.handle(command()).await.unwrap_err();
+
+    assert!(matches!(error, IamError::LastAdministrator), "{error:?}");
 }
 
 #[tokio::test]

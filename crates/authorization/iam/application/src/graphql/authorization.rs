@@ -59,6 +59,36 @@ impl ExtensionFactory for IamAuthorizationExtension {
     }
 }
 
+/// The request id of the HTTP request that carries a GraphQL document, kept in the request data so
+/// that the refusals the authorization offers to the audit log name it (FR-49).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphQlRequestId(String);
+
+impl GraphQlRequestId {
+    /// The request with `id` in its data; a request without an id stays as it is.
+    #[must_use]
+    pub fn attach(request: Request, id: Option<&str>) -> Request {
+        match id {
+            Some(id) => request.data(Self(id.to_owned())),
+            None => request,
+        }
+    }
+
+    /// The id as text.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The id the executed request carries, if the transport put one in.
+    pub(crate) fn of(request: &Request) -> Option<&str> {
+        request
+            .data
+            .get(&std::any::TypeId::of::<Self>())
+            .and_then(|data| data.downcast_ref::<Self>())
+            .map(|id| id.0.as_str())
+    }
+}
+
 /// The caller rule of the decision fields (FR-12), handed to the execution of a request by
 /// [`IamAuthorizationExtension`] so that the resolver of `validateAccess` and
 /// `validateAccessBatch` can decide it again on the input it coerced.
@@ -89,11 +119,12 @@ impl CallerRuleCheck {
         principal: &Principal,
         coordinate: &str,
         services: &[String],
+        request_id: Option<&str>,
     ) -> Result<(), IamError> {
         let selected = GraphQlOperationRequest {
             coordinates: &[coordinate.to_owned()],
             services,
-            request_id: None,
+            request_id,
         };
         self.guard.authorize_graphql(principal, &selected).await
     }
@@ -141,7 +172,7 @@ impl Authorizer {
         let selected = GraphQlOperationRequest {
             coordinates: &coordinates,
             services: &services,
-            request_id: None,
+            request_id: GraphQlRequestId::of(request),
         };
         self.guard.authorize_graphql(principal, &selected).await
     }

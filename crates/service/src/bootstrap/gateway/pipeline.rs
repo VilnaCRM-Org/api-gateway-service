@@ -61,9 +61,9 @@ use iam_application::{
     ReadYourWritesBarrier, RequestAuthorizer, RouteRequest, TracedAuthorization,
 };
 use iam_domain::{
-    CallerTokenRule, Decision, DecisionReason, ForwardError, HttpMethod, NormalizedPath,
-    PathNormalizer, PolicySnapshot, PolicyView, RouteHost, RouteState, TokenIdentity,
-    TokenRejection, UpstreamForwarder, UpstreamTarget,
+    CallerTokenRule, Decision, DecisionReason, ForwardError, HttpMethod, IamGatewaySeed,
+    NormalizedPath, PathNormalizer, PolicySnapshot, PolicyView, RouteHost, RouteState,
+    TokenIdentity, TokenRejection, UpstreamForwarder, UpstreamTarget,
 };
 use iam_infrastructure::{CachingTokenRepository, SnapshotRevocationView};
 use shared_application::http::Problem;
@@ -97,7 +97,7 @@ pub use access::PipelineAccessLog;
 pub use connection_limit::TYPE_CONNECTION_LIMIT;
 pub use cors::{TYPE_CORS_REJECTED, TYPE_CSRF_REJECTED};
 pub use graphql::decode_operation;
-pub use rate_limit::{ClientAddress, TYPE_RATE_LIMITED, gate_from_config};
+pub use rate_limit::{ClientAddress, TYPE_RATE_LIMITED, gate_from_config, rate_key};
 pub use wiring::{PipelineSetupError, UnauditedCommands, UnreachableUpstreams, from_config};
 
 /// The `type` of the 400 problem of a path that breaks the path rule (FR-7).
@@ -374,12 +374,15 @@ impl Pipeline {
         let mut cors = None;
         let admitted = self.admit(&parts, body, &mut seen, &mut cors).await;
         let verdict = verdict_of(admitted.as_ref().err(), &seen);
+        let from_iam = admitted.as_ref().is_ok_and(|admitted| {
+            admitted.target.upstream().as_str() == IamGatewaySeed::UPSTREAM_NAME
+        });
         let mut response = match admitted {
             Ok(admitted) => self.hand_over(parts, admitted).await,
             Err(refusal) => refusal.into(),
         };
         cors::decorate(&mut response, cors.as_ref());
-        read_your_writes::carry_version(&mut response);
+        read_your_writes::carry_version(&mut response, from_iam);
         headers::stamp_version(&mut response, self.response_version(&seen));
         if let (Some(log), Some(started)) = (self.access_log.as_ref(), started) {
             log.finish(started, seen, verdict, &response);

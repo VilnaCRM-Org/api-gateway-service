@@ -33,11 +33,12 @@ const GATEWAY: [&str; 18] = [
     "upstream_cross_zone_ratio",
 ];
 
-const CONTROL: [&str; 8] = [
+const CONTROL: [&str; 9] = [
     "outbox_oldest_unpublished_seconds",
     "relay_published_offset",
     "user_events_consumer_lag_seconds",
     "user_events_dead_letters_total",
+    "user_events_future_clamped_total",
     "revocation_propagation_seconds",
     "anti_entropy_repairs_total",
     "sync_fence_outcomes_total",
@@ -381,4 +382,22 @@ fn the_default_registry_is_an_empty_one() {
             Metrics::new().render(plane)
         );
     }
+}
+
+#[test]
+fn the_clamp_of_a_future_user_event_reaches_the_control_text() {
+    let metrics = Arc::new(Metrics::new());
+
+    fed(&metrics, || {
+        tracing::warn!(
+            metric = "user_events_future_clamped_total",
+            "a user event claims a time beyond the tolerance"
+        );
+    });
+
+    let text = metrics.render(Plane::Control);
+    assert!(
+        text.contains("\nuser_events_future_clamped_total 1\n"),
+        "{text}"
+    );
 }

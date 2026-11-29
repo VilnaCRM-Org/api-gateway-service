@@ -122,7 +122,7 @@ struct Seen {
 
 async fn echo(State(seen): State<Seen>, headers: HeaderMap, body: Bytes) -> Response {
     seen.requests.fetch_add(1, Ordering::SeqCst);
-    let hop = headers.contains_key("x-hop");
+    let hop = headers.contains_key("keep-alive");
     let kept = headers
         .get("x-kept")
         .and_then(|value| value.to_str().ok())
@@ -154,7 +154,7 @@ async fn the_response_of_the_upstream_is_relayed_unchanged() {
     .await;
     let request = Request::post("/echo?x=1")
         .header("x-kept", "kept")
-        .header("connection", "x-hop")
+        .header("keep-alive", "timeout=5")
         .header("x-hop", "dropped")
         .body(Body::from("12345"))
         .unwrap();

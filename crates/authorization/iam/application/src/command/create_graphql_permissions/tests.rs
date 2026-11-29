@@ -500,6 +500,34 @@ async fn a_confirmed_orphaning_activation_orphans_the_grants_and_records_both_ev
 }
 
 #[tokio::test]
+async fn a_rename_onto_a_sensitive_key_asks_for_the_sensitive_grant_check() {
+    let mut world = World::new(&[spec(1, SpecStatus::Draft, &[("Query.invoices", SENSITIVE)])]);
+    world.roles = FakeRoleRepository::new().with_grant_records(vec![grant(
+        1,
+        "gql:billing:Query.bills",
+        GrantStatus::Active,
+    )]);
+    let (handler, unit_of_work) = world.handler();
+    let renaming = CreateGraphQlPermissionsCommand {
+        renames: vec![(
+            key("gql:billing:Query.bills"),
+            key("gql:billing:Query.invoices"),
+        )],
+        ..command(1)
+    };
+
+    handler.handle(renaming).await.unwrap();
+
+    assert_eq!(
+        unit_of_work.committed()[0].guard(),
+        Some(&iam_domain::GuardCheck::Spec {
+            service: ServiceName::new("billing").unwrap(),
+            flag_downgrade: true,
+        })
+    );
+}
+
+#[tokio::test]
 async fn a_rename_moves_the_grants_of_the_old_key_instead_of_orphaning_them() {
     let mut world = World::new(&[spec(1, SpecStatus::Draft, &[("Query.invoices", PLAIN)])]);
     world.roles = FakeRoleRepository::new().with_grant_records(vec![grant(

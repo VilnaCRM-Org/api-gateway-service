@@ -96,7 +96,7 @@ fn response(version: Option<&str>) -> Response {
 fn a_response_with_a_policy_version_sets_the_cookie_with_its_attributes() {
     let mut response = response(Some("12"));
 
-    carry_version(&mut response);
+    carry_version(&mut response, true);
 
     let cookie = response
         .headers()
@@ -117,7 +117,7 @@ fn the_cookie_is_added_beside_the_cookies_of_the_upstream() {
         .headers_mut()
         .append(SET_COOKIE, HeaderValue::from_static("session=1"));
 
-    carry_version(&mut response);
+    carry_version(&mut response, true);
 
     assert_eq!(response.headers().get_all(SET_COOKIE).iter().count(), 2);
 }
@@ -129,7 +129,17 @@ fn the_cookie_is_added_beside_the_cookies_of_the_upstream() {
 fn a_response_without_a_valid_policy_version_sets_no_cookie(#[case] raw: Option<&str>) {
     let mut response = response(raw);
 
-    carry_version(&mut response);
+    carry_version(&mut response, true);
 
     assert!(response.headers().get(SET_COOKIE).is_none());
+}
+
+#[test]
+fn the_policy_version_of_another_upstream_sets_no_cookie_and_is_removed() {
+    let mut response = response(Some("42"));
+
+    carry_version(&mut response, false);
+
+    assert_eq!(response.headers().get(SET_COOKIE), None);
+    assert_eq!(response.headers().get("iam-policy-version"), None);
 }

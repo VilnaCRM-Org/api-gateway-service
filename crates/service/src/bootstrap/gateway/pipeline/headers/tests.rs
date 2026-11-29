@@ -364,3 +364,66 @@ fn the_token_cookie_is_found_beside_a_value_with_non_ascii_bytes() {
 
     assert!(carries_auth_token(&headers));
 }
+
+#[test]
+fn a_connection_token_never_deletes_a_header_the_gateway_sets() {
+    let mut parts = parts(
+        &[
+            (
+                "connection",
+                "x-iam-subject, x-forwarded-for, x-request-id, x-hop",
+            ),
+            ("x-hop", "1"),
+            ("x-request-id", "request-1"),
+            ("x-other", "kept"),
+        ],
+        Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))),
+    );
+
+    rewritten(&mut parts, &user(), false);
+
+    assert_eq!(text(&parts, "x-iam-subject"), Some(USER));
+    assert_eq!(text(&parts, "x-forwarded-for"), Some("203.0.113.9"));
+    assert_eq!(text(&parts, "x-hop"), None);
+    assert_eq!(text(&parts, "x-request-id"), Some("request-1"));
+    assert_eq!(text(&parts, "x-other"), Some("kept"));
+}
+
+#[test]
+fn a_connection_token_never_deletes_a_header_of_an_anonymous_request_either() {
+    let mut parts = parts(
+        &[("connection", "x-forwarded-for"), ("x-other", "kept")],
+        Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7))),
+    );
+
+    rewrite_anonymous(&mut parts, false);
+
+    assert_eq!(text(&parts, "x-forwarded-for"), Some("192.0.2.7"));
+    assert_eq!(text(&parts, "x-other"), Some("kept"));
+}
+
+#[rstest]
+#[case("x-http-method-override")]
+#[case("X-HTTP-Method")]
+#[case("x_method_override")]
+#[case("x-real-ip")]
+#[case("True-Client-IP")]
+#[case("x-client-ip")]
+#[case("client-ip")]
+#[case("cf-connecting-ip")]
+#[case("x-original-forwarded-for")]
+#[case("x-cluster-client-ip")]
+#[case("fastly-client-ip")]
+#[case("x-envoy-external-address")]
+fn method_overrides_and_client_address_claims_never_reach_the_upstream(#[case] name: &str) {
+    let mut authenticated = parts(&[(name, "forged"), ("x-other", "kept")], None);
+    let mut anonymous = parts(&[(name, "forged"), ("x-other", "kept")], None);
+
+    rewritten(&mut authenticated, &user(), false);
+    rewrite_anonymous(&mut anonymous, false);
+
+    for rewritten in [&authenticated, &anonymous] {
+        assert_eq!(rewritten.headers.get(name), None);
+        assert_eq!(text(rewritten, "x-other"), Some("kept"));
+    }
+}

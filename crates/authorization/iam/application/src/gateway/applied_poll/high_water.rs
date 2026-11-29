@@ -68,16 +68,12 @@ impl BootstrapHighWater {
         self.staged.store(NOTHING_CAPTURED, Ordering::Release);
     }
 
-    /// Records the end of the topic that an installed snapshot read up to. The record never goes
-    /// down.
+    /// Records the end of the topic that an installed snapshot read up to, through the path a
+    /// bootstrap takes: it stages `end` and publishes it, so the record is replaced and never
+    /// merely raised.
     pub fn capture(&self, end: i64) {
-        self.captured.send_if_modified(|held| {
-            let moves = end > *held;
-            if moves {
-                *held = end;
-            }
-            moves
-        });
+        self.stage(end);
+        self.publish(end);
     }
 
     /// Whether a captured end lies beyond `offset`, so that the record at `offset` is read by the

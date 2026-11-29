@@ -47,15 +47,18 @@ impl LastAdministratorGuard {
         self.protects
     }
 
-    /// Whether `candidate`, an assignment of the administrator role, is another active global
-    /// administrator than `excluded` at `now`.
+    /// Whether `candidate`, an assignment of the administrator role, is another active, non-expiring
+    /// global administrator than `excluded` at `now`: an assignment that expires cannot keep the
+    /// platform administered, so it never counts.
     #[must_use]
     pub fn is_other_administrator(
         candidate: &UserRoleParts,
         excluded: UserRoleId,
         now: SystemTime,
     ) -> bool {
-        candidate.id != excluded && Self::is_active_global(candidate, now)
+        candidate.id != excluded
+            && candidate.expires_at.is_none()
+            && Self::is_active_global(candidate, now)
     }
 
     /// Lets a revocation through when it is not protected or `others` is above zero.

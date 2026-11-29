@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use iam_domain::{
     ActorRef, BulkChunker, BulkKind, BulkOperation, BulkOperationId, BulkOperationRepository,
-    BulkRoleTargetStore, ChangeId, ChangeStatement, DecisionEffect, EntityVersion, IamChange,
-    IamChangeParts, IamUnitOfWork, IdempotencyRequest, Role, RoleId, RoleName, RoleRepository,
-    RoleStamp, RoleStatement, UserRole, UserRoleId, UserRoleRepository,
+    BulkRoleTargetStore, ChangeId, ChangeStatement, DecisionEffect, EntityVersion, GuardCheck,
+    IamChange, IamChangeParts, IamUnitOfWork, IdempotencyRequest, Role, RoleId, RoleName,
+    RoleRepository, RoleStamp, RoleStatement, UserRole, UserRoleId, UserRoleRepository,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
@@ -215,6 +215,13 @@ impl DeleteRoleCommandHandler {
             ..
         } = command;
         let before = role.parts().clone();
+        let guard = GuardCheck::RoleDeletion {
+            role_id: before.id,
+            subjects: assignments
+                .iter()
+                .map(|assignment| assignment.parts().subject.clone())
+                .collect(),
+        };
         // `assignments_of` refuses more than `MAX_REVOKED_ASSIGNMENTS`, so the count fits.
         let revoked = u32::try_from(assignments.len()).unwrap_or(u32::MAX);
         let stamp = RoleStamp {
@@ -247,7 +254,8 @@ impl DeleteRoleCommandHandler {
         })?;
         Ok(change
             .with_revoked_assignments(revoked)
-            .with_related_audits(related)?)
+            .with_related_audits(related)?
+            .with_guard(guard))
     }
 
     /// The revocation of every assignment, in the order they were read, each with its own event

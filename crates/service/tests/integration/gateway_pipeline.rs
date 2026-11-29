@@ -188,7 +188,19 @@ fn snapshot_in_mode(
     held: UpstreamHeld,
     mode: EnforcementMode,
 ) -> GatewaySnapshot {
-    let users = UpstreamState::of(upstream(rng, "users", "users").parts());
+    snapshot_upstream_named(rng, orders_elsewhere, held, mode, "users")
+}
+
+/// [`snapshot_in_mode`], where the upstream of the routes is called `upstream_name`; its catalogue
+/// service stays `users`.
+fn snapshot_upstream_named(
+    rng: &mut TestRng,
+    orders_elsewhere: bool,
+    held: UpstreamHeld,
+    mode: EnforcementMode,
+    upstream_name: &str,
+) -> GatewaySnapshot {
+    let users = UpstreamState::of(upstream(rng, upstream_name, "users").parts());
     let roles = RoleId::parse(ROLE).unwrap();
     let granted = CompiledRoleSet::compile([(
         PermissionGrant::parse("rest:users:GET /api/users/{}").unwrap(),
@@ -700,6 +712,14 @@ const WAIT: Duration = Duration::from_secs(1);
 
 /// A gateway whose pod has published version 7 and seen up to `seen`.
 fn barred(seen: i64) -> (Gateway, Arc<MovingView>, Arc<PolicyVersionBoard>) {
+    barred_behind(seen, "users")
+}
+
+/// [`barred`], where the routes point at the upstream `upstream_name`.
+fn barred_behind(
+    seen: i64,
+    upstream_name: &str,
+) -> (Gateway, Arc<MovingView>, Arc<PolicyVersionBoard>) {
     let mut rng = TestRng::from_env();
     let published = MovingView::at(7);
     let board = Arc::new(PolicyVersionBoard::new());
@@ -711,7 +731,13 @@ fn barred(seen: i64) -> (Gateway, Arc<MovingView>, Arc<PolicyVersionBoard>) {
         WAIT,
     ));
     let gateway = gateway_barred(
-        CountingPolicyView::serving(snapshot(&mut rng, true)),
+        CountingPolicyView::serving(snapshot_upstream_named(
+            &mut rng,
+            true,
+            UpstreamHeld::Yes,
+            EnforcementMode::Enforce,
+            upstream_name,
+        )),
         false,
         Some(barrier),
     );
@@ -800,8 +826,19 @@ async fn a_seen_version_that_is_not_published_before_the_wait_ends_is_a_503_iam_
 }
 
 #[tokio::test]
-async fn a_write_response_sets_the_version_cookie_and_the_cookie_alone_brings_the_barrier() {
+async fn a_write_version_of_another_upstream_than_iam_sets_no_cookie_and_is_not_relayed() {
     let (gateway, _published, _board) = barred(7);
+
+    let write = send(&gateway, request_with("x-test-write-version", "12")).await;
+
+    assert_eq!(write.status(), StatusCode::OK);
+    assert!(write.headers().get("set-cookie").is_none());
+    assert!(write.headers().get("iam-policy-version").is_none());
+}
+
+#[tokio::test]
+async fn a_write_response_sets_the_version_cookie_and_the_cookie_alone_brings_the_barrier() {
+    let (gateway, _published, _board) = barred_behind(7, "iam-control");
 
     let write = send(&gateway, request_with("x-test-write-version", "12")).await;
 

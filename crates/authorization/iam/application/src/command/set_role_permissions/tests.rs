@@ -598,7 +598,7 @@ async fn a_failing_unit_of_work_is_a_storage_error() {
 }
 
 #[tokio::test]
-async fn the_replacement_asks_for_the_escalation_check_of_the_added_grants_only() {
+async fn the_replacement_asks_for_the_escalation_check_of_the_added_grants() {
     let (handler, unit_of_work) = World::new().handler(vec![stored(
         RoleKind::Custom,
         1,
@@ -610,6 +610,27 @@ async fn the_replacement_asks_for_the_escalation_check_of_the_added_grants_only(
             1,
             &["rest:orders:GET /orders", "rest:billing:GET /invoices"],
         ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        unit_of_work.committed()[0].guard(),
+        Some(&iam_domain::GuardCheck::Grants(vec![
+            PermissionGrant::parse("rest:billing:GET /invoices").unwrap()
+        ]))
+    );
+}
+
+#[tokio::test]
+async fn the_replacement_asks_for_the_escalation_check_of_a_removed_grant_too() {
+    let (handler, unit_of_work) = World::new().handler(vec![stored(
+        RoleKind::Custom,
+        1,
+        &["rest:orders:GET /orders", "rest:billing:GET /invoices"],
+    )]);
+
+    handler
+        .handle(command(1, &["rest:orders:GET /orders"]))
         .await
         .unwrap();
 

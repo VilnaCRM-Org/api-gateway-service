@@ -147,7 +147,7 @@ use user_role::{
 };
 use user_role_permission::{UserRolePermissionsObject, user_role_permissions_field};
 
-pub use authorization::IamAuthorizationExtension;
+pub use authorization::{GraphQlRequestId, IamAuthorizationExtension};
 pub use document_analyzer::AsyncGraphQlDocumentAnalyzer;
 pub use schema_parser::AsyncGraphQlSchemaParser;
 

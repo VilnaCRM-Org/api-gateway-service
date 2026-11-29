@@ -201,6 +201,16 @@ fn assignment(subject: &str) -> GuardCheck {
     }
 }
 
+fn role_deletion(subjects: &[&str]) -> GuardCheck {
+    GuardCheck::RoleDeletion {
+        role_id: RoleId::parse(PAYER_ROLE).unwrap(),
+        subjects: subjects
+            .iter()
+            .map(|subject| SubjectRef::user(Uuid::parse(subject).unwrap()))
+            .collect(),
+    }
+}
+
 fn spec(name: &str, flag_downgrade: bool) -> GuardCheck {
     GuardCheck::Spec {
         service: service(name),
@@ -422,6 +432,41 @@ async fn assigning_a_role_that_grants_another_service_is_refused() {
     let result = commit(&world, user_change(assignment(SUBJECT))).await;
 
     assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn deleting_a_role_that_grants_another_service_is_refused() {
+    let world = Setup::holding(&["iam:grant:core"])
+        .with_payer_role(&["rest:payment:GET /invoices"])
+        .build();
+
+    let result = commit(&world, user_change(role_deletion(&[SUBJECT]))).await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn deleting_a_role_revokes_no_assignment_of_the_actor_itself() {
+    let world = Setup::holding(&["iam:grant:payment"])
+        .with_payer_role(&["rest:payment:GET /invoices"])
+        .build();
+
+    let result = commit(&world, user_change(role_deletion(&[SUBJECT, ACTOR]))).await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn deleting_a_role_whose_keys_the_actor_may_grant_commits() {
+    let world = Setup::holding(&["iam:grant:payment"])
+        .with_payer_role(&["rest:payment:GET /invoices"])
+        .build();
+
+    commit(&world, user_change(role_deletion(&[SUBJECT])))
+        .await
+        .unwrap();
+
+    assert_eq!(world.committed.committed().len(), 1);
 }
 
 #[tokio::test]

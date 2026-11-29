@@ -670,6 +670,66 @@ async fn an_activation_asks_for_the_specification_scope_check_of_its_service() {
 }
 
 #[tokio::test]
+async fn a_rename_onto_a_sensitive_key_asks_for_the_sensitive_grant_check() {
+    let mut world = World::new(&[spec(
+        1,
+        SpecStatus::Draft,
+        &[(HttpMethod::Get, "/invoices", SENSITIVE)],
+    )]);
+    world.roles = FakeRoleRepository::new().with_grant_records(vec![grant(
+        1,
+        "rest:billing:GET /bills",
+        GrantStatus::Active,
+    )]);
+    let (handler, unit_of_work) = world.handler();
+    let renaming = CreateRestPermissionsCommand {
+        renames: vec![(
+            key("rest:billing:GET /bills"),
+            key("rest:billing:GET /invoices"),
+        )],
+        ..command(1)
+    };
+
+    handler.handle(renaming).await.unwrap();
+
+    assert_eq!(
+        unit_of_work.committed()[0].guard(),
+        Some(&iam_domain::GuardCheck::Spec {
+            service: ServiceName::new("billing").unwrap(),
+            flag_downgrade: true,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_rename_onto_a_plain_key_does_not_ask_for_the_sensitive_grant() {
+    let mut world = World::new(&[spec(1, SpecStatus::Draft, &[INVOICES])]);
+    world.roles = FakeRoleRepository::new().with_grant_records(vec![grant(
+        1,
+        "rest:billing:GET /bills",
+        GrantStatus::Active,
+    )]);
+    let (handler, unit_of_work) = world.handler();
+    let renaming = CreateRestPermissionsCommand {
+        renames: vec![(
+            key("rest:billing:GET /bills"),
+            key("rest:billing:GET /invoices"),
+        )],
+        ..command(1)
+    };
+
+    handler.handle(renaming).await.unwrap();
+
+    assert_eq!(
+        unit_of_work.committed()[0].guard(),
+        Some(&iam_domain::GuardCheck::Spec {
+            service: ServiceName::new("billing").unwrap(),
+            flag_downgrade: false,
+        })
+    );
+}
+
+#[tokio::test]
 async fn a_confirmed_flag_downgrade_asks_for_the_check_that_includes_the_downgrade() {
     let (handler, unit_of_work) = downgrading_world().handler();
     let confirmed = CreateRestPermissionsCommand {

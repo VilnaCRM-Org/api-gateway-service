@@ -31,7 +31,7 @@ use tokio::task::JoinSet;
 
 use super::edge::framing::Scanned;
 use super::edge::{Edge, EdgeLimits, proxy};
-use super::pipeline::ClientAddress;
+use super::pipeline::{ClientAddress, rate_key};
 
 /// The two flags that steer the connections of a server.
 #[derive(Debug, Clone)]
@@ -220,7 +220,7 @@ async fn admit_and_serve<Io>(
     let Some(peer) = resolve_peer(&mut io, peer, &edge).await else {
         return;
     };
-    let Some(_slot) = edge.admit(peer.ip()) else {
+    let Some(_slot) = edge.admit(rate_key(peer.ip())) else {
         return log_refused(peer);
     };
     let (io, wire) = Scanned::new(io);

@@ -158,7 +158,9 @@ impl CreateRestPermissionsCommandHandler {
                 orphans: command.confirm_orphans,
             },
         )?;
+        let sensitive_rename = activation.renames_onto_sensitive(&previous, &next);
         Ok(Plan {
+            sensitive_rename,
             spec_id: spec.parts().id,
             service,
             activated_at: spec.parts().activated_at,
@@ -178,8 +180,9 @@ impl CreateRestPermissionsCommandHandler {
     ) -> Result<IamChange, IamError> {
         let guard = GuardCheck::Spec {
             service: plan.service.clone(),
-            flag_downgrade: command.confirm_flag_downgrade
-                && !plan.activation.flag_downgrades.is_empty(),
+            flag_downgrade: (command.confirm_flag_downgrade
+                && !plan.activation.flag_downgrades.is_empty())
+                || plan.sensitive_rename,
         };
         let context = Context {
             spec_id: plan.spec_id,

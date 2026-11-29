@@ -23,7 +23,7 @@ use tokio::sync::oneshot;
 use super::payload::{Payload, ReplayBody};
 use super::{
     Answered, ClientKey, HyperUpstreamForwarder, InFlight, Template, classify, endpoint_key,
-    relayed, strip_hop_by_hop,
+    relayed, strip_fixed_hop_by_hop,
 };
 use crate::bootstrap::gateway::streams::splice::{self, Upgrades};
 use crate::bootstrap::gateway::streams::{StreamHandle, sse};
@@ -121,7 +121,7 @@ pub(super) fn guarded(response: Response, stream: Option<Arc<StreamHandle>>) -> 
 fn upgrade_template(parts: Parts) -> Template {
     let mut headers = parts.headers;
     let upgrade = headers.get(UPGRADE).cloned();
-    strip_hop_by_hop(&mut headers);
+    strip_fixed_hop_by_hop(&mut headers);
     if let Some(upgrade) = upgrade {
         headers.insert(UPGRADE, upgrade);
     }

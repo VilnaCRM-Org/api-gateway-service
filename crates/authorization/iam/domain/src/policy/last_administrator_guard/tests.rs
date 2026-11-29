@@ -187,3 +187,41 @@ fn the_refusal_has_a_code_and_a_message() {
     assert_eq!(LastAdministratorRefused::CODE, "last_administrator");
     assert!(LastAdministratorRefused.to_string().contains("last"));
 }
+
+#[test]
+fn an_expiring_administrator_is_not_another_administrator_for_a_revocation() {
+    let excluded = UserRoleId::parse(FIRST).unwrap();
+    let expiring = UserRoleParts {
+        expires_at: Some(AssignmentExpiry::restore(later(1))),
+        ..assignment(SECOND)
+    };
+    let others = usize::from(LastAdministratorGuard::is_other_administrator(
+        &expiring,
+        excluded,
+        now(),
+    ));
+
+    assert_eq!(
+        guard(&assignment(FIRST)).check_revocation(others),
+        Err(LastAdministratorRefused)
+    );
+}
+
+#[test]
+fn an_expiring_administrator_does_not_allow_an_expiry_on_the_last_permanent_one() {
+    let excluded = UserRoleId::parse(FIRST).unwrap();
+    let expiring = UserRoleParts {
+        expires_at: Some(AssignmentExpiry::restore(later(1))),
+        ..assignment(SECOND)
+    };
+    let others = usize::from(LastAdministratorGuard::is_other_administrator(
+        &expiring,
+        excluded,
+        now(),
+    ));
+
+    assert_eq!(
+        guard(&assignment(FIRST)).check_expiry(None, Some(later(100)), others),
+        Err(LastAdministratorRefused)
+    );
+}

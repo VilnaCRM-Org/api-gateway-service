@@ -25,6 +25,10 @@ spec:
     authorization:
       type: simple
     config:
+      # KIP-848: the User service consumer joins with the consumer protocol. Kafka 3.9 has it only as an
+      # early-access preview that is off by default; move to Kafka 4.x (the line compose uses) and drop this key
+      # as soon as the chosen Strimzi operator supports it.
+      group.coordinator.rebalance.protocols: classic,consumer
       default.replication.factor: 3
       min.insync.replicas: 2
       unclean.leader.election.enable: false

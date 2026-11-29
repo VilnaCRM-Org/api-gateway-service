@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use iam_domain::{
-    AssignmentScope, CompiledRoleSet, GrantStatus, PermissionGrant, PolicyReadRepository,
-    RoleAssignment, RoleId, ServiceCatalog, ServiceName, SubjectPolicy, SubjectRef,
+    AssignmentScope, CompiledRoleSet, GrantStatus, GraphQlSchemaParser as _, PermissionGrant,
+    PolicyReadRepository, RoleAssignment, RoleId, ServiceCatalog, ServiceName, SubjectPolicy,
+    SubjectRef,
 };
 use shared_domain::Uuid;
 use test_support::bus::FakeCommandBus;
@@ -28,6 +29,11 @@ pub(crate) type Recorded = Arc<Mutex<Vec<RecordRejectedAttemptCommand>>>;
 
 /// The caller rule over a user (the one of `fixtures::principal`) who holds `grants` globally.
 pub(crate) fn caller_check(grants: &[&str]) -> (CallerRuleCheck, Recorded) {
+    caller_check_over(&[], grants)
+}
+
+/// Like [`caller_check`], over a catalogue of IAM's own GraphQL schema `sdl` (none when empty).
+pub(crate) fn caller_check_over(sdl: &[&str], grants: &[&str]) -> (CallerRuleCheck, Recorded) {
     let role = RoleId::parse("00000000-0000-7000-8000-000000000101").unwrap();
     let compiled = CompiledRoleSet::compile(
         grants
@@ -43,7 +49,13 @@ pub(crate) fn caller_check(grants: &[&str]) -> (CallerRuleCheck, Recorded) {
         ServiceName::iam().clone(),
         seeded_policy_epoch(),
         Vec::new(),
-        Vec::new(),
+        sdl.iter()
+            .map(|text| {
+                crate::graphql::AsyncGraphQlSchemaParser
+                    .parse(text)
+                    .unwrap()
+            })
+            .collect(),
     );
     let policy: Arc<dyn PolicyReadRepository> = Arc::new(
         FakePolicyReadRepository::new()

@@ -156,6 +156,19 @@ impl GuardedUnitOfWork {
                     .err()
                     .map(Denied::Escalation))
             }
+            GuardCheck::RoleDeletion { role_id, subjects } => {
+                if let Some(denied) = subjects
+                    .iter()
+                    .find_map(|subject| EscalationGuard::check_subject(actor, subject).err())
+                {
+                    return Ok(Some(Denied::Escalation(denied)));
+                }
+                let grants = self.role_grants(*role_id).await?;
+                let granted = self.granted(&grants).await?;
+                Ok(EscalationGuard::check(policy, now, &granted)
+                    .err()
+                    .map(Denied::Escalation))
+            }
             GuardCheck::Assignment { subject, role_id } => {
                 if let Err(denied) = EscalationGuard::check_subject(actor, subject) {
                     return Ok(Some(Denied::Escalation(denied)));

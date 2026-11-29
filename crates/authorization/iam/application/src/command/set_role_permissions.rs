@@ -293,10 +293,12 @@ impl SetRolePermissionsCommandHandler {
             ..
         } = command;
         let before = role.parts().clone();
+        // FR-24: every added or removed key is subject to the escalation guards of FR-25.
         let guard = GuardCheck::Grants(
             grants
                 .iter()
                 .filter(|grant| !before.grants.contains(grant))
+                .chain(before.grants.iter().filter(|grant| !grants.contains(grant)))
                 .cloned()
                 .collect(),
         );

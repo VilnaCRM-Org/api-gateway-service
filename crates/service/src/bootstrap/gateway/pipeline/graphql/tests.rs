@@ -113,10 +113,12 @@ fn any_other_body_type_is_unsupported(#[case] declared: Option<&str>) {
     );
 }
 
+const TIMEOUT: Duration = Duration::from_secs(5);
+
 #[tokio::test]
 async fn a_body_is_read_up_to_the_limit_and_refused_above_it() {
-    let at_limit = buffer(Body::from(vec![b'a'; 64]), 64).await;
-    let above = buffer(Body::from(vec![b'a'; 65]), 64).await;
+    let at_limit = buffer(Body::from(vec![b'a'; 64]), 64, TIMEOUT).await;
+    let above = buffer(Body::from(vec![b'a'; 65]), 64, TIMEOUT).await;
 
     assert_eq!(at_limit.unwrap().len(), 64);
     assert_eq!(above, Err(Refusal::PayloadTooLarge));
@@ -126,7 +128,7 @@ async fn a_body_is_read_up_to_the_limit_and_refused_above_it() {
 async fn a_large_body_is_read_when_the_limit_of_the_route_is_large() {
     let body = Body::from(vec![b'a'; 5 * 1024 * 1024]);
 
-    let bytes = buffer(body, 6 * 1024 * 1024).await.unwrap();
+    let bytes = buffer(body, 6 * 1024 * 1024, TIMEOUT).await.unwrap();
 
     assert_eq!(bytes.len(), 5 * 1024 * 1024);
 }
@@ -138,9 +140,18 @@ async fn a_body_that_fails_while_it_is_read_is_a_bad_request() {
     )]));
 
     assert!(matches!(
-        buffer(failing, 64).await,
+        buffer(failing, 64, TIMEOUT).await,
         Err(Refusal::BadRequest(_))
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_that_never_ends_fails_with_the_response_timeout_of_the_forwarder() {
+    let trickle = Body::from_stream(stream::pending::<Result<Bytes, std::io::Error>>());
+
+    let read = buffer(trickle, 64, TIMEOUT).await;
+
+    assert_eq!(read, Err(Refusal::Failed(ForwardError::ResponseTimeout)));
 }
 
 async fn answer(response: Response) -> (StatusCode, String) {

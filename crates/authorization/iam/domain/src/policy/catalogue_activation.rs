@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::policy::compiled_role_set::GrantStatus;
+use crate::policy::permission_catalogue::PermissionCatalogue;
 use crate::value_object::identifier::RoleId;
 use crate::value_object::permission_flags::PermissionFlags;
 use crate::value_object::permission_key::PermissionKey;
@@ -79,6 +80,28 @@ pub struct CatalogueActivation {
 }
 
 impl CatalogueActivation {
+    /// Whether a rename moves the grants of a key onto a key that is sensitive or always audited
+    /// while the old key was not: in effect a grant of that key, which needs `iam:grant:sensitive`
+    /// (FR-25).
+    #[must_use]
+    pub fn renames_onto_sensitive(
+        &self,
+        previous: &PermissionCatalogue,
+        next: &PermissionCatalogue,
+    ) -> bool {
+        self.renames
+            .iter()
+            .filter(|rename| !rename.roles.is_empty())
+            .any(|rename| {
+                let before = previous
+                    .flags(&rename.from)
+                    .unwrap_or(PermissionFlags::NONE);
+                let after = next.flags(&rename.to).unwrap_or(PermissionFlags::NONE);
+                (after.is_sensitive() && !before.is_sensitive())
+                    || (after.is_audit_always() && !before.is_audit_always())
+            })
+    }
+
     /// The keys with at least one orphaned grant, in key order.
     #[must_use]
     pub fn orphaned_keys(&self) -> Vec<PermissionKey> {

@@ -20,11 +20,21 @@ pub enum GuardCheck {
         /// The assigned role.
         role_id: RoleId,
     },
+    /// Delete the role `role_id`, which revokes the assignment of every one of `subjects`:
+    /// `EscalationGuard` over every grant the role holds, and never over an assignment whose
+    /// subject is the actor (FR-25).
+    RoleDeletion {
+        /// The deleted role.
+        role_id: RoleId,
+        /// The holders of the assignments the deletion revokes.
+        subjects: Vec<SubjectRef>,
+    },
     /// Load, activate or retire a specification of `service`: `SpecScopeGuard`.
     Spec {
         /// The service of the specification.
         service: ServiceName,
-        /// Whether the change confirms a flag downgrade, which also needs `iam:grant:sensitive`.
+        /// Whether the change also needs `iam:grant:sensitive`: it confirms a flag downgrade, or
+        /// renames a key onto a sensitive or always-audited one and so grants it.
         flag_downgrade: bool,
     },
     /// Create, change or delete an upstream or a route of these catalogue services:
