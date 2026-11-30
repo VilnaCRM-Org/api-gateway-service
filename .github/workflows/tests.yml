@@ -257,7 +257,7 @@ jobs:
           done
 
   bats-group:
-    name: 'Bats: ${{ matrix.group }}'
+    name: "Bats: ${{ matrix.group }}${{ matrix.part && format(' ({0})', matrix.part) || '' }}"
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
@@ -270,12 +270,18 @@ jobs:
         include:
           - { group: surface, image: dev }
           - { group: quality, image: none }
-          - { group: tests, image: none }
+          # The tests group runs the unit, integration, coverage and e2e targets several times over; one job no longer
+          # fits the 45-minute limit, so its cases are split by name across four jobs (the filters cover every case).
+          - { group: tests, image: none, part: 1/4, filter: '^(setup-test-db|the.test.targets|G11:)' }
+          - { group: tests, image: none, part: 2/4, filter: '^(G12|G11,|a.failing.randomised)' }
+          - { group: tests, image: none, part: 3/4, filter: '^G13' }
+          - { group: tests, image: none, part: 4/4, filter: '^(G14|G15|G30)' }
           - { group: contracts, image: prod }
           - { group: load, image: prod }
           - { group: repository, image: none }
     env:
       GROUP: ${{ matrix.group }}
+      FILTER: ${{ matrix.filter || '' }}
       APP_IMAGE: service-under-test:prod
       DEV_IMAGE: service-under-test:dev
       BUILD_IMAGE: '0'
@@ -329,7 +335,10 @@ jobs:
       # the compose broker, Valkey and Loki, as the unit-test job does.
       - if: ${{ matrix.group == 'tests' }}
         run: make start-deps DEPS="kafka kafka-topics valkey loki"
-      - run: make bats BATS_ARGS="--filter-tags $GROUP"
+      - run: |
+          args="--filter-tags $GROUP"
+          if [ -n "$FILTER" ]; then args="$args --filter \"$FILTER\""; fi
+          make bats BATS_ARGS="$args"
       - if: ${{ failure() }}
         run: docker compose logs --no-color
 
