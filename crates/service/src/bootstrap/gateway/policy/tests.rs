@@ -806,7 +806,8 @@ async fn a_pod_whose_bootstrap_failed_recovers_once_the_topic_is_repaired() {
     assert!(!adapters.status.is_bootstrapped());
     log.broken.store(false, Ordering::SeqCst);
     wait_for_snapshot(&adapters).await;
-    assert!(adapters.status.is_bootstrapped());
+    // The pod marks itself bootstrapped right after it publishes the snapshot.
+    eventually(|| adapters.status.is_bootstrapped()).await;
     stop.send_replace(true);
     assert_eq!(tasks.stop(BOUND).await, crate::bootstrap::TaskStop::Drained);
     drop(death);
