@@ -325,6 +325,10 @@ jobs:
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=dev-image,mode=max' || '' }}
           secrets: |
             github_token=${{ github.token }}
+      # The G11 to G14 cases of the tests group run the unit, integration and coverage targets, whose IAM suites read
+      # the compose broker, Valkey and Loki, as the unit-test job does.
+      - if: ${{ matrix.group == 'tests' }}
+        run: make start-deps DEPS="kafka kafka-topics valkey loki"
       - run: make bats BATS_ARGS="--filter-tags $GROUP"
       - if: ${{ failure() }}
         run: docker compose logs --no-color
