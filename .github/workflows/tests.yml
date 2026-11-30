@@ -272,7 +272,7 @@ jobs:
           - { group: quality, image: none }
           # The tests group runs the unit, integration, coverage and e2e targets several times over; one job no longer
           # fits the 45-minute limit, so its cases are split by name across four jobs (the filters cover every case).
-          - { group: tests, image: none, part: 1/4, filter: '^(setup-test-db|the.test.targets|G11:)' }
+          - { group: tests, image: none, part: 1/4, filter: '^(setup-test-db|the.test|G11:)' }
           - { group: tests, image: none, part: 2/4, filter: '^(G12|G11,|a.failing.randomised)' }
           - { group: tests, image: none, part: 3/4, filter: '^G13' }
           - { group: tests, image: none, part: 4/4, filter: '^(G14|G15|G30)' }
