@@ -20,7 +20,7 @@ use iam_domain::{
 use shared_domain::{BoxError, Clock};
 use tokio::sync::{Notify, watch};
 
-use crate::anti_entropy::{AntiEntropyChecker, TopicAheadHold};
+use crate::anti_entropy::{AntiEntropyChecker, CheckRequest, TopicAheadHold};
 use crate::singleton_loop::{SingletonInterval, SingletonLoop, SingletonWork};
 
 /// How long a published row stays in the outbox.
@@ -98,6 +98,7 @@ pub struct OutboxRelay {
     sampled: Mutex<Option<SystemTime>>,
     leading: Arc<watch::Sender<bool>>,
     hold: Option<Arc<TopicAheadHold>>,
+    check_request: Option<Arc<CheckRequest>>,
     /// The number of completed anti-entropy checks when this replica first led after it took
     /// leadership; a check has completed since then once the count is above it.
     checks_at_leadership: Mutex<Option<u64>>,
@@ -177,6 +178,7 @@ impl OutboxRelay {
             sampled: Mutex::new(None),
             leading,
             hold: None,
+            check_request: None,
             checks_at_leadership: Mutex::new(None),
         }
     }
@@ -189,6 +191,16 @@ impl OutboxRelay {
     #[must_use]
     pub fn with_hold(mut self, hold: Arc<TopicAheadHold>) -> Self {
         self.hold = Some(hold);
+        self
+    }
+
+    /// The same relay, which asks the anti-entropy task for a check as soon as this replica takes
+    /// leadership (and after every later takeover), so that the wait for a completed check ends
+    /// within the time of one check instead of the rest of `ANTI_ENTROPY_HEAD_INTERVAL`. The
+    /// relay still publishes nothing until a check has completed since it took leadership.
+    #[must_use]
+    pub fn with_check_request(mut self, request: Arc<CheckRequest>) -> Self {
+        self.check_request = Some(request);
         self
     }
 
@@ -206,10 +218,23 @@ impl OutboxRelay {
     }
 
     /// Whether a check completed after this replica first led: the count of checks it saw then is
-    /// the baseline.
+    /// the baseline. The first batch of a leadership sets the baseline and asks for the check that
+    /// ends the wait.
     fn checked_since_leadership(&self, checks: u64) -> bool {
         let mut baseline = locked(&self.checks_at_leadership);
-        checks > *baseline.get_or_insert(checks)
+        let Some(at_leadership) = *baseline else {
+            *baseline = Some(checks);
+            drop(baseline);
+            self.request_check();
+            return false;
+        };
+        checks > at_leadership
+    }
+
+    fn request_check(&self) {
+        if let Some(request) = &self.check_request {
+            request.request();
+        }
     }
 
     /// The loop that runs the task: a batch every [`POLL_INTERVAL`], or as soon as `wake` is

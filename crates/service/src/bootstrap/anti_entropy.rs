@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use iam_application::{AntiEntropyCounters, AntiEntropyPorts, AntiEntropySettings, TopicAheadHold};
+use iam_application::{
+    AntiEntropyCounters, AntiEntropyPorts, AntiEntropySettings, CheckRequest, TopicAheadHold,
+};
 use iam_infrastructure::{
     JsonStateRecordCodec, KrafkaPolicyLogTail, PgAntiEntropyStore, PgTaskStateRepository,
     Sha256PolicyDigest,
@@ -22,6 +24,8 @@ pub struct AntiEntropyAdapters {
     pub counters: Arc<AntiEntropyCounters>,
     /// Set while the topic is ahead of PostgreSQL; the relay publishes nothing then.
     pub hold: Arc<TopicAheadHold>,
+    /// Filed by the relay when this replica takes the lease; the task then checks at once.
+    pub request: Arc<CheckRequest>,
 }
 
 impl AntiEntropyAdapters {
@@ -40,6 +44,7 @@ impl AntiEntropyAdapters {
             settings: config.anti_entropy,
             counters: Arc::new(AntiEntropyCounters::new()),
             hold: Arc::new(TopicAheadHold::new()),
+            request: Arc::new(CheckRequest::new()),
         }
     }
 }

@@ -7,7 +7,9 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use health_check_domain::{Dependency, HealthProbe};
 use health_check_infrastructure::CacheProbe;
 use http_body_util::BodyExt as _;
-use iam_application::{AntiEntropyCounters, AntiEntropyPorts, AntiEntropySettings, TopicAheadHold};
+use iam_application::{
+    AntiEntropyCounters, AntiEntropyPorts, AntiEntropySettings, CheckRequest, TopicAheadHold,
+};
 use iam_application::{
     GetChangeReceiptQuery, GetIdempotentReplayQuery, GetPolicyEpochQuery,
     GetPolicyEpochQueryHandler,
@@ -887,6 +889,7 @@ async fn the_serve_mode_adds_the_anti_entropy_task_after_the_relay_and_shares_it
         settings: AntiEntropySettings::default(),
         counters: Arc::new(AntiEntropyCounters::new()),
         hold: Arc::new(TopicAheadHold::new()),
+        request: Arc::new(CheckRequest::new()),
     });
     let mut adapters = adapters();
     adapters.outbox_relay = Some(relay);
@@ -906,6 +909,37 @@ async fn the_serve_mode_adds_the_anti_entropy_task_after_the_relay_and_shares_it
             "bulk-operation-runner"
         ]
     );
+}
+
+#[tokio::test]
+async fn the_relay_and_the_anti_entropy_task_share_the_request_for_a_check() {
+    let request = Arc::new(CheckRequest::new());
+    let mut relay = relay_adapters();
+    relay.anti_entropy = Some(AntiEntropyAdapters {
+        ports: AntiEntropyPorts {
+            store: Arc::new(FakeAntiEntropyStore::at(0, PolicyDigestValue::ZERO)),
+            tail: Arc::new(FakePolicyLogTail::with(Vec::new())),
+            task_states: Arc::new(FakeTaskStateRepository::new()),
+            codec: Arc::new(TextHeadCodec),
+            digest: Arc::new(HashDigest),
+        },
+        settings: AntiEntropySettings::default(),
+        counters: Arc::new(AntiEntropyCounters::new()),
+        hold: Arc::new(TopicAheadHold::new()),
+        request: Arc::clone(&request),
+    });
+    let mut adapters = adapters();
+    adapters.outbox_relay = Some(relay);
+    let set = singleton_set(&adapters);
+    let relay_loop = set
+        .iter()
+        .find(|singleton| singleton.name() == "outbox-relay")
+        .unwrap();
+    assert!(!request.is_pending());
+
+    relay_loop.run_batch().await;
+
+    assert!(request.is_pending());
 }
 
 #[test]

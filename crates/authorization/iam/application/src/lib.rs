@@ -114,7 +114,7 @@ pub use access_log::{
 pub use administrator_safeguard::{AdministratorSafeguard, Admission, SafeguardPorts};
 pub use anti_entropy::{
     AntiEntropyAlert, AntiEntropyChecker, AntiEntropyCounters, AntiEntropyPorts,
-    AntiEntropySettings, InvalidAntiEntropySettings, TopicAheadHold,
+    AntiEntropySettings, CheckRequest, InvalidAntiEntropySettings, TopicAheadHold,
 };
 pub use bulk_chunk_router::BulkChunkRouter;
 pub use bulk_operation_runner::{BulkOperationRunner, BulkRunnerPorts};

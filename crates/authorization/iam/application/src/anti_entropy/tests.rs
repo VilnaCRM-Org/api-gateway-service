@@ -12,9 +12,11 @@ use test_support::anti_entropy::{
 use test_support::clock::ManualClock;
 use test_support::singleton_leadership::FakeSingletonLeadership;
 use test_support::task_state::FakeTaskStateRepository;
+use tokio::sync::watch;
 
 use super::{
-    AntiEntropyChecker, AntiEntropyCounters, AntiEntropyPorts, AntiEntropySettings, TopicAheadHold,
+    AntiEntropyChecker, AntiEntropyCounters, AntiEntropyPorts, AntiEntropySettings, CheckRequest,
+    TopicAheadHold,
 };
 use crate::singleton_loop::SingletonWork as _;
 
@@ -867,4 +869,96 @@ async fn a_check_that_fails_writes_no_hold() {
 
     assert!(outcome.is_err());
     assert_eq!(batch.written, None);
+}
+
+/// A rig that has a request of the relay, over a check that ran at `start()`.
+fn requested_rig(task_states: FakeTaskStateRepository) -> (Rig, Arc<CheckRequest>) {
+    let mut rig = rig_with(
+        FakeAntiEntropyStore::at(0, PolicyDigestValue::ZERO),
+        FakePolicyLogTail::with(Vec::new()),
+        task_states,
+    );
+    let request = Arc::new(CheckRequest::new());
+    rig.checker = rig.checker.with_request(Arc::clone(&request));
+    (rig, request)
+}
+
+fn checked_at_start() -> FakeTaskStateRepository {
+    FakeTaskStateRepository::new().with_state(
+        AntiEntropyChecker::TASK.name(),
+        TaskState {
+            last_run_at: start(),
+            run_count: 1,
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_request_of_the_relay_makes_a_check_due_before_the_head_interval_passed() {
+    let (rig, request) = requested_rig(checked_at_start());
+    let a_moment_later = start().checked_add(Duration::from_millis(1)).unwrap();
+    assert!(!rig.checker.is_due(a_moment_later).await.unwrap());
+
+    request.request();
+
+    assert!(rig.checker.is_due(a_moment_later).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_check_answers_the_request_and_the_next_poll_waits_for_the_interval_again() {
+    let (rig, request) = requested_rig(checked_at_start());
+    request.request();
+
+    run(&rig).await.unwrap();
+
+    assert!(!request.is_pending());
+    let a_moment_later = start().checked_add(Duration::from_millis(1)).unwrap();
+    assert!(!rig.checker.is_due(a_moment_later).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_failed_check_puts_the_request_back_so_that_the_next_poll_checks_again() {
+    let mut rig = rig_with(
+        FakeAntiEntropyStore::at(0, PolicyDigestValue::ZERO),
+        FakePolicyLogTail::with(Vec::new()),
+        FakeTaskStateRepository::failing(),
+    );
+    let request = Arc::new(CheckRequest::new());
+    rig.checker = rig.checker.with_request(Arc::clone(&request));
+    request.request();
+
+    assert!(run(&rig).await.is_err());
+
+    assert!(request.is_pending());
+}
+
+#[tokio::test]
+async fn a_failed_check_that_answered_no_request_files_none() {
+    let (rig, request) = requested_rig(FakeTaskStateRepository::failing());
+
+    assert!(run(&rig).await.is_err());
+
+    assert!(!request.is_pending());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_starts_the_check_of_a_loop_that_waits_for_its_period() {
+    let (rig, request) = requested_rig(checked_at_start());
+    let leadership = Arc::new(FakeSingletonLeadership::leading());
+    let singleton = rig.checker.into_loop(
+        Arc::<FakeSingletonLeadership>::clone(&leadership),
+        Arc::<ManualClock>::clone(&rig.clock),
+    );
+    let (stop, stopping) = watch::channel(false);
+    let running = tokio::spawn(singleton.run(stopping));
+    // The first poll ran at once and found the last check younger than the interval.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(leadership.topic_ahead().checks, 0);
+
+    request.request();
+    tokio::time::sleep(Duration::from_millis(1)).await;
+
+    assert_eq!(leadership.topic_ahead().checks, 1);
+    stop.send_replace(true);
+    running.await.unwrap();
 }

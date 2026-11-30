@@ -6,7 +6,7 @@ use iam_domain::{
     PolicyVersion, RelayEpoch, RepositoryError, SingletonLeadership as _, TopicAheadState,
     Violation,
 };
-use shared_domain::{BoxError, Uuid};
+use shared_domain::{BoxError, Clock as _, Uuid};
 use test_support::clock::ManualClock;
 use test_support::log::{LogLine, LogRecorder};
 use test_support::outbox_store::{Failing, FakeOutboxStore};
@@ -761,5 +761,133 @@ async fn a_batch_that_published_nothing_reports_no_offset() {
     assert_eq!(
         metric_lines(&recorder, "relay_published_offset"),
         Vec::new()
+    );
+}
+
+fn requesting_rig() -> (Rig, Arc<crate::anti_entropy::CheckRequest>) {
+    let mut rig = rig(
+        FakeOutboxStore::new().with_rows(vec![row(1)]),
+        FakePolicyLogProducer::acknowledging(),
+        FakeTopicInspector::passing(),
+        OutboxRelaySettings::default(),
+    );
+    let hold = Arc::new(crate::anti_entropy::TopicAheadHold::new());
+    let request = Arc::new(crate::anti_entropy::CheckRequest::new());
+    rig.relay = rig
+        .relay
+        .with_hold(hold)
+        .with_check_request(Arc::clone(&request));
+    (rig, request)
+}
+
+#[tokio::test]
+async fn taking_leadership_asks_the_anti_entropy_task_for_a_check_at_once() {
+    let (rig, request) = requesting_rig();
+    assert!(!request.is_pending());
+
+    run_after(&rig, false, 3).await.unwrap();
+
+    assert!(request.is_pending());
+    assert_eq!(rig.store.published().len(), 0);
+}
+
+#[tokio::test]
+async fn the_request_is_filed_once_per_leadership_and_again_after_a_takeover() {
+    let (rig, request) = requesting_rig();
+    run_after(&rig, false, 3).await.unwrap();
+    assert!(request.take());
+
+    run_after(&rig, false, 3).await.unwrap();
+    assert!(!request.is_pending());
+
+    rig.relay.on_follower().await;
+    run_after(&rig, false, 4).await.unwrap();
+    assert!(request.is_pending());
+}
+
+#[tokio::test]
+async fn a_relay_without_a_request_still_waits_for_a_check() {
+    let (rig, _hold) = held_rig();
+
+    run_after(&rig, false, 3).await.unwrap();
+
+    assert_eq!(rig.store.published().len(), 0);
+}
+
+#[tokio::test]
+async fn a_write_committed_right_after_the_takeover_is_published_once_the_requested_check_ran() {
+    use crate::anti_entropy::{
+        AntiEntropyChecker, AntiEntropyCounters, AntiEntropyPorts, AntiEntropySettings,
+    };
+    use iam_domain::TaskState;
+    use test_support::anti_entropy::{
+        FakeAntiEntropyStore, FakePolicyLogTail, HashDigest, TextHeadCodec,
+    };
+    use test_support::task_state::FakeTaskStateRepository;
+
+    // A check ran a moment ago, so the head interval would hold the next one back for 5 seconds.
+    let hold = Arc::new(crate::anti_entropy::TopicAheadHold::new());
+    let request = Arc::new(crate::anti_entropy::CheckRequest::new());
+    let clock = Arc::new(ManualClock::at(start()));
+    let checker = AntiEntropyChecker::new(
+        AntiEntropyPorts {
+            store: Arc::new(FakeAntiEntropyStore::at(0, PolicyDigestValue::ZERO)),
+            tail: Arc::new(FakePolicyLogTail::with(Vec::new())),
+            task_states: Arc::new(FakeTaskStateRepository::new().with_state(
+                AntiEntropyChecker::TASK.name(),
+                TaskState {
+                    last_run_at: start(),
+                    run_count: 1,
+                },
+            )),
+            codec: Arc::new(TextHeadCodec),
+            digest: Arc::new(HashDigest),
+        },
+        Arc::<ManualClock>::clone(&clock),
+        AntiEntropySettings::default(),
+        Arc::new(AntiEntropyCounters::new()),
+        Arc::clone(&hold),
+    )
+    .with_request(Arc::clone(&request));
+    let (mut rig, _unused) = requesting_rig();
+    rig.relay = OutboxRelay::new(
+        OutboxRelayPorts {
+            store: Arc::<FakeOutboxStore>::clone(&rig.store),
+            producer: Arc::<FakePolicyLogProducer>::clone(&rig.producer),
+            inspector: Arc::<FakeTopicInspector>::clone(&rig.inspector),
+        },
+        Arc::<ManualClock>::clone(&clock),
+        OutboxRelaySettings::default(),
+        Arc::new(watch::channel(false).0),
+    )
+    .with_hold(hold)
+    .with_check_request(Arc::clone(&request));
+    let leadership = FakeSingletonLeadership::leading();
+    let Leadership::Leader(mut relay_batch) = leadership.begin(&OutboxRelay::TASK).await.unwrap()
+    else {
+        panic!("the relay leads");
+    };
+
+    // The replica takes the lease; a write was committed right after.
+    rig.relay.run(relay_batch.as_mut()).await.unwrap();
+    assert_eq!(rig.store.published().len(), 0);
+    clock.advance(Duration::from_millis(1));
+    assert!(checker.is_due(clock.now()).await.unwrap());
+
+    // The check runs at once, a millisecond later, not after the head interval.
+    let Leadership::Leader(mut checker_batch) =
+        leadership.begin(&AntiEntropyChecker::TASK).await.unwrap()
+    else {
+        panic!("the checker leads");
+    };
+    checker.run(checker_batch.as_mut()).await.unwrap();
+    checker_batch.record_run(clock.now()).await.unwrap();
+    checker_batch.commit().await.unwrap();
+    rig.relay.run(relay_batch.as_mut()).await.unwrap();
+
+    assert_eq!(rig.store.published().len(), 1);
+    assert_eq!(
+        clock.now(),
+        start().checked_add(Duration::from_millis(1)).unwrap()
     );
 }

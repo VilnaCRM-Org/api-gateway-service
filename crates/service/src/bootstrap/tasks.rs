@@ -212,6 +212,7 @@ fn anti_entropy_loop(adapters: &Adapters, anti_entropy: &AntiEntropyAdapters) ->
         Arc::clone(&anti_entropy.counters),
         Arc::clone(&anti_entropy.hold),
     )
+    .with_request(Arc::clone(&anti_entropy.request))
     .into_loop(
         Arc::clone(&adapters.singleton_leadership),
         Arc::clone(&adapters.clock),
@@ -228,7 +229,9 @@ fn relay_loop(adapters: &Adapters, relay: &OutboxRelayAdapters) -> SingletonLoop
         Arc::clone(&relay.leading),
     );
     let task = match &relay.anti_entropy {
-        Some(anti_entropy) => task.with_hold(Arc::clone(&anti_entropy.hold)),
+        Some(anti_entropy) => task
+            .with_hold(Arc::clone(&anti_entropy.hold))
+            .with_check_request(Arc::clone(&anti_entropy.request)),
         None => task,
     };
     task.into_loop(

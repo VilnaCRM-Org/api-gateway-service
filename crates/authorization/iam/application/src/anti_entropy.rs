@@ -22,6 +22,7 @@ mod alert;
 mod full;
 mod head;
 mod hold;
+mod request;
 mod settings;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +40,7 @@ use head::HeadCheck;
 
 pub use alert::{AntiEntropyAlert, RESYNC_RUNBOOK, TOPIC_AHEAD_RUNBOOK};
 pub use hold::{AntiEntropyCounters, TopicAheadHold};
+pub use request::CheckRequest;
 pub use settings::{AntiEntropySettings, InvalidAntiEntropySettings};
 
 use crate::singleton_loop::{
@@ -75,6 +77,7 @@ pub struct AntiEntropyChecker {
     settings: AntiEntropySettings,
     counters: Arc<AntiEntropyCounters>,
     hold: Arc<TopicAheadHold>,
+    request: Option<Arc<CheckRequest>>,
     last_full: Mutex<Option<SystemTime>>,
     healthy: AtomicBool,
 }
@@ -100,9 +103,21 @@ impl AntiEntropyChecker {
             settings,
             counters,
             hold,
+            request: None,
             last_full: Mutex::new(None),
             healthy: AtomicBool::new(false),
         }
+    }
+
+    /// The same task, which also checks as soon as `request` is filed, without waiting for the
+    /// rest of the head interval: the relay files it when its replica takes the relay lease, so
+    /// that the relay, which publishes nothing until a check completed since, is released within
+    /// the time of one check. Only the moment of the check changes; what it verifies, and the hold
+    /// it leaves, do not.
+    #[must_use]
+    pub fn with_request(mut self, request: Arc<CheckRequest>) -> Self {
+        self.request = Some(request);
+        self
     }
 
     /// The loop that runs the task. It polls at `ANTI_ENTROPY_HEAD_INTERVAL`, or at the longest
@@ -116,7 +131,12 @@ impl AntiEntropyChecker {
     ) -> SingletonLoop {
         let poll =
             SingletonInterval::clamped(self.settings.head_interval().min(MAX_SINGLETON_INTERVAL));
-        SingletonLoop::new(Self::TASK, poll, leadership, clock, Arc::new(self))
+        let wake = self.request.as_deref().map(CheckRequest::wake);
+        let singleton = SingletonLoop::new(Self::TASK, poll, leadership, clock, Arc::new(self));
+        match wake {
+            Some(wake) => singleton.with_wake(wake),
+            None => singleton,
+        }
     }
 
     /// Whether the last shadow bootstrap of this replica found the topic and PostgreSQL in step.
@@ -178,8 +198,18 @@ impl AntiEntropyChecker {
 
     /// One batch: the head check, and the full check when it is due. The hold that the checks leave
     /// is written to the shared state in the batch, so that the relay of any replica reads it, and
-    /// the batch counts as a completed check only when it commits.
+    /// the batch counts as a completed check only when it commits. A request of the relay that this
+    /// batch answers is put back when the batch fails, so that the next poll checks again.
     async fn check(&self, batch: &mut dyn LeaderBatch) -> Result<(), BoxError> {
+        let requested = self.request.as_deref().is_some_and(CheckRequest::take);
+        let result = self.run_checks(batch).await;
+        if requested && result.is_err() {
+            self.request.iter().for_each(|request| request.restore());
+        }
+        result
+    }
+
+    async fn run_checks(&self, batch: &mut dyn LeaderBatch) -> Result<(), BoxError> {
         let now = self.clock.now();
         let previous = self.last_check().await?;
         let since = previous
@@ -195,8 +225,16 @@ impl AntiEntropyChecker {
         Ok(())
     }
 
-    /// Whether a head check is due at `now`.
+    /// Whether a head check is due at `now`: the relay asked for one, none ran before, or the head
+    /// interval passed since the last.
     async fn due(&self, now: SystemTime) -> Result<bool, BoxError> {
+        if self
+            .request
+            .as_deref()
+            .is_some_and(CheckRequest::is_pending)
+        {
+            return Ok(true);
+        }
         let last = self.last_check().await?;
         Ok(last.is_none_or(|at| {
             now.duration_since(at)
