@@ -140,3 +140,17 @@ Set every non-protected k6 budget, integration latency assertion and documented 
 - **When** a measured value exceeds its budget
 - **Then** the test fails
 **Depends on:** 3.1
+
+## Epic 4: The QA findings of main are fixed
+
+### Story 4.1: Fix QA findings 1
+As a feature engineer,
+I want the QA FAIL rows of run 1 fixed,
+So that QA passes on HEAD.
+
+**Acceptance Criteria:**
+- **Given** a malformed path id, **When** `GET /api/roles/not-a-uuid`, `GET /api/upstreams/xyz`, `GET /api/routes/zzz` or `GET /api/bulk-operations/xyz` is probed, **Then** the response is `400` with the "Invalid identifier" problem document of the OpenAPI snapshot (observed: `422 validation-failed`)
+- **Given** `IAM_NAMESPACE` unset and `POST /api/upstreams` with `namespace: "iam"`, **When** it is probed, **Then** the `422 reserved` answer matches `docs/environment.md`, which names IAM's own namespace as refused (observed: the docs name only `kube-system` and `kube-public`)
+- **Given** `POST /api/routes` with `cors.origins: ["http://insecure.test"]`, **When** it is probed, **Then** the response is `422` naming the field, because FR-57 and FR-89 require exact https origins (observed: `201`)
+- **Given** `POST /api/routes` with `graphql: true` and no `bodyLimitBytes`, **When** it is probed, **Then** the created route has `bodyLimitBytes` 65536 per FR-60, and the OpenAPI description states that default (observed: 1048576)
+**Depends on:** none
