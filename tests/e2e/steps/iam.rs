@@ -24,7 +24,7 @@ async fn policy_epoch_should_be_the_one_of_the_startup_registration(world: &mut 
     let fenced = seeded.relay_epoch().value().checked_add(1).unwrap();
     let mut epoch = world.policy_epoch().await;
     for _ in 0..RELAY_POLLS {
-        if epoch.relay_epoch().value() == fenced {
+        if epoch.relay_epoch().value() >= fenced {
             break;
         }
         tokio::time::sleep(RELAY_POLL).await;
@@ -41,7 +41,12 @@ async fn policy_epoch_should_be_the_one_of_the_startup_registration(world: &mut 
         world.latest_head_digest().await
     );
     assert_eq!(epoch.log_epoch(), seeded.log_epoch());
-    assert_eq!(epoch.relay_epoch().value(), fenced);
+    // A scenario that takes the database away can make the relay lose its lease and fence again
+    // when it comes back, so the relay epoch is at least the one of the first lease.
+    assert!(
+        epoch.relay_epoch().value() >= fenced,
+        "the relay never fenced the epoch"
+    );
 }
 
 #[given("a caller authenticated as the bootstrapped administrator")]
