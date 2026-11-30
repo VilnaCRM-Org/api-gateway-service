@@ -423,6 +423,15 @@ Feature: IAM specification retirement
     Then the response status code should be 200
     And the JSON array at "/permissions" should have 1 items
     And the JSON pointer "/permissions/0/key" should equal "gql:billing:Query.invoices"
+    And the response body should contain '"active":true'
+    And the seeded role should hold 1 active grant
+    When POST request is sent to "/api/graphql-specs/{id}/retirement" with body:
+      """
+      {}
+      """
+    Then the response status code should be 409
+    And the response body should contain "/problems/orphan-confirmation-required"
+    And the response body should contain "gql:billing:Query.invoices"
 
   Scenario: A rename in an OpenAPI activation moves the grants that were created through the API and is audited
     Given a caller authenticated as the bootstrapped administrator
@@ -465,6 +474,15 @@ Feature: IAM specification retirement
     Then the response status code should be 200
     And the JSON array at "/permissions" should have 1 items
     And the JSON pointer "/permissions/0/key" should equal "rest:billing:GET /invoices"
+    And the response body should contain '"active":true'
+    And the seeded role should hold 1 active grant
+    When POST request is sent to "/api/openapi-specs/{id}/retirement" with body:
+      """
+      {}
+      """
+    Then the response status code should be 409
+    And the response body should contain "/problems/orphan-confirmation-required"
+    And the response body should contain "rest:billing:GET /invoices"
 
   Scenario: An unknown version, a draft, an invalid identifier and a missing token are refused
     Given a caller authenticated as the bootstrapped administrator

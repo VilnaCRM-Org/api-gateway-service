@@ -175,7 +175,7 @@ pub use port::graphql_document_analyzer::GraphQlDocumentAnalyzer;
 pub use port::graphql_permission_repository::GraphQlPermissionRepository;
 pub use port::graphql_schema_parser::GraphQlSchemaParser;
 pub use port::graphql_spec_repository::{GraphQlSpecPageQuery, GraphQlSpecRepository};
-pub use port::iam_unit_of_work::IamUnitOfWork;
+pub use port::iam_unit_of_work::{BatchOutcome, IamUnitOfWork};
 pub use port::idempotency_repository::IdempotencyRepository;
 pub use port::kafka_topic_inspector::{KafkaInspectionError, KafkaTopicInspector};
 pub use port::local_rate_limiter::LocalRateLimiter;

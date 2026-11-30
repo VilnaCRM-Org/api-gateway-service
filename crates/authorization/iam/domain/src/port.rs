@@ -109,5 +109,14 @@ pub enum RepositoryError {
     Unavailable(#[source] BoxError),
 }
 
+impl RepositoryError {
+    /// Whether trying the same write again may succeed: a concurrent change or a storage failure.
+    /// Every other error is an answer that a retry does not change.
+    #[must_use]
+    pub const fn is_retryable(&self) -> bool {
+        matches!(self, Self::Conflict | Self::Unavailable(_))
+    }
+}
+
 #[cfg(test)]
 mod tests;

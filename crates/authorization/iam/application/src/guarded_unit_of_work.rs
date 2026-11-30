@@ -23,7 +23,7 @@ use iam_domain::{
     ChangeReceipt, DecisionBasis, EscalationDenied, EscalationGuard, ForwardCredentialsGuard,
     ForwardCredentialsRefused, GrantedKey, GraphQlPermissionRepository, GuardCheck, IamChange,
     IamUnitOfWork, InvalidIamValue, PermissionGrant, PermissionKey, PermissionKeyKind,
-    PolicyReadRepository, RejectedAttempt, RejectedAttemptLog, RepositoryError,
+    PolicyReadRepository, RejectedAttempt, RejectedAttemptLog, RepositoryError, ReservedPermission,
     RestPermissionRepository, RoleBasis, RoleId, RoleRepository, RouteScopeGuard, ServiceName,
     SpecScopeDenied, SpecScopeGuard, SubjectPolicy, SubjectRef, WriteMode,
 };
@@ -84,7 +84,8 @@ struct RoleDeletionReads {
 /// Why a guard refused a change.
 #[derive(Debug)]
 enum Denied {
-    /// The actor lacks a grant key, or acts on an assignment of its own.
+    /// The actor lacks a grant key (`iam:grant:sensitive` for a sensitive rename or a flag
+    /// downgrade of a specification), or acts on an assignment of its own.
     Escalation,
     /// The actor lacks the spec key of the service.
     SpecScope,
@@ -232,7 +233,14 @@ impl GuardedUnitOfWork {
                 flag_downgrade,
             } => Ok(SpecScopeGuard::check(policy, now, service, *flag_downgrade)
                 .err()
-                .map(|_denied| Denied::SpecScope)),
+                .map(|denied| {
+                    // A missing sensitive-grant key is an escalation, not a lack of the spec key.
+                    if denied.key == ReservedPermission::GrantSensitive {
+                        Denied::Escalation
+                    } else {
+                        Denied::SpecScope
+                    }
+                })),
             GuardCheck::RouteScope { services } => Ok(services
                 .iter()
                 .find(|service| RouteScopeGuard::check_policy(policy, now, service).is_err())

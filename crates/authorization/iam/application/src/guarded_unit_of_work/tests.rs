@@ -902,6 +902,15 @@ async fn a_confirmed_flag_downgrade_without_the_sensitive_grant_key_is_refused()
 
     let result = commit(&world, user_change(spec("core", true))).await;
 
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn a_flag_downgrade_without_either_key_is_refused_for_the_spec_key() {
+    let world = Setup::holding(&[]).build();
+
+    let result = commit(&world, user_change(spec("core", true))).await;
+
     assert_refused(&world, &result, "spec_scope.denied");
 }
 

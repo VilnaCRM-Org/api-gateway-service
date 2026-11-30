@@ -125,7 +125,7 @@ pub use command::apply_route_configuration::{
 };
 pub use command::apply_user_revocation_event::{
     ApplyUserRevocationEventCommand, ApplyUserRevocationEventCommandHandler,
-    ApplyUserRevocationPorts, ApplyUserRevocationSettings,
+    ApplyUserRevocationPorts, ApplyUserRevocationSettings, EventApplied, UserRevocationApplier,
 };
 pub use command::assign_user_role::{AssignUserRoleCommand, AssignUserRoleCommandHandler};
 pub use command::bootstrap_iam::{BootstrapIamCommand, BootstrapIamCommandHandler};

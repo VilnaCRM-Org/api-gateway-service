@@ -8,6 +8,7 @@
 //! does not apply: capability 8 of ADR 0026 passed, so the consumer is a member of a consumer
 //! group. A second member of the group is not tested for the same reason.
 
+mod latency;
 mod pod;
 
 use std::sync::Arc;
@@ -534,6 +535,16 @@ fn spawn_consumer(
     adapters: &Adapters,
     source: Arc<dyn UserEventSource>,
 ) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+    let settings = adapters.user_events.as_ref().unwrap().settings;
+    spawn_consumer_with(adapters, source, settings)
+}
+
+/// Like [`spawn_consumer`], with the pauses of `settings`.
+fn spawn_consumer_with(
+    adapters: &Adapters,
+    source: Arc<dyn UserEventSource>,
+    settings: iam_application::UserEventConsumerSettings,
+) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
     let events = adapters.user_events.as_ref().unwrap();
     let propagation = adapters.propagation.as_ref().unwrap();
     let handler = ApplyUserRevocationEventCommandHandler::new(
@@ -553,9 +564,8 @@ fn spawn_consumer(
     let consumer = UserEventConsumer::new(
         UserEventConsumerPorts {
             source,
-            handler: Arc::new(handler),
+            applier: Arc::new(handler),
             revocations: Arc::clone(&adapters.revocations),
-            receipts: Arc::clone(&adapters.change_receipts),
             propagation: Arc::clone(&propagation.store),
             fence: Some(RevocationFence {
                 coordinator: Arc::clone(&propagation.coordinator),
@@ -565,7 +575,7 @@ fn spawn_consumer(
             uuid_generator: Arc::clone(&adapters.uuid_generator),
             lag: events.lag.clone(),
         },
-        events.settings,
+        settings,
     );
     let (stop, stopping) = watch::channel(false);
     (stop, tokio::spawn(consumer.run(stopping)))
@@ -618,6 +628,31 @@ async fn a_restart_between_the_database_commit_and_the_offset_commit_applies_not
         rig.count("SELECT count(*) FROM iam_security_audit_events WHERE actor = 'system:user-service' AND outcome = 'committed'")
             .await,
         2
+    );
+    rig.stop().await;
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn two_deletions_of_one_user_in_one_poll_both_apply_without_a_retry_pause(pool: PgPool) {
+    let rig = Rig::start(&pool, Consumer::Manual).await;
+    let data = format!(r#"{{"userId":"{USER}"}}"#);
+    let first = rig.envelope("user.deleted", event_time(), &data).await;
+    let second = rig.envelope("user.deleted", event_time(), &data).await;
+    let _acknowledged = rig.produce(&[first, second]).await;
+    // A pause longer than the test waits: an error that is retried would leave the second event
+    // unapplied until SETTLE has passed.
+    let mut settings = rig.adapters.user_events.as_ref().unwrap().settings;
+    settings.retry_delay = Duration::from_hours(1);
+
+    let (stop, task) = spawn_consumer_with(&rig.adapters, source_of(&rig), settings);
+    rig.reaches(APPLIED, 2).await;
+    stop.send_replace(true);
+    task.await.unwrap();
+
+    assert_eq!(
+        rig.count("SELECT count(*) FROM iam_inbound_events WHERE outcome = 'dead_letter'")
+            .await,
+        0
     );
     rig.stop().await;
 }

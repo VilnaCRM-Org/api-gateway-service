@@ -42,6 +42,38 @@ const MIGRATIONS: [(&str, &str); 22] = [
     ),
     ("20261129144654", "iam_catalogue_published"),
 ];
+/// One line per object the migrations own in the current schema: relations, columns, indexes,
+/// constraints, triggers, functions and types. The bookkeeping table of the migrator is left out.
+const SCHEMA_SNAPSHOT: &str = "\
+    SELECT line FROM ( \
+      SELECT 'relation ' || c.relkind::text || ' ' || c.relname AS line \
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+        WHERE n.nspname = current_schema() AND c.relname <> '_sqlx_migrations' \
+          AND c.relname NOT LIKE '\\_sqlx\\_migrations%' \
+      UNION ALL \
+      SELECT 'column ' || table_name || '.' || column_name || ' ' || data_type || ' ' \
+          || is_nullable || ' ' || COALESCE(column_default, '') \
+        FROM information_schema.columns \
+        WHERE table_schema = current_schema() AND table_name <> '_sqlx_migrations' \
+      UNION ALL \
+      SELECT 'index ' || indexdef FROM pg_indexes \
+        WHERE schemaname = current_schema() AND tablename <> '_sqlx_migrations' \
+      UNION ALL \
+      SELECT 'constraint ' || conrelid::regclass::text || ' ' || conname || ' ' \
+          || pg_get_constraintdef(oid) \
+        FROM pg_constraint \
+        WHERE connamespace = current_schema()::regnamespace \
+          AND conrelid::regclass::text <> '_sqlx_migrations' \
+      UNION ALL \
+      SELECT 'trigger ' || tgrelid::regclass::text || ' ' || tgname FROM pg_trigger \
+        WHERE NOT tgisinternal AND tgrelid::regclass::text <> '_sqlx_migrations' \
+      UNION ALL \
+      SELECT 'function ' || p.oid::regprocedure::text FROM pg_proc p \
+        WHERE p.pronamespace = current_schema()::regnamespace \
+      UNION ALL \
+      SELECT 'type ' || t.typname FROM pg_type t \
+        WHERE t.typnamespace = current_schema()::regnamespace AND t.typtype IN ('e', 'd') \
+    ) objects ORDER BY line";
 /// What a process start and the output handling may add to a wait that is bounded by its timeout.
 const MARGIN: Duration = Duration::from_millis(700);
 
@@ -130,6 +162,88 @@ async fn revert_removes_the_newest_table_first_and_migrate_creates_all_again(poo
     assert!(again.status.success());
     assert_eq!(stdout(&again), all_applied());
     assert_eq!(tables(&pool).await, applied(MIGRATIONS.len()));
+}
+
+/// Every object the migrations own in the current schema, sorted.
+async fn schema_snapshot(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(SCHEMA_SNAPSHOT)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// Reverts the newest migration, which must be `version`, and returns the schema that is left.
+async fn revert_one(
+    pool: &PgPool,
+    scratch: &Scratch,
+    variables: &[(&str, &str)],
+    version: &str,
+) -> Vec<String> {
+    let reverted = scratch.run(&["migrate", "revert"], variables);
+    assert!(
+        reverted.status.success(),
+        "{version}: {}",
+        stderr(&reverted)
+    );
+    assert_eq!(stdout(&reverted), format!("reverted {version}\n"));
+    schema_snapshot(pool).await
+}
+
+/// Applies the migrations up to and including `version`, and no further.
+async fn apply_up_to(pool: &PgPool, version: &str) {
+    shared_infrastructure::persistence::MIGRATOR
+        .run_to(version.parse().unwrap(), pool)
+        .await
+        .unwrap();
+}
+
+/// Each migration round-trips on its own: the schema of every step is recorded going down
+/// (`service migrate revert`, which must name the version it reverted), then each migration is
+/// applied alone on top of the one before it, which must rebuild exactly the schema that was
+/// recorded, and is reverted and applied once more, so a down that misses an object of its up
+/// ("column already exists" on the next up) or an up that does not rebuild it is caught at its
+/// own step, not hidden behind the `DROP TABLE` of an earlier migration.
+#[sqlx::test(migrations = false)]
+async fn every_migration_round_trips_alone_through_its_up_and_its_down(pool: PgPool) {
+    let url = database_url(&pool).await;
+    let scratch = Scratch::new();
+    let variables = [("DATABASE_URL", url.as_str())];
+    assert!(scratch.run(&["migrate"], &variables).status.success());
+    let mut descending = vec![schema_snapshot(&pool).await];
+    for (version, _object) in MIGRATIONS.iter().rev() {
+        let after = revert_one(&pool, &scratch, &variables, version).await;
+        assert_ne!(
+            descending.last(),
+            Some(&after),
+            "{version}: the revert removed nothing"
+        );
+        descending.push(after);
+    }
+    let ascending: Vec<&Vec<String>> = descending.iter().rev().collect();
+    assert_eq!(
+        ascending.first().copied(),
+        Some(&Vec::<String>::new()),
+        "objects left after every revert"
+    );
+
+    for (index, (version, _object)) in MIGRATIONS.iter().enumerate() {
+        let below = ascending.get(index).copied().unwrap();
+        let above = ascending.get(index.saturating_add(1)).copied().unwrap();
+        apply_up_to(&pool, version).await;
+        assert_eq!(
+            &schema_snapshot(&pool).await,
+            above,
+            "{version}: its up did not rebuild what its down removed"
+        );
+        let reverted = revert_one(&pool, &scratch, &variables, version).await;
+        assert_eq!(&reverted, below, "{version}: its down left another schema");
+        apply_up_to(&pool, version).await;
+        assert_eq!(
+            &schema_snapshot(&pool).await,
+            above,
+            "{version}: the second up built another schema"
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]

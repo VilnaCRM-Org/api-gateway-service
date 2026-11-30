@@ -22,6 +22,10 @@ use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 use super::gateway_audit::{ChangeRecord, committed};
 use crate::error::IamError;
 
+mod batch;
+
+pub use batch::{EventApplied, UserRevocationApplier};
+
 /// The audit action of a session that the User service revoked.
 const SESSION_ACTION: &str = "session.revoke";
 
@@ -143,8 +147,8 @@ impl ApplyUserRevocationEventCommandHandler {
         Self { ports, settings }
     }
 
-    async fn apply(&self, command: ApplyUserRevocationEventCommand) -> Result<(), IamError> {
-        let now = self.ports.clock.now();
+    /// How long the records of a revocation stay: the longest token lifetime ever configured.
+    async fn prune_policy(&self) -> Result<PrunePolicy, IamError> {
         let longest = self
             .ports
             .floor
@@ -153,9 +157,13 @@ impl ApplyUserRevocationEventCommandHandler {
             .map_or(self.settings.configured_lifetime, |floor| {
                 floor.max(self.settings.configured_lifetime)
             });
-        let change = self
-            .change_of(command, PrunePolicy::new(longest), now)
-            .await?;
+        Ok(PrunePolicy::new(longest))
+    }
+
+    async fn apply(&self, command: ApplyUserRevocationEventCommand) -> Result<(), IamError> {
+        let now = self.ports.clock.now();
+        let policy = self.prune_policy().await?;
+        let change = self.change_of(command, policy, now).await?;
         match self
             .ports
             .unit_of_work

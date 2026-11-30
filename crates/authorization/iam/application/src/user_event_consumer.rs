@@ -1,7 +1,9 @@
 //! The `UserEventConsumer` of `iam-control` (FR-18, NFR-19): a member of the consumer group of
 //! `user.events.v1` that applies the revocations of the User service.
 //!
-//! Each polled batch is applied in order, one change per event, and only then is its position
+//! Each polled batch is applied in order, up to `BATCH_LIMIT` events in one PostgreSQL
+//! transaction with a savepoint per event (a commit of its own for every event would put a burst of
+//! about 25 events per second beyond the 1 s of NFR-19), and only then is its position
 //! committed on the topic, so a consumer that stops between the PostgreSQL commit and the commit of
 //! the position gets the event again and finds it recorded in `iam_inbound_events`. A record that
 //! fails to apply stays at the head of the batch and is tried again after a pause, so it is never
@@ -24,18 +26,27 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    BootClock, ChangeId, ChangeReceiptRepository, InboundEvent, InboundOutcome, PolicyVersion,
-    PropagationStore, RepositoryError, RevocationRepository, UserEventPosition, UserEventRecord,
-    UserEventSource, UserRevocationEvent,
+    BootClock, ChangeId, InboundEvent, InboundOutcome, PolicyVersion, PropagationStore,
+    RepositoryError, RevocationRepository, UserEventPosition, UserEventRecord, UserEventSource,
+    UserRevocationEvent,
 };
-use shared_domain::{BoxError, Clock, CommandHandler, Uuid, UuidGenerator};
+use shared_domain::{BoxError, Clock, Uuid, UuidGenerator};
 use tokio::sync::watch;
 
-use crate::command::apply_user_revocation_event::ApplyUserRevocationEventCommand;
-use crate::error::IamError;
+use crate::command::apply_user_revocation_event::{
+    ApplyUserRevocationEventCommand, EventApplied, UserRevocationApplier,
+};
 use crate::sync_fence_coordinator::SyncFenceCoordinator;
 pub use lag::UserEventLagGauge;
 use propagation::Propagation;
+
+/// The most events that one transaction applies. The transaction holds the lock of the policy
+/// epoch row, which every administrative write waits for, so a poll of any size is cut into
+/// transactions of this size. Each event is a savepoint, that is a subtransaction, and a backend
+/// caches at most 64 subtransaction ids (`PGPROC_MAX_CACHED_SUBXIDS`); beyond that the snapshots
+/// of every session of the cluster turn to the slow `pg_subtrans` lookup. 50 stays below the
+/// cache with room for the subtransactions of the statements inside a change.
+const BATCH_LIMIT: usize = 50;
 
 /// The event type that a record of a dead letter carries: it never reached a type.
 const UNDECODABLE: &str = "undecodable";
@@ -55,12 +66,10 @@ pub struct RevocationFence {
 pub struct UserEventConsumerPorts {
     /// The topic `user.events.v1`.
     pub source: Arc<dyn UserEventSource>,
-    /// Applies one revocation event.
-    pub handler: Arc<dyn CommandHandler<ApplyUserRevocationEventCommand>>,
+    /// Applies a batch of revocation events in one transaction.
+    pub applier: Arc<dyn UserRevocationApplier>,
     /// Records the events that are skipped.
     pub revocations: Arc<dyn RevocationRepository>,
-    /// Reads the receipt of an applied event, which names its policy version.
-    pub receipts: Arc<dyn ChangeReceiptRepository>,
     /// Reads the offset at which the relay published a policy version.
     pub propagation: Arc<dyn PropagationStore>,
     /// Waits for the gateway pods; none runs no fence.
@@ -211,15 +220,97 @@ impl UserEventConsumer {
     }
 
     /// Applies the records at the head of the backlog in order; a record leaves the backlog only
-    /// when it was applied.
+    /// when it was applied or skipped. The revocations at the head go to the applier together.
     async fn drain(
         &self,
         backlog: &mut VecDeque<UserEventRecord>,
         applied: &mut Vec<PolicyVersion>,
     ) -> Result<(), BoxError> {
         while let Some(record) = backlog.front() {
-            applied.extend(self.apply(record).await?);
+            match record {
+                UserEventRecord::Revocation { .. } => {
+                    self.apply_revocations(backlog, applied).await?;
+                }
+                UserEventRecord::Unknown {
+                    event_id,
+                    event_type,
+                    position,
+                } => {
+                    self.skip_unknown(*event_id, event_type, position).await?;
+                    backlog.pop_front();
+                }
+                UserEventRecord::Undecodable { reason, position } => {
+                    self.skip_undecodable(reason, position).await?;
+                    backlog.pop_front();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies the run of revocations at the head of the backlog in one batch and settles the
+    /// outcomes in order; the first failure that a retry may change is returned.
+    async fn apply_revocations(
+        &self,
+        backlog: &mut VecDeque<UserEventRecord>,
+        applied: &mut Vec<PolicyVersion>,
+    ) -> Result<(), BoxError> {
+        let commands = self.revocation_commands(backlog);
+        let outcomes = self.ports.applier.apply_batch(commands.clone()).await;
+        if outcomes.is_empty() {
+            return Err("the applier answered no event of the batch".into());
+        }
+        // The versions are committed already: they are fenced even when a dead letter that comes
+        // before them cannot be recorded, since the retry finds them applied and yields none.
+        applied.extend(
+            outcomes
+                .iter()
+                .filter_map(|outcome| outcome.as_ref().ok().copied().flatten()),
+        );
+        for (command, outcome) in commands.iter().zip(outcomes) {
+            self.settle((&command.event, &command.position), outcome)
+                .await?;
             backlog.pop_front();
+        }
+        Ok(())
+    }
+
+    /// The commands of the revocations at the head of the backlog, at most [`BATCH_LIMIT`].
+    fn revocation_commands(
+        &self,
+        backlog: &VecDeque<UserEventRecord>,
+    ) -> Vec<ApplyUserRevocationEventCommand> {
+        backlog
+            .iter()
+            .take(BATCH_LIMIT)
+            .map_while(|record| match record {
+                UserEventRecord::Revocation { event, position } => {
+                    Some(ApplyUserRevocationEventCommand {
+                        change_id: ChangeId::from_uuid(self.ports.uuid_generator.generate()),
+                        event: event.clone(),
+                        position: position.clone(),
+                    })
+                }
+                UserEventRecord::Unknown { .. } | UserEventRecord::Undecodable { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Settles a revocation with its outcome: an applied one is logged (its version is already
+    /// collected for the fence), one
+    /// that was refused for good is dead-lettered, and a failure that a retry may change is
+    /// returned and leaves the revocation at the head of the backlog.
+    async fn settle(
+        &self,
+        head: (&UserRevocationEvent, &UserEventPosition),
+        outcome: EventApplied,
+    ) -> Result<(), BoxError> {
+        match outcome {
+            Ok(_) => log_lag(self.ports.clock.now(), head.0.occurred_at),
+            Err(error) if error.is_refusal() => {
+                self.dead_letter(head, error.to_string()).await?;
+            }
+            Err(error) => return Err(Box::new(error)),
         }
         Ok(())
     }
@@ -254,73 +345,33 @@ impl UserEventConsumer {
         }
     }
 
-    /// Applies one record; the policy version it produced, none for a skipped record or a
-    /// redelivered event.
-    async fn apply(&self, record: &UserEventRecord) -> Result<Option<PolicyVersion>, BoxError> {
-        match record {
-            UserEventRecord::Revocation { event, position } => {
-                match self.revoke(event, position).await {
-                    Err(error) if is_deterministic(error.as_ref()) => {
-                        self.dead_letter((event, position), error.to_string())
-                            .await?;
-                        Ok(None)
-                    }
-                    applied => applied,
-                }
-            }
-            UserEventRecord::Unknown {
-                event_id,
-                event_type,
-                position,
-            } => {
-                let skipped = skipped(*event_id, event_type, InboundOutcome::Ignored, None);
-                self.record_skipped(skipped, position).await?;
-                Ok(None)
-            }
-            UserEventRecord::Undecodable { reason, position } => {
-                let skipped = skipped(
-                    self.ports.uuid_generator.generate(),
-                    UNDECODABLE,
-                    InboundOutcome::DeadLetter,
-                    Some(reason.clone()),
-                );
-                self.record_skipped(skipped, position).await?;
-                log_dead_letter(position, reason);
-                Ok(None)
-            }
-        }
-    }
-
-    /// Applies one revocation and reads the policy version of its receipt.
-    async fn revoke(
+    /// Records an event of an unknown type as ignored.
+    async fn skip_unknown(
         &self,
-        event: &UserRevocationEvent,
+        event_id: Uuid,
+        event_type: &str,
         position: &UserEventPosition,
-    ) -> Result<Option<PolicyVersion>, BoxError> {
-        let change_id = ChangeId::from_uuid(self.ports.uuid_generator.generate());
-        self.ports
-            .handler
-            .handle(ApplyUserRevocationEventCommand {
-                change_id,
-                event: event.clone(),
-                position: position.clone(),
-            })
-            .await?;
-        log_lag(self.ports.clock.now(), event.occurred_at);
-        Ok(self.version_of(change_id).await)
+    ) -> Result<(), BoxError> {
+        let skipped = skipped(event_id, event_type, InboundOutcome::Ignored, None);
+        self.record_skipped(skipped, position).await?;
+        Ok(())
     }
 
-    /// The policy version of the change; none for an event that was applied before, which left no
-    /// receipt, and for a receipt that cannot be read, which only costs the fence.
-    async fn version_of(&self, change_id: ChangeId) -> Option<PolicyVersion> {
-        match self.ports.receipts.find(change_id).await {
-            Ok(receipt) => receipt.policy_version(),
-            Err(RepositoryError::NotFound) => None,
-            Err(error) => {
-                log_receipt_unreadable(&error);
-                None
-            }
-        }
+    /// Records a record that cannot be decoded as a dead letter.
+    async fn skip_undecodable(
+        &self,
+        reason: &str,
+        position: &UserEventPosition,
+    ) -> Result<(), BoxError> {
+        let skipped = skipped(
+            self.ports.uuid_generator.generate(),
+            UNDECODABLE,
+            InboundOutcome::DeadLetter,
+            Some(reason.to_owned()),
+        );
+        self.record_skipped(skipped, position).await?;
+        log_dead_letter(position, reason);
+        Ok(())
     }
 
     /// Records the event that is skipped, once per event id.
@@ -393,22 +444,6 @@ fn log_dead_letter(position: &UserEventPosition, reason: &str) {
     );
 }
 
-/// Whether no retry can change the failure of the handler: only the errors of the IAM use case
-/// that name a refusal are deterministic; storage and availability failures, a concurrent change
-/// and every error of another kind are tried again.
-fn is_deterministic(error: &(dyn std::error::Error + 'static)) -> bool {
-    error.downcast_ref::<IamError>().is_some_and(|error| {
-        !matches!(
-            error,
-            IamError::Storage(_)
-                | IamError::Conflict
-                | IamError::PropagationUnavailable
-                | IamError::AccessLogUnavailable
-                | IamError::AccessLogTimeout
-        )
-    })
-}
-
 /// Emits the metric event `user_events_dead_letters_total` and the alert of a revocation that the
 /// handler refused for good; the reason never holds a part of the payload.
 fn log_refused(position: &UserEventPosition, reason: &str) {
@@ -432,10 +467,6 @@ fn log_apply_failed(error: &(dyn std::error::Error + 'static)) {
 
 fn log_commit_failed(error: &iam_domain::UserEventSourceError) {
     tracing::warn!(error = %error, "the position of the user events was not committed");
-}
-
-fn log_receipt_unreadable(error: &RepositoryError) {
-    tracing::warn!(error = %error, "the receipt of an applied user event could not be read");
 }
 
 #[cfg(test)]

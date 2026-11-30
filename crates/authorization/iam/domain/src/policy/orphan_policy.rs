@@ -125,8 +125,8 @@ type Resolved = BTreeMap<(RoleId, PermissionKey), GrantStatus>;
 /// A grant of an exact key of the catalogue's service and form is active while the key is in the
 /// catalogue of the active versions and becomes orphaned when it leaves it. An orphaned grant stays
 /// inactive when its key comes back: only a new grant makes the key usable again. A rename moves
-/// the grants of the old key to the new key before anything is orphaned. Grants of other services,
-/// of the other form and reserved keys are not the catalogue's to orphan.
+/// the grants of the old key to the new key, active, before anything is orphaned. Grants of other
+/// services, of the other form and reserved keys are not the catalogue's to orphan.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OrphanPolicy;
 
@@ -201,8 +201,10 @@ impl OrphanPolicy {
 /// Moves the grants of renamed keys to the new keys; returns the grants by `(role, key)` and, for
 /// each old key, the roles whose grant moved.
 ///
-/// A role that already holds the new key keeps that grant as it is. When several grants of a role
-/// move to one new key, the result is active if any of them is.
+/// A role that already holds the new key keeps that grant as it is. A grant that moves is active
+/// at its new key, because a rename requires the new key to be in the catalogue and the old key to
+/// be gone from it: an old key that left the catalogue has an orphaned grant, and the rename is
+/// the administrator's explicit act that carries it over to the key that replaces it.
 fn rename_grants(
     renames: &RenameMap,
     grants: &[GrantRecord],
@@ -228,14 +230,9 @@ fn rename_grants(
         if settled.contains(&slot) {
             continue;
         }
-        resolved
-            .entry(slot)
-            .and_modify(|status| {
-                if grant.status == GrantStatus::Active {
-                    *status = GrantStatus::Active;
-                }
-            })
-            .or_insert(grant.status);
+        // The new key is in the catalogue that takes effect, so the administrator who names the
+        // rename makes the moved grant usable again, whatever status the old grant had.
+        resolved.insert(slot, GrantStatus::Active);
     }
     let moved_roles = moved_roles
         .into_iter()

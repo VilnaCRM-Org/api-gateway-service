@@ -113,9 +113,8 @@ pub(super) fn consumer(adapters: &Adapters) -> Option<UserEventConsumer> {
     Some(UserEventConsumer::new(
         UserEventConsumerPorts {
             source: Arc::clone(&events.source),
-            handler: Arc::new(handler),
+            applier: Arc::new(handler),
             revocations: Arc::clone(&adapters.revocations),
-            receipts: Arc::clone(&adapters.change_receipts),
             propagation: Arc::clone(&propagation.store),
             fence: Some(RevocationFence {
                 coordinator: Arc::clone(&propagation.coordinator),

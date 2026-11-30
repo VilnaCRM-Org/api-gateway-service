@@ -58,6 +58,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message, Utf8Bytes};
+use tracing::Instrument as _;
 
 use super::access::{Observed, Started};
 use super::headers::{self, Propagated};
@@ -149,7 +150,7 @@ pub(super) fn open(pipeline: &Pipeline, mut parts: Parts, handshake: &Handshake)
         protocol: handshake.protocol(),
         subscriptions: SubscriptionAuthorizer::new(Arc::clone(&pipeline.authorizer)),
     };
-    drop(tokio::spawn(session.run(upgrade)));
+    drop(tokio::spawn(session.run(upgrade).in_current_span()));
     handshake.response()
 }
 

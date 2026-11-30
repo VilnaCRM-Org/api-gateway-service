@@ -207,14 +207,17 @@ async fn orphan_grants(
     expect_rows(written.rows_affected(), columns.keys.len())
 }
 
-/// Moves the grants of the renames to their new keys.
+/// Moves the grants of the renames to their new keys and makes them active, which clears
+/// `orphaned_at`: the old key left the catalogue, so its grant is orphaned, and the new key is in
+/// the catalogue that takes effect.
 async fn rename_grants(
     connection: &mut PgConnection,
     parts: &CatalogueStatementParts,
 ) -> Result<(), RepositoryError> {
     let columns = RenameColumns::of(&parts.renames);
     let written = sqlx::query!(
-        "UPDATE iam_role_permissions AS grants SET permission_key = renamed.new_key
+        "UPDATE iam_role_permissions AS grants
+        SET permission_key = renamed.new_key, active = TRUE, orphaned_at = NULL
         FROM UNNEST($1::uuid[], $2::text[], $3::text[]) AS renamed (role_id, old_key, new_key)
         WHERE grants.role_id = renamed.role_id AND grants.permission_key = renamed.old_key",
         columns.roles.as_slice(),

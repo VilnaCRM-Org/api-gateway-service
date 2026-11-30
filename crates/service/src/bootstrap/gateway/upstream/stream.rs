@@ -19,6 +19,7 @@ use hyper_util::rt::TokioIo;
 use iam_domain::{ForwardError, UpstreamTarget};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
+use tracing::Instrument as _;
 
 use super::payload::{Payload, ReplayBody};
 use super::{
@@ -162,10 +163,14 @@ pub(super) async fn forward_upgrade(
     let (parts, _empty) = answered.into_parts();
     let guards = (permit, in_flight);
     match (slot.as_ref().and_then(TunnelSlot::take), handle) {
-        (Some(sender), _) => drop(tokio::spawn(hand_over(upstream, sender, guards))),
+        (Some(sender), _) => drop(tokio::spawn(
+            hand_over(upstream, sender, guards).in_current_span(),
+        )),
         (None, Some(handle)) => {
             let upgrades = Upgrades { client, upstream };
-            drop(tokio::spawn(splice::run(upgrades, handle, guards)));
+            drop(tokio::spawn(
+                splice::run(upgrades, handle, guards).in_current_span(),
+            ));
         }
         (None, None) => {}
     }

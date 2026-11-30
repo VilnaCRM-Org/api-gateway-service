@@ -350,6 +350,35 @@ async fn a_rename_moves_the_grants_of_the_roles_to_the_new_key(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_rename_makes_an_orphaned_grant_active_at_the_new_key_and_clears_the_orphan_mark(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let spec_id = draft_graphql(&pool, &mut rng).await;
+    let role = seed_role(&pool, &mut rng, &[OLDER]).await;
+    sqlx::query(
+        "UPDATE iam_role_permissions SET active = FALSE, orphaned_at = now() WHERE role_id = $1",
+    )
+    .bind(role.as_uuid().as_uuid())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(grant_state(&pool, role, OLDER).await, Some((false, true)));
+    let mut activation = parts(PermissionKeyKind::Gql, spec_id);
+    activation.created = vec![entry(&mut rng, OLD, PermissionFlags::NONE)];
+    activation.renames = vec![KeyRename {
+        from: key(OLDER),
+        to: key(OLD),
+        roles: vec![role],
+    }];
+
+    commit(&pool, &mut rng, vec![activation]).await.unwrap();
+
+    assert_eq!(grant_state(&pool, role, OLD).await, Some((true, false)));
+    assert_eq!(grant_state(&pool, role, OLDER).await, None);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_created_key_that_is_stored_already_is_a_conflict(pool: PgPool) {
     let mut rng = TestRng::from_env();
     let spec_id = draft_graphql(&pool, &mut rng).await;

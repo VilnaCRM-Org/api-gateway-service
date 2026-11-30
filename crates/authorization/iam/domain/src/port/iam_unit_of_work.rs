@@ -5,6 +5,9 @@ use crate::entity::iam_change::IamChange;
 use crate::port::RepositoryError;
 use crate::value_object::write_mode::WriteMode;
 
+/// What became of one change of a batch: its receipt, or the reason it was refused.
+pub type BatchOutcome = Result<ChangeReceipt, RepositoryError>;
+
 /// Commits an administrative change in one transaction.
 ///
 /// It locks the policy version and takes the next one when the change affects decisions, runs the
@@ -29,4 +32,38 @@ pub trait IamUnitOfWork: std::fmt::Debug + Send + Sync {
         change: IamChange,
         write_mode: WriteMode,
     ) -> Result<ChangeReceipt, RepositoryError>;
+
+    /// Commits `changes` in order and returns what became of each one.
+    ///
+    /// An implementation that can may commit the whole batch in one transaction, with every change
+    /// in a savepoint of its own: a change that is refused for good (for example
+    /// [`RepositoryError::AlreadyExists`] or [`RepositoryError::Refused`]) rolls back only itself
+    /// and the next change goes on. A change that fails for a reason a retry may change
+    /// ([`RepositoryError::is_retryable`]) ends the batch: it is the last outcome, the changes
+    /// before it are committed and the changes after it were not tried. The default commits the
+    /// changes one after the other.
+    ///
+    /// # Errors
+    ///
+    /// The error of the storage when the batch as a whole could not be committed; nothing is
+    /// written then.
+    async fn commit_batch(
+        &self,
+        changes: Vec<IamChange>,
+        write_mode: WriteMode,
+    ) -> Result<Vec<BatchOutcome>, RepositoryError> {
+        let mut outcomes = Vec::with_capacity(changes.len());
+        for change in changes {
+            let outcome = self.commit(change, write_mode).await;
+            let ends = outcome
+                .as_ref()
+                .err()
+                .is_some_and(RepositoryError::is_retryable);
+            outcomes.push(outcome);
+            if ends {
+                break;
+            }
+        }
+        Ok(outcomes)
+    }
 }

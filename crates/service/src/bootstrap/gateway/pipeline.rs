@@ -71,6 +71,8 @@ use shared_application::http::fallback::panic_response;
 use tower::ServiceBuilder;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
+use tracing::field::display;
+use tracing::{Instrument as _, Span};
 
 use self::access::Observed;
 use self::headers::Propagated;
@@ -247,6 +249,28 @@ fn verdict_of(refusal: Option<&Refusal>, seen: &Observed) -> (Decision, Decision
     (reason.decision(), reason)
 }
 
+/// Opens the span `gateway.request` with the method and the request id; the route id, the decision
+/// and the status are recorded once known. No header other than the request id, no query and no
+/// credential is recorded.
+fn request_span(request: &Request) -> Span {
+    tracing::info_span!(
+        "gateway.request",
+        http.request.method = request.method().as_str(),
+        request_id = request_id_of(request.headers()).unwrap_or_default(),
+        route_id = tracing::field::Empty,
+        decision = tracing::field::Empty,
+        decision_reason = tracing::field::Empty,
+        http.response.status_code = tracing::field::Empty,
+    )
+}
+
+/// Records the decision of the request and its reason on the current span.
+fn record_verdict((decision, reason): (Decision, DecisionReason)) {
+    let span = Span::current();
+    span.record("decision", decision.as_str());
+    span.record("decision_reason", reason.as_str());
+}
+
 /// What a request that passed every check needs to be forwarded.
 #[derive(Debug)]
 struct Admitted {
@@ -363,7 +387,14 @@ impl Pipeline {
         self
     }
 
+    /// Handles one request inside the span `gateway.request`, so that every log line of the
+    /// request carries its request id (NFR-27).
     async fn handle(&self, request: Request) -> Response {
+        let span = request_span(&request);
+        self.handle_traced(request).instrument(span).await
+    }
+
+    async fn handle_traced(&self, request: Request) -> Response {
         let (mut parts, body) = request.into_parts();
         parts.extensions.insert(Accepted::now());
         let started = self
@@ -374,6 +405,7 @@ impl Pipeline {
         let mut cors = None;
         let admitted = self.admit(&parts, body, &mut seen, &mut cors).await;
         let verdict = verdict_of(admitted.as_ref().err(), &seen);
+        record_verdict(verdict);
         let from_iam = admitted.as_ref().is_ok_and(|admitted| {
             admitted.target.upstream().as_str() == IamGatewaySeed::UPSTREAM_NAME
         });
@@ -384,6 +416,7 @@ impl Pipeline {
         cors::decorate(&mut response, cors.as_ref());
         read_your_writes::carry_version(&mut response, from_iam);
         headers::stamp_version(&mut response, self.response_version(&seen));
+        Span::current().record("http.response.status_code", response.status().as_u16());
         if let (Some(log), Some(started)) = (self.access_log.as_ref(), started) {
             log.finish(started, seen, verdict, &response);
         }
@@ -452,6 +485,7 @@ impl Pipeline {
         }
         let route = route_of(&snapshot, parts, method, &path).ok_or(Refusal::NoRoute)?;
         seen.route(&snapshot, route);
+        Span::current().record("route_id", display(route.id.as_uuid()));
         cors::simple(parts, route, cors);
         rate_limit::before_authentication(self.rate_limits.as_ref(), parts, &snapshot, route)
             .await?;

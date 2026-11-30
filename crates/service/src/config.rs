@@ -304,6 +304,10 @@ pub struct TlsFiles {
     pub key: PathBuf,
 }
 
+/// The default `KAFKA_FETCH_MAX_WAIT`: how long one fetch of the policy tail waits for a record
+/// before it returns empty. The latency budget of NFR-19 counts it as an idle wait.
+pub const DEFAULT_KAFKA_FETCH_MAX_WAIT: Duration = Duration::from_millis(100);
+
 /// The default `SHUTDOWN_GRACE_PERIOD` of the gateway (Story 15.2): the template's `10s` is too
 /// short for the jittered close of the streams and the requests still in flight.
 pub const GATEWAY_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(20);
@@ -704,7 +708,7 @@ fn tail_settings(collector: &mut Collector, args: &GatewayArgs) -> Option<TailSe
         "KAFKA_FETCH_MAX_WAIT",
         positive_duration(
             args.kafka_fetch_max_wait.as_deref(),
-            Duration::from_millis(100),
+            DEFAULT_KAFKA_FETCH_MAX_WAIT,
         ),
     );
     let ready_bound = collector.collect(

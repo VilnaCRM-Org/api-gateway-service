@@ -74,6 +74,8 @@ mod token_resolution;
 #[cfg(test)]
 mod unit_of_work;
 #[cfg(test)]
+mod unit_of_work_batch;
+#[cfg(test)]
 mod unit_of_work_migration;
 #[cfg(test)]
 mod user_event_source;

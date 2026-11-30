@@ -8,6 +8,7 @@ The targets that api-gateway-service adds to the template's Makefile. They are d
 | --- | --- | --- | --- | --- |
 | `bench-spikes` | TOOL | none | no | Run the phase-0 spike benches (RS256 verify, GraphQL parse); never part of make ci |
 | `schemathesis-iam` | TOOL | Docker | no | Run Schemathesis with an ephemeral ROLE_SERVICE token so it reaches the IAM operations past the 401; never part of make ci |
+| `stop` | HOST | Docker | no | Stop the development environment; `make/service.mk` exports `COMPOSE_PROFILES=*` for this target so that the profiled services (iam-gateway, gateway-stub) stop too |
 
 ## `bench-spikes`
 

@@ -153,7 +153,7 @@ build: ## Rebuild the development images from scratch
 
 stop: ## Stop the development environment
 	$(REQUIRE_DOCKER)
-	$(DOCKER_COMPOSE) --profile '*' stop
+	$(DOCKER_COMPOSE) stop
 
 down: ## Remove the development containers and network (volumes are kept)
 	$(REQUIRE_DOCKER)

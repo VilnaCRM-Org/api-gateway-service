@@ -57,6 +57,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
+use crate::gateway_pipeline::tracing::{Capture, field};
+
 const HOST: &str = "api.example.test";
 const NOW: u64 = 1_800_000_000;
 const HARD_BOUND: Duration = Duration::from_secs(15);
@@ -995,4 +997,43 @@ async fn the_applied_poll_of_a_pod_that_never_applies_the_version_answers_withou
         .await;
 
     assert_eq!(answer, AppliedAnswer::Unanswered);
+}
+
+/// The span `gateway.request` outlives the handler that answered `101`: the task that splices the
+/// two connections runs inside it, so its log lines keep the request id (NFR-27).
+#[tokio::test]
+async fn the_log_line_of_a_spliced_websocket_carries_the_request_id() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::Registry::default().with(capture.clone()),
+    );
+    let harness = Harness::start(8).await;
+    let (mut socket, head) = harness.websocket(Some("alice")).await;
+    assert_eq!(status_of(&head), 101);
+    echo(&mut socket, b"\x81\x05hello").await;
+
+    drop(socket);
+
+    let ended = tokio::time::timeout(BOUND, async {
+        loop {
+            let lines = capture
+                .lines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(line) = lines
+                .into_iter()
+                .find(|line| line.message.starts_with("a WebSocket stream ended"))
+            {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended.span_name.as_deref(), Some("gateway.request"));
+    assert!(field(&ended.span_fields, "request_id").is_some_and(|id| !id.is_empty()));
 }

@@ -195,6 +195,21 @@ fn upstream_property(domain: &str) -> &str {
 }
 
 impl IamError {
+    /// Whether no retry can change the failure: only the errors that name a refusal of the use
+    /// case are; a storage or availability failure, a concurrent change and every error that
+    /// waits on another service are tried again.
+    #[must_use]
+    pub const fn is_refusal(&self) -> bool {
+        !matches!(
+            self,
+            Self::Storage(_)
+                | Self::Conflict
+                | Self::PropagationUnavailable
+                | Self::AccessLogUnavailable
+                | Self::AccessLogTimeout
+        )
+    }
+
     /// A violation of one property of the request.
     pub(crate) fn invalid_property(property_path: &str, message: &str, code: &str) -> Self {
         Self::Invalid(vec![Violation {

@@ -1,17 +1,16 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use iam_domain::{
-    ActorRef, AuditTarget, ChangeId, ChangeReceipt, ChangeReceiptRepository, ContainerState,
-    EntityVersion, GatewayPod, GlobalTokenCutoff, InboundEvent, InboundOutcome, PolicyVersion,
+    ContainerState, GatewayPod, GlobalTokenCutoff, InboundEvent, InboundOutcome, PolicyVersion,
     RepositoryError, RevocationRepository, SessionId, SessionRevocation, SessionRevocationId,
     SessionRevocationSearch, UserEventPosition, UserEventRecord, UserEventSource,
     UserEventSourceError, UserRevocationEvent, UserRevocationKind, UserTokenCutoff,
 };
-use shared_domain::{Command as _, CommandHandler, Uuid};
+use shared_domain::{Command as _, Uuid};
 use test_support::boot_clock::FakeBootClock;
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
@@ -23,7 +22,9 @@ use super::{
     RevocationFence, UserEventConsumer, UserEventConsumerPorts, UserEventConsumerSettings,
     UserEventLagGauge,
 };
-use crate::command::apply_user_revocation_event::ApplyUserRevocationEventCommand;
+use crate::command::apply_user_revocation_event::{
+    ApplyUserRevocationEventCommand, EventApplied, UserRevocationApplier,
+};
 use crate::error::IamError;
 use crate::sync_fence_coordinator::{SyncFenceCoordinator, SyncFencePorts, SyncFenceSettings};
 use crate::sync_fence_fixtures::{Behaviour, FakeLister, FakePoller};
@@ -115,8 +116,9 @@ impl UserEventSource for FakeSource {
     }
 }
 
-/// A handler that applies events in memory: it records each command and leaves the receipt of the
-/// policy version it counts up; an event id it has seen leaves none.
+/// An applier that applies events in memory: it records each command and each batch, and counts
+/// up the policy version of an event; an event id it has seen again leaves none. Like the real
+/// one, it stops after the first failure that a retry may change.
 #[derive(Debug, Default)]
 struct FakeHandler {
     state: Mutex<HandlerState>,
@@ -125,9 +127,12 @@ struct FakeHandler {
 #[derive(Debug, Default)]
 struct HandlerState {
     seen: Vec<ApplyUserRevocationEventCommand>,
-    receipts: HashMap<ChangeId, ChangeReceipt>,
+    batches: Vec<usize>,
     failures_left: usize,
+    failing_event: Option<Uuid>,
     refused: Vec<Uuid>,
+    silent: bool,
+    one_per_user: bool,
     version: i64,
 }
 
@@ -138,9 +143,30 @@ impl FakeHandler {
         handler
     }
 
+    fn failing_at(event_id: Uuid) -> Arc<Self> {
+        let handler = Arc::new(Self::default());
+        handler.state().failing_event = Some(event_id);
+        handler
+    }
+
     fn refusing(event_ids: Vec<Uuid>) -> Arc<Self> {
         let handler = Arc::new(Self::default());
         handler.state().refused = event_ids;
+        handler
+    }
+
+    /// An applier that answers no outcome at all.
+    fn silent() -> Arc<Self> {
+        let handler = Arc::new(Self::default());
+        handler.state().silent = true;
+        handler
+    }
+
+    /// An applier that, like the real one, leaves out the first event about a user that an
+    /// earlier event of the batch is about, without an error.
+    fn one_per_user() -> Arc<Self> {
+        let handler = Arc::new(Self::default());
+        handler.state().one_per_user = true;
         handler
     }
 
@@ -151,15 +177,21 @@ impl FakeHandler {
     fn seen(&self) -> Vec<ApplyUserRevocationEventCommand> {
         self.state().seen.clone()
     }
-}
 
-#[async_trait]
-impl CommandHandler<ApplyUserRevocationEventCommand> for FakeHandler {
-    async fn handle(&self, command: ApplyUserRevocationEventCommand) -> Result<(), IamError> {
+    /// The number of commands of each batch that the applier received.
+    fn batches(&self) -> Vec<usize> {
+        self.state().batches.clone()
+    }
+
+    fn apply_one(&self, command: &ApplyUserRevocationEventCommand) -> EventApplied {
         let mut state = self.state();
         state.seen.push(command.clone());
         if state.failures_left > 0 {
             state.failures_left = state.failures_left.saturating_sub(1);
+            return Err(IamError::Conflict);
+        }
+        if state.failing_event == Some(command.event.event_id) {
+            state.failing_event = None;
             return Err(IamError::Conflict);
         }
         if state.refused.contains(&command.event.event_id) {
@@ -171,38 +203,58 @@ impl CommandHandler<ApplyUserRevocationEventCommand> for FakeHandler {
             .filter(|seen| seen.event.event_id == command.event.event_id)
             .count()
             > 1;
-        if !again {
-            state.version = state.version.saturating_add(1);
-            let receipt = ChangeReceipt::new(
-                command.change_id,
-                ActorRef::User(user()),
-                AuditTarget::new("session_revocation", USER).unwrap(),
-                EntityVersion::INITIAL,
-                Some(PolicyVersion::new(state.version).unwrap()),
-            );
-            state.receipts.insert(command.change_id, receipt);
+        if again {
+            return Ok(None);
         }
-        drop(state);
-        Ok(())
+        state.version = state.version.saturating_add(1);
+        Ok(Some(PolicyVersion::new(state.version)?))
     }
 }
 
 #[async_trait]
-impl ChangeReceiptRepository for FakeHandler {
-    async fn find(&self, change_id: ChangeId) -> Result<ChangeReceipt, RepositoryError> {
-        self.state()
-            .receipts
-            .get(&change_id)
-            .cloned()
-            .ok_or(RepositoryError::NotFound)
+impl UserRevocationApplier for FakeHandler {
+    async fn apply_batch(
+        &self,
+        commands: Vec<ApplyUserRevocationEventCommand>,
+    ) -> Vec<EventApplied> {
+        self.state().batches.push(commands.len());
+        if self.state().silent {
+            return Vec::new();
+        }
+        let one_per_user = self.state().one_per_user;
+        let mut users = Vec::new();
+        let mut outcomes = Vec::new();
+        for command in commands {
+            if one_per_user {
+                if users.contains(&command.event.user) {
+                    break;
+                }
+                users.push(command.event.user);
+            }
+            let outcome = self.apply_one(&command);
+            let ends = outcome
+                .as_ref()
+                .err()
+                .is_some_and(|error| !error.is_refusal());
+            outcomes.push(outcome);
+            if ends {
+                break;
+            }
+        }
+        outcomes
     }
 }
 
 /// A revocation repository that records the events it was asked to record.
 #[derive(Debug, Default)]
-struct RecordedEvents(Mutex<Vec<InboundEvent>>);
+struct RecordedEvents(Mutex<Vec<InboundEvent>>, AtomicUsize);
 
 impl RecordedEvents {
+    /// Makes the next `times` writes fail.
+    fn failing_first(&self, times: usize) {
+        self.1.store(times, Ordering::SeqCst);
+    }
+
     fn recorded(&self) -> Vec<InboundEvent> {
         self.0
             .lock()
@@ -255,6 +307,15 @@ impl RevocationRepository for RecordedEvents {
     }
 
     async fn record_inbound_event(&self, event: &InboundEvent) -> Result<bool, RepositoryError> {
+        if self
+            .1
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Err(RepositoryError::Conflict);
+        }
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -273,25 +334,12 @@ struct Rig {
     consumer: UserEventConsumer,
 }
 
-/// What a rig takes from its default: a store that fails, a lister that fails, receipts that
-/// cannot be read.
+/// What a rig takes from its default: a store that fails, a lister that fails.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     None,
     Store,
     Lister,
-    Receipts,
-}
-
-/// A receipt repository that never answers with a receipt or a missing one.
-#[derive(Debug)]
-struct UnreadableReceipts;
-
-#[async_trait]
-impl ChangeReceiptRepository for UnreadableReceipts {
-    async fn find(&self, _change_id: ChangeId) -> Result<ChangeReceipt, RepositoryError> {
-        Err(RepositoryError::Unavailable("the receipts are away".into()))
-    }
 }
 
 fn rig(source: Arc<FakeSource>, handler: Arc<FakeHandler>, with_fence: bool) -> Rig {
@@ -312,11 +360,6 @@ fn rig_with(
     } else {
         FakePropagationStore::new()
     });
-    let receipts: Arc<dyn ChangeReceiptRepository> = if fault == Fault::Receipts {
-        Arc::new(UnreadableReceipts)
-    } else {
-        Arc::<FakeHandler>::clone(&handler)
-    };
     let boot_clock = Arc::new(FakeBootClock::new());
     let lister = Arc::new(FakeLister {
         pods: Mutex::new(vec![GatewayPod::new(
@@ -345,9 +388,8 @@ fn rig_with(
     let consumer = UserEventConsumer::new(
         UserEventConsumerPorts {
             source: Arc::<FakeSource>::clone(&source),
-            handler: Arc::<FakeHandler>::clone(&handler),
+            applier: Arc::<FakeHandler>::clone(&handler),
             revocations: Arc::<RecordedEvents>::clone(&events),
-            receipts,
             propagation: Arc::<FakePropagationStore>::clone(&store),
             fence,
             clock: Arc::new(FixedClock::at(
@@ -532,11 +574,10 @@ async fn a_transient_failure_is_not_dead_lettered() {
 
 #[test]
 fn only_refusals_of_the_use_case_are_deterministic() {
-    assert!(super::is_deterministic(&IamError::Forbidden));
-    assert!(super::is_deterministic(&IamError::Internal("x".into())));
-    assert!(!super::is_deterministic(&IamError::Conflict));
-    assert!(!super::is_deterministic(&IamError::Storage("x".into())));
-    assert!(!super::is_deterministic(&std::io::Error::other("x")));
+    assert!(IamError::Forbidden.is_refusal());
+    assert!(IamError::Internal("x".into()).is_refusal());
+    assert!(!IamError::Conflict.is_refusal());
+    assert!(!IamError::Storage("x".into()).is_refusal());
 }
 
 #[test]
@@ -544,8 +585,8 @@ fn a_refusal_of_the_database_is_dead_lettered_and_an_unavailable_database_is_ret
     let refused = IamError::from(RepositoryError::Refused("check violation".into()));
     let unavailable = IamError::from(RepositoryError::Unavailable("pool timed out".into()));
 
-    assert!(super::is_deterministic(&refused));
-    assert!(!super::is_deterministic(&unavailable));
+    assert!(refused.is_refusal());
+    assert!(!unavailable.is_refusal());
 }
 
 #[tokio::test(start_paused = true)]
@@ -729,33 +770,6 @@ async fn an_empty_poll_is_not_a_failure_and_the_next_poll_follows_at_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_receipt_that_cannot_be_read_costs_the_fence_and_is_logged() {
-    let (logs, _guard) = LogRecorder::install();
-    let source = FakeSource::with(vec![Ok(vec![revocation(1, 10)])]);
-    let rig = rig_with(
-        source,
-        Arc::new(FakeHandler::default()),
-        true,
-        Fault::Receipts,
-    );
-    rig.store.publish(1, 70);
-
-    let Rig {
-        source,
-        poller,
-        consumer,
-        ..
-    } = rig;
-    run_for(consumer, Duration::from_secs(1)).await;
-
-    assert_eq!(source.commits(), 1);
-    assert_eq!(poller.calls_of("gateway-a"), Vec::<i64>::new());
-    assert!(logs.lines().iter().any(|line| {
-        line.level == tracing::Level::WARN && line.message.contains("receipt of an applied")
-    }));
-}
-
-#[tokio::test(start_paused = true)]
 async fn the_end_of_a_fence_is_logged_as_the_revocation_propagation_metric() {
     let (logs, _guard) = LogRecorder::install();
     let source = FakeSource::with(vec![Ok(vec![revocation(1, 10)])]);
@@ -829,4 +843,192 @@ async fn pods_that_cannot_be_listed_are_logged_and_consumption_continues() {
     assert!(logs.lines().iter().any(|line| {
         line.level == tracing::Level::WARN && line.message.contains("could not be listed")
     }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_revocations_of_a_poll_are_applied_in_one_batch_and_a_refused_one_does_not_end_it() {
+    let source = FakeSource::with(vec![Ok(vec![
+        revocation(1, 10),
+        revocation(2, 11),
+        revocation(3, 12),
+    ])]);
+    let rig = rig(source, FakeHandler::refusing(vec![event_id(2)]), false);
+
+    let Rig {
+        source,
+        handler,
+        events,
+        consumer,
+        ..
+    } = rig;
+    run_for(consumer, Duration::from_millis(100)).await;
+
+    assert_eq!(handler.batches(), [3]);
+    assert_eq!(events.recorded().len(), 1);
+    assert_eq!(source.commits(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poll_larger_than_the_limit_is_cut_into_batches_of_the_limit_in_order() {
+    let records = (0..250_u8)
+        .map(|index| revocation(u128::from(index) + 1, i64::from(index)))
+        .collect();
+    let rig = rig(
+        FakeSource::with(vec![Ok(records)]),
+        Arc::new(FakeHandler::default()),
+        false,
+    );
+
+    let Rig {
+        source,
+        handler,
+        consumer,
+        ..
+    } = rig;
+    run_for(consumer, Duration::from_millis(100)).await;
+
+    assert_eq!(handler.batches(), [50, 50, 50, 50, 50]);
+    let offsets: Vec<i64> = handler
+        .seen()
+        .iter()
+        .map(|command| command.position.offset)
+        .collect();
+    assert_eq!(offsets, (0..250).collect::<Vec<i64>>());
+    assert_eq!(source.commits(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_that_is_no_revocation_ends_the_run_and_keeps_the_log_order() {
+    let unknown = UserEventRecord::Unknown {
+        event_id: event_id(9),
+        event_type: "user.renamed".to_owned(),
+        position: position(11),
+    };
+    let rig = rig(
+        FakeSource::with(vec![Ok(vec![
+            revocation(1, 10),
+            unknown,
+            revocation(2, 12),
+        ])]),
+        Arc::new(FakeHandler::default()),
+        false,
+    );
+
+    let Rig {
+        handler,
+        events,
+        consumer,
+        ..
+    } = rig;
+    run_for(consumer, Duration::from_millis(100)).await;
+
+    assert_eq!(handler.batches(), [1, 1]);
+    assert_eq!(events.recorded().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_events_before_a_transient_failure_are_settled_and_the_rest_wait_at_the_head() {
+    let source = FakeSource::with(vec![Ok(vec![
+        revocation(1, 10),
+        revocation(2, 11),
+        revocation(3, 12),
+    ])]);
+    let rig = rig(source, FakeHandler::failing_at(event_id(2)), false);
+
+    let Rig {
+        source,
+        handler,
+        consumer,
+        ..
+    } = rig;
+    run_for(consumer, Duration::from_millis(600)).await;
+
+    assert_eq!(handler.batches(), [3, 2]);
+    let offsets: Vec<i64> = handler
+        .seen()
+        .iter()
+        .map(|command| command.position.offset)
+        .collect();
+    assert_eq!(offsets, [10, 11, 11, 12]);
+    assert_eq!(source.commits(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_applier_that_answers_no_event_leaves_the_batch_at_the_head_and_commits_nothing() {
+    let source = FakeSource::with(vec![Ok(vec![revocation(1, 10), revocation(2, 11)])]);
+    let rig = rig(source, FakeHandler::silent(), false);
+
+    let Rig {
+        source,
+        handler,
+        events,
+        consumer,
+        ..
+    } = rig;
+    run_for(consumer, Duration::from_millis(100)).await;
+
+    assert_eq!(handler.batches(), [2]);
+    assert_eq!(source.commits(), 0);
+    assert_eq!(events.recorded().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_events_a_batch_leaves_out_for_a_user_already_in_it_follow_at_once_in_the_next_batch() {
+    let source = FakeSource::with(vec![Ok(vec![
+        revocation(1, 10),
+        revocation(2, 11),
+        revocation(3, 12),
+    ])]);
+    let rig = rig(source, FakeHandler::one_per_user(), false);
+
+    let Rig {
+        source,
+        handler,
+        events,
+        consumer,
+        ..
+    } = rig;
+    // Well below the retry delay: a pause between the batches would leave events unapplied.
+    run_for(consumer, RETRY / 4).await;
+
+    assert_eq!(handler.batches(), [3, 2, 1]);
+    let offsets: Vec<i64> = handler
+        .seen()
+        .iter()
+        .map(|command| command.position.offset)
+        .collect();
+    assert_eq!(offsets, [10, 11, 12]);
+    assert_eq!(events.recorded().len(), 0);
+    assert_eq!(source.commits(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_highest_committed_version_is_fenced_when_a_dead_letter_cannot_be_recorded() {
+    // The applier answers [Ok(v1), refusal, Ok(v2)]; the first write of the dead letter fails.
+    // The retry finds the third event applied already and yields no version, so the version that
+    // the first attempt committed is the one to fence.
+    let source = FakeSource::with(vec![Ok(vec![
+        revocation(1, 10),
+        revocation(2, 11),
+        revocation(3, 12),
+    ])]);
+    let rig = rig(source, FakeHandler::refusing(vec![event_id(2)]), true);
+    rig.events.failing_first(1);
+    rig.store.publish(1, 70);
+    rig.store.publish(2, 71);
+
+    let Rig {
+        source,
+        handler,
+        events,
+        poller,
+        consumer,
+        ..
+    } = rig;
+    run_for(consumer, Duration::from_secs(1)).await;
+
+    assert_eq!(handler.batches(), [3, 2]);
+    assert_eq!(events.recorded().len(), 1);
+    assert_eq!(source.commits(), 1);
+    assert_eq!(poller.calls_of("gateway-a"), vec![2]);
 }

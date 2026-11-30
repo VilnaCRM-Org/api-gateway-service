@@ -1,0 +1,230 @@
+//! The latency of NFR-19 on the compose stack: the time from the broker's acknowledgement of a
+//! revocation event of the User service to the moment every in-process gateway pod refuses the
+//! revoked token with 401, through the production consumer, outbox relay and policy tail.
+//!
+//! Two shapes are measured, one event at a time and a burst of events produced back to back, and
+//! each prints the p50, the p99 and the maximum. The p99 of each must stay below the 1 s of
+//! NFR-19, which leaves the compose stack a wide margin (the stages add up to a few hundred
+//! milliseconds, see `docs/operations.md`), so a loaded CI host does not flake it. The consumer
+//! applies a polled batch in one transaction, so the burst is larger than the 25 events per second
+//! that a commit per event could not sustain. The nearest-rank p99 of the [`PACED`] samples is the
+//! sample at rank 99 of 100, which is not the maximum; the p99 of the [`BURST`] samples is the
+//! maximum, so the burst assertion bounds the slowest event of the burst.
+
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use krafka::{Kafka, Record};
+use service::bootstrap::gateway::apply_thread::RECLAIM_INTERVAL;
+use service::config::DEFAULT_KAFKA_FETCH_MAX_WAIT;
+use sqlx::PgPool;
+use tokio::time::Instant;
+
+use super::{
+    APPLIED, Consumer, NFR_19_TARGET, Pod, Rig, SETTLE, credential, enforced, event_time, revoked,
+    stop_pods, token, two_pods,
+};
+use crate::support::stack_variable;
+
+/// The events produced one at a time: enough that the nearest-rank p99 is not the maximum.
+const PACED: usize = 100;
+
+/// The events of the burst, produced back to back. A commit per event (10 to 25 ms each on the
+/// compose stack, up to 70 ms under load) could not follow about 25 events per second; the
+/// consumer applies the events of a poll in one transaction, so a burst above that rate ends inside
+/// the budget.
+const BURST: usize = 30;
+
+/// How often the watcher asks the pods.
+const WATCH_STEP: Duration = Duration::from_millis(2);
+
+/// The nearest-rank percentile `percent` of `samples`.
+fn percentile(samples: &[Duration], percent: usize) -> Duration {
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let rank = sorted.len().saturating_mul(percent).div_ceil(100).max(1);
+    sorted
+        .get(rank.saturating_sub(1))
+        .copied()
+        .unwrap_or(Duration::ZERO)
+}
+
+/// Prints and returns the p99 of `samples`.
+fn report(shape: &str, samples: &[Duration]) -> Duration {
+    let p50 = percentile(samples, 50);
+    let p99 = percentile(samples, 99);
+    let max = samples.iter().max().copied().unwrap_or(Duration::ZERO);
+    eprintln!(
+        "NFR-19 compose measurement ({shape}, {} events): acknowledgement to 401 on every pod p50 {p50:?}, p99 {p99:?}, max {max:?}; target p99 {NFR_19_TARGET:?}",
+        samples.len()
+    );
+    p99
+}
+
+/// The sessions `prefix0` to `prefix{count-1}`.
+fn sessions(prefix: &str, count: usize) -> Vec<String> {
+    (0..count).map(|index| format!("{prefix}{index}")).collect()
+}
+
+/// Produces each of `values` and returns the instant of every broker acknowledgement.
+async fn produce_acknowledged(rig: &Rig, values: &[String]) -> Vec<Instant> {
+    let kafka = Kafka::builder(stack_variable("KAFKA_BOOTSTRAP_SERVERS"))
+        .client_id("iam-user-events-latency-producer")
+        .connect()
+        .await
+        .unwrap();
+    let producer = kafka.producer().build().await.unwrap();
+    let mut acknowledged = Vec::new();
+    for value in values {
+        let _metadata = producer
+            .send(Record::new(rig.topics.user.clone(), value.clone()))
+            .await
+            .unwrap();
+        acknowledged.push(Instant::now());
+    }
+    drop(producer);
+    acknowledged
+}
+
+/// Whether every pod refuses the credential of `session`.
+async fn refused_by_all(pods: &[Pod], session: &str) -> bool {
+    for pod in pods {
+        if pod.status_of(&credential(session)).await != StatusCode::UNAUTHORIZED {
+            return false;
+        }
+    }
+    true
+}
+
+/// How many of the leading `sessions` every pod refuses, found by a binary search: the pods apply
+/// the policy versions in log order, and the consumer applies the events in log order, so a pod
+/// that refuses a session refuses every session before it. A watcher that asked every pod about
+/// every session would take longer for one pass than the latency it measures.
+async fn refused_prefix(pods: &[Pod], sessions: &[String]) -> usize {
+    let (mut refused, mut unknown) = (0, sessions.len());
+    while refused < unknown {
+        let middle = refused.saturating_add(unknown).saturating_add(1) / 2;
+        let probe = &sessions[middle.saturating_sub(1)];
+        if refused_by_all(pods, probe).await {
+            refused = middle;
+        } else {
+            unknown = middle.saturating_sub(1);
+        }
+    }
+    refused
+}
+
+/// The instant at which every pod first refused each of `sessions`, in order. A pass that finds
+/// several sessions refused stamps them with the instant it found them, which is at most one
+/// search after the moment they were refused.
+async fn watch_enforcement(pods: &[Pod], sessions: &[String]) -> Vec<Instant> {
+    let mut seen: Vec<Instant> = Vec::with_capacity(sessions.len());
+    let settled = tokio::time::timeout(SETTLE, async {
+        while seen.len() < sessions.len() {
+            let waiting = sessions.get(seen.len()..).unwrap_or_default();
+            let refused = refused_prefix(pods, waiting).await;
+            let found = Instant::now();
+            seen.extend(std::iter::repeat_n(found, refused));
+            if refused == 0 {
+                tokio::time::sleep(WATCH_STEP).await;
+            }
+        }
+    })
+    .await;
+    assert!(settled.is_ok(), "the pods did not refuse every session");
+    seen
+}
+
+/// The tokens of `sessions`, issued a minute before the events.
+fn tokens_of(sessions: &[String]) -> Vec<(String, iam_domain::AccessToken)> {
+    let base = event_time();
+    sessions
+        .iter()
+        .map(|session| (credential(session), token(session, base, -60)))
+        .collect()
+}
+
+/// Every event was applied once: one inbound record, one revoked session and one outbox row each,
+/// and nothing was dead-lettered.
+async fn assert_applied_once(rig: &Rig, events: i64) {
+    rig.reaches(APPLIED, events).await;
+    assert_eq!(rig.count(APPLIED).await, events);
+    assert_eq!(
+        rig.count("SELECT count(*) FROM iam_revoked_sessions WHERE source = 'user-service'")
+            .await,
+        events
+    );
+    assert_eq!(
+        rig.count("SELECT count(*) FROM iam_outbox WHERE event_type = 'iam.session.revoked'")
+            .await,
+        events
+    );
+    assert_eq!(
+        rig.count("SELECT count(*) FROM iam_inbound_events WHERE outcome = 'dead_letter'")
+            .await,
+        0
+    );
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_p99_from_acknowledgement_to_enforcement_stays_below_one_second(pool: PgPool) {
+    let rig = Rig::start(&pool, Consumer::Production).await;
+    let paced = sessions("paced", PACED);
+    let burst = sessions("burst", BURST);
+    let all: Vec<String> = paced.iter().chain(&burst).cloned().collect();
+    let pods = two_pods(&rig, &tokens_of(&all)).await;
+    for session in &all {
+        let ready = enforced(&pods, &credential(session), StatusCode::OK, Instant::now()).await;
+        assert!(ready < SETTLE);
+    }
+
+    let mut one_by_one = Vec::new();
+    for session in &paced {
+        let event = revoked(&rig, session).await;
+        let acknowledged = produce_acknowledged(&rig, &[event]).await;
+        let first = acknowledged.first().copied().unwrap();
+        one_by_one
+            .push(enforced(&pods, &credential(session), StatusCode::UNAUTHORIZED, first).await);
+    }
+
+    let mut events = Vec::new();
+    for session in &burst {
+        events.push(revoked(&rig, session).await);
+    }
+    let (acknowledged, enforced_at) = tokio::join!(
+        produce_acknowledged(&rig, &events),
+        watch_enforcement(&pods, &burst)
+    );
+    let bursty: Vec<Duration> = acknowledged
+        .iter()
+        .zip(&enforced_at)
+        .map(|(ack, seen)| seen.saturating_duration_since(*ack))
+        .collect();
+
+    let paced_p99 = report("one event at a time", &one_by_one);
+    let burst_p99 = report("burst", &bursty);
+    assert_applied_once(&rig, i64::try_from(all.len()).unwrap()).await;
+    assert!(paced_p99 < NFR_19_TARGET, "paced p99 {paced_p99:?}");
+    assert!(burst_p99 < NFR_19_TARGET, "burst p99 {burst_p99:?}");
+    stop_pods(pods).await;
+    rig.stop().await;
+}
+
+/// The idle waits that a revocation can meet after the broker acknowledged it, at their defaults,
+/// add up to a fraction of the budget: the relay wakes on the outbox notification and otherwise
+/// polls every `POLL_INTERVAL`, the tail fetch returns as soon as a record exists and waits at
+/// most `KAFKA_FETCH_MAX_WAIT` otherwise, the snapshot builder publishes every `PUBLISH_INTERVAL`
+/// and the apply thread ticks every `RECLAIM_INTERVAL`. The consumer's poll returns on the first
+/// record, so it adds no idle wait. The stages that do work (the commit of the change, the Kafka
+/// append) are measured by the test above.
+#[test]
+fn the_idle_waits_of_the_stages_leave_most_of_the_budget_to_the_work() {
+    let idle = iam_application::outbox_relay::POLL_INTERVAL
+        + DEFAULT_KAFKA_FETCH_MAX_WAIT
+        + iam_infrastructure::PUBLISH_INTERVAL
+        + RECLAIM_INTERVAL;
+    assert!(
+        idle <= NFR_19_TARGET / 2,
+        "the idle waits {idle:?} take more than half of {NFR_19_TARGET:?}"
+    );
+}

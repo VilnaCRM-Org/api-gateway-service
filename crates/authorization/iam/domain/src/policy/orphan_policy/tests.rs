@@ -242,14 +242,13 @@ fn a_role_that_holds_the_new_key_already_keeps_that_grant() {
 }
 
 #[rstest]
-#[case(GrantStatus::Active, GrantStatus::Orphaned, GrantStatus::Active)]
-#[case(GrantStatus::Orphaned, GrantStatus::Active, GrantStatus::Active)]
-#[case(GrantStatus::Orphaned, GrantStatus::Orphaned, GrantStatus::Orphaned)]
-#[case(GrantStatus::Active, GrantStatus::Active, GrantStatus::Active)]
-fn grants_that_move_to_one_key_merge_to_active_when_any_is_active(
+#[case(GrantStatus::Active, GrantStatus::Orphaned)]
+#[case(GrantStatus::Orphaned, GrantStatus::Active)]
+#[case(GrantStatus::Orphaned, GrantStatus::Orphaned)]
+#[case(GrantStatus::Active, GrantStatus::Active)]
+fn grants_that_move_to_one_key_merge_to_one_active_grant(
     #[case] first: GrantStatus,
     #[case] second: GrantStatus,
-    #[case] merged: GrantStatus,
 ) {
     let before = catalogue(&[&version(&[("Query.a", NONE), ("Query.b", NONE)])]);
     let after = catalogue(&[&version(&[("Query.c", NONE)])]);
@@ -264,11 +263,14 @@ fn grants_that_move_to_one_key_merge_to_active_when_any_is_active(
 
     let result = apply(&before, &after, &map, &grants);
 
-    assert_eq!(result.grants, [grant(ADMIN, "gql:billing:Query.c", merged)]);
+    assert_eq!(
+        result.grants,
+        [grant(ADMIN, "gql:billing:Query.c", GrantStatus::Active)]
+    );
 }
 
 #[test]
-fn an_orphaned_grant_moves_with_a_rename_but_stays_inactive() {
+fn an_orphaned_grant_moves_with_a_rename_and_becomes_active() {
     let before = catalogue(&[&version(&[("Query.bill", NONE)])]);
     let after = catalogue(&[&version(&[("Query.statement", NONE)])]);
     let map = renames(&[("gql:billing:Query.bill", "gql:billing:Query.statement")]);
@@ -285,7 +287,7 @@ fn an_orphaned_grant_moves_with_a_rename_but_stays_inactive() {
         [grant(
             ADMIN,
             "gql:billing:Query.statement",
-            GrantStatus::Orphaned
+            GrantStatus::Active
         )]
     );
     assert_eq!(result.orphaned_grants, Vec::<OrphanedGrant>::new());

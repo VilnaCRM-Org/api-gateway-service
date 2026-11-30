@@ -7,13 +7,13 @@
 use std::time::SystemTime;
 
 use iam_domain::{
-    ChangeReceipt, ChangeStatement, EventEnvelope, IamChange, IamUnitOfWork, IdempotencyRecord,
-    InvalidEventEnvelope, InvalidIamValue, LogEpoch, PolicyVersion, RepositoryError,
-    StoredSecurityAuditEvent, WriteMode,
+    BatchOutcome, ChangeReceipt, ChangeStatement, EventEnvelope, IamChange, IamUnitOfWork,
+    IdempotencyRecord, InvalidEventEnvelope, InvalidIamValue, LogEpoch, PolicyVersion,
+    RepositoryError, StoredSecurityAuditEvent, WriteMode,
 };
-use sqlx::PgConnection;
 use sqlx::types::Uuid as SqlUuid;
 use sqlx::types::time::OffsetDateTime;
+use sqlx::{Acquire as _, PgConnection, Postgres, Transaction};
 
 use crate::persistence::bulk_operation;
 use crate::persistence::catalogue;
@@ -115,6 +115,73 @@ impl PgIamUnitOfWork {
         transaction.commit().await.map_err(translate)?;
         stored.iter().for_each(emit);
         Ok(change.receipt(version))
+    }
+
+    /// Commits `changes` in one transaction with a savepoint per change, in order. A change that
+    /// fails rolls back to its savepoint and is an outcome like the others; the first failure that
+    /// a retry may change ends the batch, and the changes before it commit. The relay is woken
+    /// once, after the commit.
+    async fn commit_changes(
+        &self,
+        changes: &[IamChange],
+    ) -> Result<Vec<BatchOutcome>, RepositoryError> {
+        let mut transaction = self.pool.begin().await.map_err(translate)?;
+        let topics = Topics {
+            policy: &self.policy_topic,
+            events: &self.events_topic,
+        };
+        let mut outcomes = Vec::with_capacity(changes.len());
+        let mut stored = Vec::new();
+        for change in changes {
+            let outcome = write_isolated(&mut transaction, change, topics).await?;
+            let ends = outcome
+                .as_ref()
+                .err()
+                .is_some_and(RepositoryError::is_retryable);
+            outcomes.push(settled(change, outcome, &mut stored));
+            if ends {
+                break;
+            }
+        }
+        wake_relay(&mut transaction).await?;
+        transaction.commit().await.map_err(translate)?;
+        stored.iter().for_each(emit);
+        Ok(outcomes)
+    }
+}
+
+/// The outcome of one change of a batch; the audit records of a written change join `stored`.
+fn settled(
+    change: &IamChange,
+    written: Result<Written, RepositoryError>,
+    stored: &mut Vec<StoredSecurityAuditEvent>,
+) -> BatchOutcome {
+    let (version, audits) = written?;
+    stored.extend(audits);
+    Ok(change.receipt(version))
+}
+
+/// The policy version of a written change and the audit records it appended.
+type Written = (PolicyVersion, Vec<StoredSecurityAuditEvent>);
+
+/// Writes the change in a savepoint of the transaction. The inner result is what became of the
+/// change: a failure rolls the savepoint back and leaves the transaction usable. The outer error
+/// is a savepoint that cannot be released or rolled back, which leaves nothing to commit.
+async fn write_isolated(
+    transaction: &mut Transaction<'_, Postgres>,
+    change: &IamChange,
+    topics: Topics<'_>,
+) -> Result<Result<Written, RepositoryError>, RepositoryError> {
+    let mut savepoint = transaction.begin().await.map_err(translate)?;
+    match write(&mut savepoint, change, topics).await {
+        Ok(written) => {
+            savepoint.commit().await.map_err(translate)?;
+            Ok(Ok(written))
+        }
+        Err(error) => {
+            savepoint.rollback().await.map_err(translate)?;
+            Ok(Err(error))
+        }
     }
 }
 
@@ -626,6 +693,14 @@ impl IamUnitOfWork for PgIamUnitOfWork {
         _write_mode: WriteMode,
     ) -> Result<ChangeReceipt, RepositoryError> {
         self.commit_change(&change).await
+    }
+
+    async fn commit_batch(
+        &self,
+        changes: Vec<IamChange>,
+        _write_mode: WriteMode,
+    ) -> Result<Vec<BatchOutcome>, RepositoryError> {
+        self.commit_changes(&changes).await
     }
 }
 
