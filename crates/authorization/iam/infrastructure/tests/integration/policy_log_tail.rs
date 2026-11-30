@@ -241,9 +241,18 @@ async fn the_bootstrap_reader_reads_the_framed_records_up_to_the_stable_end() {
     .unwrap();
     let tail = KrafkaPolicyLogTail::bootstrap(settings);
 
-    let end = iam_domain::PolicyBootstrapLog::stable_end(&tail)
-        .await
-        .unwrap();
+    // The broker moves the last stable offset past the commit marker shortly after the commit returns, so
+    // the test waits for it the way the reader of a committed record does.
+    let mut end = 0;
+    for _attempt in 0..50 {
+        end = iam_domain::PolicyBootstrapLog::stable_end(&tail)
+            .await
+            .unwrap();
+        if end > *offsets.last().unwrap() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let framed = iam_domain::PolicyBootstrapLog::read_framed(&tail, 0, end)
         .await
         .unwrap();
