@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use iam_application::http::access_validation::ACCESS_VALIDATION_BATCH_BODY_LIMIT_BYTES;
@@ -33,10 +33,20 @@ struct Operation {
     request_id: Option<String>,
 }
 
+/// The method whose rule decides the request: `HEAD` is answered by the `GET` handler of the same
+/// path and so is authorized exactly like `GET`.
+fn rule_method(method: &Method) -> &str {
+    if method == Method::HEAD {
+        Method::GET.as_str()
+    } else {
+        method.as_str()
+    }
+}
+
 impl Operation {
     fn of(request: &Request) -> Self {
         Self {
-            method: request.method().as_str().to_owned(),
+            method: rule_method(request.method()).to_owned(),
             template: request
                 .extensions()
                 .get::<MatchedPath>()

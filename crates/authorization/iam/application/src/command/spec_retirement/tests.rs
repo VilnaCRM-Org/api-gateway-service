@@ -7,7 +7,9 @@ use iam_domain::{
 use shared_domain::Uuid;
 use test_support::id::SequenceUuidGenerator;
 
-use super::{Retirement, RetirementChange, StoredEntry, plan_retirement, retirement_change};
+use super::{
+    Retirement, RetirementChange, StoredEntry, as_retirement, plan_retirement, retirement_change,
+};
 use crate::error::{Confirmation, IamError};
 
 fn at() -> SystemTime {
@@ -61,7 +63,7 @@ fn a_grant_of_a_key_that_leaves_the_catalogue_needs_the_confirmation() {
 
     assert!(matches!(
         error,
-        IamError::ConfirmationRequired(Confirmation::Orphans, _)
+        IamError::ConfirmationRequired(Confirmation::RetirementOrphans, _)
     ));
 }
 
@@ -115,4 +117,22 @@ fn a_retirement_dated_before_1970_cannot_be_audited_and_builds_no_change() {
     .unwrap();
 
     assert!(matches!(error, IamError::Internal(_)), "{error:?}");
+}
+
+#[test]
+fn only_the_confirmation_of_orphans_is_reworded_for_a_retirement() {
+    let reworded = as_retirement(IamError::ConfirmationRequired(
+        Confirmation::Orphans,
+        Vec::new(),
+    ));
+    let untouched = as_retirement(IamError::Conflict);
+
+    assert!(
+        matches!(
+            reworded,
+            IamError::ConfirmationRequired(Confirmation::RetirementOrphans, _)
+        ),
+        "{reworded:?}"
+    );
+    assert!(matches!(untouched, IamError::Conflict), "{untouched:?}");
 }

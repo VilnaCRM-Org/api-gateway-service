@@ -57,7 +57,7 @@ use utoipa_axum::router::OpenApiRouter;
 
 use crate::bootstrap::KEY_FILE_POLL_INTERVAL;
 use crate::config::GatewayConfig;
-use crate::graphql::handler::graphql_request;
+use crate::graphql::handler::{execute_coded, graphql_request};
 use crate::graphql::schema::{MAX_QUERY_COMPLEXITY, MAX_QUERY_DEPTH};
 use crate::http::authentication::{Authenticator, require_principal, resolve_principal};
 use crate::http::authorization::require_operation;
@@ -351,7 +351,7 @@ async fn execute(
         Problem::new(StatusCode::UNPROCESSABLE_ENTITY)
             .with_detail("The request body is not a GraphQL request.")
     })?;
-    Ok(Json(schema.execute(request).await))
+    Ok(Json(execute_coded(&schema, request).await))
 }
 
 /// `routes` under the layers of the listener, outermost first: request identifier, security

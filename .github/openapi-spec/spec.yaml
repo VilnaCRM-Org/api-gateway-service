@@ -4057,7 +4057,7 @@ paths:
       tags:
       - iam
       summary: Replaces the permissions of a role.
-      description: 'Replaces the whole grant set of the role with `keys` when `If-Match` holds the current `ETag`: every key must be in an active catalogue or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys return 422 with one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.'
+      description: 'Replaces the whole grant set of the role with `keys` when `If-Match` holds the current `ETag`: every key must be in an active catalogue, be a reserved `iam:` key (no catalogue lists it) or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys return 422 with one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.'
       operationId: api_roles_id_permissions_put
       parameters:
       - name: id
@@ -9857,7 +9857,7 @@ components:
           items:
             type: string
           description: |-
-            The new grant set: keys of an active catalogue and the four wildcard forms of a service
+            The new grant set: keys of an active catalogue, reserved `iam:` keys and the four wildcard forms of a service
             that has a catalogue (`gql:{service}:{Type}.*`, `gql:{service}:*`,
             `rest:{service}:{METHOD} *`, `rest:{service}:*`). A key that repeats counts once; an empty
             list removes every grant.

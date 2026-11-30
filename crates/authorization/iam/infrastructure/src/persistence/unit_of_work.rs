@@ -17,6 +17,7 @@ use sqlx::types::time::OffsetDateTime;
 
 use crate::persistence::bulk_operation;
 use crate::persistence::catalogue;
+use crate::persistence::decision_basis;
 use crate::persistence::event_encoding::encode;
 use crate::persistence::gateway_configuration;
 use crate::persistence::gateway_precondition;
@@ -225,13 +226,16 @@ async fn lock_epoch(connection: &mut PgConnection) -> Result<Locked, RepositoryE
 }
 
 /// Locks the policy epoch row, refuses the change when a statement does not hold under the locked
-/// version, and starts the new log epoch that a statement asks for.
+/// version or the basis of a guard verdict has changed, and starts the new log epoch that a
+/// statement asks for. The basis is confirmed before any write of the change, so a write of the
+/// change itself never refutes its own verdict.
 async fn lock_and_begin(
     connection: &mut PgConnection,
     statements: &[ChangeStatement],
 ) -> Result<Locked, RepositoryError> {
     let locked = lock_epoch(connection).await?;
     check(statements, locked.version)?;
+    decision_basis::confirm_within(connection, statements, locked.version).await?;
     begin_log_epoch(connection, statements, locked).await
 }
 
@@ -322,6 +326,7 @@ async fn run_statement(
                 .await
         }
         ChangeStatement::ExpectPolicyVersion(_)
+        | ChangeStatement::ExpectDecisionBasis(_)
         | ChangeStatement::SaveRole(_)
         | ChangeStatement::SaveUserRole(_)
         | ChangeStatement::SaveGateway(_)
@@ -356,6 +361,7 @@ async fn run_aggregate(
             revocation_statement::save_within(connection, statement).await
         }
         ChangeStatement::ExpectPolicyVersion(_)
+        | ChangeStatement::ExpectDecisionBasis(_)
         | ChangeStatement::ExpectGateway(_)
         | ChangeStatement::SaveGraphQlSpec(_)
         | ChangeStatement::SaveOpenApiSpec(_)

@@ -12,7 +12,7 @@ use crate::query::get_role_permissions::RolePermissions;
 #[serde(deny_unknown_fields)]
 #[schema(as = SetRolePermissionsRequest)]
 pub struct SetRolePermissionsRequest {
-    /// The new grant set: keys of an active catalogue and the four wildcard forms of a service
+    /// The new grant set: keys of an active catalogue, reserved `iam:` keys and the four wildcard forms of a service
     /// that has a catalogue (`gql:{service}:{Type}.*`, `gql:{service}:*`,
     /// `rest:{service}:{METHOD} *`, `rest:{service}:*`). A key that repeats counts once; an empty
     /// list removes every grant.

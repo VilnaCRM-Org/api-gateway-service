@@ -23,7 +23,8 @@ use iam_domain::{
 use shared_domain::Uuid;
 
 use crate::tokens::{
-    ADMINISTRATOR_ID, RESTRICTED_ADMINISTRATOR_ID, ROUTE_SCOPED_ADMINISTRATOR_ID, SERVICE_CALLERS,
+    ADMINISTRATOR_ID, GRANT_LIMITED_ADMINISTRATOR_ID, RESTRICTED_ADMINISTRATOR_ID,
+    ROUTE_SCOPED_ADMINISTRATOR_ID, SERVICE_CALLERS,
 };
 
 /// The id of the in-memory role that holds the administrator's keys; no stored role has it.
@@ -35,6 +36,9 @@ const RESTRICTED_ADMINISTRATOR_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-00000000ad0
 /// The id of the in-memory role of the administrator that holds `iam:route:core`, no other route
 /// key and not `iam:upstream:credentials`.
 const ROUTE_SCOPED_ADMINISTRATOR_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-00000000ad06";
+
+/// The id of the in-memory role of the administrator that lacks `iam:grant:*`.
+const GRANT_LIMITED_ADMINISTRATOR_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-00000000ad08";
 
 /// The in-memory roles of the service callers of [`SERVICE_CALLERS`], in the same order.
 const SERVICE_ROLES: [&str; 2] = [
@@ -114,6 +118,16 @@ impl AdministratorCallerPolicy {
             ROUTE_SCOPED_ADMINISTRATOR_ROLE,
             &route_scoped_grants,
         );
+        let grant_limited_grants: Vec<&str> = PlatformAdministrator::GRANTS
+            .iter()
+            .copied()
+            .filter(|grant| *grant != "iam:grant:*")
+            .collect();
+        let grant_limited = InjectedCaller::new(
+            SubjectRef::user(Uuid::parse(GRANT_LIMITED_ADMINISTRATOR_ID).expect("a valid user id")),
+            GRANT_LIMITED_ADMINISTRATOR_ROLE,
+            &grant_limited_grants,
+        );
         let services = SERVICE_CALLERS
             .iter()
             .zip(SERVICE_ROLES)
@@ -126,7 +140,7 @@ impl AdministratorCallerPolicy {
             });
         Self {
             inner,
-            callers: [administrator, restricted, route_scoped]
+            callers: [administrator, restricted, route_scoped, grant_limited]
                 .into_iter()
                 .chain(services)
                 .collect(),

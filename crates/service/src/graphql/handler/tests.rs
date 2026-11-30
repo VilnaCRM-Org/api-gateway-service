@@ -79,7 +79,6 @@ async fn variables_and_the_operation_name_are_honoured(
 
 #[rstest]
 #[case::empty_object("{}")]
-#[case::array("[]")]
 #[case::unrelated_member(r#"{"foo":1}"#)]
 #[case::query_is_a_number(r#"{"query":5}"#)]
 #[case::variables_are_a_number(r#"{"query":"{ __typename }","variables":5}"#)]
@@ -92,6 +91,16 @@ async fn a_body_that_is_not_a_graphql_request_is_the_422_problem(#[case] body: &
     let problem = json_of(response).await;
     assert_eq!(problem["type"], "about:blank");
     assert_eq!(problem["status"], 422);
+}
+
+#[tokio::test]
+async fn an_array_body_is_the_422_validation_problem() {
+    let response = send(post_json("[]")).await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let problem = json_of(response).await;
+    assert_eq!(problem["type"], "/problems/validation-failed");
+    assert_eq!(problem["violations"][0]["code"], "type");
 }
 
 #[rstest]
@@ -134,6 +143,10 @@ async fn a_document_that_is_not_valid_for_the_schema_is_200_with_errors() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_of(response).await;
     assert_eq!(body["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        body["errors"][0]["extensions"]["code"],
+        "GRAPHQL_VALIDATION_FAILED"
+    );
     assert!(body.get("data").is_none() || body["data"].is_null());
 }
 
@@ -142,7 +155,11 @@ async fn a_syntax_error_is_200_with_errors() {
     let response = send(post_json(r#"{"query":"{ "}"#)).await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(json_of(response).await["errors"].is_array());
+    let body = json_of(response).await;
+    assert_eq!(
+        body["errors"][0]["extensions"]["code"],
+        "GRAPHQL_PARSE_FAILED"
+    );
 }
 
 /// The attributes of every `script` and `link` element of the page, as `(name, value)` lists.

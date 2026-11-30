@@ -6,6 +6,7 @@ use super::ChangeStatement;
 use crate::bulk_operation::statement::BulkProgressStatement;
 use crate::bulk_operation::{BulkKind, BulkOperation};
 use crate::gateway_statement::GatewayPrecondition;
+use crate::policy::decision_basis::DecisionBasis;
 use crate::resync::{EpochChange, Republication, ResyncStart};
 use crate::role::statement::RoleStatement;
 use crate::role::{Role, RoleFields, RoleStamp};
@@ -492,4 +493,37 @@ fn a_gateway_precondition_is_checked_by_the_storage_and_changes_no_entity() {
     assert_eq!(statement.republished_services().len(), 0);
     assert!(statement.epoch_change().is_none());
     assert_eq!(statement.republished_keys().len(), 0);
+}
+
+fn decision_basis(version: i64) -> DecisionBasis {
+    use crate::policy::subject_policy::SubjectPolicy;
+    use crate::value_object::policy_digest_value::PolicyDigestValue;
+    use crate::value_object::policy_epoch::PolicyEpoch;
+    use crate::value_object::relay_epoch::RelayEpoch;
+
+    let epoch = PolicyEpoch::new(
+        PolicyVersion::new(version).unwrap(),
+        PolicyDigestValue::new(&[1; PolicyDigestValue::LENGTH]).unwrap(),
+        LogEpoch::new(0).unwrap(),
+        RelayEpoch::new(0).unwrap(),
+        0,
+    )
+    .unwrap();
+    DecisionBasis::new(
+        SubjectRef::user(Uuid::parse("3d9b7c1e-5a2f-4e8d-b6c0-9f1e2d3c4b5a").unwrap()),
+        SubjectPolicy::new(epoch, Vec::new(), std::collections::BTreeMap::new()),
+    )
+}
+
+#[test]
+fn a_decision_basis_is_checked_by_the_storage_and_changes_no_state() {
+    let guard = ChangeStatement::ExpectDecisionBasis(Box::new(decision_basis(4)));
+
+    assert!(guard.holds(PolicyVersion::new(4).unwrap()));
+    assert!(guard.holds(PolicyVersion::new(9).unwrap()));
+    assert_eq!(guard.state_keys().len(), 0);
+    assert_eq!(guard.catalogue_service(), None);
+    assert_eq!(guard.republished_services().len(), 0);
+    assert_eq!(guard.republished_keys().len(), 0);
+    assert_eq!(guard.epoch_change(), None);
 }

@@ -5,6 +5,7 @@ use crate::catalogue_statement::CatalogueStatement;
 use crate::gateway_statement::{GatewayPrecondition, GatewayStatement};
 use crate::graphql_spec::statement::GraphQlSpecStatement;
 use crate::openapi_spec::statement::OpenApiSpecStatement;
+use crate::policy::decision_basis::DecisionBasis;
 use crate::resync::{EpochChange, Republication, ResyncStart};
 use crate::revocation::statement::RevocationStatement;
 use crate::role::statement::RoleStatement;
@@ -25,6 +26,10 @@ pub enum ChangeStatement {
     /// Refuse the change with a conflict when the policy version locked by the transaction differs
     /// from the version the change was decided against.
     ExpectPolicyVersion(PolicyVersion),
+    /// Refuse the change with a conflict when the stored state that a guard verdict read has
+    /// changed since: the storage compares it under the lock of the policy epoch, before any write
+    /// of the change, and reads nothing when the locked policy version is the one the verdict read.
+    ExpectDecisionBasis(Box<DecisionBasis>),
     /// Insert a new role, or update a stored role at the expected version; a duplicate name or id
     /// refuses the change as a duplicate and a stale or deleted stored role as a conflict.
     SaveRole(Box<RoleStatement>),
@@ -75,7 +80,8 @@ impl ChangeStatement {
     pub fn holds(&self, locked: PolicyVersion) -> bool {
         match self {
             Self::ExpectPolicyVersion(expected) => *expected == locked,
-            Self::SaveRole(_)
+            Self::ExpectDecisionBasis(_)
+            | Self::SaveRole(_)
             | Self::SaveUserRole(_)
             | Self::SaveGraphQlSpec(_)
             | Self::SaveOpenApiSpec(_)
@@ -96,6 +102,7 @@ impl ChangeStatement {
     pub fn state_keys(&self) -> Vec<StateKey> {
         match self {
             Self::ExpectPolicyVersion(_)
+            | Self::ExpectDecisionBasis(_)
             | Self::ExpectGateway(_)
             | Self::SaveGraphQlSpec(_)
             | Self::SaveOpenApiSpec(_)
@@ -133,6 +140,7 @@ impl ChangeStatement {
         match self {
             Self::ApplyCatalogue(statement) => Some(&statement.parts().service),
             Self::ExpectPolicyVersion(_)
+            | Self::ExpectDecisionBasis(_)
             | Self::SaveRole(_)
             | Self::SaveUserRole(_)
             | Self::SaveGraphQlSpec(_)
@@ -152,6 +160,7 @@ impl ChangeStatement {
         match self {
             Self::RepublishState(republication) => republication.services(),
             Self::ExpectPolicyVersion(_)
+            | Self::ExpectDecisionBasis(_)
             | Self::SaveRole(_)
             | Self::SaveUserRole(_)
             | Self::SaveGraphQlSpec(_)
@@ -171,6 +180,7 @@ impl ChangeStatement {
         match self {
             Self::StartResync(start) => Some(start.epoch()),
             Self::ExpectPolicyVersion(_)
+            | Self::ExpectDecisionBasis(_)
             | Self::SaveRole(_)
             | Self::SaveUserRole(_)
             | Self::SaveGraphQlSpec(_)

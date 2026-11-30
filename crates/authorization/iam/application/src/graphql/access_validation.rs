@@ -182,7 +182,7 @@ async fn enforce_caller_rule(
 ) -> Result<(), Problem> {
     let check = ctx
         .data_opt::<CallerRuleCheck>()
-        .ok_or_else(|| Problem::from(IamError::Forbidden))?;
+        .ok_or_else(|| Problem::from(IamError::PermissionDenied))?;
     check
         .enforce(
             principal,

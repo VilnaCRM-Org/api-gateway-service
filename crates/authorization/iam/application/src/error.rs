@@ -38,6 +38,9 @@ pub enum Confirmation {
     FlagDowngrade,
     /// Grants would become inactive because their key leaves the catalogue (`confirmOrphans`).
     Orphans,
+    /// A retirement would make grants inactive because their key leaves the catalogue
+    /// (`confirmOrphans`).
+    RetirementOrphans,
 }
 
 impl Confirmation {
@@ -46,7 +49,7 @@ impl Confirmation {
     pub const fn problem_type(self) -> &'static str {
         match self {
             Self::FlagDowngrade => TYPE_FLAG_DOWNGRADE_CONFIRMATION,
-            Self::Orphans => TYPE_ORPHAN_CONFIRMATION,
+            Self::Orphans | Self::RetirementOrphans => TYPE_ORPHAN_CONFIRMATION,
         }
     }
 
@@ -58,6 +61,9 @@ impl Confirmation {
             }
             Self::Orphans => {
                 "The activation would orphan the listed grants; repeat it with confirmOrphans to proceed."
+            }
+            Self::RetirementOrphans => {
+                "The retirement would orphan the listed grants; repeat it with confirmOrphans to proceed."
             }
         }
     }
@@ -74,6 +80,9 @@ pub enum IamError {
     /// The caller may not change the record, such as a system role.
     #[error("The IAM record cannot be changed through the API.")]
     Forbidden,
+    /// The caller holds none of the permission keys the operation needs.
+    #[error("The caller lacks the permission this operation needs.")]
+    PermissionDenied,
     /// The requested record does not exist.
     #[error("The requested IAM record was not found.")]
     NotFound,
@@ -232,7 +241,7 @@ impl From<RepositoryError> for IamError {
     fn from(error: RepositoryError) -> Self {
         match error {
             RepositoryError::NotFound => Self::NotFound,
-            RepositoryError::Forbidden => Self::Forbidden,
+            RepositoryError::Forbidden => Self::PermissionDenied,
             RepositoryError::LastAdministrator => Self::LastAdministrator,
             RepositoryError::AlreadyExists | RepositoryError::Conflict => Self::Conflict,
             RepositoryError::ReferencedByRoute(refusal) => Self::from(refusal),
@@ -345,12 +354,12 @@ impl From<UpstreamChangeRefused> for IamError {
 }
 
 impl From<RouteScopeRefused> for IamError {
-    /// An entry of IAM itself is a system entry, a key the caller lacks is forbidden, and a route
+    /// An entry of IAM itself is a system entry, a key the caller lacks is a missing permission, and a route
     /// that names another service than its upstream is a violation of `service`.
     fn from(refusal: RouteScopeRefused) -> Self {
         match refusal {
             RouteScopeRefused::IamService | RouteScopeRefused::SystemEntry => Self::SystemEntry,
-            RouteScopeRefused::Missing { .. } => Self::Forbidden,
+            RouteScopeRefused::Missing { .. } => Self::PermissionDenied,
             RouteScopeRefused::ServiceMismatch { .. } => {
                 Self::invalid_property("service", &refusal.to_string(), refusal.code())
             }
@@ -403,7 +412,7 @@ impl From<IamError> for Problem {
     fn from(error: IamError) -> Self {
         let status = match &error {
             IamError::Unauthenticated => StatusCode::UNAUTHORIZED,
-            IamError::Forbidden => StatusCode::FORBIDDEN,
+            IamError::Forbidden | IamError::PermissionDenied => StatusCode::FORBIDDEN,
             IamError::NotFound => StatusCode::NOT_FOUND,
             IamError::Conflict => StatusCode::CONFLICT,
             IamError::AccessLogTimeout => StatusCode::GATEWAY_TIMEOUT,

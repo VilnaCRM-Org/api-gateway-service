@@ -581,6 +581,7 @@ fn register_role_commands(
             graphql_permissions: Arc::clone(&adapters.graphql_permissions),
             rest_permissions: Arc::clone(&adapters.rest_permissions),
             rejected_attempts: Arc::clone(&adapters.rejected_attempts),
+            user_roles: Arc::clone(&adapters.user_roles),
         },
         Arc::clone(unit_of_work),
         Arc::clone(&adapters.clock),

@@ -26,7 +26,7 @@ pub struct SetRolePermissionsInput {
     pub id: ID,
     /// The version the caller read; required, and the replacement is refused when it is not the current one.
     pub expected_version: Option<i64>,
-    /// The new grant set: keys of an active catalogue and the four wildcard forms of a service that has a catalogue; at most 5,000. A key that repeats counts once and an empty list removes every grant.
+    /// The new grant set: keys of an active catalogue, reserved `iam:` keys and the four wildcard forms of a service that has a catalogue; at most 5,000. A key that repeats counts once and an empty list removes every grant.
     pub keys: Vec<String>,
     /// Makes the replacement safe to repeat for 24 hours: 1 to 255 visible ASCII characters.
     pub idempotency_key: Option<String>,
@@ -99,7 +99,7 @@ pub(super) async fn role_permissions_field(
     // The extension decides root fields only, so this nested field enforces its own row, as the
     // REST operation `GET /api/roles/{id}/permissions` does.
     ctx.data_opt::<CallerRuleCheck>()
-        .ok_or_else(|| Problem::from(IamError::Forbidden))?
+        .ok_or_else(|| Problem::from(IamError::PermissionDenied))?
         .enforce(
             principal,
             "Role.permissions",

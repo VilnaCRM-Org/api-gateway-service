@@ -320,7 +320,9 @@ impl RequestAuthorizer {
     fn guarded(answer: Result<(), IamError>, version: PolicyVersion) -> Authorization {
         match answer {
             Ok(()) => Authorization::Allowed(version),
-            Err(IamError::Forbidden) => Authorization::Denied(DecisionReason::PermissionMissing),
+            Err(IamError::Forbidden | IamError::PermissionDenied) => {
+                Authorization::Denied(DecisionReason::PermissionMissing)
+            }
             Err(_unavailable) => Authorization::Unavailable,
         }
     }

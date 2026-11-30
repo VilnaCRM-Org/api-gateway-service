@@ -170,6 +170,29 @@ fn an_assignment_whose_expiry_is_not_in_the_future_is_refused_at_expires_at(#[ca
 }
 
 #[test]
+fn privileged_grants_added_to_a_held_role_record_the_alert_without_changing_the_assignment() {
+    let keys = vec![PermissionGrant::parse("iam:upstream:credentials").unwrap()];
+    let mut user_role = UserRole::restore(parts(3));
+
+    user_role.record_privileged_grants(role_name(), keys.clone(), stamp(100));
+
+    assert_eq!(user_role.parts(), &parts(3));
+    assert_eq!(
+        single_event::<PrivilegedRoleAssigned>(&mut user_role),
+        PrivilegedRoleAssigned {
+            event_id: Uuid::parse(EVENT).unwrap(),
+            user_role_id: UserRoleId::parse(USER_ROLE).unwrap(),
+            version: version(3),
+            role: assigned_role(),
+            expires_at: Some(AssignmentExpiry::restore(at(500))),
+            privileged_keys: keys,
+            actor: actor(),
+            occurred_at: at(100),
+        }
+    );
+}
+
+#[test]
 fn a_privileged_role_also_records_the_security_alert() {
     let keys = vec![
         PermissionGrant::parse("iam:audit:read").unwrap(),

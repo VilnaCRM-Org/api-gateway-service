@@ -605,7 +605,7 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Replaces the whole grant set of a role when `expectedVersion` is the current version: every key must be in an active catalogue or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys fail with `VALIDATION_FAILED` and one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`.
+    /// Replaces the whole grant set of a role when `expectedVersion` is the current version: every key must be in an active catalogue, be a reserved `iam:` key (no catalogue lists it) or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys fail with `VALIDATION_FAILED` and one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`.
     async fn set_role_permissions(
         &self,
         ctx: &Context<'_>,

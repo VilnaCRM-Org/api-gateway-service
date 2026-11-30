@@ -153,7 +153,7 @@ pub async fn list(
     operation_id = "api_roles_id_permissions_put",
     tag = "iam",
     summary = "Replaces the permissions of a role.",
-    description = "Replaces the whole grant set of the role with `keys` when `If-Match` holds the current `ETag`: every key must be in an active catalogue or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys return 422 with one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.",
+    description = "Replaces the whole grant set of the role with `keys` when `If-Match` holds the current `ETag`: every key must be in an active catalogue, be a reserved `iam:` key (no catalogue lists it) or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys return 422 with one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.",
     security(("bearerAuth" = [])),
     params(
         ("id" = String, Path, format = Uuid, description = "Role identifier"),

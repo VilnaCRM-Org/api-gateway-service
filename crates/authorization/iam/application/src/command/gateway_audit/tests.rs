@@ -162,7 +162,7 @@ fn a_refusal_for_a_missing_route_key_is_forbidden_and_audited_with_the_route_sco
         },
     );
 
-    assert!(matches!(error, IamError::Forbidden));
+    assert!(matches!(error, IamError::PermissionDenied));
     let offered = log.offered();
     let [attempt] = offered.as_slice() else {
         panic!("one attempt expected: {offered:?}");

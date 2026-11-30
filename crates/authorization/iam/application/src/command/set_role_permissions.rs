@@ -5,15 +5,17 @@ use std::sync::Arc;
 
 use iam_domain::{
     ActorRef, AuditAction, AuditOutcome, AuditSummary, AuditTarget, ChangeId, ChangeStatement,
-    DecisionEffect, EntityVersion, GraphQlPermission, GraphQlPermissionRepository, GuardCheck,
-    IamChange, IamChangeParts, IamUnitOfWork, IdempotencyRequest, PermissionGrant,
+    DecisionEffect, EntityVersion, EventEnvelope, GraphQlPermission, GraphQlPermissionRepository,
+    GuardCheck, IamChange, IamChangeParts, IamUnitOfWork, IdempotencyRequest, PermissionGrant,
     PermissionGrantSet, PermissionKey, PermissionKeyKind, RejectedAttemptLog, RestPermission,
     RestPermissionRepository, Role, RoleId, RoleKind, RoleParts, RoleRepository, RoleStamp,
     RoleStatement, SecurityAuditEvent, SecurityAuditEventId, SecurityAuditEventParts, ServiceName,
+    UserRoleRepository,
 };
 use shared_application::http::Violation;
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
+use self::privileged_alert::{AlertStamp, active_assignments, added_privileged, alerts};
 use super::system_role_refusal::{RoleAttempt, refuse_system_role};
 use crate::error::IamError;
 
@@ -68,6 +70,8 @@ pub struct SetRolePermissionsReads {
     pub rest_permissions: Arc<dyn RestPermissionRepository>,
     /// The buffer that receives the refusal of a system role (FR-49).
     pub rejected_attempts: Arc<dyn RejectedAttemptLog>,
+    /// The assignments of the role, read to alert on an edit that adds privileged grants (FR-26).
+    pub user_roles: Arc<dyn UserRoleRepository>,
 }
 
 /// Handles [`SetRolePermissionsCommand`].
@@ -86,6 +90,7 @@ pub struct SetRolePermissionsCommandHandler {
     graphql_permissions: Arc<dyn GraphQlPermissionRepository>,
     rest_permissions: Arc<dyn RestPermissionRepository>,
     rejected_attempts: Arc<dyn RejectedAttemptLog>,
+    user_roles: Arc<dyn UserRoleRepository>,
     unit_of_work: Arc<dyn IamUnitOfWork>,
     clock: Arc<dyn Clock>,
     uuid_generator: Arc<dyn UuidGenerator>,
@@ -106,6 +111,7 @@ impl SetRolePermissionsCommandHandler {
             graphql_permissions: reads.graphql_permissions,
             rest_permissions: reads.rest_permissions,
             rejected_attempts: reads.rejected_attempts,
+            user_roles: reads.user_roles,
             unit_of_work,
             clock,
             uuid_generator,
@@ -136,9 +142,38 @@ impl SetRolePermissionsCommandHandler {
                 .iter()
                 .any(|grant| !grants.contains(grant)),
         );
-        let change = self.change_of(role, grants, command)?;
+        let alerts = self.privileged_alerts(&role, &grants, &command).await?;
+        let change = self.change_of(role, grants, command, alerts)?;
         self.unit_of_work.commit(change, mode).await?;
         Ok(())
+    }
+
+    /// The `iam.privileged_role.assigned` events of the replacement: one per active assignment of
+    /// the role when the replacement adds a wildcard or a reserved key, so that delegated IAM
+    /// rights never reach a holder without the alert of FR-26; none otherwise.
+    async fn privileged_alerts(
+        &self,
+        role: &Role,
+        grants: &PermissionGrantSet,
+        command: &SetRolePermissionsCommand,
+    ) -> Result<Vec<EventEnvelope>, IamError> {
+        let keys = added_privileged(role.parts(), grants);
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = self.clock.now();
+        let assignments = active_assignments(&self.user_roles, command.role_id, now).await?;
+        let stamp = AlertStamp {
+            actor: &command.actor,
+            occurred_at: now,
+        };
+        alerts(
+            self.uuid_generator.as_ref(),
+            assignments,
+            role.parts(),
+            &keys,
+            &stamp,
+        )
     }
 
     /// The grant set of the texts, once every one of them is a grant that the catalogue holds.
@@ -296,6 +331,7 @@ impl SetRolePermissionsCommandHandler {
         mut role: Role,
         grants: PermissionGrantSet,
         command: SetRolePermissionsCommand,
+        alerts: Vec<EventEnvelope>,
     ) -> Result<IamChange, IamError> {
         let SetRolePermissionsCommand {
             change_id,
@@ -306,21 +342,23 @@ impl SetRolePermissionsCommandHandler {
         } = command;
         let before = role.parts().clone();
         // FR-24: every added or removed key is subject to the escalation guards of FR-25.
-        let guard = GuardCheck::Grants(
-            grants
+        let guard = GuardCheck::Grants {
+            role_id: before.id,
+            grants: grants
                 .iter()
                 .filter(|grant| !before.grants.contains(grant))
                 .chain(before.grants.iter().filter(|grant| !grants.contains(grant)))
                 .cloned()
                 .collect(),
-        );
+        };
         let stamp = RoleStamp {
             event_id: self.uuid_generator.generate(),
             actor: actor.clone(),
             occurred_at: self.clock.now(),
         };
         role.replace_permissions(Some(expected), grants, stamp.clone())?;
-        let events = role.pull_envelopes()?;
+        let mut events = role.pull_envelopes()?;
+        events.extend(alerts);
         let audit = self.audit(&before, role.parts(), &stamp, idempotency.as_ref())?;
         let statement = RoleStatement::update(&role, expected, actor);
         Ok(IamChange::new(IamChangeParts {
@@ -364,7 +402,8 @@ impl SetRolePermissionsCommandHandler {
 }
 
 /// The parsed grants sorted by what decides whether they exist: the reserved keys, which no
-/// catalogue holds, are unknown at once; the exact keys and the wildcards go by service.
+/// catalogue holds, are valid as parsed and need no lookup; the exact keys and the wildcards go by
+/// service.
 struct Requested {
     unknown: BTreeMap<usize, Violation>,
     exact: BTreeMap<ServiceName, Vec<(usize, PermissionKey)>>,
@@ -380,11 +419,8 @@ impl Requested {
         };
         for (index, grant) in parsed {
             match grant {
-                PermissionGrant::Key(key) if key.kind() == PermissionKeyKind::Reserved => {
-                    requested
-                        .unknown
-                        .insert(*index, violation(*index, UNKNOWN_KEY, "exists"));
-                }
+                // A reserved key that parsed is a valid grant key; no catalogue lists it (FR-24).
+                PermissionGrant::Key(key) if key.kind() == PermissionKeyKind::Reserved => {}
                 PermissionGrant::Key(key) => requested
                     .exact
                     .entry(key.service().clone())
@@ -466,6 +502,8 @@ impl CommandHandler<SetRolePermissionsCommand> for SetRolePermissionsCommandHand
         self.set(command).await
     }
 }
+
+mod privileged_alert;
 
 #[cfg(test)]
 mod tests;

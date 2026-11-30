@@ -32,6 +32,10 @@ pub(crate) const RESTRICTED_ADMINISTRATOR_ID: &str = "0190f2a8-7b3c-7d4e-8f10-00
 /// the scenarios of `RouteScopeGuard`: the scenario policy gives it the keys of the bootstrapped
 /// role except `iam:route:*`, and `iam:route:core`.
 pub(crate) const ROUTE_SCOPED_ADMINISTRATOR_ID: &str = "0190f2a8-7b3c-7d4e-8f10-00000000ad05";
+/// The administrator that lacks `iam:grant:*`, so it holds no `iam:grant:iam`, for the scenarios of
+/// the escalation guard over reserved keys: the scenario policy gives it the keys of the
+/// bootstrapped role except `iam:grant:*`.
+pub(crate) const GRANT_LIMITED_ADMINISTRATOR_ID: &str = "0190f2a8-7b3c-7d4e-8f10-00000000ad07";
 /// A service caller that holds no IAM key, for the scenarios of the authorization rule.
 pub(crate) const UNPRIVILEGED_SERVICE: &str = "e2e-unprivileged-caller";
 
@@ -118,6 +122,17 @@ impl SigningKey {
         self.sign(&user_claims(
             ROUTE_SCOPED_ADMINISTRATOR_ID,
             "e2e-route-scoped-administrator-session",
+            0,
+            600,
+        ))
+    }
+
+    /// A `ROLE_USER` token of [`GRANT_LIMITED_ADMINISTRATOR_ID`], issued now and valid for 10
+    /// minutes.
+    pub(crate) fn grant_limited_administrator_token(&self) -> String {
+        self.sign(&user_claims(
+            GRANT_LIMITED_ADMINISTRATOR_ID,
+            "e2e-grant-limited-administrator-session",
             0,
             600,
         ))

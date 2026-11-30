@@ -44,7 +44,7 @@ impl RoutePorts {
     ///
     /// # Errors
     ///
-    /// [`IamError::Forbidden`], [`IamError::SystemEntry`] or the storage failure of the read of
+    /// [`IamError::PermissionDenied`], [`IamError::SystemEntry`] or the storage failure of the read of
     /// the policy.
     pub(super) async fn admit_service(
         &self,
@@ -102,7 +102,7 @@ impl RoutePorts {
     ///
     /// # Errors
     ///
-    /// [`IamError::Forbidden`] for a missing key, the storage failure of the read of the policy.
+    /// [`IamError::PermissionDenied`] for a missing key, the storage failure of the read of the policy.
     pub(crate) async fn admit_set(
         &self,
         services: &[ServiceName],

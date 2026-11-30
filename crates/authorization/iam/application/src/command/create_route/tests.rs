@@ -358,7 +358,7 @@ async fn a_route_of_the_iam_service_is_forbidden_without_the_iam_route_key_and_a
         .await
         .unwrap_err();
 
-    assert!(matches!(error, IamError::Forbidden));
+    assert!(matches!(error, IamError::PermissionDenied));
     let offered = world.attempts.offered();
     let [attempt] = offered.as_slice() else {
         panic!("one attempt expected: {offered:?}");
@@ -465,7 +465,7 @@ async fn a_calling_service_without_the_iam_route_key_is_forbidden_a_route_of_the
 
     let error = handler(&world).handle(service).await.unwrap_err();
 
-    assert!(matches!(error, IamError::Forbidden));
+    assert!(matches!(error, IamError::PermissionDenied));
     assert_eq!(world.unit_of_work.committed(), Vec::new());
 }
 

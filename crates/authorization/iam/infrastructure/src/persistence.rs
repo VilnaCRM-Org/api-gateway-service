@@ -7,6 +7,7 @@ pub mod bulk_operation;
 pub mod bulk_role_target;
 pub mod catalogue;
 pub mod change_receipt;
+pub(crate) mod decision_basis;
 pub mod event_encoding;
 pub mod gateway_configuration;
 pub mod gateway_precondition;

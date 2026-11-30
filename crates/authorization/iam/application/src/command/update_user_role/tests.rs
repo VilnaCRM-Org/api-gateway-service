@@ -144,7 +144,7 @@ async fn an_expiry_is_committed_as_one_guarded_update_that_affects_decisions() {
     assert_eq!(unit_of_work.policy_version(), 1);
     let [
         ChangeStatement::SaveUserRole(statement),
-        ChangeStatement::ExpectPolicyVersion(_),
+        ChangeStatement::ExpectDecisionBasis(_),
     ] = parts.statements.as_slice()
     else {
         panic!("one assignment update expected: {:?}", parts.statements);
@@ -195,7 +195,7 @@ async fn clearing_the_expiry_stores_none() {
     let committed = unit_of_work.committed();
     let [
         ChangeStatement::SaveUserRole(statement),
-        ChangeStatement::ExpectPolicyVersion(_),
+        ChangeStatement::ExpectDecisionBasis(_),
     ] = committed[0].parts().statements.as_slice()
     else {
         panic!("one assignment update expected");

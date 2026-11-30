@@ -125,6 +125,7 @@ pub use policy::change_guard::{AssignmentAttempt, GuardCheck};
 pub use policy::compiled_role_set::{CompiledRoleSet, GrantStatus};
 pub use policy::cors_rule::{CorsGrant, CorsRule, PreflightGrant};
 pub use policy::csrf_rule::{CsrfRequest, CsrfRule};
+pub use policy::decision_basis::{DecisionBasis, RoleBasis};
 pub use policy::decision_policy::{
     DecisionPolicy, DecisionRequest, RequiredKey, RoleAssignment, RoleSets,
 };

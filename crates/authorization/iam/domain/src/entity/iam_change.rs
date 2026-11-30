@@ -6,6 +6,7 @@ use crate::entity::idempotency_record::{IdempotencyRecord, IdempotencyRequest};
 use crate::entity::security_audit_event::SecurityAuditEvent;
 use crate::error::InvalidIamValue;
 use crate::policy::change_guard::GuardCheck;
+use crate::policy::decision_basis::DecisionBasis;
 use crate::value_object::audit_outcome::AuditOutcome;
 use crate::value_object::change_statement::ChangeStatement;
 use crate::value_object::decision_effect::DecisionEffect;
@@ -108,6 +109,18 @@ impl IamChange {
         self.parts
             .statements
             .push(ChangeStatement::ExpectPolicyVersion(version));
+        self
+    }
+
+    /// The same change that also holds when the stored state that its guard verdict read is
+    /// unchanged: the transaction compares `basis` with the stored state under the lock of the
+    /// policy epoch, so a concurrent change of the actor's own rights refuses the change while a
+    /// concurrent change of anything else does not.
+    #[must_use]
+    pub fn expecting_decision_basis(mut self, basis: DecisionBasis) -> Self {
+        self.parts
+            .statements
+            .push(ChangeStatement::ExpectDecisionBasis(Box::new(basis)));
         self
     }
 

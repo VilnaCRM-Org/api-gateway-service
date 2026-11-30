@@ -104,7 +104,7 @@ impl Verdict {
 /// Authorizes the callers of IAM's REST operations.
 ///
 /// A failure of the decision path (the policy cannot be read) is an error, never an allow; a
-/// refusal is [`IamError::Forbidden`], which maps to 403 and `FORBIDDEN`.
+/// refusal is [`IamError::PermissionDenied`], which maps to 403 and `FORBIDDEN`.
 #[derive(Debug)]
 pub struct IamAccessGuard {
     decisions: Arc<AccessDecisionService>,
@@ -125,7 +125,7 @@ impl IamAccessGuard {
     ///
     /// # Errors
     ///
-    /// [`IamError::Forbidden`] when the operation has no row or the caller lacks a key (the
+    /// [`IamError::PermissionDenied`] when the operation has no row or the caller lacks a key (the
     /// refusal is offered to the audit log), and [`IamError::Storage`] when the policy cannot be
     /// read.
     pub async fn authorize(
@@ -153,7 +153,7 @@ impl IamAccessGuard {
     ///
     /// # Errors
     ///
-    /// [`IamError::Forbidden`] when a coordinate has no row or the caller lacks a key (the
+    /// [`IamError::PermissionDenied`] when a coordinate has no row or the caller lacks a key (the
     /// refusal is offered to the audit log), and [`IamError::Storage`] when the policy cannot be
     /// read.
     pub async fn authorize_graphql(
@@ -193,7 +193,7 @@ impl IamAccessGuard {
             reason: REASON_UNLISTED,
         };
         self.refuse(principal, &refusal, request_id).await;
-        Err(IamError::Forbidden)
+        Err(IamError::PermissionDenied)
     }
 
     /// Decides one row: an allow passes, a deny is refused and audited, an undecidable policy is
@@ -214,7 +214,7 @@ impl IamAccessGuard {
                     reason: REASON_FORBIDDEN,
                 };
                 self.refuse(principal, &refusal, request_id).await;
-                Err(IamError::Forbidden)
+                Err(IamError::PermissionDenied)
             }
             Verdict::Unavailable => Err(IamError::Storage(Box::new(AuthorizationUnavailable))),
         }

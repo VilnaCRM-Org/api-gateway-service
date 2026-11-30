@@ -220,7 +220,10 @@ async fn a_project_assignment_never_holds_an_iam_catalogue_key(#[case] grants: &
         .authorize(&principal(), &request("POST", ROLES, ROLES))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)), "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(IamError::PermissionDenied)),
+        "{outcome:?}"
+    );
     assert_eq!(refusals(&recorded).len(), 1);
 }
 
@@ -258,7 +261,10 @@ async fn a_project_assignment_never_holds_the_iam_graphql_keys() {
         .authorize_graphql(&principal(), &fields(&coordinates))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)), "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(IamError::PermissionDenied)),
+        "{outcome:?}"
+    );
     assert_eq!(refusals(&recorded).len(), 1);
 }
 
@@ -282,7 +288,7 @@ async fn a_caller_without_the_catalogue_key_is_forbidden_and_the_refusal_is_offe
         .authorize(&principal(), &request("POST", ROLES, ROLES))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     let offered = refusals(&recorded);
     assert_eq!(offered.len(), 1);
     assert_eq!(offered[0].actor.to_string(), format!("user:{USER}"));
@@ -305,7 +311,7 @@ async fn a_refusal_reaches_the_audit_log_in_the_next_flush_as_a_rejected_record(
     let outcome = guard
         .authorize(&principal(), &request("POST", ROLES, ROLES))
         .await;
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     let log = Arc::new(FakeRejectedAttemptLog::new());
     let handler = RecordRejectedAttemptCommandHandler::new(
         Arc::<FakeRejectedAttemptLog>::clone(&log),
@@ -372,7 +378,7 @@ async fn validation_is_refused_without_a_key_for_the_target_service(#[case] gran
         .authorize(&principal(), &naming(path, &services))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     assert_eq!(refusals(&recorded)[0].action.as_str(), "access.validate");
 }
 
@@ -400,7 +406,7 @@ async fn a_service_validating_for_another_service_is_refused_and_audited() {
         .authorize(&service_principal("core"), &naming(path, &services))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     let offered = refusals(&recorded);
     assert_eq!(offered.len(), 1);
     assert_eq!(offered[0].actor.to_string(), "service:core");
@@ -439,7 +445,7 @@ async fn one_item_the_caller_may_not_validate_refuses_the_whole_batch(
         .authorize(&service_principal("core"), &naming(path, &services))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     assert_eq!(
         refusals(&recorded)[0].action.as_str(),
         "access.validate_batch"
@@ -501,7 +507,7 @@ async fn a_user_resolving_a_token_needs_the_wildcard() {
         .authorize(&principal(), &request("POST", path, path))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     assert_eq!(refusals(&recorded)[0].action.as_str(), "token.resolve");
 }
 
@@ -530,7 +536,7 @@ async fn an_operation_missing_from_the_table_is_refused_and_audited() {
         )
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     let offered = refusals(&recorded);
     assert_eq!(offered.len(), 1);
     assert_eq!(offered[0].action.as_str(), "operation.unlisted");
@@ -547,7 +553,10 @@ async fn a_caller_without_any_assignment_is_forbidden() {
         .authorize(&principal(), &request("POST", ROLES, ROLES))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)), "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(IamError::PermissionDenied)),
+        "{outcome:?}"
+    );
     assert_eq!(refusals(&recorded).len(), 1);
 }
 
@@ -609,7 +618,7 @@ async fn a_failing_bus_does_not_change_the_refusal() {
         .authorize(&principal(), &request("POST", ROLES, ROLES))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
 }
 
 #[tokio::test]
@@ -620,7 +629,7 @@ async fn a_request_id_that_is_not_visible_ascii_is_dropped_from_the_record() {
 
     let outcome = guard.authorize(&principal(), &asked).await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     assert!(refusals(&recorded)[0].request_id.is_none());
 }
 
@@ -660,7 +669,7 @@ async fn a_refusal_that_cannot_be_described_is_not_offered_and_still_refused() {
         .authorize(&principal(), &request("POST", template, template))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     assert_eq!(refusals(&recorded).len(), 0);
 }
 
@@ -745,7 +754,7 @@ async fn a_caller_lacking_one_field_key_is_forbidden_and_the_refusal_is_audited(
         .authorize_graphql(&principal(), &fields(&coordinates))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     let offered = refusals(&recorded);
     assert_eq!(offered.len(), 1);
     assert_eq!(offered[0].action.as_str(), "role.create");
@@ -779,7 +788,7 @@ async fn graphql_validation_needs_the_reserved_key_and_no_catalogue_key() {
         .await;
 
     assert!(passed.is_ok(), "{passed:?}");
-    assert!(matches!(denied, Err(IamError::Forbidden)));
+    assert!(matches!(denied, Err(IamError::PermissionDenied)));
     assert_eq!(refusals(&recorded)[0].action.as_str(), "access.validate");
 }
 
@@ -810,7 +819,7 @@ async fn a_service_validates_over_graphql_only_for_the_services_its_fields_name(
         .await;
 
     assert!(passed.is_ok(), "{passed:?}");
-    assert!(matches!(denied, Err(IamError::Forbidden)));
+    assert!(matches!(denied, Err(IamError::PermissionDenied)));
     assert_eq!(
         refusals(&recorded)[0].action.as_str(),
         "access.validate_batch"
@@ -831,7 +840,7 @@ async fn a_service_resolving_a_token_over_graphql_needs_its_own_key() {
         .await;
 
     assert!(passed.is_ok(), "{passed:?}");
-    assert!(matches!(denied, Err(IamError::Forbidden)));
+    assert!(matches!(denied, Err(IamError::PermissionDenied)));
     assert_eq!(refusals(&recorded)[0].action.as_str(), "token.resolve");
 }
 
@@ -844,7 +853,7 @@ async fn a_graphql_coordinate_without_a_row_is_refused_and_audited() {
         .authorize_graphql(&principal(), &fields(&coordinates))
         .await;
 
-    assert!(matches!(outcome, Err(IamError::Forbidden)));
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     let offered = refusals(&recorded);
     assert_eq!(offered[0].action.as_str(), "operation.unlisted");
     assert_eq!(offered[0].target.target_id(), "Query.cacheFlush");

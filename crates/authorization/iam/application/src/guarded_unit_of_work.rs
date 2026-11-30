@@ -6,10 +6,13 @@
 //! `SpecScopeGuard`, or `RouteScopeGuard` for a change of the gateway configuration. A refusal offers
 //! a rejected attempt to the bounded buffer, so the answer never waits for the chain-head lock of
 //! the audit log (FR-49), and answers [`RepositoryError::Forbidden`]. A change of an administrator
-//! assignment asks the safeguard of the last administrator after its rights check. A change that passes commits through the unit of work it wraps
-//! with the policy version the decision read added as a guard: the transaction locks the policy
-//! version, so a change that a concurrent write made stale is refused as a conflict instead of
-//! committing on a decision that no longer holds.
+//! assignment asks the safeguard of the last administrator after its rights check. A change that
+//! passes commits through the unit of work it wraps with the basis of its verdict added as a
+//! guard ([`DecisionBasis`]): the policy of the actor, the catalogue epoch and the role whose grants
+//! the verdict read. The transaction compares that basis with the stored state under the lock of
+//! the policy epoch, so a change whose actor lost a right concurrently is refused as a conflict
+//! instead of committing on a verdict that no longer holds, while concurrent writes that leave the
+//! actor's rights alone, such as other administrators' changes of other roles, all commit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -17,11 +20,11 @@ use std::time::SystemTime;
 
 use iam_domain::{
     ActorRef, AnonymousRouteGuard, AnonymousRouteRefused, AuditAction, AuditReason, AuditTarget,
-    ChangeReceipt, EscalationDenied, EscalationGuard, ForwardCredentialsGuard,
+    ChangeReceipt, DecisionBasis, EscalationDenied, EscalationGuard, ForwardCredentialsGuard,
     ForwardCredentialsRefused, GrantedKey, GraphQlPermissionRepository, GuardCheck, IamChange,
     IamUnitOfWork, InvalidIamValue, PermissionGrant, PermissionKey, PermissionKeyKind,
-    PolicyReadRepository, PolicyVersion, RejectedAttempt, RejectedAttemptLog, RepositoryError,
-    RestPermissionRepository, RoleId, RoleRepository, RouteScopeGuard, ServiceName,
+    PolicyReadRepository, RejectedAttempt, RejectedAttemptLog, RepositoryError,
+    RestPermissionRepository, RoleBasis, RoleId, RoleRepository, RouteScopeGuard, ServiceName,
     SpecScopeDenied, SpecScopeGuard, SubjectPolicy, SubjectRef, WriteMode,
 };
 use shared_domain::Clock;
@@ -51,6 +54,32 @@ const ROUTE_SCOPE_DENIED: &str = "route_scope.denied";
 
 /// The audited action of the deletion of a role.
 const ROLE_DELETE_ACTION: &str = "role.delete";
+
+/// The role whose grants a verdict reads: its grants, none for a role that is unknown or
+/// deleted, and the version it had.
+#[derive(Debug)]
+struct RoleRead {
+    basis: RoleBasis,
+    grants: Vec<PermissionGrant>,
+}
+
+/// What a verdict decides on: the actor, its policy, the role its check names and the instant.
+#[derive(Debug, Clone, Copy)]
+struct VerdictInput<'read> {
+    actor: &'read SubjectRef,
+    policy: &'read SubjectPolicy,
+    role: Option<&'read RoleRead>,
+    now: SystemTime,
+}
+
+/// What the verdict of the deletion of a role read.
+#[derive(Debug)]
+struct RoleDeletionReads {
+    role_id: RoleId,
+    check: GuardCheck,
+    policy: SubjectPolicy,
+    role: Option<RoleRead>,
+}
 
 /// Why a guard refused a change.
 #[derive(Debug)]
@@ -125,8 +154,8 @@ impl GuardedUnitOfWork {
         self.inner.commit(change, write_mode).await
     }
 
-    /// The change with the policy version that the decision read, once `check` lets `actor`
-    /// through; otherwise the refusal is offered to the buffer.
+    /// The change with the basis that the decision read, once `check` lets `actor` through;
+    /// otherwise the refusal is offered to the buffer.
     async fn decided(
         &self,
         change: IamChange,
@@ -134,12 +163,41 @@ impl GuardedUnitOfWork {
         actor: &SubjectRef,
     ) -> Result<IamChange, RepositoryError> {
         let policy = self.reads.policy.read_subject_policy(actor).await?;
-        let now = self.clock.now();
-        if let Some(denied) = self.verdict(check, actor, &policy, now).await? {
+        let role = self.role_named(check).await?;
+        let input = VerdictInput {
+            actor,
+            policy: &policy,
+            role: role.as_ref(),
+            now: self.clock.now(),
+        };
+        if let Some(denied) = self.verdict(check, &input).await? {
             self.record_refusal(&change, &denied)?;
             return Err(RepositoryError::Forbidden);
         }
-        Ok(change.expecting_policy_version(policy.policy_version()))
+        let basis = DecisionBasis::new(actor.clone(), policy);
+        let basis = match role {
+            Some(role) => basis.with_role(role.basis),
+            None => basis,
+        };
+        Ok(change.expecting_decision_basis(basis))
+    }
+
+    /// The role whose assignments `check` names, read once for the verdict and its basis; none for
+    /// a check that names no assignment.
+    async fn role_named(&self, check: &GuardCheck) -> Result<Option<RoleRead>, RepositoryError> {
+        let Some((_subjects, role_id)) = assignments_named(check) else {
+            return Ok(None);
+        };
+        let role = self.reads.roles.find_by_id(role_id).await?;
+        Ok(Some(RoleRead {
+            basis: RoleBasis {
+                role_id,
+                version: role.as_ref().map(|role| role.parts().version),
+            },
+            grants: role
+                .map(|role| role.parts().grants.iter().cloned().collect())
+                .unwrap_or_default(),
+        }))
     }
 
     /// The permission of the safeguard of the last administrator for a change of an assignment,
@@ -165,10 +223,9 @@ impl GuardedUnitOfWork {
     async fn verdict(
         &self,
         check: &GuardCheck,
-        actor: &SubjectRef,
-        policy: &SubjectPolicy,
-        now: SystemTime,
+        input: &VerdictInput<'_>,
     ) -> Result<Option<Denied>, RepositoryError> {
+        let VerdictInput { policy, now, .. } = *input;
         match check {
             GuardCheck::Spec {
                 service,
@@ -193,16 +250,16 @@ impl GuardedUnitOfWork {
                 services,
                 *credentials_key,
             )),
-            GuardCheck::Grants(grants) => {
-                let granted = self.granted(grants).await?;
-                Ok(EscalationGuard::check(policy, now, &granted)
-                    .err()
-                    .map(|_denied| Denied::Escalation))
+            GuardCheck::Grants { role_id, grants } => {
+                if holds_role(policy, *role_id, now) {
+                    return Ok(Some(Denied::Escalation));
+                }
+                self.role_verdict(policy, now, grants).await
             }
             GuardCheck::RoleDeletion { .. }
             | GuardCheck::Assignment { .. }
             | GuardCheck::AdministratorAssignment { .. } => {
-                self.assignment_verdict(check, actor, policy, now).await
+                self.assignment_verdict(check, input).await
             }
         }
     }
@@ -212,29 +269,27 @@ impl GuardedUnitOfWork {
     async fn assignment_verdict(
         &self,
         check: &GuardCheck,
-        actor: &SubjectRef,
-        policy: &SubjectPolicy,
-        now: SystemTime,
+        input: &VerdictInput<'_>,
     ) -> Result<Option<Denied>, RepositoryError> {
-        let Some((subjects, role_id)) = assignments_named(check) else {
+        let Some((subjects, _role_id)) = assignments_named(check) else {
             return Ok(None);
         };
-        let own = holds_assignment_of(actor, subjects.into_iter());
+        let own = holds_assignment_of(input.actor, subjects.into_iter());
         if own {
             return Ok(Some(Denied::Escalation));
         }
-        self.role_verdict(policy, now, role_id).await
+        let grants = input.role.map_or(&[][..], |role| role.grants.as_slice());
+        self.role_verdict(input.policy, input.now, grants).await
     }
 
-    /// The reason the actor lacks a grant key of the role (FR-25).
+    /// The reason the actor lacks a grant key of the role, whose grants are `grants` (FR-25).
     async fn role_verdict(
         &self,
         policy: &SubjectPolicy,
         now: SystemTime,
-        role_id: RoleId,
+        grants: &[PermissionGrant],
     ) -> Result<Option<Denied>, RepositoryError> {
-        let grants = self.role_grants(role_id).await?;
-        let granted = self.granted(&grants).await?;
+        let granted = self.granted(grants).await?;
         Ok(EscalationGuard::check(policy, now, &granted)
             .err()
             .map(|_denied| Denied::Escalation))
@@ -274,17 +329,6 @@ impl GuardedUnitOfWork {
             (credentials_key && ForwardCredentialsGuard::check_policy(policy, now).is_err())
                 .then_some(Denied::ForwardCredentials)
         })
-    }
-
-    /// The grants of the role; none for a role that is unknown or deleted.
-    async fn role_grants(&self, role_id: RoleId) -> Result<Vec<PermissionGrant>, RepositoryError> {
-        Ok(self
-            .reads
-            .roles
-            .find_by_id(role_id)
-            .await?
-            .map(|role| role.parts().grants.iter().cloned().collect())
-            .unwrap_or_default())
     }
 
     /// The grants reduced to what the guard decides on, with the sensitive flag of the catalogue.
@@ -368,64 +412,108 @@ impl GuardedUnitOfWork {
     /// [`RepositoryError::Forbidden`] for a refusal, and the error of the policy read when the
     /// storage fails.
     ///
-    /// The result is the policy version that the decision read, `None` for an IAM component,
-    /// which is not checked: [`Self::confirm_role_deletion`] compares it after the operation is
-    /// recorded.
+    /// The result is the basis that the decision read, `None` for an IAM component, which is not
+    /// checked: [`Self::confirm_role_deletion`] compares it with the stored state after the
+    /// operation is recorded.
     pub async fn check_role_deletion(
         &self,
         actor: &ActorRef,
         role_id: RoleId,
         subjects: Vec<SubjectRef>,
-    ) -> Result<Option<PolicyVersion>, RepositoryError> {
+    ) -> Result<Option<DecisionBasis>, RepositoryError> {
         let Some(subject) = subject_of(actor) else {
             return Ok(None);
         };
-        let policy = self.reads.policy.read_subject_policy(&subject).await?;
-        let check = GuardCheck::RoleDeletion { role_id, subjects };
-        let Some(denied) = self
-            .verdict(&check, &subject, &policy, self.clock.now())
-            .await?
-        else {
-            return Ok(Some(policy.policy_version()));
-        };
-        self.reads.rejected_attempts.offer(RejectedAttempt {
-            actor: actor.clone(),
-            action: AuditAction::new(ROLE_DELETE_ACTION).map_err(unusable)?,
-            reason: AuditReason::new(denied.reason()).map_err(unusable)?,
-            target: AuditTarget::new("role", &role_id.to_string()).map_err(unusable)?,
-            occurred_at: self.clock.now(),
-            request_id: None,
-        });
-        Err(RepositoryError::Forbidden)
+        let reads = self
+            .role_deletion_reads(&subject, role_id, subjects)
+            .await?;
+        self.decide_role_deletion(actor, &subject, reads)
+            .await
+            .map(Some)
     }
 
     /// Closes the window between [`Self::check_role_deletion`] and the recording of a bulk
-    /// deletion: when the policy version of the actor is no longer `decided`, a change of its
-    /// roles may have removed a grant key since, so the deletion is checked again against the
-    /// current policy. The single-change path gets the same guarantee from
-    /// `IamChange::expecting_policy_version` in its commit.
+    /// deletion with the criterion of the single-change path (`IamChange::expecting_decision_basis`):
+    /// the verdict stands while the actor's policy, the catalogue epoch and the role are what it
+    /// read, whatever else changed. When one of them changed, the bulk path, which has no
+    /// transaction to roll back, decides the deletion again on the state it just read, so a
+    /// revocation of a grant key refuses it.
     ///
     /// # Errors
     ///
-    /// [`RepositoryError::Forbidden`] when the current policy refuses the deletion, and the error
-    /// of the policy read when the storage fails.
+    /// [`RepositoryError::Forbidden`] when the current state refuses the deletion, and the error of
+    /// a read when the storage fails.
     pub async fn confirm_role_deletion(
         &self,
         actor: &ActorRef,
         role_id: RoleId,
         subjects: Vec<SubjectRef>,
-        decided: Option<PolicyVersion>,
+        decided: Option<DecisionBasis>,
     ) -> Result<(), RepositoryError> {
         let (Some(decided), Some(subject)) = (decided, subject_of(actor)) else {
             return Ok(());
         };
-        let current = self.reads.policy.read_subject_policy(&subject).await?;
-        if current.policy_version() == decided {
+        let reads = self
+            .role_deletion_reads(&subject, role_id, subjects)
+            .await?;
+        let roles: Vec<RoleBasis> = reads.role.iter().map(|role| role.basis).collect();
+        if decided.is_confirmed_by(&reads.policy, &roles) {
             return Ok(());
         }
-        self.check_role_deletion(actor, role_id, subjects)
+        self.decide_role_deletion(actor, &subject, reads)
             .await
-            .map(|_version| ())
+            .map(|_basis| ())
+    }
+
+    /// What the verdict of the deletion of `role_id` by `subject` reads: the actor's policy and
+    /// the role.
+    async fn role_deletion_reads(
+        &self,
+        subject: &SubjectRef,
+        role_id: RoleId,
+        subjects: Vec<SubjectRef>,
+    ) -> Result<RoleDeletionReads, RepositoryError> {
+        let policy = self.reads.policy.read_subject_policy(subject).await?;
+        let check = GuardCheck::RoleDeletion { role_id, subjects };
+        let role = self.role_named(&check).await?;
+        Ok(RoleDeletionReads {
+            role_id,
+            check,
+            policy,
+            role,
+        })
+    }
+
+    /// The basis of the deletion when the verdict over `reads` lets `actor` delete the role;
+    /// otherwise the rejected attempt (`role.delete`) is offered to the buffer.
+    async fn decide_role_deletion(
+        &self,
+        actor: &ActorRef,
+        subject: &SubjectRef,
+        reads: RoleDeletionReads,
+    ) -> Result<DecisionBasis, RepositoryError> {
+        let input = VerdictInput {
+            actor: subject,
+            policy: &reads.policy,
+            role: reads.role.as_ref(),
+            now: self.clock.now(),
+        };
+        let Some(denied) = self.verdict(&reads.check, &input).await? else {
+            let basis = DecisionBasis::new(subject.clone(), reads.policy);
+            return Ok(reads
+                .role
+                .into_iter()
+                .fold(basis, |basis, role| basis.with_role(role.basis)));
+        };
+        self.reads.rejected_attempts.offer(RejectedAttempt {
+            actor: actor.clone(),
+            action: AuditAction::new(ROLE_DELETE_ACTION).map_err(unusable)?,
+            reason: AuditReason::new(denied.reason()).map_err(unusable)?,
+            target: AuditTarget::new("role", &reads.role_id.to_string()).map_err(unusable)?,
+            occurred_at: self.clock.now(),
+            request_id: None,
+        });
+        Err(RepositoryError::Forbidden)
     }
 }
 
@@ -440,8 +528,8 @@ fn assignments_named(check: &GuardCheck) -> Option<(Vec<&SubjectRef>, RoleId)> {
         GuardCheck::AdministratorAssignment { held, .. } => {
             Some((vec![&held.subject], held.role_id))
         }
-        GuardCheck::Grants(_)
-        | GuardCheck::Spec { .. }
+        GuardCheck::Grants { role_id, .. } => Some((Vec::new(), *role_id)),
+        GuardCheck::Spec { .. }
         | GuardCheck::RouteScope { .. }
         | GuardCheck::Route { .. }
         | GuardCheck::Upstream { .. } => None,
@@ -455,6 +543,15 @@ fn holds_assignment_of<'a>(
     mut subjects: impl Iterator<Item = &'a SubjectRef>,
 ) -> bool {
     subjects.any(|subject| EscalationGuard::check_subject(actor, subject).is_err())
+}
+
+/// Whether the actor holds `role_id` through an assignment that is neither revoked nor expired at
+/// `now`: no actor changes the grants of a role it holds (FR-25).
+fn holds_role(policy: &SubjectPolicy, role_id: RoleId, now: SystemTime) -> bool {
+    policy
+        .assignments()
+        .iter()
+        .any(|assignment| assignment.role_id() == role_id && assignment.is_active_at(now))
 }
 
 /// The subject that an actor acts as; an IAM component acts without a check.

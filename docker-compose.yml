@@ -5,10 +5,18 @@ x-hardening: &hardening
   read_only: true
   cap_drop: [ALL]
   security_opt: ['no-new-privileges:true']
+# The servers of the image hold one descriptor per client connection, idle keep-alive connections included. Docker's
+# default soft limit of 1024 descriptors lets a load of about a thousand clients starve the process: it can no longer
+# accept, and its own connections to Kafka and PostgreSQL fail with EMFILE, so the relay stops publishing.
+x-descriptors: &descriptors
+  nofile:
+    soft: 65536
+    hard: 65536
 
 services:
   app:
     <<: *hardening
+    ulimits: *descriptors
     image: ${APP_IMAGE:-service:prod}
     build: *build
     depends_on:
@@ -56,6 +64,7 @@ services:
   # start it. Plain HTTP because APP_ENV is dev; docker-compose.prod.yml adds the certificate pair of production.
   iam-gateway:
     <<: *hardening
+    ulimits: *descriptors
     image: ${APP_IMAGE:-service:prod}
     build: *build
     command: ['gateway']

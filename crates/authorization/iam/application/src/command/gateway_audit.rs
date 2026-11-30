@@ -108,7 +108,7 @@ pub(crate) fn refuse_system_entry(
 }
 
 /// Offers the refusal of an actor without the route key of the catalogue service to the buffer of
-/// the audit log and returns the error that answers the caller: [`IamError::Forbidden`].
+/// the audit log and returns the error that answers the caller: [`IamError::PermissionDenied`].
 ///
 /// # Errors
 ///
@@ -118,11 +118,11 @@ pub(crate) fn refuse_route_scope(
     log: &dyn RejectedAttemptLog,
     refusal: SystemEntryRefusal<'_>,
 ) -> IamError {
-    offer(log, refusal, ROUTE_SCOPE_REASON, IamError::Forbidden)
+    offer(log, refusal, ROUTE_SCOPE_REASON, IamError::PermissionDenied)
 }
 
 /// Offers the refusal of an actor without `iam:route:anonymous` to the buffer of the audit log
-/// and returns the error that answers the caller: [`IamError::Forbidden`].
+/// and returns the error that answers the caller: [`IamError::PermissionDenied`].
 ///
 /// # Errors
 ///
@@ -136,7 +136,7 @@ pub(crate) fn refuse_anonymous_route(
         log,
         refusal,
         AnonymousRouteRefused::CODE,
-        IamError::Forbidden,
+        IamError::PermissionDenied,
     )
 }
 

@@ -7,6 +7,7 @@ pub mod change_guard;
 pub mod compiled_role_set;
 pub mod cors_rule;
 pub mod csrf_rule;
+pub mod decision_basis;
 pub mod decision_policy;
 pub mod effective_permission_composer;
 pub mod escalation_guard;

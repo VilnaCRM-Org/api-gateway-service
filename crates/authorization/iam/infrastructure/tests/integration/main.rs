@@ -8,6 +8,8 @@ mod bulk_operation_repository;
 #[cfg(test)]
 mod catalogue_activation;
 #[cfg(test)]
+mod decision_basis;
+#[cfg(test)]
 mod gateway_configuration;
 #[cfg(test)]
 mod gateway_preconditions;

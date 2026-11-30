@@ -308,7 +308,7 @@ async fn a_retirement_that_orphans_grants_without_confirmation_lists_them_and_co
 
     let error = handler.handle(command(1)).await.unwrap_err();
 
-    let IamError::ConfirmationRequired(Confirmation::Orphans, items) = error else {
+    let IamError::ConfirmationRequired(Confirmation::RetirementOrphans, items) = error else {
         panic!("an orphan confirmation expected: {error:?}");
     };
     assert_eq!(items.len(), 2);

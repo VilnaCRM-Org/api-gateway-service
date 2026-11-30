@@ -338,13 +338,19 @@ async fn create_reports_every_violation_sorted_by_property_path() {
 #[case::missing_field(r#"{"name":"n"}"#)]
 #[case::wrong_type(r#"{"name":1,"description":"d"}"#)]
 #[tokio::test]
-async fn create_answers_the_blank_422_for_a_body_that_does_not_deserialize(#[case] body: &str) {
+async fn create_answers_the_validation_422_for_a_body_that_does_not_deserialize(
+    #[case] body: &str,
+) {
     let commands = accepting_commands();
     let queries = reading_back();
 
     let reply = send(state(&commands, &queries), post(body)).await;
 
-    assert_problem(&reply, StatusCode::UNPROCESSABLE_ENTITY, "about:blank");
+    assert_problem(
+        &reply,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "/problems/validation-failed",
+    );
     assert_eq!(commands.dispatched(), Vec::<&str>::new());
 }
 

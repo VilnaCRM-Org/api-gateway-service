@@ -6,9 +6,9 @@ use std::time::{Duration, SystemTime};
 use iam_domain::IamUnitOfWork as _;
 use iam_domain::{
     ActorRef, AssignmentAttempt, AssignmentScope, AuditOutcome, ChangeStatement, CompiledRoleSet,
-    DecisionEffect, EntityVersion, GraphQlPermission, GuardCheck, IamChange, LockGuard,
-    PermissionFlags, PermissionGrant, PermissionGrantSet, PermissionId, PermissionKey,
-    PolicyVersion, ProjectId, RepositoryError, RestPermission, RoleAssignment, RoleId, RoleKind,
+    DecisionBasis, DecisionEffect, EntityVersion, GraphQlPermission, GuardCheck, IamChange,
+    LockGuard, PermissionFlags, PermissionGrant, PermissionGrantSet, PermissionId, PermissionKey,
+    ProjectId, RepositoryError, RestPermission, RoleAssignment, RoleBasis, RoleId, RoleKind,
     RoleParts, SecurityAuditEvent, ServiceName, StartupLock, SubjectPolicy, SubjectRef,
     SystemComponent, UserRoleId, UserRoleParts, WriteMode,
 };
@@ -257,7 +257,10 @@ fn user_change(check: GuardCheck) -> IamChange {
 }
 
 fn grants(texts: &[&str]) -> GuardCheck {
-    GuardCheck::Grants(texts.iter().map(|text| grant(text)).collect())
+    GuardCheck::Grants {
+        role_id: RoleId::parse(PAYER_ROLE).unwrap(),
+        grants: texts.iter().map(|text| grant(text)).collect(),
+    }
 }
 
 fn assignment(subject: &str) -> GuardCheck {
@@ -352,7 +355,7 @@ async fn an_iam_component_acts_without_a_check() {
 }
 
 #[tokio::test]
-async fn a_grant_by_an_actor_that_holds_the_key_of_the_service_commits_with_the_decided_version() {
+async fn a_grant_by_an_actor_that_holds_the_key_of_the_service_commits_with_the_decided_basis() {
     let world = Setup::holding(&["iam:grant:core"]).build();
 
     commit(&world, user_change(grants(&["rest:core:GET /users"])))
@@ -365,11 +368,155 @@ async fn a_grant_by_an_actor_that_holds_the_key_of_the_service_commits_with_the_
     };
     assert_eq!(
         change.parts().statements,
-        vec![ChangeStatement::ExpectPolicyVersion(
-            PolicyVersion::new(0).unwrap()
-        )]
+        vec![ChangeStatement::ExpectDecisionBasis(Box::new(
+            DecisionBasis::new(
+                actor(),
+                policy_of(&["iam:grant:core"], AssignmentScope::Global)
+            )
+            .with_role(RoleBasis {
+                role_id: RoleId::parse(PAYER_ROLE).unwrap(),
+                version: None,
+            })
+        ))]
     );
     assert_eq!(world.attempts.offered(), Vec::new());
+}
+
+/// A change of the grants of the role `role_id`, as the actor.
+fn grants_of(role_id: &str, texts: &[&str]) -> GuardCheck {
+    GuardCheck::Grants {
+        role_id: RoleId::parse(role_id).unwrap(),
+        grants: texts.iter().map(|text| grant(text)).collect(),
+    }
+}
+
+#[tokio::test]
+async fn an_actor_cannot_add_a_reserved_key_to_a_role_it_holds() {
+    let world = Setup::holding(&["iam:grant:iam"]).build();
+
+    let result = commit(
+        &world,
+        user_change(grants_of(
+            GRANTOR_ROLE,
+            &["iam:grant:*", "iam:revoke:global"],
+        )),
+    )
+    .await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn an_actor_cannot_remove_a_key_from_a_role_it_holds() {
+    let world = Setup::holding(&["iam:grant:iam"]).build();
+
+    let result = commit(
+        &world,
+        user_change(grants_of(GRANTOR_ROLE, &["iam:grant:iam"])),
+    )
+    .await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn an_expired_assignment_of_the_edited_role_does_not_block_the_edit() {
+    let held = RoleId::parse(GRANTOR_ROLE).unwrap();
+    let payer = RoleId::parse(PAYER_ROLE).unwrap();
+    let set =
+        CompiledRoleSet::from_active(&PermissionGrantSet::new([grant("iam:grant:core")]).unwrap());
+    let expired = now().checked_sub(Duration::from_secs(1));
+    let policy = SubjectPolicy::new(
+        seeded_policy_epoch(),
+        vec![
+            RoleAssignment::new(held, AssignmentScope::Global, None),
+            RoleAssignment::new(payer, AssignmentScope::Global, expired),
+        ],
+        BTreeMap::from([(held, set)]),
+    );
+    let world = Setup::with_policy(policy).build();
+
+    commit(&world, user_change(grants(&["rest:core:GET /users"])))
+        .await
+        .unwrap();
+
+    assert_eq!(world.attempts.offered(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_edit_of_a_role_the_actor_does_not_hold_records_the_role_in_the_basis() {
+    let world = Setup::holding(&["iam:grant:core"])
+        .with_payer_role(&[])
+        .build();
+
+    commit(&world, user_change(grants(&["rest:core:GET /users"])))
+        .await
+        .unwrap();
+
+    let committed = world.committed.committed();
+    let Some(ChangeStatement::ExpectDecisionBasis(basis)) = committed[0].parts().statements.last()
+    else {
+        panic!("a decision basis expected");
+    };
+    assert_eq!(basis.roles().len(), 1);
+    assert_eq!(basis.roles()[0].role_id, RoleId::parse(PAYER_ROLE).unwrap());
+    assert!(basis.roles()[0].version.is_some());
+}
+
+#[tokio::test]
+async fn an_assignment_commits_with_the_version_of_the_role_whose_grants_it_read() {
+    let world = Setup::holding(&["iam:grant:payment"])
+        .with_payer_role(&["rest:payment:POST /charges"])
+        .build();
+    let payer = RoleId::parse(PAYER_ROLE).unwrap();
+    let version = role(&mut TestRng::from_seed(7), "Payer", RoleKind::Custom)
+        .parts()
+        .version;
+
+    commit(&world, user_change(assignment(SUBJECT)))
+        .await
+        .unwrap();
+
+    let committed = world.committed.committed();
+    let [change] = committed.as_slice() else {
+        panic!("one change expected");
+    };
+    let expected = DecisionBasis::new(
+        actor(),
+        policy_of(&["iam:grant:payment"], AssignmentScope::Global),
+    )
+    .with_role(RoleBasis {
+        role_id: payer,
+        version: Some(version),
+    });
+    assert_eq!(
+        change.parts().statements,
+        vec![ChangeStatement::ExpectDecisionBasis(Box::new(expected))]
+    );
+}
+
+#[tokio::test]
+async fn an_assignment_of_an_unknown_role_commits_expecting_the_role_to_stay_unknown() {
+    let world = Setup::holding(&[]).build();
+
+    commit(&world, user_change(assignment(SUBJECT)))
+        .await
+        .unwrap();
+
+    let committed = world.committed.committed();
+    let [change] = committed.as_slice() else {
+        panic!("one change expected");
+    };
+    let Some(ChangeStatement::ExpectDecisionBasis(basis)) = change.parts().statements.last() else {
+        panic!("a decision basis expected: {change:?}");
+    };
+    assert_eq!(
+        basis.roles(),
+        &[RoleBasis {
+            role_id: RoleId::parse(PAYER_ROLE).unwrap(),
+            version: None,
+        }]
+    );
 }
 
 #[tokio::test]
@@ -1082,7 +1229,7 @@ fn unit_reading(sequence: Vec<SubjectPolicy>) -> (GuardedUnitOfWork, Arc<FakeRej
 }
 
 #[tokio::test]
-async fn a_role_deletion_check_returns_the_policy_version_it_decided_on() {
+async fn a_role_deletion_check_returns_the_basis_it_decided_on() {
     let world = Setup::holding(&["iam:grant:*"])
         .with_payer_role(&[])
         .build();
@@ -1091,13 +1238,127 @@ async fn a_role_deletion_check_returns_the_policy_version_it_decided_on() {
         .unit
         .check_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)])
         .await
+        .unwrap()
         .unwrap();
 
-    assert_eq!(decided, Some(seeded_policy_epoch().version()));
+    assert_eq!(decided.decided_version(), seeded_policy_epoch().version());
+    assert_eq!(
+        decided.policy(),
+        &policy_of(&["iam:grant:*"], AssignmentScope::Global)
+    );
+    assert_eq!(
+        decided.roles(),
+        &[RoleBasis {
+            role_id: payer_role(),
+            version: Some(payer_version()),
+        }]
+    );
+}
+
+/// The version of the role that [`Setup::with_payer_role`] stores.
+fn payer_version() -> EntityVersion {
+    role(&mut TestRng::from_seed(7), "Payer", RoleKind::Custom)
+        .parts()
+        .version
+}
+
+/// The basis of a deletion of the Payer role decided on `grants`, with `version` as the version
+/// the verdict read of the role.
+fn deletion_basis(grants: &[&str], version: EntityVersion) -> DecisionBasis {
+    DecisionBasis::new(actor(), policy_of(grants, AssignmentScope::Global)).with_role(RoleBasis {
+        role_id: payer_role(),
+        version: Some(version),
+    })
 }
 
 #[tokio::test]
-async fn a_confirmation_over_the_same_policy_version_reads_the_policy_once_and_passes() {
+async fn a_confirmation_over_an_unchanged_basis_passes_without_deciding_again() {
+    // The actor lacks the grant key of the role now, but nothing the verdict read has changed: as
+    // in the transaction of a single change, an unchanged basis lets the verdict stand.
+    let world = Setup::holding(&["iam:grant:core"])
+        .with_payer_role(&["rest:payment:GET /invoices"])
+        .build();
+
+    let result = world
+        .unit
+        .confirm_role_deletion(
+            &user_actor(),
+            payer_role(),
+            vec![subject(SUBJECT)],
+            Some(deletion_basis(&["iam:grant:core"], payer_version())),
+        )
+        .await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(world.attempts.offered(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_confirmation_after_a_change_of_the_role_decides_again_and_refuses() {
+    let world = Setup::holding(&["iam:grant:core"])
+        .with_payer_role(&["rest:payment:GET /invoices"])
+        .build();
+    let stale = EntityVersion::new(payer_version().value().checked_add(1).unwrap()).unwrap();
+
+    let result = world
+        .unit
+        .confirm_role_deletion(
+            &user_actor(),
+            payer_role(),
+            vec![subject(SUBJECT)],
+            Some(deletion_basis(&["iam:grant:core"], stale)),
+        )
+        .await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::Forbidden)),
+        "{result:?}"
+    );
+    assert_eq!(world.attempts.offered().len(), 1);
+}
+
+#[tokio::test]
+async fn a_confirmation_after_an_unrelated_write_passes() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_payer_role(&["rest:payment:GET /invoices"])
+        .build();
+    // Decided at an earlier policy version with the same catalogue epoch and the same rights.
+    let current = policy_of(&["iam:grant:*"], AssignmentScope::Global);
+    let seeded = seeded_policy_epoch();
+    let earlier = iam_domain::PolicyEpoch::new(
+        iam_domain::PolicyVersion::new(seeded.version().value().checked_add(5).unwrap()).unwrap(),
+        seeded.digest(),
+        seeded.log_epoch(),
+        seeded.relay_epoch(),
+        seeded.catalog_epoch(),
+    )
+    .unwrap();
+    let decided_policy = SubjectPolicy::new(
+        earlier,
+        current.assignments().to_vec(),
+        current.role_sets().clone(),
+    );
+    let decided = DecisionBasis::new(actor(), decided_policy).with_role(RoleBasis {
+        role_id: payer_role(),
+        version: Some(payer_version()),
+    });
+
+    let result = world
+        .unit
+        .confirm_role_deletion(
+            &user_actor(),
+            payer_role(),
+            vec![subject(SUBJECT)],
+            Some(decided),
+        )
+        .await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(world.attempts.offered(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_confirmation_over_the_same_policy_passes() {
     let (unit, attempts) = unit_reading(vec![policy_of(&["iam:grant:*"], AssignmentScope::Global)]);
     let decided = unit
         .check_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)])
@@ -1218,9 +1479,9 @@ fn only_the_checks_of_assignments_name_assignments() {
             held: Box::new(held.clone()),
             attempt: AssignmentAttempt::Revoke,
         },
+        grants(&["iam:grant:*"]),
     ];
     let unnamed = [
-        grants(&["iam:grant:*"]),
         spec("payment", false),
         route_scope(&["payment"]),
         route(&["payment"], false),
@@ -1232,7 +1493,8 @@ fn only_the_checks_of_assignments_name_assignments() {
         .map(|check| super::assignments_named(check).unwrap().0.len())
         .collect();
 
-    assert_eq!(subjects, vec![2, 1, 1]);
+    assert_eq!(subjects, vec![2, 1, 1, 0]);
+    assert_eq!(super::assignments_named(&named[3]).unwrap().1, role_id);
     assert_eq!(super::assignments_named(&named[1]).unwrap().1, role_id);
     assert_eq!(super::assignments_named(&named[2]).unwrap().1, held.role_id);
     for check in &unnamed {
@@ -1247,7 +1509,15 @@ async fn a_check_that_names_no_assignment_has_no_assignment_verdict() {
 
     let verdict = world
         .unit
-        .assignment_verdict(&spec("payment", false), &actor(), &policy, now())
+        .assignment_verdict(
+            &spec("payment", false),
+            &super::VerdictInput {
+                actor: &actor(),
+                policy: &policy,
+                role: None,
+                now: now(),
+            },
+        )
         .await
         .unwrap();
 

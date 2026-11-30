@@ -228,3 +228,38 @@ fn a_change_can_expect_the_policy_version_its_check_was_decided_against() {
     );
     assert_eq!(expecting.parts().statements.len(), 2);
 }
+
+#[test]
+fn a_change_can_expect_the_basis_its_check_was_decided_on() {
+    use std::collections::BTreeMap;
+
+    use crate::policy::decision_basis::DecisionBasis;
+    use crate::policy::subject_policy::SubjectPolicy;
+    use crate::value_object::log_epoch::LogEpoch;
+    use crate::value_object::policy_digest_value::PolicyDigestValue;
+    use crate::value_object::policy_epoch::PolicyEpoch;
+    use crate::value_object::relay_epoch::RelayEpoch;
+    use crate::value_object::subject::SubjectRef;
+
+    let epoch = PolicyEpoch::new(
+        PolicyVersion::new(7).unwrap(),
+        PolicyDigestValue::new(&[1; PolicyDigestValue::LENGTH]).unwrap(),
+        LogEpoch::new(0).unwrap(),
+        RelayEpoch::new(0).unwrap(),
+        0,
+    )
+    .unwrap();
+    let basis = DecisionBasis::new(
+        SubjectRef::user(Uuid::parse(USER).unwrap()),
+        SubjectPolicy::new(epoch, Vec::new(), BTreeMap::new()),
+    );
+    let change = IamChange::new(parts(DecisionEffect::Affected)).unwrap();
+
+    let expecting = change.expecting_decision_basis(basis.clone());
+
+    assert_eq!(
+        expecting.parts().statements.last(),
+        Some(&ChangeStatement::ExpectDecisionBasis(Box::new(basis)))
+    );
+    assert_eq!(expecting.parts().statements.len(), 2);
+}

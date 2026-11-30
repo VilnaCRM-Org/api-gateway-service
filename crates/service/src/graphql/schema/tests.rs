@@ -770,7 +770,7 @@ type Mutation {
   revokeUserRole(input: RevokeUserRoleInput!): RevokeUserRolePayload!
   "Sets the global token cut-off: every token issued before the commit time plus 2 seconds is refused, the next policy version is committed, and `iam.global_tokens.cut_off` and an audit record are written in the same transaction. A cut-off never moves back. Needs `iam:revoke:global`. A repeated `idempotencyKey` within 24 hours returns the original result."
   setGlobalTokenCutoff(input: SetGlobalTokenCutoffInput!): RevocationPayload!
-  "Replaces the whole grant set of a role when `expectedVersion` is the current version: every key must be in an active catalogue or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys fail with `VALIDATION_FAILED` and one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`."
+  "Replaces the whole grant set of a role when `expectedVersion` is the current version: every key must be in an active catalogue, be a reserved `iam:` key (no catalogue lists it) or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys fail with `VALIDATION_FAILED` and one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`."
   setRolePermissions(input: SetRolePermissionsInput!): Role!
   "Changes the fields of a rate policy that the input names when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.rate_policy.updated`."
   updateRatePolicy(input: UpdateRatePolicyInput!): RatePolicy!
@@ -1667,7 +1667,7 @@ input SetRolePermissionsInput {
   id: ID!
   "Makes the replacement safe to repeat for 24 hours: 1 to 255 visible ASCII characters."
   idempotencyKey: String
-  "The new grant set: keys of an active catalogue and the four wildcard forms of a service that has a catalogue; at most 5,000. A key that repeats counts once and an empty list removes every grant."
+  "The new grant set: keys of an active catalogue, reserved `iam:` keys and the four wildcard forms of a service that has a catalogue; at most 5,000. A key that repeats counts once and an empty list removes every grant."
   keys: [String!]!
 }
 

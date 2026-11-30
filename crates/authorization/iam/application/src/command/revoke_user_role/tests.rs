@@ -154,7 +154,7 @@ async fn a_revocation_is_committed_as_one_guarded_update_that_affects_decisions(
     assert_eq!(unit_of_work.policy_version(), 1);
     let [
         ChangeStatement::SaveUserRole(statement),
-        ChangeStatement::ExpectPolicyVersion(_),
+        ChangeStatement::ExpectDecisionBasis(_),
     ] = parts.statements.as_slice()
     else {
         panic!("one assignment update expected: {:?}", parts.statements);

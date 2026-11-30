@@ -282,6 +282,20 @@ async fn a_malformed_body_is_a_client_error_and_dispatches_nothing(#[case] body:
     assert_eq!(commands.dispatched(), Vec::<&str>::new());
 }
 
+#[tokio::test]
+async fn an_unknown_protocol_is_the_422_validation_problem_naming_the_member() {
+    let (app, commands, _queries, _asked) = app(Answers::default());
+    let body = r#"{"name":"n","namespace":"p","service":"s","catalogService":"c","port":1,"protocol":"quic"}"#;
+
+    let (status, _headers, problem) = answer(app, post(&[], body)).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(problem["type"], "/problems/validation-failed");
+    assert_eq!(problem["violations"][0]["propertyPath"], "protocol");
+    assert_eq!(problem["violations"][0]["code"], "choice");
+    assert_eq!(commands.dispatched(), Vec::<&str>::new());
+}
+
 #[rstest]
 #[case::duplicate(|| IamError::Conflict, StatusCode::CONFLICT)]
 #[case::system_entry(|| IamError::SystemEntry, StatusCode::CONFLICT)]

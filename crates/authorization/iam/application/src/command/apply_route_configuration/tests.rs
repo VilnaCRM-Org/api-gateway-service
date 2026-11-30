@@ -570,7 +570,7 @@ async fn a_route_of_the_iam_service_is_forbidden_without_the_iam_route_key() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, IamError::Forbidden));
+    assert!(matches!(error, IamError::PermissionDenied));
     assert_eq!(
         world.attempts.offered()[0].reason.as_str(),
         "route_scope.denied"

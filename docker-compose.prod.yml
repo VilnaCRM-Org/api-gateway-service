@@ -23,6 +23,11 @@ services:
       # plain http:// URL, and its tenant.
       LOKI_QUERY_URL: ${LOKI_QUERY_URL:?LOKI_QUERY_URL is required}
       LOKI_TENANT_ID: ${LOKI_TENANT_ID:-iam}
+      # Sync-Fence (Story 13.4, FR-76): a compose deployment has no Kubernetes API, and in prod the default `kubernetes`
+      # discovery stops the start-up, so the gateway pods are listed statically: by default the `iam-gateway` service of
+      # this file, polled on its internal listener. List every gateway of the deployment, or set `kubernetes` in a cluster.
+      SYNC_FENCE_POD_DISCOVERY: ${SYNC_FENCE_POD_DISCOVERY:-static}
+      SYNC_FENCE_STATIC_PODS: ${SYNC_FENCE_STATIC_PODS:-iam-gateway=iam-gateway:9090}
     volumes: !override
       - ${JWT_PUBLIC_KEYS_HOST_FILE:?JWT_PUBLIC_KEYS_HOST_FILE is required}:/etc/service/jwt-public-keys.pem:ro
     deploy:

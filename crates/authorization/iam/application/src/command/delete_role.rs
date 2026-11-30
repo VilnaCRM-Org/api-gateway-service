@@ -5,10 +5,10 @@ use std::time::SystemTime;
 
 use iam_domain::{
     ActorRef, BulkChunker, BulkKind, BulkOperation, BulkOperationId, BulkOperationRepository,
-    BulkRoleTargetStore, ChangeId, ChangeStatement, DecisionEffect, EntityVersion, GuardCheck,
-    IamChange, IamChangeParts, IamUnitOfWork, IdempotencyRequest, PolicyVersion,
-    RejectedAttemptLog, Role, RoleId, RoleName, RoleRepository, RoleStamp, RoleStatement,
-    SubjectRef, UserRole, UserRoleId, UserRolePageQuery, UserRoleRepository,
+    BulkRoleTargetStore, ChangeId, ChangeStatement, DecisionBasis, DecisionEffect, EntityVersion,
+    GuardCheck, IamChange, IamChangeParts, IamUnitOfWork, IdempotencyRequest, RejectedAttemptLog,
+    Role, RoleId, RoleName, RoleRepository, RoleStamp, RoleStatement, SubjectRef, UserRole,
+    UserRoleId, UserRolePageQuery, UserRoleRepository,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
@@ -242,14 +242,15 @@ impl DeleteRoleCommandHandler {
             .await
     }
 
-    /// Checks the actor's policy again when its version moved since the guard decided, so that a
-    /// revocation of the grant keys between the check and the recording cannot let the deletion
-    /// run: a refusal fails the recorded operation before the runner commits a chunk.
+    /// Checks the deletion again when the basis the guard decided on changed since (the actor's
+    /// policy, the catalogue epoch or the role), so that a revocation of the grant keys between the
+    /// check and the recording cannot let the deletion run: a refusal fails the recorded operation
+    /// before the runner commits a chunk.
     async fn confirm_bulk(
         &self,
         bulk: &BulkDeletionPath,
         operation: &mut BulkOperation,
-        decided: Option<PolicyVersion>,
+        decided: Option<DecisionBasis>,
         command: &DeleteRoleCommand,
     ) -> Result<(), IamError> {
         let held = self.own_assignment(&command.actor, command.role_id).await?;

@@ -14,6 +14,7 @@ use validator::Validate;
 use super::{
     BEARER_CHALLENGE, DependencyFailure, PROBLEM_CONTENT_TYPE, Problem, TYPE_BLANK,
     TYPE_DEPENDENCY_UNAVAILABLE, TYPE_VALIDATION_FAILED, Violation, camel_case,
+    deserialization_violation,
 };
 
 async fn body_of(problem: Problem) -> (StatusCode, String, Value) {
@@ -380,4 +381,31 @@ fn a_problem_of_another_status_carries_no_challenge(#[case] status: StatusCode) 
     let response = Problem::new(status).into_response();
 
     assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+}
+
+#[rstest]
+#[case::root_missing_field("missing field `name` at line 1 column 2", "name", "required")]
+#[case::nested_missing_field(
+    "items[0]: missing field `name` at line 1 column 9",
+    "items[0].name",
+    "required"
+)]
+#[case::root_unknown_field("unknown field `extra`, expected `name`", "extra", "unknown")]
+#[case::nested_unknown_field(
+    "items[0].extra: unknown field `extra`, expected `name`",
+    "items[0].extra",
+    "unknown"
+)]
+#[case::unknown_variant("kind: unknown variant `x`, expected `a`", "kind", "choice")]
+#[case::wrong_type("count: invalid type: string \"many\", expected u32", "count", "type")]
+#[case::root_wrong_type("invalid type: string \"many\", expected u32", "", "type")]
+fn a_deserialization_error_is_classified_into_one_violation(
+    #[case] text: &str,
+    #[case] path: &str,
+    #[case] code: &str,
+) {
+    let violation = deserialization_violation(text);
+
+    assert_eq!(violation.property_path, path);
+    assert_eq!(violation.code, code);
 }

@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    ActorRef, AuditOutcome, AuditSummary, ChangeId, ChangeStatement, DecisionEffect, EntityVersion,
-    GraphQlPermission, GraphQlPermissionRepository, IamUnitOfWork, IdempotencyKey,
-    IdempotencyRequest, PermissionFlags, PermissionGrant, PermissionGrantSet, PermissionId,
-    PermissionKey, RequestDigest, RestPermission, RestPermissionRepository, RoleId, RoleKind,
-    RoleName, RoleParts, RoleRepository,
+    ActorRef, AssignmentScope, AuditOutcome, AuditSummary, ChangeId, ChangeStatement,
+    DecisionEffect, EntityVersion, GraphQlPermission, GraphQlPermissionRepository, IamUnitOfWork,
+    IdempotencyKey, IdempotencyRequest, PermissionFlags, PermissionGrant, PermissionGrantSet,
+    PermissionId, PermissionKey, RequestDigest, RestPermission, RestPermissionRepository, RoleId,
+    RoleKind, RoleName, RoleParts, RoleRepository, SubjectRef, UserRoleId, UserRoleParts,
 };
 use shared_application::http::Violation;
 use shared_domain::{Command as _, CommandHandler as _, Uuid};
@@ -16,6 +16,7 @@ use test_support::id::SequenceUuidGenerator;
 use test_support::rest_permission::FakeRestPermissionRepository;
 use test_support::role::FakeRoleRepository;
 use test_support::unit_of_work::FakeIamUnitOfWork;
+use test_support::user_role::FakeUserRoleRepository;
 
 use super::{SetRolePermissionsCommand, SetRolePermissionsCommandHandler, SetRolePermissionsReads};
 use crate::error::IamError;
@@ -71,6 +72,7 @@ struct World {
     rest: FakeRestPermissionRepository,
     unit_of_work: Arc<FakeIamUnitOfWork>,
     attempts: Arc<FakeRejectedAttemptLog>,
+    assignments: Vec<UserRoleParts>,
 }
 
 impl World {
@@ -80,6 +82,7 @@ impl World {
             rest: FakeRestPermissionRepository::new(),
             unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
             attempts: Arc::new(FakeRejectedAttemptLog::new()),
+            assignments: Vec::new(),
         };
         world.rest_entry(1, "rest:billing:GET /invoices", true);
         world.rest_entry(2, "rest:billing:DELETE /invoices/{}", false);
@@ -130,6 +133,7 @@ impl World {
                 graphql_permissions: graphql,
                 rest_permissions: rest,
                 rejected_attempts: self.attempts,
+                user_roles: Arc::new(FakeUserRoleRepository::holding(self.assignments)),
             },
             work,
             Arc::new(FixedClock::at(at())),
@@ -443,10 +447,7 @@ async fn one_violation_names_each_key_that_no_active_catalogue_holds() {
         .unwrap_err();
 
     let violations = violations(error);
-    assert_eq!(
-        paths(&violations),
-        ["keys[1]", "keys[2]", "keys[3]", "keys[4]"]
-    );
+    assert_eq!(paths(&violations), ["keys[1]", "keys[2]", "keys[3]"]);
     assert!(
         violations
             .iter()
@@ -543,6 +544,7 @@ async fn a_failing_role_repository_is_a_storage_error() {
             graphql_permissions: Arc::new(world.graphql),
             rest_permissions: Arc::new(world.rest),
             rejected_attempts: world.attempts,
+            user_roles: Arc::new(FakeUserRoleRepository::new()),
         },
         work,
         Arc::new(FixedClock::at(at())),
@@ -570,6 +572,7 @@ async fn a_failing_catalogue_is_a_storage_error() {
             graphql_permissions: Arc::new(world.graphql),
             rest_permissions: rest,
             rejected_attempts: Arc::<FakeRejectedAttemptLog>::clone(&world.attempts),
+            user_roles: Arc::new(FakeUserRoleRepository::new()),
         },
         Arc::clone(&work),
         Arc::new(FixedClock::at(at())),
@@ -591,6 +594,7 @@ async fn a_failing_catalogue_is_a_storage_error() {
             graphql_permissions: Arc::clone(&graphql),
             rest_permissions: Arc::new(world.rest),
             rejected_attempts: world.attempts,
+            user_roles: Arc::new(FakeUserRoleRepository::new()),
         },
         work,
         Arc::new(FixedClock::at(at())),
@@ -624,6 +628,7 @@ async fn a_failing_unit_of_work_is_a_storage_error() {
             graphql_permissions: Arc::new(world.graphql),
             rest_permissions: Arc::new(world.rest),
             rejected_attempts: world.attempts,
+            user_roles: Arc::new(FakeUserRoleRepository::new()),
         },
         Arc::new(FakeIamUnitOfWork::failing()),
         Arc::new(FixedClock::at(at())),
@@ -653,9 +658,10 @@ async fn the_replacement_asks_for_the_escalation_check_of_the_added_grants() {
 
     assert_eq!(
         unit_of_work.committed()[0].guard(),
-        Some(&iam_domain::GuardCheck::Grants(vec![
-            PermissionGrant::parse("rest:billing:GET /invoices").unwrap()
-        ]))
+        Some(&iam_domain::GuardCheck::Grants {
+            role_id: RoleId::parse(ROLE).unwrap(),
+            grants: vec![PermissionGrant::parse("rest:billing:GET /invoices").unwrap()],
+        })
     );
 }
 
@@ -674,9 +680,10 @@ async fn the_replacement_asks_for_the_escalation_check_of_a_removed_grant_too() 
 
     assert_eq!(
         unit_of_work.committed()[0].guard(),
-        Some(&iam_domain::GuardCheck::Grants(vec![
-            PermissionGrant::parse("rest:billing:GET /invoices").unwrap()
-        ]))
+        Some(&iam_domain::GuardCheck::Grants {
+            role_id: RoleId::parse(ROLE).unwrap(),
+            grants: vec![PermissionGrant::parse("rest:billing:GET /invoices").unwrap()],
+        })
     );
 }
 
@@ -713,4 +720,184 @@ async fn a_replacement_that_only_adds_keys_stays_in_the_published_mode() {
         .unwrap();
 
     assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Published]);
+}
+
+#[tokio::test]
+async fn every_reserved_form_is_a_valid_grant_key_without_a_catalogue() {
+    let (handler, unit_of_work) = World::new().handler(vec![stored(RoleKind::Custom, 1, &[])]);
+    let reserved = [
+        "iam:audit:read",
+        "iam:validate:*",
+        "iam:validate:billing",
+        "iam:grant:billing",
+        "iam:grant:sensitive",
+        "iam:grant:wildcard",
+        "iam:route:*",
+        "iam:route:billing",
+        "iam:route:anonymous",
+        "iam:spec:billing",
+        "iam:upstream:credentials",
+    ];
+
+    handler.handle(command(1, &reserved)).await.unwrap();
+
+    let committed = unit_of_work.committed();
+    let [ChangeStatement::SaveRole(statement)] = committed[0].parts().statements.as_slice() else {
+        panic!("one role update expected");
+    };
+    assert_eq!(statement.role().grants.len(), reserved.len());
+}
+
+#[tokio::test]
+async fn an_unknown_iam_form_stays_a_violation() {
+    let (handler, unit_of_work) = World::new().handler(vec![stored(RoleKind::Custom, 1, &[])]);
+
+    let error = handler
+        .handle(command(
+            1,
+            &[
+                "iam:audit:read",
+                "iam:cache:flush",
+                "iam:bogus",
+                "iam:spec:Bad Name",
+            ],
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(paths(&violations(error)), ["keys[1]", "keys[2]", "keys[3]"]);
+    assert_eq!(unit_of_work.committed().len(), 0);
+}
+
+/// The assignment number `number` of the role that never expires, or expires at `expires_at`.
+fn assignment(number: u32, expires_at: Option<SystemTime>) -> UserRoleParts {
+    UserRoleParts {
+        id: UserRoleId::parse(&format!("0190f2a8-7b3c-7d4e-8f20-{number:012x}")).unwrap(),
+        subject: SubjectRef::user(
+            Uuid::parse(&format!("0190f2a8-7b3c-7d4e-8f30-{number:012x}")).unwrap(),
+        ),
+        role_id: RoleId::parse(ROLE).unwrap(),
+        scope: AssignmentScope::Global,
+        expires_at: expires_at.map(iam_domain::AssignmentExpiry::restore),
+        version: EntityVersion::INITIAL,
+        created_by: actor(),
+        created_at: SystemTime::UNIX_EPOCH,
+        updated_at: SystemTime::UNIX_EPOCH,
+        revoked_at: None,
+    }
+}
+
+fn event_types(unit_of_work: &FakeIamUnitOfWork) -> Vec<String> {
+    unit_of_work.committed()[0]
+        .parts()
+        .events
+        .iter()
+        .map(|event| event.parts().event_type.as_str().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn adding_a_reserved_key_alerts_once_per_active_assignment_of_the_role() {
+    let mut world = World::new();
+    let expired = at().checked_sub(Duration::from_secs(1));
+    world.assignments = vec![
+        assignment(1, None),
+        assignment(2, expired),
+        assignment(3, None),
+    ];
+    let (handler, unit_of_work) = world.handler(vec![stored(RoleKind::Custom, 1, &[])]);
+
+    handler
+        .handle(command(1, &["iam:upstream:credentials"]))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        event_types(&unit_of_work),
+        [
+            "iam.role_permissions.changed",
+            "iam.privileged_role.assigned",
+            "iam.privileged_role.assigned"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn adding_a_wildcard_alerts_for_a_holder_of_the_role() {
+    let mut world = World::new();
+    world.assignments = vec![assignment(1, None)];
+    let (handler, unit_of_work) = world.handler(vec![stored(RoleKind::Custom, 1, &[])]);
+
+    handler
+        .handle(command(1, &["rest:orders:GET *"]))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        event_types(&unit_of_work),
+        [
+            "iam.role_permissions.changed",
+            "iam.privileged_role.assigned"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_replacement_that_adds_no_privileged_key_raises_no_alert() {
+    let mut world = World::new();
+    world.assignments = vec![assignment(1, None)];
+    let (handler, unit_of_work) =
+        world.handler(vec![stored(RoleKind::Custom, 1, &["iam:audit:read"])]);
+
+    handler
+        .handle(command(1, &["iam:audit:read", "rest:orders:GET /orders"]))
+        .await
+        .unwrap();
+
+    assert_eq!(event_types(&unit_of_work), ["iam.role_permissions.changed"]);
+}
+
+#[tokio::test]
+async fn a_role_without_an_active_assignment_raises_no_alert() {
+    let (handler, unit_of_work) = World::new().handler(vec![stored(RoleKind::Custom, 1, &[])]);
+
+    handler
+        .handle(command(1, &["iam:audit:read"]))
+        .await
+        .unwrap();
+
+    assert_eq!(event_types(&unit_of_work), ["iam.role_permissions.changed"]);
+}
+
+#[tokio::test]
+async fn the_assignments_of_a_role_are_alerted_across_pages() {
+    let mut world = World::new();
+    world.assignments = (1..=150).map(|number| assignment(number, None)).collect();
+    let (handler, unit_of_work) = world.handler(vec![stored(RoleKind::Custom, 1, &[])]);
+
+    handler
+        .handle(command(1, &["iam:upstream:credentials"]))
+        .await
+        .unwrap();
+
+    let alerts = event_types(&unit_of_work)
+        .iter()
+        .filter(|event_type| *event_type == "iam.privileged_role.assigned")
+        .count();
+    assert_eq!(alerts, 150);
+}
+
+#[tokio::test]
+async fn a_role_with_more_active_assignments_than_one_change_may_alert_is_a_conflict() {
+    let mut world = World::new();
+    world.assignments = (1..=1_001).map(|number| assignment(number, None)).collect();
+    let (handler, unit_of_work) = world.handler(vec![stored(RoleKind::Custom, 1, &[])]);
+
+    let error = handler
+        .handle(command(1, &["iam:upstream:credentials"]))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, IamError::Conflict), "{error:?}");
+    assert_eq!(unit_of_work.committed().len(), 0);
 }

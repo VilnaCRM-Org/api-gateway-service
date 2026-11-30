@@ -55,6 +55,21 @@ fn status_should_be(world: &mut AppWorld, expected: u16) {
     );
 }
 
+#[then(expr = "the response body should not contain {string}")]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "cucumber fixes the step signature"
+)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "cucumber fixes the step signature"
+)]
+fn body_should_not_contain(world: &mut AppWorld, text: String) {
+    let text = world.substitute(&text);
+    let body = &world.reply().body;
+    assert!(!body.contains(&text), "the body contains {text:?}: {body}");
+}
+
 #[then(expr = "the response body should contain {string}")]
 #[expect(
     clippy::needless_pass_by_ref_mut,

@@ -19,6 +19,7 @@ mod iam_openapi_specs;
 mod iam_operations;
 mod iam_policy_status;
 mod iam_rate_policies;
+mod iam_reserved_grants;
 mod iam_rest_activation;
 mod iam_revocation_reads;
 mod iam_role_permissions;

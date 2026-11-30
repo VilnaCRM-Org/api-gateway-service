@@ -119,6 +119,28 @@ impl PgPolicyReadRepository {
     }
 }
 
+/// The policy of `subject` as the caller's transaction sees it: the unit of work reads it under
+/// the lock of the policy epoch to confirm the basis of a guard verdict, so every policy write
+/// committed before the lock is visible and none can commit until the transaction ends.
+///
+/// # Errors
+///
+/// [`RepositoryError::Unavailable`] when the storage fails or a stored value is unusable.
+pub(crate) async fn subject_policy_within(
+    connection: &mut PgConnection,
+    subject: &SubjectRef,
+) -> Result<SubjectPolicy, RepositoryError> {
+    let rows = select_assignments(connection, subject).await?;
+    let role_ids: BTreeSet<SqlUuid> = rows.iter().map(|row| row.role_id).collect();
+    let grants = select_role_grants(connection, &role_ids).await?;
+    let epoch = select_epoch(connection).await?;
+    Ok(SubjectPolicy::new(
+        epoch,
+        restore_assignments(&rows)?,
+        compile_role_sets(grants)?,
+    ))
+}
+
 /// The assignments of the subject that are not revoked, expired ones included.
 async fn select_assignments(
     connection: &mut PgConnection,

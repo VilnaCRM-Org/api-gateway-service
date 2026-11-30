@@ -38,6 +38,7 @@ use test_support::rest_permission::FakeRestPermissionRepository;
 use test_support::role::FakeRoleRepository;
 use test_support::token_lifetime_floor::FakeTokenLifetimeFloor;
 use test_support::unit_of_work::FakeIamUnitOfWork;
+use test_support::user_role::FakeUserRoleRepository;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -411,6 +412,7 @@ fn replacement_handler(unit: Arc<dyn IamUnitOfWork>) -> SetRolePermissionsComman
             graphql_permissions: Arc::new(FakeGraphQlPermissionRepository::new()),
             rest_permissions: Arc::new(rest),
             rejected_attempts: Arc::new(BufferedRejectedAttemptLog::new()),
+            user_roles: Arc::new(FakeUserRoleRepository::new()),
         },
         unit,
         Arc::new(SystemClock),

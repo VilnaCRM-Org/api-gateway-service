@@ -279,6 +279,18 @@ fn resolving(resolution: TokenResolution) -> FakeQueryBus {
     FakeQueryBus::answering(move |_query: ResolveSubjectTokenQuery| Ok(resolution.clone()))
 }
 
+#[tokio::test]
+async fn an_empty_body_is_the_422_validation_problem_naming_the_missing_member() {
+    let (app, _bus) = app(resolving(TokenResolution::Resolved(principal())));
+
+    let (status, problem) = answer(app, post("{}")).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(problem["type"], "/problems/validation-failed");
+    assert_eq!(problem["violations"][0]["code"], "required");
+    assert!(problem["violations"][0]["propertyPath"].is_string());
+}
+
 fn post(body: &str) -> Request<Body> {
     Request::builder()
         .method("POST")

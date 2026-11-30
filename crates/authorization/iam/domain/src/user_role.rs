@@ -283,6 +283,32 @@ impl UserRole {
         Ok(())
     }
 
+    /// Records [`PrivilegedRoleAssigned`] for the unchanged assignment when an edit of its role
+    /// added the privileged `keys` (wildcards or reserved keys), so that the monitoring signal of
+    /// FR-26 also covers a holder that gets the rights through a role it already holds.
+    pub fn record_privileged_grants(
+        &mut self,
+        role_name: RoleName,
+        keys: Vec<PermissionGrant>,
+        stamp: UserRoleStamp,
+    ) {
+        self.events.record(PrivilegedRoleAssigned {
+            event_id: stamp.event_id,
+            user_role_id: self.parts.id,
+            version: self.parts.version,
+            role: AssignedRole {
+                subject: self.parts.subject.clone(),
+                role_id: self.parts.role_id,
+                role_name,
+                scope: self.parts.scope,
+            },
+            expires_at: self.parts.expires_at,
+            privileged_keys: keys,
+            actor: stamp.actor,
+            occurred_at: stamp.occurred_at,
+        });
+    }
+
     /// Drains the recorded events as envelopes of `iam.events.v1`, in recording order, for the
     /// change that commits them.
     ///

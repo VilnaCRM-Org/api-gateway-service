@@ -613,6 +613,19 @@ async fn a_failing_assignment_list_is_an_internal_problem() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+#[tokio::test]
+async fn an_update_without_the_expiry_is_the_422_validation_problem_naming_it() {
+    let (app, commands, ..) = app(Answers::default());
+
+    let (status, _headers, problem) = answer(app, patch(&[("If-Match", "\"1\"")], "{}")).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(problem["type"], "/problems/validation-failed");
+    assert_eq!(problem["violations"][0]["propertyPath"], "expiresAt");
+    assert_eq!(problem["violations"][0]["code"], "required");
+    assert_eq!(commands.dispatched(), Vec::<&str>::new());
+}
+
 fn patch(headers: &[(&str, &str)], body: &str) -> Request<Body> {
     request(
         Method::PATCH,

@@ -247,6 +247,29 @@ async fn a_caller_without_the_key_gets_a_403_problem_and_the_refusal_is_offered(
 }
 
 #[tokio::test]
+async fn head_is_authorized_exactly_like_get() {
+    let (guard, recorded) = guard_over(repository(&["rest:iam:GET /api/roles/{}"]));
+    let path = "/api/roles/0190f2a8-7b3c-7d4e-8f10-1234567890ab";
+
+    let answer = call(app(guard, true), Method::HEAD, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body, "");
+    assert!(refusals(&recorded).is_empty());
+}
+
+#[tokio::test]
+async fn head_without_the_key_of_get_is_refused_like_get() {
+    let (guard, recorded) = guard_over(repository(&[]));
+    let path = "/api/roles/0190f2a8-7b3c-7d4e-8f10-1234567890ab";
+
+    let answer = call(app(guard, true), Method::HEAD, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(refusals(&recorded).len(), 1);
+}
+
+#[tokio::test]
 async fn a_route_without_a_row_is_refused_even_for_a_caller_with_every_key() {
     let (guard, recorded) = guard_over(repository(&["rest:iam:*", "iam:validate:*"]));
 

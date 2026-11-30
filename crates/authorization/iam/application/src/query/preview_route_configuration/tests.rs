@@ -137,7 +137,7 @@ async fn refused_reason(world: &RouteWorld, routes: Vec<RouteDraft>) -> Option<S
     match result {
         Ok(_) => None,
         Err(error) => {
-            assert!(matches!(error, IamError::Forbidden), "{error:?}");
+            assert!(matches!(error, IamError::PermissionDenied), "{error:?}");
             let offered = world.attempts.offered();
             let [attempt] = offered.as_slice() else {
                 panic!("one attempt expected: {offered:?}");
@@ -214,6 +214,6 @@ async fn a_dry_run_of_a_service_without_the_route_key_is_forbidden_and_audited()
 
     let error = handler(&world, 1_000).handle(service).await.unwrap_err();
 
-    assert!(matches!(error, IamError::Forbidden), "{error:?}");
+    assert!(matches!(error, IamError::PermissionDenied), "{error:?}");
     assert_eq!(world.attempts.offered().len(), 1);
 }

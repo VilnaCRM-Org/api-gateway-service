@@ -13,6 +13,8 @@ mod bootstrap;
 #[cfg(test)]
 mod check_config;
 #[cfg(test)]
+mod concurrent_administrators;
+#[cfg(test)]
 mod configuration;
 #[cfg(test)]
 mod decision;

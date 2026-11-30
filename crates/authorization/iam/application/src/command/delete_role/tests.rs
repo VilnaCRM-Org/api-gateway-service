@@ -751,7 +751,7 @@ async fn the_bulk_path_refuses_a_role_whose_grants_the_actor_lacks_before_record
 
     let error = handler.handle(command()).await.unwrap_err();
 
-    assert!(matches!(error, IamError::Forbidden), "{error:?}");
+    assert!(matches!(error, IamError::PermissionDenied), "{error:?}");
     assert_eq!(
         bulk.operations.snapshot(),
         Vec::<iam_domain::BulkOperationParts>::new()
@@ -778,7 +778,7 @@ async fn the_bulk_path_refuses_a_deletion_that_revokes_an_assignment_of_the_acto
 
     let error = handler.handle(command()).await.unwrap_err();
 
-    assert!(matches!(error, IamError::Forbidden), "{error:?}");
+    assert!(matches!(error, IamError::PermissionDenied), "{error:?}");
     assert_eq!(
         bulk.operations.snapshot(),
         Vec::<iam_domain::BulkOperationParts>::new()

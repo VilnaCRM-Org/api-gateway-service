@@ -22,8 +22,15 @@ pub enum AssignmentAttempt {
 /// record; an IAM component acts without a check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardCheck {
-    /// Grant these grants to a role: `EscalationGuard` over the grants the change adds.
-    Grants(Vec<PermissionGrant>),
+    /// Add or remove these grants of the role `role_id`: `EscalationGuard` over the grants the
+    /// change adds or removes, and never on a role the actor holds through an assignment that is
+    /// neither revoked nor expired, because an administrator may not widen its own rights (FR-25).
+    Grants {
+        /// The role whose grants change.
+        role_id: RoleId,
+        /// The grants the change adds or removes.
+        grants: Vec<PermissionGrant>,
+    },
     /// Create, change or revoke the assignment of `role_id` to `subject`: `EscalationGuard` over
     /// every grant the role holds, and never on an assignment whose subject is the actor.
     Assignment {

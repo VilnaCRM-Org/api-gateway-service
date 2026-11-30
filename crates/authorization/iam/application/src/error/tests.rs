@@ -115,6 +115,12 @@ fn a_refused_repository_is_an_internal_failure_that_keeps_the_chain() {
     "Forbidden",
     "The IAM record cannot be changed through the API."
 )]
+#[case::permission_denied(
+    IamError::PermissionDenied,
+    403,
+    "Forbidden",
+    "The caller lacks the permission this operation needs."
+)]
 #[case::idempotency_mismatch(
     IamError::IdempotencyMismatch,
     422,
@@ -393,6 +399,11 @@ fn an_invalid_specification_is_one_violation_of_its_property_with_its_position()
     "confirmFlagDowngrade"
 )]
 #[case(Confirmation::Orphans, TYPE_ORPHAN_CONFIRMATION, "confirmOrphans")]
+#[case(
+    Confirmation::RetirementOrphans,
+    TYPE_ORPHAN_CONFIRMATION,
+    "confirmOrphans"
+)]
 fn a_missing_confirmation_is_the_409_problem_that_lists_what_it_affects(
     #[case] confirmation: Confirmation,
     #[case] problem_type: &str,
@@ -468,11 +479,16 @@ fn a_change_that_the_safeguard_refused_is_the_last_administrator_conflict() {
 }
 
 #[test]
-fn a_change_that_a_guard_refused_is_forbidden() {
+fn a_change_that_a_guard_refused_is_a_permission_denial_not_a_protected_record() {
     let error = IamError::from(RepositoryError::Forbidden);
 
-    assert!(matches!(error, IamError::Forbidden));
-    assert_eq!(Problem::from(error).status, 403);
+    assert!(matches!(error, IamError::PermissionDenied));
+    let problem = Problem::from(error);
+    assert_eq!(problem.status, 403);
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some("The caller lacks the permission this operation needs.")
+    );
 }
 
 #[test]
@@ -593,7 +609,7 @@ fn the_route_scope_refusals_have_the_status_of_their_cause() {
         IamError::from(RouteScopeRefused::Missing {
             service: core.clone()
         }),
-        IamError::Forbidden
+        IamError::PermissionDenied
     ));
     let IamError::Invalid(violations) = IamError::from(RouteScopeRefused::ServiceMismatch {
         route: core,
@@ -710,5 +726,32 @@ fn an_unreadable_propagation_state_is_the_503_problem_with_its_message() {
     assert_eq!(
         problem.detail.as_deref(),
         Some("The policy propagation state is unavailable.")
+    );
+}
+
+#[test]
+fn the_retirement_confirmation_speaks_of_a_retirement() {
+    let activation = Problem::from(IamError::ConfirmationRequired(
+        Confirmation::Orphans,
+        Vec::new(),
+    ));
+    let retirement = Problem::from(IamError::ConfirmationRequired(
+        Confirmation::RetirementOrphans,
+        Vec::new(),
+    ));
+
+    assert!(
+        activation
+            .detail
+            .as_deref()
+            .unwrap()
+            .starts_with("The activation")
+    );
+    assert!(
+        retirement
+            .detail
+            .as_deref()
+            .unwrap()
+            .starts_with("The retirement")
     );
 }

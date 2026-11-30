@@ -19,7 +19,7 @@ use iam_domain::{
 use shared_domain::UuidGenerator;
 
 use super::create_graphql_permissions::{Confirmations, confirmed};
-use crate::error::IamError;
+use crate::error::{Confirmation, IamError};
 
 /// Refuses the retirement of a version of the reserved service `iam` by any actor other than
 /// `system:startup`, as the load of one is refused: the specifications of `iam` come from the
@@ -81,6 +81,15 @@ impl RetirementPlan {
     }
 }
 
+/// Words the confirmation of orphaned grants for a retirement, not for an activation.
+fn as_retirement(error: IamError) -> IamError {
+    if let IamError::ConfirmationRequired(Confirmation::Orphans, items) = error {
+        IamError::ConfirmationRequired(Confirmation::RetirementOrphans, items)
+    } else {
+        error
+    }
+}
+
 /// Decides what the retirement does to the catalogue.
 ///
 /// Keys that remain in the catalogue of the other active versions stay active; the flags of a key
@@ -100,7 +109,8 @@ pub(crate) fn plan_retirement(input: Retirement) -> Result<RetirementPlan, IamEr
             flag_downgrade: true,
             orphans: input.confirm_orphans,
         },
-    )?;
+    )
+    .map_err(as_retirement)?;
     let deactivated = deactivated_keys(&input.stored, &input.next);
     let reflagged = activation
         .flag_changes

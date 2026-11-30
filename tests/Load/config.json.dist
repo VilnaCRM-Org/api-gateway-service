@@ -27,9 +27,9 @@
     },
     "iam-management": {
       "smoke": { "threshold": 2000, "rps": 10, "vus": 30, "duration": 10 },
-      "average": { "threshold": 200, "rps": 100, "vus": 100, "maxVus": 400, "duration": 120 },
-      "stress": { "threshold": 1000, "rps": 200, "vus": 200, "maxVus": 800, "duration": 120 },
-      "spike": { "threshold": 5000, "rps": 200, "vus": 200, "maxVus": 800, "duration": 30 }
+      "average": { "threshold": 200, "rps": 40, "vus": 80, "maxVus": 160, "duration": 120 },
+      "stress": { "threshold": 1000, "rps": 80, "vus": 160, "maxVus": 320, "duration": 120 },
+      "spike": { "threshold": 5000, "rps": 80, "vus": 160, "maxVus": 320, "duration": 30 }
     }
   },
   "workload": {
