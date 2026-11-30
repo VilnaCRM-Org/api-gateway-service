@@ -1,3 +1,4 @@
+@gateway
 Feature: Gateway request forwarding
   In order to protect a service without changing what it returns
   As a customer of a VilnaCRM service

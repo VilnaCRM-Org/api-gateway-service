@@ -145,7 +145,9 @@ jobs:
           tool: sqlx-cli@0.9.0
           fallback: cargo-binstall
       - run: make start-deps DEPS="iam-gateway valkey loki"
-      - run: make e2e-tests
+      # Only the features tagged @gateway: the job End-to-end tests runs the whole suite, and a second full run here
+      # exceeded the job limit.
+      - run: make e2e-tests E2E_CMD="cargo test --locked -p e2e-tests --test e2e -- --tags @gateway"
       - if: ${{ failure() }}
         run: docker compose --profile gateway logs --no-color
 

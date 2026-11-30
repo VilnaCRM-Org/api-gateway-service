@@ -1,3 +1,4 @@
+@gateway
 Feature: IAM's own upstream and routes
   In order to reach the management API through the gateway from the first deployment
   As an operator

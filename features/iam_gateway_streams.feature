@@ -1,3 +1,4 @@
+@gateway
 Feature: Streams through the gateway
   In order to protect streaming endpoints like every other route
   As a customer of a VilnaCRM service
