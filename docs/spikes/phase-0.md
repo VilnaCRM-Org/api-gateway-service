@@ -42,7 +42,7 @@ Section 19 of the architecture budgets 15 s for the integration suite of `crates
 | Suite | Budget | Measured in CI |
 | --- | --- | --- |
 | `crates/service` integration tests, with the spike module (Stories 1.2 to 1.6) | 15 s | not measured; the three slowest spike tests alone took 16.2 s, 13.3 s and 8.4 s in the verify step |
-| `crates/service` integration tests, without the spike module (from Story 1.7) | 15 s | pending |
+| `crates/service` integration tests, without the spike module (from Story 1.7) | 15 s | not measured in CI; development host, 2026-11-30 (Intel Core i7-1165G7, 4 cores, in the compose `app` container, warm build, `cargo nextest run -p service --test integration -j 4`): 619 tests passed in 102.5 s, which exceeds the 15 s budget by 87.5 s. The suite has grown with the IAM stories (the spike-era suite had 261 tests); the figure is a development-host measurement, not a gate value, and the budget stays open for the CI measurement |
 
 ## Story 1.3: metadata, leader epochs and configuration reads
 
@@ -172,25 +172,25 @@ Benches: `crates/service/benches/spikes/main.rs` and its modules beside it, run 
 
 ### Measurements
 
-Every figure below is a measurement of the host named in the table, taken by `make bench-spikes`; none is a gate value, and the NFR-33 figures stay targets. The serialized verify step of the implementation round runs the target and replaces each "pending" cell with the figure that `target/reports/bench-spikes/spikes.txt` reports, and the CPU model with the line `host CPU model:` of that report.
+Every figure below is a measurement of the host named in the table, taken by `make bench-spikes`; none is a gate value, and the NFR-33 figures stay targets. The figures below were taken on 2026-11-30 from `target/reports/bench-spikes/spikes.txt` (10 000 individually timed calls per operation), and the CPU model from the line `host CPU model:` of that report.
 
 | Item | Value |
 | --- | --- |
-| Host CPU model | pending; every figure below was measured on this host and is not a gate value |
+| Host CPU model | 11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz (development host, `make bench-spikes` inside the compose `app` container, 2026-11-30); every figure below was measured on this host and is not a gate value |
 
 | Operation | Median per operation | p99 per operation |
 | --- | --- | --- |
-| `rs256_verify/one_key` | pending | pending |
-| `rs256_verify/three_keys_newest_signs` | pending | pending |
-| `rs256_verify/three_keys_oldest_signs` | pending | pending |
-| `graphql_parse/1KiB` | pending | pending |
-| `graphql_parse/5KiB` | pending | pending |
-| `graphql_parse/8KiB` | pending | pending |
-| `graphql_parse/64KiB` | pending | pending |
+| `rs256_verify/one_key` | 39.3 us | 64.9 us |
+| `rs256_verify/three_keys_newest_signs` | 42.6 us | 78.4 us |
+| `rs256_verify/three_keys_oldest_signs` | 81.1 us | 112.1 us |
+| `graphql_parse/1KiB` | 130.7 us | 150.5 us |
+| `graphql_parse/5KiB` | 784.6 us | 2053.2 us |
+| `graphql_parse/8KiB` | 1254.7 us | 2989.4 us |
+| `graphql_parse/64KiB` | 10477.0 us | 24333.7 us |
 
 ### Dependency and advisory check
 
 | Check | Result |
 | --- | --- |
-| `openssl-sys` in the dependency graph | banned by the dependency policy; `make check-security` fails if it enters, verify step: pending |
-| `aws-lc-rs` key generation against the advisory database | verify step: pending (`make check-security`); the test-key crate of ADR 0023 is `aws-lc-rs` and never `rsa` while RUSTSEC-2023-0071 is open |
+| `openssl-sys` in the dependency graph | banned by the dependency policy; `make check-security` fails if it enters. `make check-security-offline` on 2026-11-30: bans ok, licenses ok, sources ok; `openssl-sys` is absent from `Cargo.lock`. `make check-security` (network, advisory database) on 2026-11-30: advisories ok, bans ok, licenses ok, sources ok |
+| `aws-lc-rs` key generation against the advisory database | `aws-lc-rs` is in `Cargo.lock` (one version) and `make check-security-offline` passed on 2026-11-30; `make check-security` (network) on 2026-11-30 read the advisory database: advisories ok; the test-key crate of ADR 0023 is `aws-lc-rs` and never `rsa` while RUSTSEC-2023-0071 is open |
