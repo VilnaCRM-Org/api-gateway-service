@@ -89,6 +89,7 @@ fn a_held_role_is_found_unless_it_is_deleted() {
             .unwrap()
             .is_none()
     );
+    assert_eq!(repository.lookups(), 2);
 }
 
 #[test]

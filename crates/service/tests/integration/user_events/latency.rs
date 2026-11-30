@@ -29,11 +29,11 @@ use crate::support::stack_variable;
 /// The events produced one at a time: enough that the nearest-rank p99 is not the maximum.
 const PACED: usize = 100;
 
-/// The events of the burst, produced back to back. A commit per event (10 to 25 ms each on the
-/// compose stack, up to 70 ms under load) could not follow about 25 events per second; the
-/// consumer applies the events of a poll in one transaction, so a burst above that rate ends inside
-/// the budget.
-const BURST: usize = 30;
+/// The events of the burst, produced back to back, all about one user. A commit per event (10 to
+/// 25 ms each on the compose stack, up to 70 ms under load) could not follow about 25 events per
+/// second; the consumer applies the events of a poll in one transaction, the session events of one
+/// user included, so a burst of two full batches ends inside the budget.
+const BURST: usize = 100;
 
 /// How often the watcher asks the pods.
 const WATCH_STEP: Duration = Duration::from_millis(2);

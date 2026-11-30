@@ -6,19 +6,29 @@
 //! transaction, a savepoint per event, the policy versions taken in log order, and the
 //! idempotency record of each event in the same transaction as its revocation. An event that is
 //! refused for good rolls back only itself; the first failure that a retry may change ends the
-//! batch, and the events before it are committed. An event about a user that an earlier event of
-//! the batch is about ends the batch as well, without an error: every change reads the state of
-//! its user (assignments, roles, versions) before anything of the batch is committed, so it must
-//! be built after that commit, in the next batch.
+//! batch, and the events before it are committed.
+//!
+//! The session revocations and cut-offs of one user share a batch: their changes read no state of
+//! the user, and their writes apply in log order (a revoked session is kept once, a cut-off only
+//! moves forward). A `user.deleted` event is a barrier: it reads the assignments of its user
+//! before anything of the batch is committed, so it ends the batch, without an error, when an
+//! earlier event of the batch is about its user, and so does any event about a user that an
+//! earlier event of the batch deletes; the event is built after that commit, in the next batch.
+//! The roles that the deletions read are read once per batch.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt::Debug;
 use std::time::SystemTime;
 
-use iam_domain::{BatchOutcome, IamChange, PolicyVersion, PrunePolicy, RepositoryError, WriteMode};
+use iam_domain::{
+    BatchOutcome, IamChange, PolicyVersion, PrunePolicy, RepositoryError, UserRevocationKind,
+    WriteMode,
+};
 
 use super::{
-    ApplyUserRevocationEventCommand, ApplyUserRevocationEventCommandHandler, log_redelivered,
+    ApplyUserRevocationEventCommand, ApplyUserRevocationEventCommandHandler, RoleNames,
+    log_redelivered,
 };
 use crate::error::IamError;
 
@@ -30,8 +40,9 @@ pub type EventApplied = Result<Option<PolicyVersion>, IamError>;
 ///
 /// The outcomes come in the order of the commands and stop after the first error that a retry may
 /// change ([`IamError::is_refusal`] is false): the events after it were not tried, and the events
-/// before it are applied. They also stop, with no error, before the first event about a user that
-/// an earlier event of the batch is about; the caller applies the events that were left out in a
+/// before it are applied. They also stop, with no error, before the first deletion of a user that
+/// an earlier event of the batch is about, and before the first event about a user that an earlier
+/// event of the batch deletes; the caller applies the events that were left out in a
 /// batch of their own. An event that is refused for good is an outcome like any other and
 /// the batch goes on behind it.
 #[async_trait::async_trait]
@@ -76,11 +87,11 @@ async fn apply_events(
 }
 
 /// The change of every command in order; the first failure that a retry may change ends the plan,
-/// since the events behind it must wait for it. So does the first event about a user that an
-/// earlier event of the plan is about: the earlier change is not committed yet, so the state that
-/// the later one reads (the assignments of a deleted user, for one) is stale, and it would
-/// conflict at the commit. Every kind of event is keyed by its user, since all of them are
-/// ordered against the other events of that user.
+/// since the events behind it must wait for it. So does a deletion of a user that an earlier event
+/// of the plan is about, and any event about a user that an earlier event of the plan deletes: the
+/// earlier change is not committed yet, so the assignments that the deletion reads, or the state
+/// that the event after a deletion meets, would be stale. A refused event still counts as an event
+/// about its user, since the events of a user stay ordered against each other.
 async fn plan(
     handler: &ApplyUserRevocationEventCommandHandler,
     commands: Vec<ApplyUserRevocationEventCommand>,
@@ -91,12 +102,19 @@ async fn plan(
         slots: Vec::with_capacity(commands.len()),
         changes: Vec::with_capacity(commands.len()),
     };
-    let mut touched = HashSet::new();
+    // Whether the plan deletes each user that it is about.
+    let mut users = HashMap::new();
+    let mut names = RoleNames::default();
     for command in commands {
-        if !touched.insert(command.event.user) {
-            break;
+        let deletion = matches!(command.event.kind, UserRevocationKind::UserDeleted);
+        match users.entry(command.event.user) {
+            Entry::Occupied(seen) if deletion || *seen.get() => break,
+            Entry::Occupied(_) => {}
+            Entry::Vacant(user) => {
+                user.insert(deletion);
+            }
         }
-        match handler.change_of(command, policy, now).await {
+        match handler.change_of(command, policy, now, &mut names).await {
             Ok(change) => {
                 plan.slots.push(Slot::Committing);
                 plan.changes.push(change);

@@ -656,3 +656,60 @@ async fn two_deletions_of_one_user_in_one_poll_both_apply_without_a_retry_pause(
     );
     rig.stop().await;
 }
+
+/// The events of the same-user burst: two full batches of the consumer.
+const SAME_USER_BURST: usize = 100;
+
+/// The most transactions that the same-user burst may take.
+const SAME_USER_TRANSACTIONS: i64 = 3;
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_burst_of_session_events_about_one_user_commits_in_a_few_transactions_in_event_order(
+    pool: PgPool,
+) {
+    let rig = Rig::start(&pool, Consumer::Manual).await;
+    let sessions: Vec<String> = (0..SAME_USER_BURST)
+        .map(|index| format!("same-user-{index:03}"))
+        .collect();
+    let mut events = Vec::new();
+    for session in &sessions {
+        events.push(revoked(&rig, session).await);
+    }
+    // Every event is on the topic before the consumer polls, so the batches are bound by the
+    // planner and not by how fast the producer appends.
+    let _acknowledged = rig.produce(&events).await;
+
+    let (stop, task) = spawn_consumer(&rig.adapters, source_of(&rig));
+    let expected = i64::try_from(SAME_USER_BURST).unwrap();
+    rig.reaches(APPLIED, expected).await;
+    stop.send_replace(true);
+    task.await.unwrap();
+
+    // The changes of a batch share the instant of their transaction.
+    let transactions = rig
+        .count(
+            "SELECT count(DISTINCT processed_at) FROM iam_inbound_events WHERE outcome = 'applied'",
+        )
+        .await;
+    assert!(
+        (1..=SAME_USER_TRANSACTIONS).contains(&transactions),
+        "{transactions} transactions"
+    );
+    let out_of_order = rig
+        .count(
+            "SELECT count(*) FROM (SELECT processed_at, lag(processed_at) OVER (ORDER BY \"offset\") AS before \
+             FROM iam_inbound_events WHERE outcome = 'applied') AS ordered WHERE processed_at < before",
+        )
+        .await;
+    assert_eq!(out_of_order, 0);
+    let announced: Vec<String> = sqlx::query_scalar(
+        "SELECT revoked.session_id FROM iam_outbox AS outbox \
+         JOIN iam_revoked_sessions AS revoked ON outbox.aggregate_id = revoked.id::text \
+         WHERE outbox.event_type = 'iam.session.revoked' ORDER BY outbox.policy_version",
+    )
+    .fetch_all(&rig.pool)
+    .await
+    .unwrap();
+    assert_eq!(announced, sessions);
+    rig.stop().await;
+}
