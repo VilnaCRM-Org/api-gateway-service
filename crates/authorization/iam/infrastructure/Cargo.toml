@@ -1,0 +1,48 @@
+[package]
+name = "iam-infrastructure"
+description = "Bounded context iam, infrastructure layer: adapters for the ports of the domain layer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
+iam-domain.workspace = true
+jsonwebtoken.workspace = true
+krafka.workspace = true
+matchit.workspace = true
+moka.workspace = true
+rand.workspace = true
+redis.workspace = true
+rustix.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shared-domain.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+aws-lc-rs.workspace = true
+hyper = { workspace = true, features = ["server"] }
+krafka = { workspace = true, features = ["test-broker"] }
+rstest.workspace = true
+shared-infrastructure.workspace = true
+test-support.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

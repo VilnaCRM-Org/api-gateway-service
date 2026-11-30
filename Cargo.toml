@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/authorization/iam/application",
+    "crates/authorization/iam/domain",
+    "crates/authorization/iam/infrastructure",
     "crates/company-subdomain/some-module/application",
     "crates/company-subdomain/some-module/domain",
     "crates/company-subdomain/some-module/infrastructure",
@@ -32,6 +35,9 @@ repository = "https://github.com/VilnaCRM-Org/api-gateway-service"
 health-check-application = { path = "crates/internal/health-check/application" }
 health-check-domain = { path = "crates/internal/health-check/domain" }
 health-check-infrastructure = { path = "crates/internal/health-check/infrastructure" }
+iam-application = { path = "crates/authorization/iam/application" }
+iam-domain = { path = "crates/authorization/iam/domain" }
+iam-infrastructure = { path = "crates/authorization/iam/infrastructure" }
 service = { path = "crates/service" }
 shared-application = { path = "crates/shared/application" }
 shared-domain = { path = "crates/shared/domain" }
@@ -42,6 +48,7 @@ some-module-infrastructure = { path = "crates/company-subdomain/some-module/infr
 test-support = { path = "tests/support" }
 
 # Runtime
+arc-swap = "1.9.5"
 async-graphql = { version = "7.2.1", default-features = false, features = ["uuid"] }
 async-trait = "0.1.92"
 aws-config = { version = "1.13.1", default-features = false, features = [
@@ -52,20 +59,54 @@ aws-sdk-sqs = { version = "1.120.0", default-features = false, features = [
     "rt-tokio",
     "default-https-client",
 ] }
-axum = { version = "0.8.9", features = ["macros"] }
+axum = { version = "0.8.9", features = ["macros", "http2"] }
+bytes = "1.12.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 dotenvy = "0.15.7"
-futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink", "std"] }
+http = "1.5.0"
+http-body-util = "0.1.5"
 humantime = "2.4.0"
-moka = { version = "0.12.16", features = ["future"] }
+hyper = { version = "1.12.0", default-features = false, features = [
+    "client",
+    "http1",
+    "http2",
+    "server",
+] }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "tls12"] }
+hyper-util = { version = "0.1.21", default-features = false, features = [
+    "client-legacy",
+    "http1",
+    "http2",
+    "server-auto",
+    "service",
+    "tokio",
+] }
+jsonwebtoken = { version = "10.4.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+# Pinned exactly: a krafka upgrade re-runs the phase-0 capabilities (ADR 0026).
+krafka = { version = "=0.32.0", default-features = false, features = ["rustls-aws-lc-rs"] }
+matchit = "0.8.4"
+moka = { version = "0.12.16", features = ["future", "sync"] }
+rand = "0.10.3"
+# The shared rate counters of the gateway (Story 12.2): Valkey over plain TCP or Sentinel, scripts through EVALSHA.
+redis = { version = "0.32.0", default-features = false, features = [
+    "tokio-rustls-comp",
+    "script",
+    "sentinel",
+] }
+rustix = { version = "1.1.6", features = ["time"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = "1.16.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.10.9"
 sqlx = { version = "0.9.0", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-aws-lc-rs",
     "postgres",
     "macros",
     "migrate",
+    "time",
     "uuid",
 ] }
 thiserror = "2.0.21"
@@ -76,7 +117,10 @@ tokio = { version = "1.54.1", features = [
     "signal",
     "time",
     "sync",
+    "io-util",
 ] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
+tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["trace", "request-id", "catch-panic", "set-header"] }
 tracing = "0.1.44"
@@ -88,12 +132,14 @@ uuid = { version = "1.29.2", default-features = false, features = ["std"] }
 validator = { version = "0.21.0", features = ["derive"] }
 
 # Tests
+async-graphql-parser = "7.2.1"
+aws-lc-rs = "1.19.0"
 aws-smithy-mocks = "0.3.0"
+criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
 cucumber = "0.23.0"
 fake = { version = "5.1.0", features = ["uuid"] }
-http-body-util = "0.1.5"
+pem = "3.0.6"
 proptest = "1.12.0"
-rand = "0.10.3"
 rstest = "0.28.0"
 
 # Tooling (xtask)

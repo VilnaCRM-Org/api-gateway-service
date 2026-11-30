@@ -1,0 +1,58 @@
+# Valkey with Sentinel: one primary and two replicas, with a Sentinel next to each (quorum 2). The start script
+# asks the Sentinels who the primary is before it decides a role, so a restarted pod 0 never comes back as a
+# second primary after a failover. The chart or operator the platform team picks may replace these files; it must
+# keep the invariants of tests/CLI/bats/deploy-platform.bats (assumption D23, ADR 0029).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: valkey-config
+  namespace: valkey
+  labels:
+    app.kubernetes.io/name: iam-valkey
+    app.kubernetes.io/part-of: iam
+data:
+  valkey.conf: |
+    port 6379
+    appendonly yes
+    dir /data
+    maxmemory-policy noeviction
+  sentinel.conf: |
+    port 26379
+    dir /tmp
+    sentinel resolve-hostnames yes
+    sentinel announce-hostnames yes
+    sentinel monitor iam iam-valkey-0.iam-valkey.valkey.svc 6379 2
+    sentinel down-after-milliseconds iam 5000
+    sentinel failover-timeout iam 15000
+    sentinel parallel-syncs iam 1
+  start-valkey.sh: |
+    #!/bin/sh
+    # Fails closed: when a Sentinel answers but the primary cannot be read, the pod exits and restarts instead of
+    # starting as a second primary. Only a cold start, with no Sentinel reachable at all, lets pod 0 be primary.
+    set -eu
+    export REDISCLI_AUTH="${VALKEY_PASSWORD}"
+    ordinal="${HOSTNAME##*-}"
+    sentinel() { valkey-cli -h iam-valkey-sentinel -p 26379 "$@"; }
+    primary=""
+    if [ "$(sentinel ping 2>/dev/null || true)" = "PONG" ]; then
+      primary="$(sentinel sentinel get-master-addr-by-name iam | head -n 1)"
+      case "${primary}" in
+        '' | *[!A-Za-z0-9.:-]*)
+          echo "Sentinel answered but returned no valid primary: '${primary}'" >&2
+          exit 1
+          ;;
+      esac
+    elif [ "${ordinal}" != "0" ]; then
+      primary="iam-valkey-0.iam-valkey.valkey.svc"
+    fi
+    if [ -n "${primary}" ] && [ "${primary}" != "${HOSTNAME}.iam-valkey.valkey.svc" ]; then
+      exec valkey-server /etc/valkey/valkey.conf --requirepass "${VALKEY_PASSWORD}" --masterauth "${VALKEY_PASSWORD}" --replica-announce-ip "${HOSTNAME}.iam-valkey.valkey.svc" --replicaof "${primary}" 6379
+    fi
+    exec valkey-server /etc/valkey/valkey.conf --requirepass "${VALKEY_PASSWORD}" --masterauth "${VALKEY_PASSWORD}" --replica-announce-ip "${HOSTNAME}.iam-valkey.valkey.svc"
+  start-sentinel.sh: |
+    #!/bin/sh
+    set -eu
+    # cat, not cp: cp keeps the read-only mode (0555) of the ConfigMap file, so the appends below and a restart fail.
+    cat /etc/valkey/sentinel.conf > /tmp/sentinel.conf
+    printf 'sentinel auth-pass iam %s\nrequirepass %s\n' "${VALKEY_PASSWORD}" "${VALKEY_PASSWORD}" >> /tmp/sentinel.conf
+    exec valkey-sentinel /tmp/sentinel.conf

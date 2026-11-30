@@ -109,13 +109,146 @@ fn the_credentials_are_accepted_as_hidden_flags() {
 }
 
 #[test]
+fn serve_takes_the_token_settings_as_flags() {
+    let cli = parse(&[
+        "serve",
+        "--jwt-public-keys-file",
+        "keys.pem",
+        "--jwt-issuer",
+        "issuer",
+        "--jwt-audience",
+        "audience",
+        "--jwt-clock-skew",
+        "10s",
+        "--max-token-lifetime",
+        "5m",
+        "--token-memo-capacity",
+        "5000",
+        "--token-memo-max-ttl",
+        "1m",
+        "--jwt-caller-audience",
+        "callers",
+        "--jwt-service-token-max-lifetime",
+        "2m",
+    ])
+    .unwrap();
+
+    let Command::Serve(args) = cli.command else {
+        panic!("expected serve");
+    };
+    assert_eq!(args.tokens.public_keys_file.as_deref(), Some("keys.pem"));
+    assert_eq!(args.tokens.issuer.as_deref(), Some("issuer"));
+    assert_eq!(args.tokens.audience.as_deref(), Some("audience"));
+    assert_eq!(args.tokens.clock_skew.as_deref(), Some("10s"));
+    assert_eq!(args.tokens.max_token_lifetime.as_deref(), Some("5m"));
+    assert_eq!(args.tokens.memo_capacity.as_deref(), Some("5000"));
+    assert_eq!(args.tokens.memo_max_ttl.as_deref(), Some("1m"));
+    assert_eq!(args.tokens.caller_audience.as_deref(), Some("callers"));
+    assert_eq!(
+        args.tokens.service_token_max_lifetime.as_deref(),
+        Some("2m")
+    );
+}
+
+#[test]
 fn check_config_takes_the_arguments_of_serve() {
     let cli = parse(&["check-config", "--app-port", "9000"]).unwrap();
 
     let Command::CheckConfig(args) = cli.command else {
         panic!("expected check-config");
     };
-    assert_eq!(args.app_port.as_deref(), Some("9000"));
+    assert_eq!(args.gateway.service.app_port.as_deref(), Some("9000"));
+    assert_eq!(args.mode, Mode::Control);
+}
+
+#[test]
+fn check_config_and_healthcheck_take_a_run_mode() {
+    let check = parse(&["check-config", "--mode", "gateway"]).unwrap();
+    let probe = parse(&["healthcheck", "--mode", "gateway"]).unwrap();
+    let default = parse(&["healthcheck"]).unwrap();
+
+    let (Command::CheckConfig(check), Command::Healthcheck(probe), Command::Healthcheck(default)) =
+        (check.command, probe.command, default.command)
+    else {
+        panic!("expected check-config and healthcheck");
+    };
+    assert_eq!(check.mode, Mode::Gateway);
+    assert_eq!(probe.mode, Mode::Gateway);
+    assert_eq!(default.mode, Mode::Control);
+}
+
+#[test]
+fn an_unknown_run_mode_is_a_usage_error() {
+    let error = parse(&["check-config", "--mode", "worker"]).unwrap_err();
+
+    assert_eq!(error.kind(), ErrorKind::InvalidValue);
+}
+
+#[test]
+fn gateway_takes_every_gateway_setting_as_a_flag() {
+    let cli = parse(&[
+        "gateway",
+        "--gateway-listen",
+        "0.0.0.0:1",
+        "--gateway-internal-listen",
+        "0.0.0.0:2",
+        "--gateway-probe-listen",
+        "0.0.0.0:3",
+        "--gateway-decision-listen",
+        "0.0.0.0:4",
+        "--gateway-mesh-listen",
+        "0.0.0.0:5",
+        "--gateway-tls-cert-file",
+        "cert.pem",
+        "--gateway-tls-key-file",
+        "key.pem",
+        "--pod-name",
+        "gateway-0",
+        "--pod-namespace",
+        "iam",
+        "--app-env",
+        "dev",
+    ])
+    .unwrap();
+
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(args.listen.as_deref(), Some("0.0.0.0:1"));
+    assert_eq!(args.internal_listen.as_deref(), Some("0.0.0.0:2"));
+    assert_eq!(args.probe_listen.as_deref(), Some("0.0.0.0:3"));
+    assert_eq!(args.decision_listen.as_deref(), Some("0.0.0.0:4"));
+    assert_eq!(args.mesh_listen.as_deref(), Some("0.0.0.0:5"));
+    assert_eq!(args.tls_cert_file.as_deref(), Some("cert.pem"));
+    assert_eq!(args.tls_key_file.as_deref(), Some("key.pem"));
+    assert_eq!(args.pod_name.as_deref(), Some("gateway-0"));
+    assert_eq!(args.pod_namespace.as_deref(), Some("iam"));
+    assert_eq!(args.service.app_env.as_deref(), Some("dev"));
+}
+
+#[test]
+fn the_gateway_settings_are_bound_to_their_variables_and_hide_their_values() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+
+    for (id, variable) in [
+        ("listen", "GATEWAY_LISTEN"),
+        ("internal_listen", "GATEWAY_INTERNAL_LISTEN"),
+        ("probe_listen", "GATEWAY_PROBE_LISTEN"),
+        ("decision_listen", "GATEWAY_DECISION_LISTEN"),
+        ("mesh_listen", "GATEWAY_MESH_LISTEN"),
+        ("tls_cert_file", "GATEWAY_TLS_CERT_FILE"),
+        ("tls_key_file", "GATEWAY_TLS_KEY_FILE"),
+        ("pod_name", "POD_NAME"),
+        ("pod_namespace", "POD_NAMESPACE"),
+    ] {
+        let argument = gateway
+            .get_arguments()
+            .find(|argument| argument.get_id() == id)
+            .unwrap();
+        assert_eq!(argument.get_env().unwrap(), variable);
+        assert!(argument.is_hide_env_values_set());
+    }
 }
 
 #[test]
@@ -174,6 +307,44 @@ fn healthcheck_takes_a_port_and_a_host() {
     };
     assert_eq!(args.port.as_deref(), Some("9100"));
     assert_eq!(args.host.as_deref(), Some("10.0.3.7"));
+}
+
+#[test]
+fn drain_takes_the_probe_listener_and_the_propagation_delay() {
+    let cli = parse(&[
+        "drain",
+        "--gateway-probe-listen",
+        "0.0.0.0:9100",
+        "--drain-propagation-delay",
+        "3s",
+    ])
+    .unwrap();
+
+    let Command::Drain(args) = cli.command else {
+        panic!("expected drain");
+    };
+    assert_eq!(args.probe_listen.as_deref(), Some("0.0.0.0:9100"));
+    assert_eq!(args.drain_propagation_delay.as_deref(), Some("3s"));
+}
+
+#[test]
+fn the_drain_settings_are_bound_to_their_variables() {
+    let command = Cli::command();
+    let drain = command.find_subcommand("drain").unwrap();
+
+    let listen = drain
+        .get_arguments()
+        .find(|argument| argument.get_id() == "probe_listen")
+        .unwrap();
+    let delay = drain
+        .get_arguments()
+        .find(|argument| argument.get_id() == "drain_propagation_delay")
+        .unwrap();
+
+    assert_eq!(listen.get_env().unwrap(), "GATEWAY_PROBE_LISTEN");
+    assert!(listen.is_hide_env_values_set());
+    assert_eq!(delay.get_env().unwrap(), "DRAIN_PROPAGATION_DELAY");
+    assert!(delay.is_hide_env_values_set());
 }
 
 #[rstest]
@@ -237,18 +408,67 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "AWS_ENDPOINT_URL_SQS",
         "AWS_REGION",
         "AWS_SECRET_ACCESS_KEY",
+        "BULK_CHUNK_ENTITIES",
+        "BULK_MAX_RECORDS_PER_SECOND",
         "DATABASE_ACQUIRE_TIMEOUT",
+        "DATABASE_LISTEN_URL",
         "DATABASE_MAX_CONNECTIONS",
         "DATABASE_STATEMENT_TIMEOUT",
         "DATABASE_URL",
         "HEALTH_PROBE_TIMEOUT",
+        "IAM_NAMESPACE",
         "HTTP_MAX_BODY_BYTES",
         "HTTP_REQUEST_TIMEOUT",
+        "JWT_AUDIENCE",
+        "JWT_CALLER_AUDIENCE",
+        "JWT_CLOCK_SKEW",
+        "JWT_ISSUER",
+        "JWT_PUBLIC_KEYS_FILE",
+        "JWT_SERVICE_TOKEN_MAX_LIFETIME",
+        "EVENTS_TOPIC",
+        "KAFKA_BOOTSTRAP_SERVERS",
+        "KAFKA_CA_FILE",
+        "KAFKA_CLIENT_ID",
+        "KAFKA_CONFIG_GATES",
+        "KAFKA_CONNECT_TIMEOUT",
+        "KAFKA_PROBE_SASL_PASSWORD",
+        "KAFKA_PROBE_SASL_USERNAME",
+        "KAFKA_REQUEST_TIMEOUT",
+        "KAFKA_RETRY_DELAY",
+        "KAFKA_SASL_MECHANISM",
+        "KAFKA_SASL_PASSWORD",
+        "KAFKA_SASL_USERNAME",
+        "KAFKA_SECURITY_PROTOCOL",
+        "KAFKA_TRANSACTION_TIMEOUT",
+        "POD_NAME",
+        "POLICY_TOPIC",
+        "PUBLISH_WAIT_TIMEOUT",
+        "ANTI_ENTROPY_HEAD_INTERVAL",
+        "ANTI_ENTROPY_FULL_INTERVAL",
+        "LOKI_QUERY_URL",
+        "LOKI_TENANT_ID",
+        "ACCESS_LOG_QUERY_MAX_RANGE",
+        "ACCESS_LOG_QUERY_TIMEOUT",
+        "ACCESS_LOG_CURSOR_KEY",
+        "SYNC_FENCE_MARGIN",
+        "SYNC_FENCE_POD_DISCOVERY",
+        "SYNC_FENCE_STATIC_PODS",
+        "GATEWAY_NAMESPACE",
+        "GATEWAY_FLEET_LABEL",
+        "FRESHNESS_HARD_BOUND",
         "LOG_LEVEL",
+        "MAINTENANCE_INTERVAL",
+        "MAX_TOKEN_LIFETIME",
+        "ORPHANED_GRANT_RETENTION",
+        "ROUTE_CONFIGURATION_MAX_ROUTES",
         "SHUTDOWN_GRACE_PERIOD",
         "SQS_CONNECT_TIMEOUT",
         "SQS_MAX_ATTEMPTS",
         "SQS_OPERATION_TIMEOUT",
+        "TOKEN_MEMO_CAPACITY",
+        "TOKEN_MEMO_MAX_TTL",
+        "USER_EVENTS_CONSUMER_GROUP",
+        "USER_EVENTS_TOPIC",
     ];
     expected.sort_unstable();
     assert_eq!(variables, expected);
@@ -305,4 +525,145 @@ fn the_migrate_and_healthcheck_settings_are_bound_to_their_variables() {
     assert!(port.is_hide_env_values_set());
     assert_eq!(host.get_env().unwrap(), "APP_HOST");
     assert!(host.is_hide_env_values_set());
+}
+
+#[test]
+fn iam_bootstrap_takes_the_service_settings_and_one_subject_option() {
+    let user = parse(&[
+        "iam-bootstrap",
+        "--admin-user",
+        "0190f2a8-7b3c-7d4e-8f10-1234567890ab",
+        "--database-url",
+        "postgres://u@h/d",
+    ])
+    .unwrap();
+    let service = parse(&["iam-bootstrap", "--admin-service", "schemathesis"]).unwrap();
+
+    let Command::IamBootstrap(user) = user.command else {
+        panic!("expected iam-bootstrap");
+    };
+    let Command::IamBootstrap(service) = service.command else {
+        panic!("expected iam-bootstrap");
+    };
+    assert_eq!(
+        user.admin_user.as_deref(),
+        Some("0190f2a8-7b3c-7d4e-8f10-1234567890ab")
+    );
+    assert_eq!(user.admin_service, None);
+    assert_eq!(
+        user.service.database.url.as_deref(),
+        Some("postgres://u@h/d")
+    );
+    assert_eq!(service.admin_service.as_deref(), Some("schemathesis"));
+    assert_eq!(service.admin_user, None);
+}
+
+#[test]
+fn iam_bootstrap_takes_an_iam_host_and_the_repair_flag() {
+    let seeded = parse(&[
+        "iam-bootstrap",
+        "--admin-user",
+        "0190f2a8-7b3c-7d4e-8f10-1234567890ab",
+        "--iam-host",
+        "iam.example.test",
+    ])
+    .unwrap();
+    let repair = parse(&[
+        "iam-bootstrap",
+        "--repair-routes",
+        "--iam-host",
+        "iam.example.test",
+    ])
+    .unwrap();
+    let plain = parse(&["iam-bootstrap", "--admin-service", "schemathesis"]).unwrap();
+
+    let (
+        Command::IamBootstrap(seeded),
+        Command::IamBootstrap(repair),
+        Command::IamBootstrap(plain),
+    ) = (seeded.command, repair.command, plain.command)
+    else {
+        panic!("expected iam-bootstrap");
+    };
+    assert_eq!(seeded.iam_host.as_deref(), Some("iam.example.test"));
+    assert!(!seeded.repair_routes);
+    assert_eq!(repair.iam_host.as_deref(), Some("iam.example.test"));
+    assert!(repair.repair_routes);
+    assert_eq!(plain.iam_host, None);
+    assert!(!plain.repair_routes);
+}
+
+#[test]
+fn iam_bootstrap_accepts_neither_or_both_options_because_the_command_reports_them() {
+    assert!(parse(&["iam-bootstrap"]).is_ok());
+    assert!(parse(&["iam-bootstrap", "--admin-user", "x", "--admin-service", "y"]).is_ok());
+}
+
+#[test]
+fn the_endpoint_discovery_settings_are_bound_to_their_variables_and_hide_their_values() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+
+    for (id, variable) in [
+        ("upstream_discovery", "UPSTREAM_DISCOVERY"),
+        (
+            "upstream_static_endpoints_file",
+            "UPSTREAM_STATIC_ENDPOINTS_FILE",
+        ),
+        ("upstream_zone_aware", "UPSTREAM_ZONE_AWARE"),
+        ("gateway_zone", "GATEWAY_ZONE"),
+    ] {
+        let argument = gateway
+            .get_arguments()
+            .find(|argument| argument.get_id() == id)
+            .unwrap();
+        assert_eq!(argument.get_env().unwrap(), variable);
+        assert!(argument.is_hide_env_values_set());
+    }
+}
+
+#[test]
+fn the_gateway_parses_the_endpoint_discovery_flags() {
+    let cli = parse(&[
+        "gateway",
+        "--upstream-discovery",
+        "static",
+        "--upstream-static-endpoints-file",
+        "endpoints.json",
+        "--upstream-zone-aware",
+        "false",
+        "--gateway-zone",
+        "zone-a",
+    ])
+    .unwrap();
+
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(args.upstream_discovery.as_deref(), Some("static"));
+    assert_eq!(
+        args.upstream_static_endpoints_file.as_deref(),
+        Some("endpoints.json")
+    );
+    assert_eq!(args.upstream_zone_aware.as_deref(), Some("false"));
+    assert_eq!(args.gateway_zone.as_deref(), Some("zone-a"));
+}
+
+#[test]
+fn the_proxy_protocol_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_proxy_protocol")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_PROXY_PROTOCOL");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-proxy-protocol", "true"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(args.gateway_proxy_protocol.as_deref(), Some("true"));
 }

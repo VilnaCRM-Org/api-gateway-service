@@ -1,0 +1,254 @@
+# Network policy of namespace iam (architecture.md section 16.8). Everything is denied first, then each flow is allowed.
+# The kubelet probes the pods from its own node, which the VPC CNI network policy engine never blocks.
+# Namespaces opt in through the label vilnacrm.io/iam-role, whose value is upstream (upstream namespaces),
+# decision-caller (callers of the decision API) or microservice (east-west callers).
+# The three NLB subnet CIDRs below are placeholders: replace them with the subnets of the load balancer.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: iam
+spec:
+  # prettier-ignore
+  podSelector: { }
+  policyTypes: [Ingress, Egress]
+---
+# iam-control admits ingress only from gateway pods and from Jobs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-control-ingress
+  namespace: iam
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: iam-control
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: iam-gateway
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: job
+      ports:
+        - protocol: TCP
+          port: 8081
+---
+# Gateway ports: 8443 (public) and 9092 (probes, metrics) from the NLB subnets, 9092 also from monitoring,
+# 9090 (internal) from iam-control and gateway pods only, 9091 (decision API) from decision-API caller namespaces,
+# 8444 (east-west) from microservice namespaces.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-gateway-ingress
+  namespace: iam
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: iam-gateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.0.0.0/24
+        - ipBlock:
+            cidr: 10.0.1.0/24
+        - ipBlock:
+            cidr: 10.0.2.0/24
+      ports:
+        - protocol: TCP
+          port: 8443
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam-control
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: iam-gateway
+      ports:
+        - protocol: TCP
+          port: 9090
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              vilnacrm.io/iam-role: decision-caller
+      ports:
+        - protocol: TCP
+          port: 9091
+    - from:
+        - ipBlock:
+            cidr: 10.0.0.0/24
+        - ipBlock:
+            cidr: 10.0.1.0/24
+        - ipBlock:
+            cidr: 10.0.2.0/24
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 9092
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              vilnacrm.io/iam-role: microservice
+      ports:
+        - protocol: TCP
+          port: 8444
+---
+# Gateway egress: DNS, Kafka, Valkey, the Loki distributor, upstream namespaces, gateway pods on 9090, iam-control
+# on 8081 (the seeded IAM upstream) and the Kubernetes API. The gateway holds no database Secret and has no rule for PostgreSQL, so that egress is denied.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-gateway-egress
+  namespace: iam
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: iam-gateway
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kafka
+      ports:
+        - protocol: TCP
+          port: 9093
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: valkey
+      ports:
+        - protocol: TCP
+          port: 6379
+        - protocol: TCP
+          port: 26379
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: loki
+      ports:
+        - protocol: TCP
+          port: 3100
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              vilnacrm.io/iam-role: upstream
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: iam-gateway
+      ports:
+        - protocol: TCP
+          port: 9090
+    # The seeded upstream iam-control: the pods of the namespace on the container port of the Service.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam-control
+      ports:
+        - protocol: TCP
+          port: 8081
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# iam-control egress: DNS, PostgreSQL, Kafka, the Loki query frontend, gateway pods on 9090 (Sync-Fence) and
+# HTTPS for the Kubernetes API and the message broker.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-control-egress
+  namespace: iam
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: iam-control
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kafka
+      ports:
+        - protocol: TCP
+          port: 9093
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: loki
+      ports:
+        - protocol: TCP
+          port: 3100
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: iam-gateway
+      ports:
+        - protocol: TCP
+          port: 9090
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# The Jobs reach DNS and PostgreSQL only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iam-jobs-egress
+  namespace: iam
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: job
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+      ports:
+        - protocol: TCP
+          port: 5432

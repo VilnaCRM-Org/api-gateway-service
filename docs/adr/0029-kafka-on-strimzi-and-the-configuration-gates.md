@@ -1,0 +1,33 @@
+# 0029. Kafka on Strimzi and the configuration gates
+
+Status: accepted.
+
+Planning decisions: sections 9.1, 17.11 and 17.12 of `specs/8-iam-scaffolding-and-spikes/architecture.md` and requirements FR-53, FR-72, FR-88 and NFR-25 of its `prd.md`. Story 15.4 ships the platform resources; this record is added with it.
+
+## Context
+
+The gateway refuses to become ready unless the state topic has exactly the configuration the design relies on (FR-72), and `iam-control` refuses to publish unless the topic ACLs and the broker authorizer are as designed. The gates only detect drift: something has to put the cluster into the gated configuration in the first place, and that something must be reviewed like code. A topic created by the service, or by `auto.create.topics.enable`, would take broker defaults (a different cleanup policy, several partitions, no minimum in-sync replicas) and fail the gates at the worst moment.
+
+## Decision
+
+- Kafka runs on Strimzi in KRaft mode, on Kafka 4.0.0 with `metadataVersion` 4.0-IV3. The required operator version is Strimzi 0.47.0, which supports Kafka 4.0.x; an older operator leaves the `Kafka` resource not ready. The KIP-848 consumer group protocol that the User service consumer joins with is generally available in Kafka 4.0 and enabled by default, so the manifest sets no `group.coordinator.rebalance.protocols` key (on Kafka 3.9 it was an early-access preview that needed the key). Three brokers, one per zone with rack awareness on `topology.kubernetes.io/zone`, and three controllers in a separate node pool. The broker defaults are replication factor 3, `min.insync.replicas` 2, unclean leader election off and automatic topic creation off. The TLS listener authenticates with `scram-sha-512`, and `authorization.type: simple` runs with `allow.everyone.if.no.acl.found: false`, so a principal without an ACL can do nothing.
+- Topics are `KafkaTopic` resources that the Topic Operator reconciles. `iam.policy.state.v1` has one partition, three replicas and each setting of section 9.1 of the architecture; `iam.events.v1` is a delete-policy topic with seven days of retention. The service never creates a topic.
+- Principals are `KafkaUser` resources. Only `iam-control` writes the IAM topics; it also reads the state topic by `assign` without a group ACL and may `DescribeConfigs` on the cluster for the authorizer check. Both gateway principals read and describe the state topic and nothing else. Strimzi quotas apply per user, so the bootstrap read has its own principal, `iam-gateway-bootstrap`, the only one with a `consumerByteRate` quota.
+- Valkey is one primary and two replicas with Sentinel, one pod per zone, behind a NetworkPolicy that admits the gateway pods only. The gateway reaches it over TLS: `RATE_LIMIT_STORE_URL` accepts `rediss://` and `rediss+sentinel://` (the `redis` crate with its rustls feature) and `RATE_LIMIT_STORE_CA_FILE` names the CA that signed the server certificate, so the password and the rate-limit traffic no longer cross namespaces in cleartext. The server side is the Secret `valkey-tls` mounted into the server and Sentinel containers, `tls-port` 6380 and 26380, and `tls-replication yes`, `tls-auth-clients no` (clients authenticate with the password, the certificate only protects the channel), documented in `docs/operations.md`. Loki keeps the `access` lane 90 days and the `audit` lane 400 days with structured metadata enabled (NFR-25). A Grafana Alloy DaemonSet parses the gateway's JSON lines and sets the five fixed labels `app`, `env`, `lane`, `decision` and `upstream`, and drops every other label.
+- Like the manifests of [ADR 0028](0028-kubernetes-on-eks-nlb-with-tls-in-the-pod.md), the resources are plain, already-rendered YAML under `deploy/platform/`. The Strimzi operator, the Valkey chart or operator and the Loki chart are assumptions of the platform team; what they run must keep the invariants that the configuration gates of FR-72 check at runtime. A Bats file that would check the manifests with `grep` and `awk` (named `deploy-platform.bats`) is not in the repository: creating a file under the protected directory `tests/CLI/bats/` needs an approved configuration change, so the invariants are reviewed by hand until that change is made.
+- The raised `containerLogMaxSize` on the gateway node pool is a kubelet setting and is documented in `docs/operations.md`, not expressed as a manifest.
+
+## Consequences
+
+- A change to a broker default, a topic setting, an ACL, a quota, a retention period or a label of the pipeline fails the Bats suite until the suite and this record change with it, so the configuration gates and the manifests cannot drift apart unseen.
+- Compose runs a single PLAINTEXT broker without ACLs, so only these checks and the EKS stories exercise the ACLs.
+- The quota figure and the storage sizes are estimates until Story 16.7 measures them.
+
+## Alternatives considered
+
+| Option | Outcome | Reason |
+| --- | --- | --- |
+| Create the topics from the service at startup | rejected | the service would need cluster-level rights, and a race with the Topic Operator could leave broker defaults in place |
+| One gateway principal for the tail and the bootstrap | rejected | a per-user quota would throttle the tail fetches that prove freshness |
+| Amazon MSK instead of Strimzi | rejected | the ACL and authorizer checks of FR-72 are written against the Strimzi `Kafka` configuration, and Strimzi keeps the topics as reviewed resources |
+| A label for every id in the access log | rejected | one label value per subject or request would explode the Loki index; ids stay in the line or in structured metadata |

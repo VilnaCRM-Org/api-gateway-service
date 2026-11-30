@@ -146,10 +146,40 @@ async fn a_body_without_the_json_media_type_is_a_415_problem(#[case] uri: &str) 
 #[case("/api-json")]
 #[case("/validated-json")]
 #[tokio::test]
-async fn an_unknown_field_is_a_422_about_blank_problem(#[case] uri: &str) {
+async fn an_unknown_field_is_a_422_validation_problem(#[case] uri: &str) {
     let reply = send(post_json(uri, r#"{"displayName":"x","itemCount":1,"x":1}"#)).await;
 
-    assert_problem(&reply, StatusCode::UNPROCESSABLE_ENTITY, "about:blank");
+    assert_problem(
+        &reply,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "/problems/validation-failed",
+    );
+    assert_eq!(reply.json()["violations"][0]["propertyPath"], "x");
+    assert_eq!(reply.json()["violations"][0]["code"], "unknown");
+}
+
+#[rstest]
+#[case::missing_field(r#"{"displayName":"x"}"#, "itemCount", "required")]
+#[case::wrong_type(r#"{"displayName":"x","itemCount":"many"}"#, "itemCount", "type")]
+#[tokio::test]
+async fn a_body_that_does_not_fit_the_type_is_a_validation_problem_without_serde_text(
+    #[case] body: &str,
+    #[case] path: &str,
+    #[case] code: &str,
+) {
+    let reply = send(post_json("/validated-json", body)).await;
+
+    assert_problem(
+        &reply,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "/problems/validation-failed",
+    );
+    let body = reply.json();
+    let violation = &body["violations"][0];
+    assert_eq!(violation["propertyPath"], path);
+    assert_eq!(violation["code"], code);
+    assert!(!reply.body.contains("serde"));
+    assert!(!reply.body.contains("line 1"));
 }
 
 #[tokio::test]

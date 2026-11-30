@@ -20,6 +20,14 @@ indent_style = tab
 [*.{bats,bash,sh}]
 indent_size = 2
 
+# Gherkin files in features/ use two-space steps, as on main.
+[*.feature]
+indent_size = 2
+
+# Cargo writes Cargo.lock; its layout is not ours to choose.
+[Cargo.lock]
+indent_size = unset
+
 [{features/health_check.feature,.github/graphql-spec/spec,.github/openapi-spec/spec.yaml}]
 insert_final_newline = unset
 trim_trailing_whitespace = unset

@@ -1,0 +1,59 @@
+# Upstream namespaces admit ingress only from gateway pods (architecture.md section 16.8). This is mandatory for
+# core-service, which has no authentication of its own. Add one default-deny and one allow policy per upstream
+# namespace, and label the namespace vilnacrm.io/iam-role=upstream so that gateway egress reaches it.
+# Egress of the upstream pods is not restricted here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: user-service
+spec:
+  # prettier-ignore
+  podSelector: { }
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-from-iam-gateway
+  namespace: user-service
+spec:
+  # prettier-ignore
+  podSelector: { }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: iam
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: iam-gateway
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: core-service
+spec:
+  # prettier-ignore
+  podSelector: { }
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-from-iam-gateway
+  namespace: core-service
+spec:
+  # prettier-ignore
+  podSelector: { }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: iam
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: iam-gateway

@@ -1,0 +1,19 @@
+# The decision API only (architecture.md section 17.2); callers are admitted by namespace label.
+apiVersion: v1
+kind: Service
+metadata:
+  name: iam-gateway-decision
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-gateway-decision
+    app.kubernetes.io/part-of: iam-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: iam-gateway
+    app.kubernetes.io/part-of: iam-gateway
+  ports:
+    - name: decision
+      port: 9091
+      targetPort: 9091
+      protocol: TCP

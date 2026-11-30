@@ -12,3 +12,13 @@ services:
   localstack:
     ports: !reset []
     restart: 'no'
+  kafka:
+    ports: !reset []
+    restart: 'no'
+  # The gateway smoke job runs the data plane's Valkey and Loki in the development project at the same host ports.
+  valkey:
+    ports: !reset []
+    restart: 'no'
+  loki:
+    ports: !reset []
+    restart: 'no'

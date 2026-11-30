@@ -16,5 +16,25 @@ These records explain why the structure of the template is what it is. Each one 
 | [0010](0010-workflow-layout.md) | Workflow layout | DD-08, DD-13 |
 | [0011](0011-release-flow.md) | Release flow | DD-11, DD-12 |
 | [0012](0012-container-images.md) | Container images | DD-19, DD-20 |
+| [0013](0013-iam-bounded-context.md) | IAM bounded context `authorization/iam`, with the gateway as modules inside it | IAM architecture section 3, research section 2.5 (owner item D19) |
+| [0014](0014-postgresql-and-replicated-policy-snapshot.md) | PostgreSQL as system of record and an in-process replicated policy snapshot instead of DynamoDB and DAX | IAM architecture section 13, research section 5 |
+| [0015](0015-iam-is-the-api-gateway-split-planes-one-image-two-run-modes.md) | IAM is the API gateway: split planes, one image, two run modes | IAM architecture sections 3 and 20, FR-45, FR-54, FR-55, FR-67, NFR-31 |
+| [0016](0016-token-validation-without-persistence-or-liveness-calls.md) | Token validation at the gateway without token persistence or liveness calls | IAM architecture sections 4.2, 7 and 16.1, FR-15, FR-55, NFR-6, NFR-20 |
+| [0017](0017-policy-state-topic-transactional-outbox-and-fenced-relay.md) | Policy state topic, transactional outbox and fenced Kafka relay | IAM architecture sections 6.1, 9.1 to 9.3 and 15.1, FR-2, FR-46, FR-47, FR-70 |
+| [0018](0018-permission-catalogue-generated-from-specifications.md) | Permission catalogue generated from OpenAPI and GraphQL specifications | IAM architecture section on the catalogue, FR-1, FR-2, FR-32, FR-36, FR-38 |
+| [0019](0019-security-audit-log-and-access-decision-log.md) | Security audit log in PostgreSQL and access-decision log in Loki | IAM architecture sections 12 to 13, FR-49, FR-50, FR-52, NFR-24 |
+| [0020](0020-effective-permissions-composed-at-check-time.md) | Effective permissions composed at check time | IAM architecture section 6, FR-1, FR-39, NFR-16 |
+| [0021](0021-rest-and-graphql-parity.md) | REST and GraphQL parity for IAM operations | IAM architecture sections 5.5 and 8, FR-1, FR-19, NFR-7 |
+| [0022](0022-security-controls-of-iam-and-the-gateway-edge.md) | Security controls of IAM and the gateway edge, with the OWASP API Top 10, IAM-specific and edge risks mapped to requirements and tests | IAM architecture sections 16.1 to 16.10, FR-3, FR-4, FR-5, FR-25, FR-67, FR-68, NFR-22, NFR-40 |
+| [0023](0023-allow-list-additions-for-the-gateway.md) | Allow-list additions for the gateway | IAM architecture section 3.1, NFR-6 |
+| [0024](0024-freshness-contract.md) | Freshness contract: watermark proof, replica-quorum epoch check, `T_hard` and Sync-Fence (proposed) | IAM architecture sections 9.5 to 9.8, FR-73, NFR-36 |
+| [0025](0025-kafka-scope-and-inbound-user-service-events.md) | Kafka scope (amended) and inbound User service events | IAM architecture sections 10.2 and 15.3, FR-18, NFR-19 |
+| [0026](0026-krafka-as-the-kafka-client.md) | krafka as the Kafka client: phase-0 spike results and rdkafka fallback | IAM architecture section 20.4, NFR-30 |
+| [0027](0027-rate-limiting-with-valkey-and-its-degradation.md) | Rate limiting with Valkey and its degradation: GCRA script, store timeout, breaker and conservative local limit | IAM architecture section on rate limiting, FR-63, FR-65, NFR-42 |
+| [0028](0028-kubernetes-on-eks-nlb-with-tls-in-the-pod.md) | Kubernetes on EKS: NLB with TLS in the pod, probes, AZ-aware readiness, zone-aware routing | IAM architecture sections 17.1 to 17.10, FR-88, NFR-39 |
+| [0029](0029-kafka-on-strimzi-and-the-configuration-gates.md) | Kafka on Strimzi and the configuration gates | IAM architecture sections 9.1, 17.11 and 17.12, FR-53, FR-72, FR-88, NFR-25 |
+| [0030](0030-streams-through-the-gateway-websocket-sse-and-graphql-subscriptions.md) | Streams through the gateway: WebSocket, SSE and GraphQL subscriptions | IAM architecture sections 8.5 and 8.6, FR-61, FR-62 |
+| [0031](0031-first-release-sizing-and-deferred-large-fleet-mechanisms.md) | First-release sizing for 1,000 rps and deferred large-fleet mechanisms (estimates until Stories 16.7 and 16.8 run) | IAM architecture sections 17.3, 17.4, 17.7, 20.2 and 20.6, NFR-33, NFR-34, NFR-38, NFR-39 |
+| [0032](0032-forwarding-client-credentials-needs-its-own-grant-key.md) | Forwarding client credentials needs its own grant key: `iam:upstream:credentials` | IAM requirements FR-4, FR-56, FR-68, owner decision of 2026-11-29 |
 
-A downstream service keeps its own records in this directory next to the twelve of the template. To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above.
+A downstream service keeps its own records in this directory next to the twelve of the template and the twenty of the IAM gateway (0013 to 0032). To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above.

@@ -3,3 +3,39 @@
 #   # <date of acceptance>: <reason>. Review by <review date, at most three months later>.
 #   <commit>:<file>:<rule>:<line>      (history finding) or <file>:<rule>:<line> (working file)
 # A real secret is never accepted: revoke and rotate it, then remove it from the history.
+
+# 2026-11-29: the sample Sec-WebSocket-Key of RFC 6455 section 1.3 (dGhlIHNhbXBsZSBub25jZQ==, the base64 of "the sample nonce") in the WebSocket upgrade requests of tests; it is a public protocol example, not a credential. Review by 2027-02-28.
+206fcf740ad2805fe7530b7216ff0d27f7869098:crates/service/src/bootstrap/gateway/pipeline/socket/tests.rs:generic-api-key:263
+206fcf740ad2805fe7530b7216ff0d27f7869098:crates/service/tests/integration/gateway_graphql_ws.rs:generic-api-key:1302
+31aee37f7da02d7995ced0745b2143b9c40c5543:crates/service/tests/integration/gateway_graphql_ws/smuggling.rs:generic-api-key:276
+804a96b5127831e0c118aa809d8d3290900e7810:crates/service/src/bootstrap/gateway/upstream/stream/tests.rs:generic-api-key:60
+804a96b5127831e0c118aa809d8d3290900e7810:crates/service/tests/integration/gateway_streams.rs:generic-api-key:419
+804a96b5127831e0c118aa809d8d3290900e7810:tests/e2e/gateway_streams.rs:generic-api-key:485
+crates/service/src/bootstrap/gateway/pipeline/socket/tests.rs:generic-api-key:297
+crates/service/src/bootstrap/gateway/upstream/stream/tests.rs:generic-api-key:63
+crates/service/tests/integration/gateway_graphql_ws.rs:generic-api-key:1562
+crates/service/tests/integration/gateway_graphql_ws/smuggling.rs:generic-api-key:276
+crates/service/tests/integration/gateway_streams.rs:generic-api-key:506
+tests/e2e/gateway_streams.rs:generic-api-key:624
+
+# 2026-11-29: a fake three-part JWT-shaped string (a header, the claims {"sub":"1"} and the text "signature", with no valid signature) in the redaction tests, which prove that such a token is removed from a text. Review by 2027-02-28.
+679c62c3d6b915fb8cfa03f380282bb7d9fa4fad:crates/authorization/iam/domain/src/value_object/text/tests.rs:generic-api-key:25
+68e652500be1902c8117083fd7396e1b74079c92:crates/authorization/iam/domain/src/value_object/audit_summary/tests.rs:generic-api-key:30
+764058f3010fa5facd47074e5d387fd5df5e971d:crates/authorization/iam/application/src/security_audit_reads/tests.rs:generic-api-key:149
+crates/authorization/iam/application/src/security_audit_reads/tests.rs:generic-api-key:149
+crates/authorization/iam/domain/src/value_object/audit_summary/tests.rs:generic-api-key:30
+crates/authorization/iam/domain/src/value_object/text/tests.rs:generic-api-key:25
+
+# 2026-11-29: an example Idempotency-Key value (a readable business label, not a credential) in the requests of docs/requests.http. Review by 2027-02-28.
+5a5a9a44d3c43a9904d27fd4fba7e401e3722fb7:docs/requests.http:generic-api-key:374
+5a5a9a44d3c43a9904d27fd4fba7e401e3722fb7:docs/requests.http:generic-api-key:388
+5f06a439fc9a13da2226167626dfb18514f42e21:docs/requests.http:generic-api-key:307
+5f06a439fc9a13da2226167626dfb18514f42e21:docs/requests.http:generic-api-key:323
+docs/requests.http:generic-api-key:367
+docs/requests.http:generic-api-key:378
+docs/requests.http:generic-api-key:632
+docs/requests.http:generic-api-key:648
+docs/requests.http:generic-api-key:654
+docs/requests.http:generic-api-key:668
+f6fe10de3f59805393120453dede9df4ee51818b:docs/requests.http:generic-api-key:367
+f6fe10de3f59805393120453dede9df4ee51818b:docs/requests.http:generic-api-key:378

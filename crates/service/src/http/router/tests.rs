@@ -6,15 +6,47 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use health_check_domain::{Dependency, HealthProbe};
 use http_body_util::BodyExt as _;
+use iam_application::MaintenanceSettings;
+use iam_domain::{BulkChunker, BulkPacing};
+use iam_infrastructure::BufferedRejectedAttemptLog;
 use serde_json::Value;
+use test_support::access_log_query::FakeAccessLogQuery;
+use test_support::access_token::{DEVELOPMENT_PUBLIC_KEYS_FILE, FakeAccessTokenVerifier};
+use test_support::anti_entropy::FakePolicyLogTail;
+use test_support::bulk_operation::{FakeBulkOperationRepository, FakeBulkRoleTargetStore};
+use test_support::change_receipt::FakeChangeReceiptRepository;
 use test_support::clock::FixedClock;
+use test_support::expired_revocation_store::FakeExpiredRevocationStore;
+use test_support::graphql_permission::FakeGraphQlPermissionRepository;
+use test_support::graphql_spec::FakeGraphQlSpecRepository;
 use test_support::id::SequenceUuidGenerator;
+use test_support::idempotency::FakeIdempotencyRepository;
+use test_support::maintenance_store::FakeMaintenanceStore;
+use test_support::openapi_spec::FakeOpenApiSpecRepository;
+use test_support::policy_epoch::FakePolicyEpochRepository;
+use test_support::policy_read::FakePolicyReadRepository;
+use test_support::policy_state_inventory::FakePolicyStateInventory;
 use test_support::probe::StubProbe;
+use test_support::rate_policy::FakeRatePolicyRepository;
 use test_support::repository::InMemoryExampleApiResourceRepository;
+use test_support::request_digester::FakeRequestDigester;
+use test_support::rest_permission::FakeRestPermissionRepository;
+use test_support::revocation::FakeRevocationRepository;
+use test_support::role::FakeRoleRepository;
+use test_support::route::FakeRouteRepository;
+use test_support::security_audit::FakeSecurityAuditLog;
+use test_support::singleton_leadership::FakeSingletonLeadership;
+use test_support::startup_lock::FakeStartupLock;
+use test_support::task_state::FakeTaskStateRepository;
+use test_support::token::FakeTokenRepository;
+use test_support::token_lifetime_floor::FakeTokenLifetimeFloor;
+use test_support::unit_of_work::FakeIamUnitOfWork;
+use test_support::upstream::FakeUpstreamRepository;
+use test_support::user_role::FakeUserRoleRepository;
 
 use crate::bootstrap::{Adapters, event_bus, router};
-use crate::cli::ServeArgs;
-use crate::config::Config;
+use crate::cli::{KafkaArgs, ServeArgs};
+use crate::config::{BulkSettings, Config};
 use crate::graphql::handler::EXPLORER_CONTENT_SECURITY_POLICY;
 use crate::http::docs::DOCS_CONTENT_SECURITY_POLICY;
 use crate::http::security_headers::DEFAULT_CONTENT_SECURITY_POLICY;
@@ -38,6 +70,14 @@ fn config(app_env: &str) -> Config {
         ..ServeArgs::default()
     };
     args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned());
+    args.tokens.public_keys_file = Some(DEVELOPMENT_PUBLIC_KEYS_FILE.to_owned());
+    args.access_log_query.loki_query_url = Some("http://127.0.0.1:1".to_owned());
+    args.kafka = KafkaArgs {
+        bootstrap_servers: Some("127.0.0.1:1".to_owned()),
+        sasl_username: Some("iam-control".to_owned()),
+        sasl_password: Some("unused".to_owned()),
+        ..KafkaArgs::default()
+    };
     Config::from_args(args).unwrap()
 }
 
@@ -49,6 +89,47 @@ fn adapters() -> Adapters {
     ];
     Adapters {
         repository: Arc::new(InMemoryExampleApiResourceRepository::new()),
+        policy_epochs: Arc::new(FakePolicyEpochRepository::new()),
+        policy_reads: Arc::new(FakePolicyReadRepository::new()),
+        bulk_operations: Arc::new(FakeBulkOperationRepository::new()),
+        bulk_targets: Arc::new(FakeBulkRoleTargetStore::new()),
+        bulk: BulkSettings {
+            chunker: BulkChunker::new(1_000).unwrap(),
+            pacing: BulkPacing::new(2_000).unwrap(),
+        },
+        policy_inventory: Arc::new(FakePolicyStateInventory::new()),
+        policy_tail: Arc::new(FakePolicyLogTail::with(Vec::new())),
+        security_audit_log: Arc::new(FakeSecurityAuditLog::new()),
+        access_log_query: Arc::new(FakeAccessLogQuery::new()),
+        rejected_attempts: Arc::new(BufferedRejectedAttemptLog::new()),
+        startup_lock: Arc::new(FakeStartupLock::new()),
+        singleton_leadership: Arc::new(FakeSingletonLeadership::leading()),
+        maintenance_store: Arc::new(FakeMaintenanceStore::new()),
+        expired_revocations: Arc::new(FakeExpiredRevocationStore::new()),
+        task_states: Arc::new(FakeTaskStateRepository::new()),
+        maintenance: MaintenanceSettings::default(),
+        outbox_relay: None,
+        change_receipts: Arc::new(FakeChangeReceiptRepository::new()),
+        idempotency_records: Arc::new(FakeIdempotencyRepository::new()),
+        roles: Arc::new(FakeRoleRepository::new()),
+        upstreams: Arc::new(FakeUpstreamRepository::new()),
+        routes: Arc::new(FakeRouteRepository::new()),
+        rate_policies: Arc::new(FakeRatePolicyRepository::new()),
+        propagation: None,
+        user_events: None,
+        unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
+        write_unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
+        request_digester: Arc::new(FakeRequestDigester),
+        user_roles: Arc::new(FakeUserRoleRepository::new()),
+        graphql_specs: Arc::new(FakeGraphQlSpecRepository::new()),
+        openapi_specs: Arc::new(FakeOpenApiSpecRepository::new()),
+        graphql_permissions: Arc::new(FakeGraphQlPermissionRepository::new()),
+        rest_permissions: Arc::new(FakeRestPermissionRepository::new()),
+        access_tokens: Arc::new(FakeAccessTokenVerifier::new()),
+        tokens: Arc::new(FakeTokenRepository::new()),
+        revocations: Arc::new(FakeRevocationRepository::new()),
+        token_lifetime_floor: Arc::new(FakeTokenLifetimeFloor::new()),
+        max_token_lifetime: Duration::from_mins(15),
         probes,
         event_bus: event_bus(),
         clock: Arc::new(FixedClock::at(std::time::SystemTime::UNIX_EPOCH)),
@@ -287,6 +368,37 @@ async fn a_body_over_the_limit_is_the_413_problem() {
     assert_common_headers(&answer, DEFAULT_CONTENT_SECURITY_POLICY, "413");
 }
 
+#[tokio::test]
+async fn a_graphql_body_is_read_up_to_the_limit_of_its_route() {
+    let mut config = config("test");
+    config.max_body_bytes = 1024;
+    let app = router(adapters(), &config).unwrap();
+    let query = |padding: usize| {
+        format!(
+            r#"{{"query":"{{ __typename }}","variables":{{"padding":"{}"}}}}"#,
+            "x".repeat(padding)
+        )
+    };
+
+    let read = send_to(
+        &app,
+        request(Method::POST, "/api/graphql", Some(&query(2048))),
+    )
+    .await;
+    let refused = send_to(
+        &app,
+        request(
+            Method::POST,
+            "/api/graphql",
+            Some(&query(super::GRAPHQL_BODY_LIMIT_BYTES)),
+        ),
+    )
+    .await;
+
+    assert_ne!(read.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_request_over_its_budget_is_the_503_problem() {
     let mut config = config("test");
@@ -411,9 +523,12 @@ async fn no_response_is_compressed_and_no_other_protocol_is_advertised() {
     }
 }
 
-/// The types a handler parameter of this crate may have: their rejections are problems.
-const ALLOWED_EXTRACTORS: [&str; 5] = [
+/// The types a handler parameter of this crate may have: their rejections are problems, or they
+/// never reject (the optional principal that the authentication middleware puts into the request
+/// extensions).
+const ALLOWED_EXTRACTORS: [&str; 6] = [
     "State<ApiSchema>",
+    "Option<Extension<Principal>>",
     "ApiPath<",
     "ApiJson<",
     "ValidatedQuery<",
@@ -421,7 +536,8 @@ const ALLOWED_EXTRACTORS: [&str; 5] = [
 ];
 
 /// The handler sources of the crate: every file under `src/http` and `src/graphql` with a
-/// `pub async fn`, except the request id middleware, whose parameters are not extractors.
+/// `pub async fn`, except the request id and the authentication middleware, whose parameters are
+/// not extractors.
 const HANDLER_SOURCES: [(&str, &str); 3] = [
     ("http/docs.rs", include_str!("../docs.rs")),
     ("http/ping.rs", include_str!("../ping.rs")),
@@ -517,7 +633,12 @@ fn handlers_use_only_the_problem_aware_extractors() {
     let mut expected: Vec<String> = HANDLER_SOURCES
         .iter()
         .map(|(file, _)| (*file).to_owned())
-        .chain(std::iter::once("http/request_id.rs".to_owned()))
+        .chain([
+            "http/authentication.rs".to_owned(),
+            "http/authorization.rs".to_owned(),
+            "http/request_id.rs".to_owned(),
+            "http/write_mode.rs".to_owned(),
+        ])
         .collect();
     expected.sort_unstable();
     let mut found = files_with_handlers("http");
@@ -542,4 +663,278 @@ fn the_extractor_check_accepts_the_allowed_extractors() {
         ValidatedJson(j): ValidatedJson<J>) -> Response {}";
 
     assert_eq!(disallowed_parameters(source), Vec::<String>::new());
+}
+
+mod iam_authentication {
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::extract::Extension;
+    use axum::http::{Method, Request, StatusCode, header};
+    use axum::routing::get;
+    use iam_application::Principal;
+    use iam_domain::{
+        AccessToken, AccessTokenParts, ServiceName, SessionId, SubjectId, TokenId, TokenIdentity,
+        TokenRejection,
+    };
+    use rstest::rstest;
+    use serde_json::Value;
+    use shared_domain::Uuid;
+    use test_support::log::LogRecorder;
+    use test_support::token::FakeTokenRepository;
+
+    use super::{Answer, adapters, config, request, send_to};
+    use crate::bootstrap::router_with_iam_routes;
+    use crate::http::AppState;
+    use crate::http::authentication::AUTH_COOKIE;
+    use crate::http::security_headers::DEFAULT_CONTENT_SECURITY_POLICY;
+
+    /// The test-local protected route on the IAM router layer: the IAM context exposes no
+    /// operation before Story 2.8.
+    const PROTECTED: &str = "/api/test-protected";
+    const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
+    const USER_TOKEN: &str = "user.token.signature";
+    const SERVICE_TOKEN: &str = "service.token.signature";
+    const FOREIGN_SERVICE_TOKEN: &str = "foreign-service.token.signature";
+    const LONG_SERVICE_TOKEN: &str = "long-service.token.signature";
+    const EXPIRED_TOKEN: &str = "expired.token.signature";
+    const REVOKED_TOKEN: &str = "revoked.token.signature";
+    const MALFORMED_TOKEN: &str = "not-a-jws";
+
+    fn identity(subject: SubjectId, audiences: &[&str], lifetime: u64) -> TokenIdentity {
+        let session = match subject {
+            SubjectId::User(_) => Some(SessionId::new("session-1").unwrap()),
+            SubjectId::Service(_) => None,
+        };
+        TokenIdentity::from(
+            &AccessToken::new(AccessTokenParts {
+                subject,
+                session,
+                token_id: TokenId::new("jti-1").unwrap(),
+                roles: Vec::new(),
+                issued_at: SystemTime::UNIX_EPOCH,
+                expires_at: SystemTime::UNIX_EPOCH
+                    .checked_add(Duration::from_secs(lifetime))
+                    .unwrap(),
+            })
+            .with_audiences(
+                audiences
+                    .iter()
+                    .map(|&audience| audience.to_owned())
+                    .collect(),
+            ),
+        )
+    }
+
+    fn service() -> SubjectId {
+        SubjectId::Service(ServiceName::new("billing").unwrap())
+    }
+
+    fn tokens() -> FakeTokenRepository {
+        let user = SubjectId::User(Uuid::parse(USER).unwrap());
+        FakeTokenRepository::new()
+            .accepting(USER_TOKEN, identity(user, &["vilnacrm-api"], 900))
+            .accepting(
+                SERVICE_TOKEN,
+                identity(service(), &["vilnacrm-api", "vilnacrm-iam"], 900),
+            )
+            .accepting(
+                FOREIGN_SERVICE_TOKEN,
+                identity(service(), &["vilnacrm-api"], 300),
+            )
+            .accepting(
+                LONG_SERVICE_TOKEN,
+                identity(service(), &["vilnacrm-iam"], 901),
+            )
+            .rejecting(EXPIRED_TOKEN, TokenRejection::Expired)
+            .rejecting(REVOKED_TOKEN, TokenRejection::Revoked)
+    }
+
+    async fn caller(Extension(principal): Extension<Principal>) -> String {
+        principal.subject().to_string()
+    }
+
+    fn app() -> Router {
+        let mut adapters = adapters();
+        adapters.tokens = Arc::new(tokens());
+        let routes: Router<AppState> = Router::new().route(PROTECTED, get(caller));
+        router_with_iam_routes(adapters, &config("test"), routes).unwrap()
+    }
+
+    async fn get_with(headers: &[(header::HeaderName, String)]) -> Answer {
+        let mut builder = Request::builder().method(Method::GET).uri(PROTECTED);
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        send_to(&app(), builder.body(Body::empty()).unwrap()).await
+    }
+
+    async fn bearer(token: &str) -> Answer {
+        get_with(&[(header::AUTHORIZATION, format!("Bearer {token}"))]).await
+    }
+
+    fn assert_unauthenticated(answer: &Answer) {
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{}", answer.body);
+        assert_eq!(answer.headers[header::WWW_AUTHENTICATE], "Bearer");
+        assert_eq!(
+            answer.headers[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        let problem: Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(problem["status"], 401);
+        assert_eq!(problem["detail"], "A valid bearer token is required.");
+    }
+
+    #[tokio::test]
+    async fn a_request_without_authorization_is_the_401_problem_inside_the_outer_layers() {
+        let answer = get_with(&[]).await;
+
+        assert_unauthenticated(&answer);
+        assert!(answer.headers.contains_key("x-request-id"));
+        assert_eq!(answer.headers["x-content-type-options"], "nosniff");
+        assert_eq!(
+            answer.headers["content-security-policy"],
+            DEFAULT_CONTENT_SECURITY_POLICY
+        );
+    }
+
+    #[rstest]
+    #[case::user(USER_TOKEN, USER)]
+    #[case::service_with_the_iam_audience(SERVICE_TOKEN, "billing")]
+    #[tokio::test]
+    async fn a_valid_token_reaches_the_route_with_its_principal(
+        #[case] token: &str,
+        #[case] who: &str,
+    ) {
+        let answer = bearer(token).await;
+
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body, who);
+    }
+
+    #[rstest]
+    #[case::service_without_the_caller_audience(FOREIGN_SERVICE_TOKEN)]
+    #[case::service_living_longer_than_allowed(LONG_SERVICE_TOKEN)]
+    #[case::malformed(MALFORMED_TOKEN)]
+    #[case::expired(EXPIRED_TOKEN)]
+    #[case::revoked(REVOKED_TOKEN)]
+    #[tokio::test]
+    async fn every_refused_token_is_the_same_401_problem(#[case] token: &str) {
+        let refused = bearer(token).await;
+        let missing = get_with(&[]).await;
+
+        assert_unauthenticated(&refused);
+        assert_eq!(refused.body, missing.body);
+    }
+
+    #[tokio::test]
+    async fn a_valid_token_in_the_cookie_is_authenticated_like_a_bearer_token() {
+        let answer = get_with(&[(header::COOKIE, format!("{AUTH_COOKIE}={USER_TOKEN}"))]).await;
+
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body, USER);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_cookie_token_is_the_same_401_problem() {
+        let answer = get_with(&[(header::COOKIE, format!("{AUTH_COOKIE}={REVOKED_TOKEN}"))]).await;
+
+        assert_unauthenticated(&answer);
+    }
+
+    #[rstest]
+    #[case::ping("/ping", StatusCode::OK)]
+    #[case::health("/api/health", StatusCode::NO_CONTENT)]
+    #[case::docs("/api/docs", StatusCode::OK)]
+    #[case::openapi("/api/docs/openapi.json", StatusCode::OK)]
+    #[case::example_list("/api/example_api_resources", StatusCode::OK)]
+    #[tokio::test]
+    async fn the_template_routes_need_no_token(#[case] path: &str, #[case] status: StatusCode) {
+        let answer = send_to(&app(), request(Method::GET, path, None)).await;
+
+        assert_eq!(answer.status, status, "{path}");
+        assert!(!answer.headers.contains_key(header::WWW_AUTHENTICATE));
+    }
+
+    #[rstest]
+    #[case::without_a_token(None)]
+    #[case::with_a_valid_token(Some(USER_TOKEN))]
+    #[case::with_a_refused_token(Some(REVOKED_TOKEN))]
+    #[tokio::test]
+    async fn the_graphql_route_refuses_no_request(#[case] token: Option<&str>) {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri("/api/graphql")
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let body = Body::from(r#"{"query":"{ __typename }"}"#);
+
+        let answer = send_to(&app(), builder.body(body).unwrap()).await;
+
+        assert_eq!(answer.status, StatusCode::OK);
+        let body: Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "data": { "__typename": "Query" } })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_authorization_value_never_reaches_a_span_or_a_log_line() {
+        let (recorder, _guard) = LogRecorder::install();
+
+        for token in [USER_TOKEN, REVOKED_TOKEN, MALFORMED_TOKEN] {
+            let _answer = bearer(token).await;
+        }
+
+        let lines = recorder.lines();
+        assert_ne!(lines, Vec::new());
+        for line in lines {
+            let printed = format!("{line:?}");
+            for token in [USER_TOKEN, REVOKED_TOKEN, MALFORMED_TOKEN] {
+                assert!(!printed.contains(token), "{printed}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_metrics_route_renders_the_control_plane_outside_the_api_and_the_contract() {
+    let app = router(adapters(), &config("test")).unwrap();
+
+    let metrics = send_to(&app, request(Method::GET, "/metrics", None)).await;
+    let document = send_to(&app, request(Method::GET, "/api/docs/openapi.json", None)).await;
+
+    assert_eq!(metrics.status, StatusCode::OK, "{}", metrics.body);
+    assert_eq!(
+        metrics.headers[header::CONTENT_TYPE],
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
+    assert_common_headers(&metrics, DEFAULT_CONTENT_SECURITY_POLICY, "/metrics");
+    assert!(
+        metrics
+            .body
+            .contains("# TYPE outbox_oldest_unpublished_seconds gauge")
+    );
+    assert!(!metrics.body.contains("gateway_decisions_total"));
+    assert_eq!(document.status, StatusCode::OK);
+    assert!(
+        !document.body.contains("/metrics"),
+        "the route is no part of the OpenAPI contract"
+    );
+}
+
+#[tokio::test]
+async fn the_metrics_route_takes_get_only() {
+    let answer = send("test", request(Method::POST, "/metrics", None)).await;
+
+    assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        answer.headers[header::CONTENT_TYPE],
+        "application/problem+json"
+    );
 }

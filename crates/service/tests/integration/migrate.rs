@@ -10,15 +10,114 @@ use tokio::time::Instant;
 use crate::support::{DEAD_DATABASE_URL, Scratch, database_url, silent_listener, stderr, stdout};
 
 const TABLE_EXISTS: &str = "SELECT to_regclass('example_api_resources') IS NOT NULL";
-const VERSION: &str = "20261110000000";
+/// The embedded migrations, oldest first: the version and what the migration creates, a table
+/// (`table`) or a column of an existing table (`table.column`).
+const MIGRATIONS: [(&str, &str); 22] = [
+    ("20261110000000", "example_api_resources"),
+    ("20261122000224", "iam_policy_epoch"),
+    ("20261122125604", "iam_security_audit_events"),
+    ("20261122134428", "iam_outbox"),
+    ("20261122134436", "iam_idempotency_keys"),
+    ("20261122134442", "iam_change_receipts"),
+    ("20261122171627", "iam_revoked_sessions"),
+    ("20261122192547", "iam_roles"),
+    ("20261122205127", "iam_user_roles"),
+    ("20261122213957", "iam_graphql_specs"),
+    ("20261122222859", "iam_openapi_specs"),
+    ("20261123022344", "iam_change_receipts.revoked_assignments"),
+    ("20261123111053", "iam_task_state"),
+    ("20261123163401", "iam_route_rate_policies"),
+    ("20261123201326", "iam_change_receipts.propagation_status"),
+    ("20261124014501", "iam_bulk_operations"),
+    ("20261124045238", "iam_bulk_role_targets"),
+    ("20261124113431", "iam_token_lifetime_floor"),
+    ("20261125052521", "iam_roles.published_state"),
+    (
+        "20261128155505",
+        "iam_change_receipts.propagation_pods_acknowledged",
+    ),
+    (
+        "20261128180930",
+        "iam_bulk_operations.propagation_pods_acknowledged",
+    ),
+    ("20261129144654", "iam_catalogue_published"),
+];
+/// One line per object the migrations own in the current schema: relations, columns, indexes,
+/// constraints, triggers, functions and types. The bookkeeping table of the migrator is left out.
+const SCHEMA_SNAPSHOT: &str = "\
+    SELECT line FROM ( \
+      SELECT 'relation ' || c.relkind::text || ' ' || c.relname AS line \
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+        WHERE n.nspname = current_schema() AND c.relname <> '_sqlx_migrations' \
+          AND c.relname NOT LIKE '\\_sqlx\\_migrations%' \
+      UNION ALL \
+      SELECT 'column ' || table_name || '.' || column_name || ' ' || data_type || ' ' \
+          || is_nullable || ' ' || COALESCE(column_default, '') \
+        FROM information_schema.columns \
+        WHERE table_schema = current_schema() AND table_name <> '_sqlx_migrations' \
+      UNION ALL \
+      SELECT 'index ' || indexdef FROM pg_indexes \
+        WHERE schemaname = current_schema() AND tablename <> '_sqlx_migrations' \
+      UNION ALL \
+      SELECT 'constraint ' || conrelid::regclass::text || ' ' || conname || ' ' \
+          || pg_get_constraintdef(oid) \
+        FROM pg_constraint \
+        WHERE connamespace = current_schema()::regnamespace \
+          AND conrelid::regclass::text <> '_sqlx_migrations' \
+      UNION ALL \
+      SELECT 'trigger ' || tgrelid::regclass::text || ' ' || tgname FROM pg_trigger \
+        WHERE NOT tgisinternal AND tgrelid::regclass::text <> '_sqlx_migrations' \
+      UNION ALL \
+      SELECT 'function ' || p.oid::regprocedure::text FROM pg_proc p \
+        WHERE p.pronamespace = current_schema()::regnamespace \
+      UNION ALL \
+      SELECT 'type ' || t.typname FROM pg_type t \
+        WHERE t.typnamespace = current_schema()::regnamespace AND t.typtype IN ('e', 'd') \
+    ) objects ORDER BY line";
 /// What a process start and the output handling may add to a wait that is bounded by its timeout.
 const MARGIN: Duration = Duration::from_millis(700);
 
+async fn exists(pool: &PgPool, sql: &'static str) -> bool {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
 async fn table_exists(pool: &PgPool) -> bool {
-    sqlx::query_scalar(TABLE_EXISTS)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    exists(pool, TABLE_EXISTS).await
+}
+
+/// Whether the table or column of each migration exists, oldest migration first.
+async fn tables(pool: &PgPool) -> Vec<bool> {
+    let mut present = Vec::new();
+    for (_version, object) in MIGRATIONS {
+        let exists: bool = match object.split_once('.') {
+            Some((table, column)) => sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+                 WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2)",
+            )
+            .bind(table)
+            .bind(column)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            None => sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(object)
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+        };
+        present.push(exists);
+    }
+    present
+}
+
+/// The expected presence of the tables when the oldest `applied` migrations are applied.
+fn applied(applied: usize) -> Vec<bool> {
+    (0..MIGRATIONS.len()).map(|index| index < applied).collect()
+}
+
+/// What `service migrate` prints when it applies every embedded migration.
+fn all_applied() -> String {
+    format!("applied {} migration(s)\n", MIGRATIONS.len())
 }
 
 #[sqlx::test(migrations = false)]
@@ -27,40 +126,124 @@ async fn migrate_applies_once_and_changes_nothing_the_second_time(pool: PgPool) 
     let scratch = Scratch::new();
 
     let first = scratch.run(&["migrate"], &[("DATABASE_URL", &url)]);
-    let table_after_first = table_exists(&pool).await;
+    let tables_after_first = tables(&pool).await;
     let second = scratch.run(&["migrate"], &[("DATABASE_URL", &url)]);
 
     assert!(first.status.success());
-    assert_eq!(stdout(&first), "applied 1 migration(s)\n");
+    assert_eq!(stdout(&first), all_applied());
     assert_eq!(stderr(&first), "");
-    assert!(table_after_first);
+    assert_eq!(tables_after_first, applied(MIGRATIONS.len()));
     assert!(second.status.success());
     assert_eq!(stdout(&second), "applied 0 migration(s)\n");
     assert_eq!(stderr(&second), "");
-    assert!(table_exists(&pool).await);
+    assert_eq!(tables(&pool).await, applied(MIGRATIONS.len()));
 }
 
 #[sqlx::test(migrations = false)]
-async fn revert_removes_the_table_and_migrate_creates_it_again(pool: PgPool) {
+async fn revert_removes_the_newest_table_first_and_migrate_creates_all_again(pool: PgPool) {
     let url = database_url(&pool).await;
     let scratch = Scratch::new();
     let variables = [("DATABASE_URL", url.as_str())];
     assert!(scratch.run(&["migrate"], &variables).status.success());
 
-    let first = scratch.run(&["migrate", "revert"], &variables);
-    let table_after_first = table_exists(&pool).await;
-    let second = scratch.run(&["migrate", "revert"], &variables);
+    for (remaining, (version, _object)) in MIGRATIONS.iter().enumerate().rev() {
+        let reverted = scratch.run(&["migrate", "revert"], &variables);
+
+        assert!(reverted.status.success(), "{version}");
+        assert_eq!(stdout(&reverted), format!("reverted {version}\n"));
+        assert_eq!(stderr(&reverted), "");
+        assert_eq!(tables(&pool).await, applied(remaining), "{version}");
+    }
+    let nothing = scratch.run(&["migrate", "revert"], &variables);
     let again = scratch.run(&["migrate"], &variables);
 
-    assert!(first.status.success());
-    assert_eq!(stdout(&first), format!("reverted {VERSION}\n"));
-    assert_eq!(stderr(&first), "");
-    assert!(!table_after_first);
-    assert!(second.status.success());
-    assert_eq!(stdout(&second), "nothing to revert\n");
+    assert!(nothing.status.success());
+    assert_eq!(stdout(&nothing), "nothing to revert\n");
     assert!(again.status.success());
-    assert_eq!(stdout(&again), "applied 1 migration(s)\n");
-    assert!(table_exists(&pool).await);
+    assert_eq!(stdout(&again), all_applied());
+    assert_eq!(tables(&pool).await, applied(MIGRATIONS.len()));
+}
+
+/// Every object the migrations own in the current schema, sorted.
+async fn schema_snapshot(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(SCHEMA_SNAPSHOT)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// Reverts the newest migration, which must be `version`, and returns the schema that is left.
+async fn revert_one(
+    pool: &PgPool,
+    scratch: &Scratch,
+    variables: &[(&str, &str)],
+    version: &str,
+) -> Vec<String> {
+    let reverted = scratch.run(&["migrate", "revert"], variables);
+    assert!(
+        reverted.status.success(),
+        "{version}: {}",
+        stderr(&reverted)
+    );
+    assert_eq!(stdout(&reverted), format!("reverted {version}\n"));
+    schema_snapshot(pool).await
+}
+
+/// Applies the migrations up to and including `version`, and no further.
+async fn apply_up_to(pool: &PgPool, version: &str) {
+    shared_infrastructure::persistence::MIGRATOR
+        .run_to(version.parse().unwrap(), pool)
+        .await
+        .unwrap();
+}
+
+/// Each migration round-trips on its own: the schema of every step is recorded going down
+/// (`service migrate revert`, which must name the version it reverted), then each migration is
+/// applied alone on top of the one before it, which must rebuild exactly the schema that was
+/// recorded, and is reverted and applied once more, so a down that misses an object of its up
+/// ("column already exists" on the next up) or an up that does not rebuild it is caught at its
+/// own step, not hidden behind the `DROP TABLE` of an earlier migration.
+#[sqlx::test(migrations = false)]
+async fn every_migration_round_trips_alone_through_its_up_and_its_down(pool: PgPool) {
+    let url = database_url(&pool).await;
+    let scratch = Scratch::new();
+    let variables = [("DATABASE_URL", url.as_str())];
+    assert!(scratch.run(&["migrate"], &variables).status.success());
+    let mut descending = vec![schema_snapshot(&pool).await];
+    for (version, _object) in MIGRATIONS.iter().rev() {
+        let after = revert_one(&pool, &scratch, &variables, version).await;
+        assert_ne!(
+            descending.last(),
+            Some(&after),
+            "{version}: the revert removed nothing"
+        );
+        descending.push(after);
+    }
+    let ascending: Vec<&Vec<String>> = descending.iter().rev().collect();
+    assert_eq!(
+        ascending.first().copied(),
+        Some(&Vec::<String>::new()),
+        "objects left after every revert"
+    );
+
+    for (index, (version, _object)) in MIGRATIONS.iter().enumerate() {
+        let below = ascending.get(index).copied().unwrap();
+        let above = ascending.get(index.saturating_add(1)).copied().unwrap();
+        apply_up_to(&pool, version).await;
+        assert_eq!(
+            &schema_snapshot(&pool).await,
+            above,
+            "{version}: its up did not rebuild what its down removed"
+        );
+        let reverted = revert_one(&pool, &scratch, &variables, version).await;
+        assert_eq!(&reverted, below, "{version}: its down left another schema");
+        apply_up_to(&pool, version).await;
+        assert_eq!(
+            &schema_snapshot(&pool).await,
+            above,
+            "{version}: the second up built another schema"
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]

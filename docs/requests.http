@@ -52,3 +52,1199 @@ Content-Type: application/json
   "query": "mutation ($input: CreateExampleApiResourceInput!) { createExampleApiResource(input: $input) { id name description } }",
   "variables": { "input": { "name": "Example name", "description": "Example description" } }
 }
+
+### IAM (authorization/iam): the health check shows that the service runs with the IAM context wired: 204, or a 500 problem document that lists the failing dependencies.
+# Every IAM operation requires a bearer token; each one adds its requests to this section.
+GET {{baseUrl}}/api/health
+
+### Resolve a User service token over REST: 200 with the subject, or resolved = false with the token reason code; 401 without a valid bearer token
+# Replace both tokens: the bearer token of the caller (a user token, or a service token that names the IAM caller audience) and the credential to resolve.
+POST {{baseUrl}}/api/token-resolutions
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "credential": "<token to resolve>"
+}
+
+### Resolve a User service token over GraphQL: the same answer as the REST operation; the error code UNAUTHENTICATED without a valid bearer token
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($credential: String!) { resolveToken(input: { credential: $credential }) { resolved reason subjectId subjectKind sessionId roles expiresAt } }",
+  "variables": { "credential": "<token to resolve>" }
+}
+
+### Validate access over REST: 200 with a decision body (allow, or deny with the reason and the denied keys), whatever the subject's rights; 422 for no target form, two target forms, more than 100 keys or a minPolicyVersion above the current policy version; 401 without a valid bearer token
+# Replace both tokens: the bearer token of the caller and the credential of the subject. Send exactly one of "rest", "graphql" and "permissions".
+POST {{baseUrl}}/api/access-validations
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "credential": "<subject token>",
+  "service": "billing",
+  "rest": {
+    "method": "GET",
+    "path": "/api/invoices/42"
+  },
+  "requestId": "req-0001"
+}
+
+### Validate permission keys over REST: the same decision body; "scopes" is "all" or the project ids that hold every key
+POST {{baseUrl}}/api/access-validations
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "credential": "<subject token>",
+  "service": "billing",
+  "permissions": ["rest:billing:GET /api/invoices"],
+  "projectId": "0190f2a8-7b3c-7d4e-8f10-1234567890cd",
+  "requestId": "req-0002"
+}
+
+### Validate a GraphQL document over REST: allowed only when the subject holds every coordinate it selects; "denied" lists every coordinate it does not hold; a document over a limit (64 KiB, depth 15, 500 coordinates, 50 aliases, 100 fragments) is a deny with the reason limits_exceeded
+# "operationName" is optional when the document holds exactly one operation.
+POST {{baseUrl}}/api/access-validations
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "credential": "<subject token>",
+  "service": "billing",
+  "graphql": {
+    "document": "query GetInvoice { invoice { id total } }",
+    "operationName": "GetInvoice"
+  },
+  "requestId": "req-0004"
+}
+
+### Validate a GraphQL document over GraphQL: the same decision as the REST operation
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($input: ValidateAccessInput!) { validateAccess(input: $input) { decision reason denied scopes { all projects } subject { id kind } decisionId policyVersion requestId } }",
+  "variables": {
+    "input": {
+      "credential": "<subject token>",
+      "service": "billing",
+      "graphql": { "document": "query GetInvoice { invoice { id total } }", "operationName": "GetInvoice" },
+      "requestId": "req-0005"
+    }
+  }
+}
+
+### Validate access over GraphQL: the same decision as the REST operation; the error code VALIDATION_FAILED for an invalid request, UNAUTHENTICATED without a valid bearer token
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($input: ValidateAccessInput!) { validateAccess(input: $input) { decision reason denied scopes { all projects } subject { id kind } decisionId policyVersion requestId } }",
+  "variables": {
+    "input": {
+      "credential": "<subject token>",
+      "service": "billing",
+      "rest": { "method": "GET", "path": "/api/invoices/42" },
+      "requestId": "req-0003"
+    }
+  }
+}
+
+### Validate a batch of checks over REST: 200 with one result per check in request order, each with its own decisionId; a check that cannot be read is a deny with the reason malformed_operation and does not fail the others; each distinct credential is resolved once per batch; 422 for no check or more than 100; 401 without a valid bearer token
+# Replace both tokens: the bearer token of the caller and the credential of each check. Each check has the shape of the single check.
+POST {{baseUrl}}/api/access-validations/batch
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "checks": [
+    {
+      "credential": "<subject token>",
+      "service": "billing",
+      "rest": { "method": "GET", "path": "/api/invoices/42" },
+      "requestId": "req-0101"
+    },
+    {
+      "credential": "<subject token>",
+      "service": "billing",
+      "permissions": ["rest:billing:GET /api/invoices"],
+      "requestId": "req-0102"
+    }
+  ]
+}
+
+### Validate a batch of checks over GraphQL: the same results as the REST operation; the error code VALIDATION_FAILED for no input or more than 100, UNAUTHENTICATED without a valid bearer token
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($inputs: [ValidateAccessInput!]!) { validateAccessBatch(inputs: $inputs) { decision reason denied scopes { all projects } subject { id kind } decisionId policyVersion requestId } }",
+  "variables": {
+    "inputs": [
+      {
+        "credential": "<subject token>",
+        "service": "billing",
+        "rest": { "method": "GET", "path": "/api/invoices/42" },
+        "requestId": "req-0103"
+      },
+      {
+        "credential": "<subject token>",
+        "service": "billing",
+        "permissions": ["rest:billing:GET /api/invoices"],
+        "requestId": "req-0104"
+      }
+    ]
+  }
+}
+
+### Create a role over REST: 201 with Location, ETag, the id and version 1; 409 for a duplicate name; 422 for an invalid name or a reused Idempotency-Key; 401 without a valid bearer token
+# A repeated Idempotency-Key with the same body within 24 hours returns the original result and creates nothing again.
+POST {{baseUrl}}/api/roles
+Authorization: Bearer <caller token>
+Idempotency-Key: create-billing-administrator
+Content-Type: application/json
+
+{
+  "name": "Billing administrator",
+  "description": "Manages invoices and refunds."
+}
+
+### Create a role over GraphQL: the same data as the REST operation; the error codes CONFLICT, VALIDATION_FAILED and UNAUTHENTICATED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: CreateRoleInput!) { createRole(input: $input) { id name description kind grantCount version createdAt updatedAt } }",
+  "variables": { "input": { "name": "Billing administrator", "description": "Manages invoices and refunds.", "idempotencyKey": "create-billing-administrator" } }
+}
+
+### Wait for the Kafka acknowledgement of a write: 200, 201 or 204 with Iam-Policy-Version and Iam-Policy-Offset once the version is published, or 202 with Iam-Propagation-Status committed_pending_propagation when PUBLISH_WAIT_TIMEOUT passes first; wait=propagated also waits for Sync-Fence and adds Iam-Propagation (complete or bounded) with Iam-Propagation-Pods-Acknowledged and Iam-Propagation-Pods-Timed-Out; deleting a role defaults to wait=propagated
+PUT {{baseUrl}}/api/roles/01a1c6b5-cb86-7134-868a-7608036facfe/permissions
+Authorization: Bearer <caller token>
+If-Match: "1"
+Prefer: wait=published
+Content-Type: application/json
+
+{
+  "keys": []
+}
+
+### The same wait over GraphQL: the consistency input (PUBLISHED, the default, or PROPAGATED) and the propagation field of the payload; the status is PUBLISHED, COMPLETE, BOUNDED or COMMITTED_PENDING, and podsAcknowledged and podsTimedOut count the gateway pods of a fenced write
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: SetRolePermissionsInput!) { setRolePermissions(input: $input) { id version propagation { status policyVersion podsAcknowledged podsTimedOut } } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1, "keys": [], "consistency": "PUBLISHED" } }
+}
+
+### Get a role over REST: 200 with its ETag, 404 for an unknown id, 422 for an id that is not a UUID
+GET {{baseUrl}}/api/roles/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+
+### Get a role over GraphQL: null for an unknown id
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { role(id: $id) { id name description kind grantCount version createdAt updatedAt } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe" }
+}
+
+### Update a role over REST: 200 with the new ETag; 428 without If-Match; 412 for a stale If-Match; 403 for a system role; 404 for an unknown id; 409 for a duplicate name; 422 for invalid fields
+# The If-Match header carries the ETag of the version read. A null description removes it and an absent member keeps it.
+PATCH {{baseUrl}}/api/roles/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+If-Match: "1"
+Idempotency-Key: rename-billing-administrator
+Content-Type: application/json
+
+{
+  "name": "Accounting administrator",
+  "description": null
+}
+
+### Update a role over GraphQL: the same data as the REST operation; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, FORBIDDEN, NOT_FOUND, CONFLICT and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: UpdateRoleInput!) { updateRole(input: $input) { id name description kind grantCount version createdAt updatedAt } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1, "name": "Accounting administrator" } }
+}
+
+### Delete a role over REST: 200 with the final ETag, the Iam-Policy-Version and the number of assignments it revoked; 428 without If-Match; 412 for a stale If-Match; 403 for a system role; 404 for an unknown or deleted role; 202 with the Location of a bulk operation for a role with more assignments than BULK_CHUNK_ENTITIES
+# Every assignment of the role is revoked in the same transaction. A replay with the same Idempotency-Key returns the original count. A role with more assignments than BULK_CHUNK_ENTITIES is deleted by a bulk operation instead: the 202 response carries its Location, revokedAssignments is the number it will revoke, and the runner commits the revocations in versions of at most BULK_CHUNK_ENTITIES entities before it deletes the role.
+DELETE {{baseUrl}}/api/roles/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+If-Match: "1"
+Idempotency-Key: delete-billing-administrator
+
+### Delete a role over GraphQL: the id, the final version, the policy version and revokedAssignments, and bulkOperationId (null unless the role has more assignments than BULK_CHUNK_ENTITIES); the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, FORBIDDEN and NOT_FOUND
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: DeleteRoleInput!) { deleteRole(input: $input) { id version policyVersion revokedAssignments bulkOperationId } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1 } }
+}
+
+### Read a bulk operation over REST: its kind, status, applied and total records, the policy versions of its first and last chunk, its requester and propagation (null until the chunks of a revocation-class operation are fenced); 404 for an unknown id, 422 for an id that is not a UUID
+GET {{baseUrl}}/api/bulk-operations/0190f2a8-7b3c-7d4e-8f10-1234567890af
+Authorization: Bearer <caller token>
+
+### List the bulk operations over REST: oldest first with a cursor
+GET {{baseUrl}}/api/bulk-operations?limit=20
+Authorization: Bearer <caller token>
+
+### Read and list bulk operations over GraphQL: bulkOperation(id) is null for an unknown id
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { bulkOperation(id: $id) { id kind status totalRecords appliedRecords firstVersion lastVersion requester error propagation { status policyVersion podsAcknowledged podsTimedOut } } bulkOperations(first: 20) { items { id status } nextCursor } }",
+  "variables": { "id": "0190f2a8-7b3c-7d4e-8f10-1234567890af" }
+}
+
+### Resync the policy state over REST: republishes the complete current policy as a new log epoch, with versions above the highest version of the state topic, as a bulk operation of kind resync; needs iam:policy:resync, 202 with the Location of the bulk operation, 422 without a reason or for a reused Idempotency-Key, 403 without the key, 409 for a policy without entities
+POST {{baseUrl}}/api/policy-resyncs
+Authorization: Bearer <caller token>
+Content-Type: application/json
+Idempotency-Key: resync-2027-01-15
+
+{
+  "reason": "The state topic lost records after a broker failure."
+}
+
+### Resync the policy state over GraphQL: the mutation returns the bulk operation; a repeated idempotencyKey with the same input returns the original operation and starts no second resync
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: ResyncPolicyInput!) { resyncPolicy(input: $input) { id kind status totalRecords appliedRecords firstVersion lastVersion } }",
+  "variables": { "input": { "reason": "The state topic lost records after a broker failure.", "idempotencyKey": "resync-2027-01-15" } }
+}
+
+### Revoke sessions of a user over REST: each listed session gets a revocation record and its state record revocation/session/<sid>, source operator, with iam.session.revoked and an audit record in the same transaction; an empty or missing sessionIds sets the cut-off of every token of the user to the commit time plus 2 seconds (iam.user_tokens.cut_off); needs iam:revoke:sessions, 201 with the policy version, 403 without the key, 422 for invalid values or a reused Idempotency-Key
+POST {{baseUrl}}/api/session-revocations
+Authorization: Bearer <caller token>
+Content-Type: application/json
+Idempotency-Key: revoke-2027-01-15
+
+{
+  "userId": "0190f2a8-7b3c-7d4e-8f10-1234567890ab",
+  "sessionIds": ["session-1"]
+}
+
+### Revoke sessions of a user over GraphQL: the mutation returns the policy version; a repeated idempotencyKey with the same input returns the original result
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RevokeSessionsInput!) { revokeSessions(input: $input) { id policyVersion } }",
+  "variables": { "input": { "userId": "0190f2a8-7b3c-7d4e-8f10-1234567890ab", "sessionIds": ["session-1"], "idempotencyKey": "revoke-2027-01-15" } }
+}
+
+### Set the global token cut-off over REST: every token issued before the commit time plus 2 seconds is refused on every gateway pod; the body is an empty object; needs iam:revoke:global, 201 with the policy version, 403 without the key
+POST {{baseUrl}}/api/global-token-cutoffs
+Authorization: Bearer <caller token>
+Content-Type: application/json
+Idempotency-Key: global-cutoff-2027-01-15
+
+{}
+
+### Set the global token cut-off over GraphQL: the mutation returns the policy version
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: SetGlobalTokenCutoffInput!) { setGlobalTokenCutoff(input: $input) { id policyVersion } }",
+  "variables": { "input": { "idempotencyKey": "global-cutoff-2027-01-15" } }
+}
+
+### List session revocations over REST: a page of 1 to 100 revocations, newest first, each with its session, user, source (user-service or operator), actor and time; filter by userId, source and the time range from (inclusive) and until (exclusive); pass nextCursor as after for the next page; needs iam:audit:read, 403 without it, 422 for an invalid parameter
+GET {{baseUrl}}/api/session-revocations?limit=30&userId=0190f2a8-7b3c-7d4e-8f10-1234567890ab&source=operator&from=2027-01-01T00:00:00Z&until=2027-02-01T00:00:00Z
+Authorization: Bearer <caller token>
+
+### List session revocations over GraphQL: the same page; the filter keeps the revocations that meet every field given
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String, $filter: SessionRevocationFilterInput) { sessionRevocations(first: $first, after: $after, filter: $filter) { items { id sessionId userId source actor revokedAt } nextCursor } }",
+  "variables": { "first": 30, "filter": { "source": "operator", "userId": "0190f2a8-7b3c-7d4e-8f10-1234567890ab" } }
+}
+
+### Read a session revocation over REST: its session, user, source, actor and time; needs iam:audit:read, 404 for an unknown id, 422 for an id that is not a UUID
+GET {{baseUrl}}/api/session-revocations/0190f2a8-7b3c-7d4e-8f20-000000000001
+Authorization: Bearer <caller token>
+
+### Read a session revocation over GraphQL: null for an unknown id
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { sessionRevocation(id: $id) { id sessionId userId source actor revokedAt } }",
+  "variables": { "id": "0190f2a8-7b3c-7d4e-8f20-000000000001" }
+}
+
+### Read the token cut-off of a user over REST: the instant at or before which the user's tokens are refused, with its source and actor; needs iam:audit:read, 404 for a user without a cut-off, 422 for a user id that is not a UUID
+GET {{baseUrl}}/api/users/0190f2a8-7b3c-7d4e-8f10-1234567890ab/token-cutoff
+Authorization: Bearer <caller token>
+
+### Read the token cut-off of a user over GraphQL: null for a user without a cut-off
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($userId: ID!) { userTokenCutoff(userId: $userId) { userId tokensValidAfter source actor updatedAt } }",
+  "variables": { "userId": "0190f2a8-7b3c-7d4e-8f10-1234567890ab" }
+}
+
+### Read the global token cut-off over REST: the instant at or before which every token is refused, with its source and actor; needs iam:audit:read, 404 when it was never set
+GET {{baseUrl}}/api/global-token-cutoffs/current
+Authorization: Bearer <caller token>
+
+### Read the global token cut-off over GraphQL: null when it was never set
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "{ globalTokenCutoff { tokensValidAfter source actor setAt } }"
+}
+
+### Read the permissions of a role over REST: every grant in key order with its key, kind (rest, gql or reserved), service, active flag and wildcard flag, and the ETag of the role; 404 for an unknown role, 422 for an id that is not a UUID
+GET {{baseUrl}}/api/roles/01a1c6b5-cb86-7134-868a-7608036facfe/permissions
+Authorization: Bearer <caller token>
+
+### Replace the permissions of a role over REST: keys of an active catalogue, reserved `iam:` keys and the four wildcard forms of a service that has a catalogue, at most 5000; If-Match is required (428 without it, 412 when stale); unknown keys are 422 with one violation per key; the change takes the next policy version and records iam.role_permissions.changed; an added wildcard is audited with coversFutureElements=true
+PUT {{baseUrl}}/api/roles/01a1c6b5-cb86-7134-868a-7608036facfe/permissions
+Authorization: Bearer <caller token>
+If-Match: "1"
+Idempotency-Key: set-billing-permissions
+Content-Type: application/json
+
+{
+  "keys": ["rest:billing:GET /invoices", "gql:billing:Query.invoices", "gql:billing:*"]
+}
+
+### Read and replace the permissions of a role over GraphQL: Role.permissions lists the grants and setRolePermissions returns the changed role; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, NOT_FOUND and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: SetRolePermissionsInput!) { setRolePermissions(input: $input) { id version grantCount permissions { key kind service active wildcard } } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1, "keys": ["rest:billing:GET /invoices", "gql:billing:*"], "idempotencyKey": "set-billing-permissions-gql" } }
+}
+
+### List roles over REST: a page of 1 to 100 roles with the nextCursor of the next page, filtered by namePrefix (without regard to case) and kind (system or custom)
+GET {{baseUrl}}/api/roles?limit=30&namePrefix=bill&kind=custom
+Authorization: Bearer <caller token>
+
+### List roles over GraphQL: the same page; pass the nextCursor as after for the next page
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String, $filter: RoleFilter) { roles(first: $first, after: $after, filter: $filter) { items { id name kind grantCount version createdAt updatedAt } nextCursor } }",
+  "variables": { "first": 30, "filter": { "namePrefix": "bill", "kind": "custom" } }
+}
+
+### Load a GraphQL specification over REST: a draft version with its hash, coordinate count and the diff against the active versions (201); the same SDL again returns that version (200). The service iam is reserved (403); a body is limited to 6 MiB (413)
+POST {{baseUrl}}/api/graphql-specs
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "service": "billing",
+  "sdl": "type Query {\n  invoices: [Invoice!]!\n}\n\ntype Mutation {\n  pay(id: ID!): Invoice! @iamSensitive\n}\n\ntype Invoice {\n  id: ID!\n}\n"
+}
+
+### Load a GraphQL specification over GraphQL: the same data as the REST operation; the error codes FORBIDDEN and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: LoadGraphqlSpecInput!) { loadGraphqlSpec(input: $input) { id service contentHash status uploadedBy createdAt coordinateCount diff { added removed removedGrants { coordinate roles } wildcardGains { role pattern coordinates } flagDowngrades { coordinate before { sensitive auditAlways } after { sensitive auditAlways } } } } }",
+  "variables": { "input": { "service": "billing", "sdl": "type Query { invoices: [String!]! }" } }
+}
+
+### Load an OpenAPI specification over REST: a draft version with its hash, operation count and the diff against the active versions (201); the same document again returns that version (200). The document is JSON text of at most 5 MiB with internal references only; a violation carries the JSON pointer of the fault (422). The service iam is reserved (403); a body is limited to 6 MiB (413)
+POST {{baseUrl}}/api/openapi-specs
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "service": "billing",
+  "document": "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Billing\",\"version\":\"1\"},\"paths\":{\"/invoices\":{\"get\":{\"operationId\":\"listInvoices\"}},\"/invoices/{invoiceId}\":{\"post\":{\"operationId\":\"payInvoice\",\"x-iam-sensitive\":true}}}}"
+}
+
+### Load an OpenAPI specification over GraphQL: the same data as the REST operation; the error codes FORBIDDEN and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: LoadOpenapiSpecInput!) { loadOpenapiSpec(input: $input) { id service contentHash status uploadedBy createdAt operationCount diff { added removed removedGrants { operation roles } wildcardGains { role pattern operations } flagDowngrades { operation before { sensitive auditAlways } after { sensitive auditAlways } } } } }",
+  "variables": { "input": { "service": "billing", "document": "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Billing\",\"version\":\"1\"},\"paths\":{\"/invoices\":{\"get\":{}}}}" } }
+}
+
+### List GraphQL specifications over REST: one page in a stable order with nextCursor; filters service and status; the SDL only with includeSdl=true; 422 for an invalid parameter
+GET {{baseUrl}}/api/graphql-specs?service=billing&status=draft&limit=10&includeSdl=false
+Authorization: Bearer <caller token>
+
+### Read a GraphQL specification over REST: service, hash, status, uploader, timestamps and coordinate count; the SDL only with includeSdl=true; 404 for an unknown version
+GET {{baseUrl}}/api/graphql-specs/01a1c6b5-cb86-7134-868a-7608036facfd?includeSdl=true
+Authorization: Bearer <caller token>
+
+### Read the diff of a GraphQL specification over REST: the added and removed coordinates, the removed coordinates that roles grant, the wildcard grants that gain coordinates and the flag downgrades such as a dropped @iamSensitive; 404 for an unknown version
+GET {{baseUrl}}/api/graphql-specs/01a1c6b5-cb86-7134-868a-7608036facfd/diff
+Authorization: Bearer <caller token>
+
+### Activate a GraphQL specification over REST: the draft becomes active and its fields grantable permissions (201 with the created keys and the policy version); an active version returns 200 and changes nothing. 409 lists the keys that would lose a flag until confirmFlagDowngrade is true and the grants that would be orphaned until confirmOrphans is true; renames move the grants of an old key to its new key; a repeated Idempotency-Key with the same body returns the original result
+POST {{baseUrl}}/api/graphql-specs/01a1c6b5-cb86-7134-868a-7608036facfd/permissions
+Authorization: Bearer <caller token>
+Idempotency-Key: activate-billing-1
+Content-Type: application/json
+
+{
+  "confirmOrphans": false,
+  "confirmFlagDowngrade": false,
+  "renames": [{ "from": "gql:billing:Query.bills", "to": "gql:billing:Query.invoices" }]
+}
+
+### Activate a GraphQL specification over GraphQL: the same data as the REST operation; the error codes FLAG_DOWNGRADE_CONFIRMATION_REQUIRED, ORPHAN_CONFIRMATION_REQUIRED, CONFLICT, NOT_FOUND and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: CreateGraphqlPermissionsInput!) { createGraphqlPermissions(input: $input) { id service status createdKeys policyVersion } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfd", "confirmOrphans": false, "confirmFlagDowngrade": false, "renames": [], "idempotencyKey": "activate-billing-1" } }
+}
+
+### Retire a GraphQL specification over REST: the active version leaves the catalogue of its service unless another active version holds its fields (200 with the policy version and iam.graphql_spec.retired). 409 lists the grants that would be orphaned until confirmOrphans is true; with it the grants become inactive and iam.permissions.orphaned is recorded, and a grant stays inactive when its key returns with a later version until an administrator grants it again; 409 for a version that is not active; a repeated Idempotency-Key with the same body returns the original result
+POST {{baseUrl}}/api/graphql-specs/01a1c6b5-cb86-7134-868a-7608036facfd/retirement
+Authorization: Bearer <caller token>
+Idempotency-Key: retire-billing-1
+Content-Type: application/json
+
+{
+  "confirmOrphans": false
+}
+
+### Retire a GraphQL specification over GraphQL: the same data as the REST operation; the error codes ORPHAN_CONFIRMATION_REQUIRED, CONFLICT, NOT_FOUND and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RetireGraphqlSpecInput!) { retireGraphqlSpec(input: $input) { id service status policyVersion } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfd", "confirmOrphans": false, "idempotencyKey": "retire-billing-1" } }
+}
+
+### Read GraphQL specifications over GraphQL: the same data as the REST operations; graphqlSpec is null for an unknown version, and sdl and diff are read only when they are selected
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($filter: GraphqlSpecFilter) { graphqlSpecs(first: 10, filter: $filter) { items { id service contentHash status uploadedBy createdAt activatedAt retiredAt coordinateCount diff { added removed removedGrants { coordinate roles } wildcardGains { role pattern coordinates } flagDowngrades { coordinate before { sensitive auditAlways } after { sensitive auditAlways } } } } nextCursor } }",
+  "variables": { "filter": { "service": "billing", "status": "draft" } }
+}
+
+### Read one GraphQL specification over GraphQL, with its SDL
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { graphqlSpec(id: $id) { id service status coordinateCount sdl diff { removed removedGrants { coordinate roles } } } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfd" }
+}
+
+### List GraphQL permissions over REST: one page of the catalogue in a stable order with nextCursor; filters service, type, active, sensitive and keyPrefix; each entry shows its key, service, type, field, flags, active state, the active versions that contain it and the roles that grant it by its exact key; 422 for an invalid parameter
+GET {{baseUrl}}/api/graphql-permissions?service=billing&type=Mutation&active=true&sensitive=true&keyPrefix=gql:billing:Mutation.&limit=10
+Authorization: Bearer <caller token>
+
+### Read a GraphQL permission over REST: the same entry as a list item; 404 for an unknown permission, 422 for an identifier that is not a UUID
+GET {{baseUrl}}/api/graphql-permissions/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+
+### List GraphQL permissions over GraphQL: the same data as the REST operation; pass the nextCursor as after for the next page
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String, $filter: GraphqlPermissionFilter) { graphqlPermissions(first: $first, after: $after, filter: $filter) { items { id key service type field flags { sensitive auditAlways } active versions roles } nextCursor } }",
+  "variables": { "first": 10, "filter": { "service": "billing", "type": "Mutation", "active": true, "sensitive": true, "keyPrefix": "gql:billing:Mutation." } }
+}
+
+### Read one GraphQL permission over GraphQL: graphqlPermission is null for an unknown permission
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { graphqlPermission(id: $id) { id key service type field flags { sensitive auditAlways } active versions roles } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe" }
+}
+
+### List OpenAPI specifications over REST: one page in a stable order with nextCursor; filters service and status; the document only with includeDocument=true; 422 for an invalid parameter
+GET {{baseUrl}}/api/openapi-specs?service=billing&status=draft&limit=10&includeDocument=false
+Authorization: Bearer <caller token>
+
+### Read an OpenAPI specification over REST: service, hash, status, uploader, timestamps and operation count; the document only with includeDocument=true; 404 for an unknown version
+GET {{baseUrl}}/api/openapi-specs/01a1c6b5-cb86-7134-868a-7608036facfd?includeDocument=true
+Authorization: Bearer <caller token>
+
+### Read the diff of an OpenAPI specification over REST: the added and removed operations, the removed operations that roles grant, the wildcard grants that gain operations and the flag downgrades such as a dropped x-iam-sensitive; 404 for an unknown version
+GET {{baseUrl}}/api/openapi-specs/01a1c6b5-cb86-7134-868a-7608036facfd/diff
+Authorization: Bearer <caller token>
+
+### Activate an OpenAPI specification over REST: the draft becomes active and its operations grantable permissions with keys such as rest:billing:GET /invoices (201 with the created keys and the policy version); an active version returns 200 and changes nothing. 409 lists the keys that would lose a flag until confirmFlagDowngrade is true and the grants that would be orphaned until confirmOrphans is true; renames move the grants of an old key to its new key; a repeated Idempotency-Key with the same body returns the original result
+POST {{baseUrl}}/api/openapi-specs/01a1c6b5-cb86-7134-868a-7608036facfd/permissions
+Authorization: Bearer <caller token>
+Idempotency-Key: activate-billing-operations-1
+Content-Type: application/json
+
+{
+  "confirmOrphans": false,
+  "confirmFlagDowngrade": false,
+  "renames": [{ "from": "rest:billing:GET /bills", "to": "rest:billing:GET /invoices" }]
+}
+
+### Activate an OpenAPI specification over GraphQL: the same data as the REST operation; the error codes FLAG_DOWNGRADE_CONFIRMATION_REQUIRED, ORPHAN_CONFIRMATION_REQUIRED, CONFLICT, NOT_FOUND and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: CreateRestPermissionsInput!) { createRestPermissions(input: $input) { id service status createdKeys policyVersion } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfd", "confirmOrphans": false, "confirmFlagDowngrade": false, "renames": [], "idempotencyKey": "activate-billing-operations-1" } }
+}
+
+### Retire an OpenAPI specification over REST: the active version leaves the catalogue of its service unless another active version holds its operations (200 with the policy version and iam.openapi_spec.retired). 409 lists the grants that would be orphaned until confirmOrphans is true; with it the grants become inactive and iam.permissions.orphaned is recorded, and a grant stays inactive when its key returns with a later version until an administrator grants it again; 409 for a version that is not active; a repeated Idempotency-Key with the same body returns the original result
+POST {{baseUrl}}/api/openapi-specs/01a1c6b5-cb86-7134-868a-7608036facfd/retirement
+Authorization: Bearer <caller token>
+Idempotency-Key: retire-billing-operations-1
+Content-Type: application/json
+
+{
+  "confirmOrphans": false
+}
+
+### Retire an OpenAPI specification over GraphQL: the same data as the REST operation; the error codes ORPHAN_CONFIRMATION_REQUIRED, CONFLICT, NOT_FOUND and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RetireOpenapiSpecInput!) { retireOpenapiSpec(input: $input) { id service status policyVersion } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfd", "confirmOrphans": false, "idempotencyKey": "retire-billing-operations-1" } }
+}
+
+### List REST permissions over REST: one page of the catalogue in a stable order with nextCursor; filters service, method, active, sensitive and templatePrefix (the normalised template, parameters written {}); each entry shows its key, service, method, template, flags, active state, the active versions that contain it and the roles that grant it by its exact key; 422 for an invalid parameter
+GET {{baseUrl}}/api/rest-permissions?service=billing&method=POST&active=true&sensitive=true&templatePrefix=/invoices&limit=10
+Authorization: Bearer <caller token>
+
+### Read a REST permission over REST: the same entry as a list item; 404 for an unknown permission, 422 for an identifier that is not a UUID
+GET {{baseUrl}}/api/rest-permissions/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+
+### List REST permissions over GraphQL: the same data as the REST operation; pass the nextCursor as after for the next page
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String, $filter: RestPermissionFilter) { restPermissions(first: $first, after: $after, filter: $filter) { items { id key service method template flags { sensitive auditAlways } active versions roles } nextCursor } }",
+  "variables": { "first": 10, "filter": { "service": "billing", "method": "POST", "active": true, "sensitive": true, "templatePrefix": "/invoices" } }
+}
+
+### Read one REST permission over GraphQL: restPermission is null for an unknown permission
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { restPermission(id: $id) { id key service method template flags { sensitive auditAlways } active versions roles } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe" }
+}
+
+### Read OpenAPI specifications over GraphQL: the same data as the REST operations; openapiSpec is null for an unknown version, and document and diff are read only when they are selected
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($filter: OpenapiSpecFilter) { openapiSpecs(first: 10, filter: $filter) { items { id service contentHash status uploadedBy createdAt activatedAt retiredAt operationCount diff { added removed removedGrants { operation roles } wildcardGains { role pattern operations } flagDowngrades { operation before { sensitive auditAlways } after { sensitive auditAlways } } } } nextCursor } }",
+  "variables": { "filter": { "service": "billing", "status": "draft" } }
+}
+
+### Read one OpenAPI specification over GraphQL, with its document
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { openapiSpec(id: $id) { id service status operationCount document diff { removed removedGrants { operation roles } } } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfd" }
+}
+
+### Assign a role over REST: 201 with Location, ETag and Iam-Policy-Version; 409 for a duplicate assignment; 422 for an invalid value, an unknown role (roleId) or a past expiry (expiresAt)
+# The subject is a user (a UUID) or a service (a service name such as billing-worker); the scope is global or a project (with projectId). A role that grants a wildcard or an iam: key also records iam.privileged_role.assigned.
+POST {{baseUrl}}/api/user-roles
+Authorization: Bearer <caller token>
+Idempotency-Key: assign-billing-administrator
+Content-Type: application/json
+
+{
+  "subject": { "kind": "user", "id": "0190f2a8-7b3c-7d4e-8f10-1234567890ab" },
+  "roleId": "01a1c6b5-cb86-7134-868a-7608036facfe",
+  "scope": { "kind": "project", "projectId": "0190f2a8-7b3c-7d4e-8f10-1234567890cd" },
+  "expiresAt": "2099-01-01T00:00:00Z"
+}
+
+### Assign a role over GraphQL: the same data as the REST operation; the error codes CONFLICT and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: AssignUserRoleInput!) { assignUserRole(input: $input) { id subject { kind id } roleId roleName scope { kind projectId } expiresAt version createdAt updatedAt } }",
+  "variables": { "input": { "subject": { "kind": "service", "id": "billing-worker" }, "roleId": "01a1c6b5-cb86-7134-868a-7608036facfe", "scope": { "kind": "global" } } }
+}
+
+### Read the effective permissions of a user over REST: 200 with every held key and wildcard, its granting roles, scopes (all or project ids), shortest expiry and the policyVersion; 403 without the key of the operation; 422 for an invalid userId, projectId or service
+# projectId keeps the global assignments and those of the project; service keeps the keys and wildcards of the service. Expired assignments grant nothing and a reserved iam: key counts only through a global assignment, as in a decision.
+GET {{baseUrl}}/api/users/0190f2a8-7b3c-7d4e-8f10-1234567890ab/role-permissions?projectId=0190f2a8-7b3c-7d4e-8f10-1234567890cd&service=billing
+Authorization: Bearer <caller token>
+
+### Read the effective permissions of a user over GraphQL: the same data as the REST operation; the error codes FORBIDDEN and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($userId: ID!, $projectId: String, $service: String) { userRolePermissions(userId: $userId, projectId: $projectId, service: $service) { userId policyVersion permissions { key kind service wildcard scopes expiresAt roles { id name } } } }",
+  "variables": { "userId": "0190f2a8-7b3c-7d4e-8f10-1234567890ab", "service": "billing" }
+}
+
+### Read an assignment over REST: 200 with the ETag and the role name; 404 for an unknown or revoked assignment
+GET {{baseUrl}}/api/user-roles/01a1c6b5-cb86-7134-868a-7608036facff
+Authorization: Bearer <caller token>
+
+### Read an assignment over GraphQL: null for an unknown or revoked assignment
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { userRole(id: $id) { id subject { kind id } roleId roleName scope { kind projectId } expiresAt version createdAt updatedAt } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facff" }
+}
+
+### Update an assignment's expiry over REST: 200 with the new ETag and Iam-Policy-Version; 428 without If-Match; 412 for a stale If-Match; 404 for an unknown or revoked assignment; 422 for an expiry that is not in the future
+# expiresAt is required: a time in the future sets, extends or shortens the expiry, and null clears it.
+PATCH {{baseUrl}}/api/user-roles/01a1c6b5-cb86-7134-868a-7608036facff
+Authorization: Bearer <caller token>
+If-Match: "1"
+Idempotency-Key: extend-billing-assignment
+Content-Type: application/json
+
+{
+  "expiresAt": "2027-06-01T00:00:00Z"
+}
+
+### Update an assignment's expiry over GraphQL: the same data as the REST operation; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, NOT_FOUND and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: UpdateUserRoleInput!) { updateUserRole(input: $input) { id subject { kind id } roleId roleName scope { kind projectId } expiresAt version createdAt updatedAt } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facff", "expectedVersion": 1, "expiresAt": null } }
+}
+
+### Revoke an assignment over REST: 204 with the final ETag and Iam-Policy-Version; 428 without If-Match; 412 for a stale If-Match; 404 for an unknown or already revoked assignment
+DELETE {{baseUrl}}/api/user-roles/01a1c6b5-cb86-7134-868a-7608036facff
+Authorization: Bearer <caller token>
+If-Match: "1"
+Idempotency-Key: revoke-billing-assignment
+
+### Revoke an assignment over GraphQL: the id, the final version and the policy version; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED and NOT_FOUND
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RevokeUserRoleInput!) { revokeUserRole(input: $input) { id version policyVersion } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facff", "expectedVersion": 1 } }
+}
+
+### List assignments over REST: a page of 1 to 100 assignments with the nextCursor of the next page, filtered by subjectKind, subjectId, roleId, projectId and includeExpired
+GET {{baseUrl}}/api/user-roles?limit=30&subjectKind=service&includeExpired=false
+Authorization: Bearer <caller token>
+
+### List assignments over GraphQL: the same page; pass the nextCursor as after for the next page
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String, $filter: UserRoleFilter) { userRoles(first: $first, after: $after, filter: $filter) { items { id subject { kind id } roleId roleName scope { kind projectId } expiresAt version createdAt updatedAt } nextCursor } }",
+  "variables": { "first": 30, "filter": { "subjectKind": "service", "includeExpired": false } }
+}
+
+### Create a rate policy over REST: 201 with Location, ETag, Iam-Policy-Version, the id and version 1; 409 for a duplicate name; 422 for invalid fields (periodMs is a multiple of 1000) or a reused Idempotency-Key; 401 without a valid bearer token
+# key is ip, subject, subject_route or route; fallback is divided or full. The change writes the ratepolicy/<id> state record and iam.rate_policy.created.
+POST {{baseUrl}}/api/rate-policies
+Authorization: Bearer <caller token>
+Idempotency-Key: create-per-subject-route
+Content-Type: application/json
+
+{
+  "name": "per-subject-route",
+  "key": "subject_route",
+  "limit": 100,
+  "periodMs": 60000,
+  "burst": 20,
+  "fallback": "divided"
+}
+
+### Create a rate policy over GraphQL: the same data as the REST operation; the error codes CONFLICT, VALIDATION_FAILED and UNAUTHENTICATED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: CreateRatePolicyInput!) { createRatePolicy(input: $input) { id name key limit periodMs burst fallback version createdAt updatedAt } }",
+  "variables": { "input": { "name": "per-subject-route", "key": "subject_route", "limit": 100, "periodMs": 60000, "burst": 20, "fallback": "divided" } }
+}
+
+### Get a rate policy over REST: 200 with its ETag, 404 for an unknown id, 422 for an id that is not a UUID
+GET {{baseUrl}}/api/rate-policies/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+
+### Get a rate policy over GraphQL: null for an unknown id
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { ratePolicy(id: $id) { id name key limit periodMs burst fallback version createdAt updatedAt } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe" }
+}
+
+### List rate policies over REST: a page of 1 to 100 rate policies in a stable order with the nextCursor of the next page
+GET {{baseUrl}}/api/rate-policies?limit=30
+Authorization: Bearer <caller token>
+
+### List rate policies over GraphQL: the same page; pass the nextCursor as after for the next page
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String) { ratePolicies(first: $first, after: $after) { items { id name key limit periodMs burst fallback version } nextCursor } }",
+  "variables": { "first": 30 }
+}
+
+### Update a rate policy over REST: 200 with the new ETag and Iam-Policy-Version; only the members of the body change; 428 without If-Match; 412 for a stale If-Match; 404 for an unknown id; 409 for a duplicate name; 422 for invalid fields
+PATCH {{baseUrl}}/api/rate-policies/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+If-Match: "1"
+Content-Type: application/json
+
+{
+  "limit": 200,
+  "fallback": "full"
+}
+
+### Update a rate policy over GraphQL: the same data as the REST operation; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, NOT_FOUND, CONFLICT and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: UpdateRatePolicyInput!) { updateRatePolicy(input: $input) { id limit periodMs fallback version } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1, "limit": 200, "fallback": "full" } }
+}
+
+### Delete a rate policy over REST: 200 with the final ETag and Iam-Policy-Version, and a tombstone state record; 409 while a route references the policy; 428 without If-Match; 412 for a stale If-Match; 404 for an unknown or deleted id
+DELETE {{baseUrl}}/api/rate-policies/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+If-Match: "1"
+
+### Delete a rate policy over GraphQL: the id, the final version and the policy version; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, NOT_FOUND and CONFLICT
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: DeleteRatePolicyInput!) { deleteRatePolicy(input: $input) { id version policyVersion } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1 } }
+}
+
+### Create an upstream over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{catalogService} or iam:route:* (403 otherwise); 409 for a duplicate name or an upstream of the service iam (system-entry, audited); 422 for invalid fields; forwardCredentials defaults to false, connectTimeoutMs to 250, responseTimeoutMs to 10000, concurrencyLimit to 256, retryBudgetPercent to 10 and outlierConsecutiveErrors to 5
+POST {{baseUrl}}/api/upstreams
+Authorization: Bearer <caller token>
+Idempotency-Key: create-core-upstream
+Content-Type: application/json
+
+{
+  "name": "core",
+  "namespace": "platform",
+  "service": "core-service",
+  "catalogService": "core",
+  "port": 8080,
+  "protocol": "h2c"
+}
+
+### Create an upstream over GraphQL: the same data as the REST operation, with the propagation of the write; the error codes VALIDATION_FAILED, CONFLICT and FORBIDDEN
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: CreateUpstreamInput!) { createUpstream(input: $input) { id name namespace service catalogService forwardCredentials port protocol connectTimeoutMs responseTimeoutMs concurrencyLimit retryBudgetPercent outlierConsecutiveErrors system version createdAt updatedAt propagation { status policyVersion } } }",
+  "variables": { "input": { "name": "core", "namespace": "platform", "service": "core-service", "catalogService": "core", "port": 8080, "protocol": "h2c", "idempotencyKey": "create-core-upstream-gql" } }
+}
+
+### Read an upstream over REST: 200 with its ETag; 404 for an unknown or deleted id; 422 for an id that is not a UUID
+GET {{baseUrl}}/api/upstreams/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+
+### Read an upstream over GraphQL: null for an unknown or deleted id
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { upstream(id: $id) { id name catalogService port protocol system version updatedAt } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe" }
+}
+
+### List upstreams over REST: a page of 1 to 100 upstreams with the nextCursor of the next page
+GET {{baseUrl}}/api/upstreams?limit=30
+Authorization: Bearer <caller token>
+
+### List upstreams over GraphQL: the same page with cursor pagination
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String) { upstreams(first: $first, after: $after) { items { id name catalogService port protocol version } nextCursor } }",
+  "variables": { "first": 30 }
+}
+
+### Update an upstream over REST: 200 with the new ETag and Iam-Policy-Version; only the members of the body change and the name cannot (422); 428 without If-Match; 412 for a stale If-Match; 404 for an unknown id; 403 without the route key of the catalogue service; 409 for a system upstream
+PATCH {{baseUrl}}/api/upstreams/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+If-Match: "1"
+Content-Type: application/json
+
+{
+  "port": 9090,
+  "protocol": "http1"
+}
+
+### Update an upstream over GraphQL: the same data as the REST operation; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, NOT_FOUND, FORBIDDEN, CONFLICT and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: UpdateUpstreamInput!) { updateUpstream(input: $input) { id port protocol version } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1, "port": 9090, "protocol": "http1" } }
+}
+
+### Delete an upstream over REST: 204 with the final ETag and Iam-Policy-Version, and a tombstone state record; 409 while a route references the upstream (referenced-by-route) and for a system upstream (system-entry); 428 without If-Match; 412 for a stale If-Match; 404 for an unknown or deleted id
+DELETE {{baseUrl}}/api/upstreams/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+If-Match: "1"
+
+### Delete an upstream over GraphQL: the id, the final version and the policy version; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, NOT_FOUND, FORBIDDEN and CONFLICT
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: DeleteUpstreamInput!) { deleteUpstream(input: $input) { id version policyVersion } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1 } }
+}
+
+### Create a route over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{service} or iam:route:* (403 otherwise) and iam:route:anonymous for an anonymous or audit-only route (403 otherwise, audited); the service must equal the catalogService of the upstream (422); 409 for a route that overlaps another route of its host, for a candidate route table that the gateway could not build (route-table-conflict) and for a route of the service iam (system-entry, audited); 422 for an unknown upstream or rate policy, an invalid pattern or an origin that is not exact; the flags default to false, enforcement to enforce, bodyLimitBytes to 1048576, requestTimeoutMs to 30000, idleTimeoutMs to 60000 and retryPolicy to none
+POST {{baseUrl}}/api/routes
+Authorization: Bearer <caller token>
+Idempotency-Key: create-orders-route
+Content-Type: application/json
+
+{
+  "host": "app.example.test",
+  "methods": ["GET", "PATCH"],
+  "pathPattern": "/api/orders/{id}",
+  "service": "core",
+  "upstreamId": "01a1c6b5-cb86-7134-868a-7608036facfe",
+  "cors": {
+    "origins": ["https://app.example.test"],
+    "methods": ["GET"],
+    "headers": ["content-type"],
+    "allowCredentials": true,
+    "maxAgeSeconds": 600
+  }
+}
+
+### Create a route over GraphQL: the same data as the REST operation, with the propagation of the write; the error codes VALIDATION_FAILED, CONFLICT and FORBIDDEN
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: CreateRouteInput!) { createRoute(input: $input) { id host methods pathPattern service upstreamId graphql streaming anonymous enforcement bodyLimitBytes requestTimeoutMs idleTimeoutMs retryPolicy ratePolicyIds cors { origins methods headers allowCredentials maxAgeSeconds } system version createdAt updatedAt propagation { status policyVersion } } }",
+  "variables": { "input": { "host": "app.example.test", "methods": ["GET"], "pathPattern": "/api/orders/{id}", "service": "core", "upstreamId": "01a1c6b5-cb86-7134-868a-7608036facfe", "idempotencyKey": "create-orders-route-gql" } }
+}
+
+### Read a route over REST: 200 with its ETag; 404 for an unknown or deleted id; 422 for an id that is not a UUID
+GET {{baseUrl}}/api/routes/01a1c6b5-cb86-7134-868a-7608036facff
+Authorization: Bearer <caller token>
+
+### Read a route over GraphQL: null for an unknown or deleted id
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { route(id: $id) { id host methods pathPattern service upstreamId anonymous enforcement version } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facff" }
+}
+
+### List routes over REST: a page of 1 to 100 routes with the nextCursor of the next page, filtered by host, upstream and service
+GET {{baseUrl}}/api/routes?limit=30&host=app.example.test&service=core
+Authorization: Bearer <caller token>
+
+### List routes over GraphQL: the same page with cursor pagination and the filter input
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String, $filter: RouteFilterInput) { routes(first: $first, after: $after, filter: $filter) { items { id host pathPattern service version } nextCursor } }",
+  "variables": { "first": 30, "filter": { "host": "app.example.test", "service": "core" } }
+}
+
+### Update a route over REST: 200 with the new ETag and Iam-Policy-Version; only the members of the body change and "cors": null removes the policy; changing anonymous or enforcement needs iam:route:anonymous (403 otherwise) and is audited with the old and the new value; 428 without If-Match; 412 for a stale If-Match; 404 for an unknown id; 403 without the route key of the service; 409 for a conflict and for a system route
+PATCH {{baseUrl}}/api/routes/01a1c6b5-cb86-7134-868a-7608036facff
+Authorization: Bearer <caller token>
+If-Match: "1"
+Content-Type: application/json
+
+{
+  "requestTimeoutMs": 5000,
+  "methods": ["GET"]
+}
+
+### Update a route over GraphQL: the same data as the REST operation; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, NOT_FOUND, FORBIDDEN, CONFLICT and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: UpdateRouteInput!) { updateRoute(input: $input) { id version requestTimeoutMs } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facff", "expectedVersion": 1, "requestTimeoutMs": 5000 } }
+}
+
+### Delete a route over REST: 204 with the final ETag and Iam-Policy-Version, and a tombstone state record; 409 for a system route (system-entry); 428 without If-Match; 412 for a stale If-Match; 404 for an unknown or deleted id
+DELETE {{baseUrl}}/api/routes/01a1c6b5-cb86-7134-868a-7608036facff
+Authorization: Bearer <caller token>
+If-Match: "1"
+
+### Delete a route over GraphQL: the id, the final version and the policy version; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, NOT_FOUND, FORBIDDEN and CONFLICT
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: DeleteRouteInput!) { deleteRoute(input: $input) { id version policyVersion } }",
+  "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facff", "expectedVersion": 1 } }
+}
+
+### Read the route configuration of a host over REST: 200 with the routes in the form that the replacement accepts and the version of the set as the ETag; a host without routes has an empty set; 422 for a host that is not a host name
+GET {{baseUrl}}/api/route-configurations/app.example.test
+Authorization: Bearer <caller token>
+
+### Read the route configuration of a host over GraphQL: the same data as the REST operation, with the version to pass as expectedVersion
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($host: String!) { routeConfiguration(host: $host) { host version routes { methods pathPattern service upstreamId anonymous enforcement requestTimeoutMs } } }",
+  "variables": { "host": "app.example.test" }
+}
+
+### Dry run of a route configuration over REST: 200 with the diff (added, changed and removed routes) and no write; If-Match is the ETag of the read; every check of the application runs, so the answer is the one the application would get (403, 409, 412, 422)
+PUT {{baseUrl}}/api/route-configurations/app.example.test?dryRun=true
+Authorization: Bearer <caller token>
+If-Match: "891243091239043"
+Content-Type: application/json
+
+{
+  "routes": [
+    { "methods": ["GET"], "pathPattern": "/api/orders/{id}", "service": "core", "upstreamId": "01a1c6b5-cb86-7134-868a-7608036fa000", "requestTimeoutMs": 5000 },
+    { "methods": ["POST"], "pathPattern": "/api/orders", "service": "core", "upstreamId": "01a1c6b5-cb86-7134-868a-7608036fa000" }
+  ]
+}
+
+### Apply a route configuration over REST: replaces the full route set of the host atomically in one policy version (200 with the diff, the new ETag and Iam-Policy-Version); a set of more than ROUTE_CONFIGURATION_MAX_ROUTES routes is 422, a conflicting set 409 (route-table-conflict), a stale If-Match 412, a missing If-Match 428; a set that deletes a route, clears anonymous or moves enforcement from audit to enforce is revocation-class; anonymous or audit-only routes need iam:route:anonymous (403 otherwise)
+PUT {{baseUrl}}/api/route-configurations/app.example.test
+Authorization: Bearer <caller token>
+If-Match: "891243091239043"
+Content-Type: application/json
+
+{
+  "routes": [
+    { "methods": ["GET"], "pathPattern": "/api/orders/{id}", "service": "core", "upstreamId": "01a1c6b5-cb86-7134-868a-7608036fa000", "requestTimeoutMs": 5000 },
+    { "methods": ["POST"], "pathPattern": "/api/orders", "service": "core", "upstreamId": "01a1c6b5-cb86-7134-868a-7608036fa000" }
+  ]
+}
+
+### Apply a route configuration over GraphQL: the same diff as the REST operation; dryRun true writes nothing; the error codes PRECONDITION_REQUIRED, PRECONDITION_FAILED, FORBIDDEN, CONFLICT and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: ApplyRouteConfigurationInput!) { applyRouteConfiguration(input: $input) { dryRun version routeCount revocation added { pathPattern } changed { pathPattern changedFields } removed { pathPattern } policyVersion } }",
+  "variables": { "input": {
+    "host": "app.example.test",
+    "expectedVersion": 891243091239043,
+    "dryRun": true,
+    "routes": [
+      { "methods": ["GET"], "pathPattern": "/api/orders/{id}", "service": "core", "upstreamId": "01a1c6b5-cb86-7134-868a-7608036fa000", "requestTimeoutMs": 5000 }
+    ]
+  } }
+}
+
+### Search the security audit log over REST: a page of 1 to 100 records, newest first, filtered by time range (from, until), actor, action, targetType with targetId and outcome (committed or rejected); the nextCursor goes into after; the caller needs iam:audit:read (403 otherwise, audited), an invalid filter is 422, and the search is itself recorded as security_audit.list
+GET {{baseUrl}}/api/security-audit-events?outcome=rejected&from=2026-11-01T00:00:00Z&limit=30
+Authorization: Bearer <caller token>
+
+### Search the security audit log over GraphQL: the same page and filters; the error codes UNAUTHENTICATED, FORBIDDEN and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String, $filter: SecurityAuditEventFilterInput) { securityAuditEvents(first: $first, after: $after, filter: $filter) { items { id seq occurredAt actor action targetType targetId before after outcome reason policyVersion hash } nextCursor } }",
+  "variables": { "first": 30, "filter": { "action": "role.update", "outcome": "committed" } }
+}
+
+### Read a security audit record over REST: 200 with its place in the hash chain; 404 for an unknown id; 422 for an id that is not a UUID; the read is itself recorded as security_audit.read
+GET {{baseUrl}}/api/security-audit-events/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+
+### Read a security audit record over GraphQL: null for an unknown id
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { securityAuditEvent(id: $id) { id seq actor action targetType targetId outcome reason policyVersion prevHash hash } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe" }
+}
+
+### Verify the security audit hash chain over REST: recomputes the whole chain and answers valid with recordsChecked, or invalid with invalidRecordId, invalidSeq and cause (gap, link, digest, unreadable, anchor or anchor_missing); anchors are up to 100 comma-separated seq:hash pairs from iam.security_audit.anchored events, checked against the stored hashes; an invalid anchor is 422; the caller needs iam:audit:read and the verification is itself recorded as security_audit.verify
+GET {{baseUrl}}/api/security-audit-events/chain-verification?anchors=42:0000000000000000000000000000000000000000000000000000000000000000
+Authorization: Bearer <caller token>
+
+### Verify the security audit hash chain over GraphQL: the same result and anchors; the error codes UNAUTHENTICATED, FORBIDDEN and VALIDATION_FAILED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($anchors: [SecurityAuditAnchorInput!]) { securityAuditChainVerification(anchors: $anchors) { status recordsChecked invalidRecordId invalidSeq cause } }",
+  "variables": { "anchors": [{ "seq": 42, "hash": "0000000000000000000000000000000000000000000000000000000000000000" }] }
+}
+
+### Search the access decisions over REST: newest first; from and until are required and at most ACCESS_LOG_QUERY_MAX_RANGE apart (422 otherwise); filters subjectId, subjectKind, decision, reason, upstream, routeId and status; at most 500 per page with nextCursor going into after; 503 when Loki is unavailable and 504 when it does not answer within ACCESS_LOG_QUERY_TIMEOUT; the caller needs iam:audit:read and the search is itself recorded as access_log.list
+GET {{baseUrl}}/api/access-decisions?from=2026-11-25T08:00:00Z&until=2026-11-25T09:00:00Z&decision=deny&status=403&limit=100
+Authorization: Bearer <caller token>
+
+### Search the access decisions over GraphQL: the same range and filters; the error codes VALIDATION_FAILED, QUERY_TIMEOUT, SERVICE_UNAVAILABLE, UNAUTHENTICATED and FORBIDDEN
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String, $filter: AccessDecisionFilterInput) { accessDecisions(first: $first, after: $after, filter: $filter) { items { id occurredAt method host routeTemplate status upstream subjectId subjectKind decision reason permissionKey denied policyVersion } nextCursor } }",
+  "variables": { "first": 100, "filter": { "from": "2026-11-25T08:00:00Z", "until": "2026-11-25T09:00:00Z", "decision": "deny", "status": 403 } }
+}
+
+### Read an access decision over REST: the log store is searched within plus or minus 2 seconds of the timestamp of the UUID v7; 404 when it holds none; the read is itself recorded as access_log.read
+GET {{baseUrl}}/api/access-decisions/01a1c6b5-cb86-7134-868a-7608036facfe
+Authorization: Bearer <caller token>
+
+### Read an access decision over GraphQL: null when the log store holds none
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($id: ID!) { accessDecision(id: $id) { id occurredAt status decision reason subjectId policyVersion } }",
+  "variables": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe" }
+}
+
+### Read the propagation status of the policy over REST: committedVersion, publishedVersion and publishedOffset, logEpoch, outboxAgeMs (age of the oldest outbox row Kafka has not acknowledged), userEventsConsumerLagMs and per gateway pod its appliedVersion and proofAgeMs; 503 when the Kafka metadata or the pod list cannot be read; the caller needs the catalogue key of the operation
+GET {{baseUrl}}/api/policy-status
+Authorization: Bearer <caller token>
+
+### Read the propagation status of the policy over GraphQL: the same members; SERVICE_UNAVAILABLE, UNAUTHENTICATED and FORBIDDEN are the error codes
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "{ policyStatus { committedVersion publishedVersion publishedOffset logEpoch outboxAgeMs userEventsConsumerLagMs pods { name appliedVersion proofAgeMs } } }"
+}
+
+### Wait for a published policy version to reach the gateway pods over REST: complete with the pod counts, or bounded after FRESHNESS_HARD_BOUND plus SYNC_FENCE_MARGIN; 422 for a version that is not published yet; 503 when the pods cannot be listed
+GET {{baseUrl}}/api/policy-versions/42/propagation
+Authorization: Bearer <caller token>
+
+### Wait for a published policy version to reach the gateway pods over GraphQL: COMPLETE or BOUNDED with the pod counts; VALIDATION_FAILED for a version that is not published yet
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($version: Int!) { policyVersionPropagation(policyVersion: $version) { policyVersion status podsAcknowledged podsTimedOut } }",
+  "variables": { "version": 42 }
+}

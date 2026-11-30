@@ -118,6 +118,21 @@ fn the_command_bus_does_not_know_a_command_of_another_type() {
 }
 
 #[test]
+fn the_command_bus_answers_every_command_type_that_it_handles() {
+    let fake = FakeCommandBus::handling(|_command: Rename| Ok(()))
+        .and_handling(|_command: Other| Err(Rejected));
+
+    let bus: &dyn CommandBus = &fake;
+
+    assert!(block_on(bus.dispatch(Rename("a".into()))).is_ok());
+    assert!(matches!(
+        block_on(bus.dispatch(Other)),
+        Err(BusError::Handler(Rejected))
+    ));
+    assert_eq!(fake.dispatched(), ["Rename", "Other"]);
+}
+
+#[test]
 fn the_unregistered_command_bus_answers_not_registered_and_records() {
     let fake = FakeCommandBus::unregistered();
 
@@ -164,6 +179,18 @@ fn the_query_bus_does_not_know_a_query_of_another_type() {
             message: "OtherQuery"
         })
     ));
+}
+
+#[test]
+fn the_query_bus_answers_each_registered_type_with_its_own_closure() {
+    let fake = FakeQueryBus::answering(|query: Lookup| Ok(format!("item {}", query.0)))
+        .and_answering(|_query: OtherQuery| Ok("other".to_owned()));
+
+    let bus: &dyn QueryBus = &fake;
+
+    assert_eq!(block_on(bus.ask(Lookup(3))).unwrap(), "item 3");
+    assert_eq!(block_on(bus.ask(OtherQuery)).unwrap(), "other");
+    assert_eq!(fake.asked(), ["Lookup", "OtherQuery"]);
 }
 
 #[test]

@@ -67,6 +67,10 @@ jobs:
         with:
           tool: sqlx-cli@0.9.0
           fallback: cargo-binstall
+      # The compose broker and its topics: the Kafka adapter tests and the health scenarios read them (Story 7.3).
+      # The compose Valkey holds the shared rate counters that the gateway tests read (Story 12.2); the compose Loki
+      # takes the audit lane of the access log (Story 14.2).
+      - run: make start-deps DEPS="kafka kafka-topics valkey loki"
       - id: run
         run: make tests-with-coverage doc-tests
       - if: ${{ !cancelled() }}
@@ -111,9 +115,41 @@ jobs:
         with:
           tool: sqlx-cli@0.9.0
           fallback: cargo-binstall
+      # The e2e world reads the compose broker and its topics (Story 7.3), the Valkey rate counters and the Loki audit
+      # lane, as the unit-test job does.
+      - run: make start-deps DEPS="kafka kafka-topics valkey loki"
       - run: make e2e-tests
       - if: ${{ failure() }}
         run: docker compose logs --no-color
+
+  # Story 16.6: the end-to-end suite against the data plane. The gateway runs from the compose profile `gateway`
+  # (the development stack never starts it); the suite reads GATEWAY_URL and runs the gateway scenarios.
+  gateway-e2e-tests:
+    name: Gateway end-to-end tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GATEWAY_URL: http://localhost:8443
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-shared-key: e2e
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: sqlx-cli@0.9.0
+          fallback: cargo-binstall
+      - run: make start-deps DEPS="iam-gateway valkey loki"
+      # Only the features tagged @gateway: the job End-to-end tests runs the whole suite, and a second full run here
+      # exceeded the job limit.
+      - run: make e2e-tests E2E_CMD="cargo test --locked -p e2e-tests --test e2e -- --tags @gateway"
+      - if: ${{ failure() }}
+        run: docker compose --profile gateway logs --no-color
 
   mutation-plan:
     name: Mutation plan
@@ -176,10 +212,17 @@ jobs:
         with:
           tool: sqlx-cli@0.9.0
           fallback: cargo-binstall
+      # The compose broker and its topics for the integration suite (Story 7.3).
+      # The compose Valkey of the rate limit tests, started on every shard (Story 12.2), and the compose Loki of the
+      # audit lane tests (Story 14.2).
+      - run: make start-deps DEPS="kafka kafka-topics valkey loki"
       - if: ${{ env.EVENT_NAME == 'pull_request' }}
         run: make mutation-tests-diff base_ref="origin/$BASE_REF" MUTANTS_SHARD="$SHARD"
+      # A push judges the code its last commit changed (Story 1.8, NFR-2): every mutant reruns its crate's whole test
+      # suite, so a run over the whole workspace no longer fits the 45-minute shards. The scheduled workflow keeps the
+      # full run. mutation-plan.sh still counts the whole workspace on a push, an over-estimate capped at 8 shards.
       - if: ${{ env.EVENT_NAME != 'pull_request' }}
-        run: make mutation-tests MUTANTS_SHARD="$SHARD"
+        run: make mutation-tests-diff base_ref=HEAD~1 MUTANTS_SHARD="$SHARD"
       - if: ${{ always() }}
         run: |
           # NFR40: compile units of third-party crates in this shard's cargo-mutants builds, 0 on a warm rerun.
@@ -216,23 +259,31 @@ jobs:
           done
 
   bats-group:
-    name: 'Bats: ${{ matrix.group }}'
+    name: "Bats: ${{ matrix.group }}${{ matrix.part && format(' ({0})', matrix.part) || '' }}"
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The tests group runs tests-with-coverage over the whole workspace (G14), which outgrew 30 minutes;
+    # 45 is the repository's job limit (NFR39).
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - { group: surface, image: dev }
           - { group: quality, image: none }
-          - { group: tests, image: none }
+          # The tests group runs the unit, integration, coverage and e2e targets several times over; one job no longer
+          # fits the 45-minute limit, so its cases are split by name across four jobs (the filters cover every case).
+          - { group: tests, image: none, part: 1/4, filter: '^(setup-test-db|the.test|G11:)' }
+          - { group: tests, image: none, part: 2/4, filter: '^(G12|G11,|a.failing.randomised)' }
+          - { group: tests, image: none, part: 3/4, filter: '^G13' }
+          - { group: tests, image: none, part: 4/4, filter: '^(G14|G15|G30)' }
           - { group: contracts, image: prod }
           - { group: load, image: prod }
           - { group: repository, image: none }
     env:
       GROUP: ${{ matrix.group }}
+      FILTER: ${{ matrix.filter || '' }}
       APP_IMAGE: service-under-test:prod
       DEV_IMAGE: service-under-test:dev
       BUILD_IMAGE: '0'
@@ -282,7 +333,14 @@ jobs:
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=dev-image,mode=max' || '' }}
           secrets: |
             github_token=${{ github.token }}
-      - run: make bats BATS_ARGS="--filter-tags $GROUP"
+      # The G11 to G14 cases of the tests group run the unit, integration and coverage targets, whose IAM suites read
+      # the compose broker, Valkey and Loki, as the unit-test job does.
+      - if: ${{ matrix.group == 'tests' }}
+        run: make start-deps DEPS="kafka kafka-topics valkey loki"
+      - run: |
+          args="--filter-tags $GROUP"
+          if [ -n "$FILTER" ]; then args="$args --filter \"$FILTER\""; fi
+          make bats BATS_ARGS="$args"
       - if: ${{ failure() }}
         run: docker compose logs --no-color
 

@@ -12,10 +12,72 @@ services:
       AWS_ENDPOINT_URL_SQS: !reset null # real SQS through the default credential chain
       AWS_ACCESS_KEY_ID: !reset null
       AWS_SECRET_ACCESS_KEY: !reset null
+      # The production cluster: SASL SCRAM over TLS and the enforced gates. KAFKA_CA_FILE needs a file mounted
+      # into the container, which a deployment adds.
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:?KAFKA_BOOTSTRAP_SERVERS is required}
+      KAFKA_SECURITY_PROTOCOL: SASL_SSL
+      KAFKA_CONFIG_GATES: enforce
+      KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:?KAFKA_SASL_USERNAME is required}
+      KAFKA_SASL_PASSWORD: ${KAFKA_SASL_PASSWORD:?KAFKA_SASL_PASSWORD is required}
+      # The log store that the access decision queries read (Story 14.3): the base URL of the Loki of the deployment, a
+      # plain http:// URL, and its tenant.
+      LOKI_QUERY_URL: ${LOKI_QUERY_URL:?LOKI_QUERY_URL is required}
+      LOKI_TENANT_ID: ${LOKI_TENANT_ID:-iam}
+      # Sync-Fence (Story 13.4, FR-76): a compose deployment has no Kubernetes API, and in prod the default `kubernetes`
+      # discovery stops the start-up, so the gateway pods are listed statically: by default the `iam-gateway` service of
+      # this file, polled on its internal listener. List every gateway of the deployment, or set `kubernetes` in a cluster.
+      SYNC_FENCE_POD_DISCOVERY: ${SYNC_FENCE_POD_DISCOVERY:-static}
+      SYNC_FENCE_STATIC_PODS: ${SYNC_FENCE_STATIC_PODS:-iam-gateway=iam-gateway:9090}
+    volumes: !override
+      - ${JWT_PUBLIC_KEYS_HOST_FILE:?JWT_PUBLIC_KEYS_HOST_FILE is required}:/etc/service/jwt-public-keys.pem:ro
     deploy:
       resources:
         limits:
           cpus: '1.0'
+          memory: 256M
+          pids: 256
+        reservations:
+          memory: 64M
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+
+  iam-gateway:
+    depends_on: !reset null
+    environment:
+      APP_ENV: prod
+      # The production cluster, as for `app`: SASL SCRAM over TLS and the enforced gates. The gateway tails the policy
+      # state topic as iam-gateway and bootstraps its snapshot as iam-gateway-bootstrap.
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:?KAFKA_BOOTSTRAP_SERVERS is required}
+      KAFKA_SECURITY_PROTOCOL: SASL_SSL
+      KAFKA_CONFIG_GATES: enforce
+      KAFKA_SASL_USERNAME: ${GATEWAY_KAFKA_SASL_USERNAME:-iam-gateway}
+      KAFKA_SASL_PASSWORD: ${GATEWAY_KAFKA_SASL_PASSWORD:?GATEWAY_KAFKA_SASL_PASSWORD is required}
+      KAFKA_BOOTSTRAP_SASL_USERNAME: ${KAFKA_BOOTSTRAP_SASL_USERNAME:-iam-gateway-bootstrap}
+      KAFKA_BOOTSTRAP_SASL_PASSWORD: ${KAFKA_BOOTSTRAP_SASL_PASSWORD:?KAFKA_BOOTSTRAP_SASL_PASSWORD is required}
+      # The exact global quotas of the rate policies (Story 12.2): the Valkey of the deployment, or a Sentinel group as
+      # redis+sentinel://<host>:<port>,<host>:<port>/<service>.
+      RATE_LIMIT_STORE_URL: ${RATE_LIMIT_STORE_URL:?RATE_LIMIT_STORE_URL is required}
+      # A rediss:// or rediss+sentinel:// store whose certificate a private authority signed needs the PEM file of that
+      # authority: mount it with an override file and add `RATE_LIMIT_STORE_CA_FILE: ${RATE_LIMIT_STORE_CA_FILE}` to
+      # this environment. The variable stays out of this list because an empty value is a file that does not exist.
+      # The log store of the audit lane (Story 14.2): the push endpoint of the Loki of the deployment, a plain http://
+      # URL, and its tenant.
+      LOKI_PUSH_URL: ${LOKI_PUSH_URL:?LOKI_PUSH_URL is required}
+      LOKI_TENANT_ID: ${LOKI_TENANT_ID:-iam}
+      # The pair is mounted from a directory of the host; the gateway reloads it when the files change.
+      GATEWAY_TLS_CERT_FILE: ${GATEWAY_TLS_CERT_FILE:-/etc/service/tls/tls.crt}
+      GATEWAY_TLS_KEY_FILE: ${GATEWAY_TLS_KEY_FILE:-/etc/service/tls/tls.key}
+    volumes: !override
+      - ${JWT_PUBLIC_KEYS_HOST_FILE:?JWT_PUBLIC_KEYS_HOST_FILE is required}:/etc/service/jwt-public-keys.pem:ro
+      - ${UPSTREAM_ENDPOINTS_HOST_FILE:?UPSTREAM_ENDPOINTS_HOST_FILE is required}:/etc/service/upstream-endpoints.json:ro
+      - ${GATEWAY_TLS_HOST_DIR:?GATEWAY_TLS_HOST_DIR is required}:/etc/service/tls:ro
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
           memory: 256M
           pids: 256
         reservations:
@@ -40,4 +102,19 @@ services:
     profiles: [local]
 
   localstack:
+    profiles: [local]
+
+  kafka:
+    profiles: [local]
+
+  kafka-tls:
+    profiles: [local]
+
+  kafka-topics:
+    profiles: [local]
+
+  valkey:
+    profiles: [local]
+
+  loki:
     profiles: [local]

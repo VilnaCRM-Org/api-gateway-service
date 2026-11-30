@@ -11,14 +11,32 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use serde_json::Value;
+use test_support::access_token::DEVELOPMENT_PUBLIC_KEYS_FILE;
+use test_support::endpoint_watch::DEVELOPMENT_ENDPOINTS_FILE;
 
-/// Every variable of a valid configuration that has no default: the database and the region.
+/// Every variable of a valid configuration that has no default: the database and the region
+/// (`JWT_PUBLIC_KEYS_FILE` is added by [`Scratch::service`]).
 pub(crate) const VALID_ENVIRONMENT: [(&str, &str); 2] = [
     (
         "DATABASE_URL",
         "postgres://app:local-dev-only@127.0.0.1:5432/app",
     ),
     ("AWS_REGION", "us-east-1"),
+];
+
+/// The Kafka variables that [`Scratch::service`] sets so that a configuration is valid in every
+/// `APP_ENV` and run mode: a bootstrap address that nothing listens on, the SASL credentials of the
+/// control plane and those of the gateway's bootstrap principal. The connection is opened lazily,
+/// so a test that never inspects the cluster never touches it.
+pub(crate) const KAFKA_ENVIRONMENT: [(&str, &str); 6] = [
+    ("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:1"),
+    ("KAFKA_SASL_USERNAME", "iam-control"),
+    ("KAFKA_SASL_PASSWORD", "unused-password"),
+    ("KAFKA_BOOTSTRAP_SASL_USERNAME", "iam-gateway-bootstrap"),
+    ("KAFKA_BOOTSTRAP_SASL_PASSWORD", "unused-bootstrap-password"),
+    // The log store of the access decision queries, which every `APP_ENV` outside dev and test needs;
+    // nothing listens there either.
+    ("LOKI_QUERY_URL", "http://127.0.0.1:1"),
 ];
 
 /// URL that nothing listens on: the "unreachable database" case. No container is stopped.
@@ -54,12 +72,18 @@ impl Scratch {
 
     /// The binary with a cleared environment plus `variables`, and `LLVM_PROFILE_FILE` when the
     /// test process has it, so that coverage of the child is recorded.
+    ///
+    /// `JWT_PUBLIC_KEYS_FILE` names the committed development key file unless `variables` set it,
+    /// because a configuration without a key file is never valid; the Kafka variables of
+    /// [`KAFKA_ENVIRONMENT`] are set the same way.
     pub(crate) fn service(&self, arguments: &[&str], variables: &[(&str, &str)]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_service"));
         command.args(arguments).env_clear().current_dir(&self.path);
         if let Some(profile) = from_environment("LLVM_PROFILE_FILE") {
             command.env("LLVM_PROFILE_FILE", profile);
         }
+        command.env("JWT_PUBLIC_KEYS_FILE", DEVELOPMENT_PUBLIC_KEYS_FILE);
+        command.envs(KAFKA_ENVIRONMENT);
         command.envs(variables.iter().copied());
         command
     }
@@ -130,12 +154,22 @@ pub(crate) fn stack_variable(name: &str) -> String {
 }
 
 /// The variables that let `serve` start against the compose services: the AWS ones of the test
-/// stack and the given database URL, with long budgets so that a request that must succeed does
+/// stack, the compose broker with the relaxed gates that only `APP_ENV=test` allows, the compose Loki
+/// that the access log store probe asks, and the given
+/// database URL, with long budgets so that a request that must succeed does
 /// not depend on how fast a loaded machine opens its first connection (request > probe >=
 /// acquire and operation, as the configuration requires).
 pub(crate) fn stack_with(database_url: &str) -> Vec<(&'static str, String)> {
     vec![
         ("DATABASE_URL", database_url.to_owned()),
+        ("APP_ENV", "test".to_owned()),
+        (
+            "KAFKA_BOOTSTRAP_SERVERS",
+            stack_variable("KAFKA_BOOTSTRAP_SERVERS"),
+        ),
+        ("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT".to_owned()),
+        ("KAFKA_CONFIG_GATES", "relaxed".to_owned()),
+        ("LOKI_QUERY_URL", stack_variable("LOKI_QUERY_URL")),
         ("AWS_REGION", stack_variable("AWS_REGION")),
         (
             "AWS_ENDPOINT_URL_SQS",
@@ -151,6 +185,10 @@ pub(crate) fn stack_with(database_url: &str) -> Vec<(&'static str, String)> {
         ("SQS_OPERATION_TIMEOUT", "30s".to_owned()),
         ("HEALTH_PROBE_TIMEOUT", "40s".to_owned()),
         ("HTTP_REQUEST_TIMEOUT", "60s".to_owned()),
+        // No cluster to list the gateway pods of: a fixed list keeps the start-up log to the
+        // entries of the service itself.
+        ("SYNC_FENCE_POD_DISCOVERY", "static".to_owned()),
+        ("SYNC_FENCE_STATIC_PODS", "gateway-1=127.0.0.1:1".to_owned()),
     ]
 }
 
@@ -216,10 +254,24 @@ pub(crate) struct Finished {
 }
 
 impl Finished {
-    /// The messages of the log lines.
+    /// The messages of the log lines; an access record or aggregate (Story 14.1) has no message.
     pub(crate) fn messages(&self) -> Vec<&str> {
         self.lines
             .iter()
+            .filter_map(|line| line["message"].as_str())
+            .collect()
+    }
+
+    /// The messages of the log lines of the run commands (`service::command`): the lifecycle of
+    /// the process, without the entries of the tasks it starts, such as the gateway bootstrap.
+    pub(crate) fn lifecycle_messages(&self) -> Vec<&str> {
+        self.lines
+            .iter()
+            .filter(|line| {
+                line["target"]
+                    .as_str()
+                    .is_some_and(|target| target.starts_with("service::command"))
+            })
             .map(|line| line["message"].as_str().unwrap())
             .collect()
     }
@@ -230,21 +282,7 @@ impl Finished {
 pub(crate) fn serve(scratch: &Scratch, variables: &[(&str, &str)]) -> Server {
     let mut all = vec![("APP_PORT", "0"), ("APP_HOST", "127.0.0.1")];
     all.extend_from_slice(variables);
-    let mut child = scratch
-        .service(&["serve"], &all)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = lines_of(BufReader::new(child.stdout.take().unwrap()));
-    let stderr = child.stderr.take().unwrap();
-    let mut server = Server {
-        child,
-        stdout,
-        stderr,
-        port: 0,
-        lines: Vec::new(),
-    };
+    let mut server = spawn(scratch, &["serve"], &all);
     let listening = server.read_until("listening").pop().unwrap();
     server.port = listening["addr"]
         .as_str()
@@ -255,6 +293,92 @@ pub(crate) fn serve(scratch: &Scratch, variables: &[(&str, &str)]) -> Server {
         .parse()
         .unwrap();
     server
+}
+
+/// Starts the binary with `arguments` and the piped output of a [`Server`], and waits for nothing.
+fn spawn(scratch: &Scratch, arguments: &[&str], variables: &[(&str, &str)]) -> Server {
+    let mut child = scratch
+        .service(arguments, variables)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = lines_of(BufReader::new(child.stdout.take().unwrap()));
+    let stderr = child.stderr.take().unwrap();
+    Server {
+        child,
+        stdout,
+        stderr,
+        port: 0,
+        lines: Vec::new(),
+    }
+}
+
+/// The ports of the five listeners of a running gateway.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GatewayPorts {
+    pub(crate) public: u16,
+    pub(crate) mesh: u16,
+    pub(crate) internal: u16,
+    pub(crate) probe: u16,
+    pub(crate) decision: u16,
+}
+
+/// Writes `bytes` to `127.0.0.1:port` and returns what the server sent before it closed the
+/// connection, waiting at most 10 seconds for it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration tests open the sockets their subject talks to"
+)]
+pub(crate) fn exchange_raw(port: u16, bytes: &[u8]) -> Vec<u8> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    drop(stream.write_all(bytes));
+    let mut answer = Vec::new();
+    drop(stream.read_to_end(&mut answer));
+    answer
+}
+
+/// The port at the end of the address in a log field.
+fn port_of(entry: &Value, field: &str) -> u16 {
+    entry[field]
+        .as_str()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// Starts `service gateway` in `APP_ENV` `test` on five ephemeral loopback ports and waits for its
+/// `listening` entry. `variables` complete or override the configuration. The server's `port` is
+/// the public one.
+pub(crate) fn gateway(scratch: &Scratch, variables: &[(&str, &str)]) -> (Server, GatewayPorts) {
+    let mut all = vec![
+        ("APP_ENV", "test"),
+        ("UPSTREAM_DISCOVERY", "static"),
+        ("UPSTREAM_STATIC_ENDPOINTS_FILE", DEVELOPMENT_ENDPOINTS_FILE),
+        ("GATEWAY_LISTEN", "127.0.0.1:0"),
+        ("GATEWAY_INTERNAL_LISTEN", "127.0.0.1:0"),
+        ("GATEWAY_PROBE_LISTEN", "127.0.0.1:0"),
+        ("GATEWAY_DECISION_LISTEN", "127.0.0.1:0"),
+        ("GATEWAY_MESH_LISTEN", "127.0.0.1:0"),
+    ];
+    all.extend_from_slice(variables);
+    let mut server = spawn(scratch, &["gateway"], &all);
+    let listening = server.read_until("listening").pop().unwrap();
+    let ports = GatewayPorts {
+        public: port_of(&listening, "public_addr"),
+        mesh: port_of(&listening, "mesh_addr"),
+        internal: port_of(&listening, "internal_addr"),
+        probe: port_of(&listening, "probe_addr"),
+        decision: port_of(&listening, "decision_addr"),
+    };
+    server.port = ports.public;
+    (server, ports)
 }
 
 impl Server {
@@ -278,10 +402,6 @@ impl Server {
     }
 
     /// Sends one request and reads the whole answer (the connection is closed after it).
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "integration tests open the sockets their subject talks to"
-    )]
     pub(crate) fn request(
         &self,
         method: &str,
@@ -289,25 +409,7 @@ impl Server {
         headers: &[(&str, &str)],
         body: &str,
     ) -> Answer {
-        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        let extra = headers
-            .iter()
-            .map(|(name, value)| format!("{name}: {value}"))
-            .collect::<Vec<_>>()
-            .join("\r\n");
-        let extra = if extra.is_empty() {
-            extra
-        } else {
-            format!("{extra}\r\n")
-        };
-        let length = body.len();
-        let head = format!(
-            "{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{extra}content-length: {length}\r\n\r\n{body}"
-        );
-        stream.write_all(head.as_bytes()).unwrap();
-        let mut raw = String::new();
-        stream.read_to_string(&mut raw).unwrap();
-        Answer::parse(&raw)
+        request_on(self.port, method, path, headers, body)
     }
 
     /// Sends a `GET`.
@@ -391,4 +493,43 @@ impl Drop for Server {
             let _reaped = self.child.wait();
         }
     }
+}
+
+/// Sends one request to `port` of the loopback interface (a listener other than the main one)
+/// and reads the whole answer.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration tests open the sockets their subject talks to"
+)]
+pub(crate) fn request_on(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Answer {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let extra = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let extra = if extra.is_empty() {
+        extra
+    } else {
+        format!("{extra}\r\n")
+    };
+    let length = body.len();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{extra}content-length: {length}\r\n\r\n{body}"
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    Answer::parse(&raw)
+}
+
+/// Sends a `GET` to `port` of the loopback interface.
+pub(crate) fn get_on(port: u16, path: &str) -> Answer {
+    request_on(port, "GET", path, &[], "")
 }

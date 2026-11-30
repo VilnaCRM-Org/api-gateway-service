@@ -1,0 +1,16 @@
+# Settings that every pod of both Deployments must agree on. FRESHNESS_HARD_BOUND is one key that iam-control and
+# iam-gateway both read: raise it on iam-control first and lower it on the gateways first (docs/operations.md).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iam-fleet
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-fleet
+    app.kubernetes.io/part-of: iam
+data:
+  FRESHNESS_HARD_BOUND: 15s
+  AWS_REGION: eu-central-1
+  KAFKA_BOOTSTRAP_SERVERS: iam-kafka-bootstrap.kafka.svc:9093
+  LOKI_PUSH_URL: http://loki-distributor.loki.svc:3100/loki/api/v1/push
+  LOKI_QUERY_URL: http://loki-query-frontend.loki.svc:3100

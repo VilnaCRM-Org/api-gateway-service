@@ -1,0 +1,8 @@
+# The namespace of the Kafka cluster (architecture.md section 17.11). The Strimzi operator itself is installed
+# cluster-wide by the platform team and is an assumption of this reference (ADR 0029).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kafka
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

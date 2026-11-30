@@ -2,7 +2,7 @@
 
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -12,6 +12,8 @@ use validator::{ValidationErrors, ValidationErrorsKind};
 
 /// Media type of every error response.
 pub const PROBLEM_CONTENT_TYPE: &str = "application/problem+json";
+/// The `WWW-Authenticate` challenge of every 401 problem (RFC 9110, section 15.5.2).
+pub const BEARER_CHALLENGE: &str = "Bearer";
 /// `type` of a problem whose status says everything.
 pub const TYPE_BLANK: &str = "about:blank";
 /// `type` of a constraint violation in a body or a query.
@@ -36,7 +38,7 @@ pub struct Violation {
 /// One dependency that did not answer its probe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct DependencyFailure {
-    /// `database`, `cache` or `message_broker`.
+    /// `database`, `cache`, `message_broker` or `kafka`.
     pub dependency: String,
     /// Failure message of the probe.
     pub message: String,
@@ -151,6 +153,11 @@ impl IntoResponse for Problem {
         response
             .headers_mut()
             .insert(CONTENT_TYPE, HeaderValue::from_static(PROBLEM_CONTENT_TYPE));
+        if status == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static(BEARER_CHALLENGE));
+        }
         response
     }
 }
@@ -210,8 +217,69 @@ fn camel_case(name: &str) -> String {
 }
 
 impl From<JsonRejection> for Problem {
+    /// A body that is JSON but does not fit the target type (a missing field, an unknown variant,
+    /// a wrong type) is the validation problem with one violation, like every other invalid value;
+    /// the text of the serde error never reaches the client.
     fn from(rejection: JsonRejection) -> Self {
+        if let JsonRejection::JsonDataError(error) = &rejection {
+            let text = std::error::Error::source(error)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            return Self::validation_failed(vec![deserialization_violation(&text)]);
+        }
         Self::rejection(rejection.status(), rejection.body_text(), &rejection)
+    }
+}
+
+/// The violation of a deserialisation error, from the text `serde_path_to_error` renders:
+/// `<path>: <serde error>`, or only the serde error for a failure at the root. The code is
+/// `required` for a missing field, `unknown` for a field the type does not have, `choice` for an
+/// unknown variant and `type` for anything else.
+fn deserialization_violation(text: &str) -> Violation {
+    let (path, reason) = match text.split_once(": ") {
+        Some((path, reason)) if !path.contains(' ') => (path.trim_matches('.'), reason),
+        _ => ("", text),
+    };
+    let (property_path, code, message) = classify_deserialization(path, reason);
+    Violation {
+        property_path,
+        message: message.to_owned(),
+        code: code.to_owned(),
+    }
+}
+
+/// The property path, code and message of the serde `reason` found at `path`.
+fn classify_deserialization(path: &str, reason: &str) -> (String, &'static str, &'static str) {
+    let named = || {
+        let field = reason.split('`').nth(1).unwrap_or_default();
+        if path.is_empty() {
+            field.to_owned()
+        } else {
+            format!("{path}.{field}")
+        }
+    };
+    if reason.starts_with("missing field") {
+        (named(), "required", "This value is required.")
+    } else if reason.starts_with("unknown field") {
+        // The path of an unknown field already ends with the field.
+        let path = if path.is_empty() {
+            named()
+        } else {
+            path.to_owned()
+        };
+        (path, "unknown", "This field is not allowed.")
+    } else if reason.starts_with("unknown variant") {
+        (
+            path.to_owned(),
+            "choice",
+            "This value is not one of the allowed choices.",
+        )
+    } else {
+        (
+            path.to_owned(),
+            "type",
+            "This value has the wrong type or format.",
+        )
     }
 }
 

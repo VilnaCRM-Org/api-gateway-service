@@ -5,13 +5,29 @@ Runbooks for operating the service and for maintaining the repository that hosts
 ## Contents
 
 - [Migrations and rollback](#migrations-and-rollback)
+- [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)
 - [Health-probe runbook](#health-probe-runbook)
+- [Anti-entropy alerts](#anti-entropy-alerts)
+- [Resync the policy state](#resync-the-policy-state)
+- [Revoke sessions and cut off tokens](#revoke-sessions-and-cut-off-tokens)
+- [User service events](#user-service-events)
+- [Inspect policy propagation](#inspect-policy-propagation)
+- [IAM runbooks](#iam-runbooks)
+- [Database roles](#database-roles)
+- [Rebuildability of a gateway pod](#rebuildability-of-a-gateway-pod)
+- [Results of the benchmark and fault runs](#results-of-the-benchmark-and-fault-runs)
+- [The first IAM administrator](#the-first-iam-administrator)
+- [Anonymous routes and the User service reference configuration](#anonymous-routes-and-the-user-service-reference-configuration)
 - [Logs and request ids](#logs-and-request-ids)
+- [Metrics](#metrics)
 - [Shutdown sequence](#shutdown-sequence)
+- [Platform resources](#platform-resources)
 - [Toolchain update procedure](#toolchain-update-procedure)
 - [Tool-version review](#tool-version-review)
 - [First measurements](#first-measurements)
 - [Build caches in CI](#build-caches-in-ci)
+- [Mutation runtime budget](#mutation-runtime-budget)
+- [Protected-change requests](#protected-change-requests)
 - [Accepted findings: `.trivyignore` and `.gitleaksignore`](#accepted-findings-trivyignore-and-gitleaksignore)
 
 ## Migrations and rollback
@@ -46,6 +62,112 @@ Rollback of a deployment:
 4. Check the readiness endpoint `GET /api/health` (see the next section).
 
 A `.down.sql` file that drops a column or table destroys data. Take a backup before a rollback in production and decide whether to restore it.
+
+## The first IAM administrator
+
+IAM has no API operation that creates its first administrator, so a new environment is bootstrapped with a command of the `service` binary, run in production as the `iam-bootstrap` Job (the same image and environment as `serve`; the command needs `DATABASE_URL` and the other variables of `docs/environment.md`, and a database pool of at least two connections, because the command holds one connection for its lock while it works on another):
+
+```bash
+service iam-bootstrap --admin-user <uuid>
+service iam-bootstrap --admin-service <service-name>
+service iam-bootstrap --admin-user <uuid> --iam-host <host>
+service iam-bootstrap --repair-routes --iam-host <host>
+```
+
+Exactly one of `--admin-user` and `--admin-service` is required, except with `--repair-routes`, which takes neither. The tables must exist, so run `service migrate` first. Under a PostgreSQL transaction-level advisory lock it registers IAM's own specifications (as `serve` does), creates the system role `iam-platform-admin` with `rest:iam:*`, `gql:iam:*` and every reserved key (`iam:validate:*`, `iam:grant:*`, `iam:grant:sensitive`, `iam:grant:wildcard`, `iam:spec:*`, `iam:audit:read`, `iam:revoke:sessions`, `iam:revoke:global`, `iam:policy:resync`, `iam:route:anonymous`, `iam:route:*` and `iam:upstream:credentials`), assigns it at global scope to the user or the service principal and commits one audit record with the actor `system:bootstrap`. A system role cannot be renamed, changed or deleted through the API.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | The administrator was created; the command prints `bootstrapped user:<uuid>` or `bootstrapped service:<name>`, then `seeded the IAM upstream and routes of <host>` or, without `--iam-host`, `no IAM routes seeded: --iam-host is absent`. With `--repair-routes` it prints `repaired the IAM upstream and routes of <host>`. |
+| 1 | An active global assignment of `iam-platform-admin` exists already (nothing changed), or the database is not reachable or not migrated (`error: <message>` on standard error). |
+| 2 | Both or neither of the options, a value that is no UUID (`--admin-user`) or no service name (`--admin-service`), a value of `--iam-host` that is no lower-case host name, `--repair-routes` without `--iam-host` or together with a subject option, or an invalid configuration (one line `<VARIABLE>: <reason>` per problem). Nothing changes. |
+
+Of two runs that start together on an empty database exactly one exits 0 and the other exits 1.
+
+### The seeded IAM upstream and routes
+
+With the optional `--iam-host <host>`, the run that creates the first administrator also seeds, after the administrator and under the same advisory lock, the entries that make IAM's management API reachable through the gateway on `<host>`. Each entry is a change of its own: its write, its event, its `upstream/<name>` or `route/<id>` state record in the outbox of the same transaction, and one audit record with the actor `system:bootstrap`. Every entry belongs to the catalogue service `iam`, enforces its decisions and is a `system` entry, which the API refuses to change or delete with 409 `system_entry` (GraphQL `CONFLICT`), audited as a rejected attempt.
+
+| Entry | Configuration |
+| --- | --- |
+| Upstream `iam-control` | namespace `iam`, Service `iam-control`, port 80, protocol `http1`, `catalogService` `iam`, `forwardCredentials` true. |
+| Route `/api/{rest:*}` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE`: the REST management paths under `/api`; body limit 1 MiB. |
+| Route `POST /api/graphql` | flagged `graphql`; body limit 6 MiB. |
+| Routes `POST /api/openapi-specs` and `POST /api/graphql-specs` | the specification uploads; body limit 6 MiB. |
+
+All routes forward to `iam-control` with a request timeout of 30 s and an idle timeout of 60 s and retry nothing. The seed only inserts what is absent and never changes an existing upstream or route, so a break-glass re-run (below) leaves the entries as they are. Without `--iam-host` the seed is skipped and the command says so. A run that finds an active administrator exits 1 before it writes anything, so it seeds nothing either: use the repair for that case.
+
+`service iam-bootstrap --repair-routes --iam-host <host>` restores the seeded upstream and routes to their seeded state, whether or not an administrator exists, under the same advisory lock: an absent entry is inserted again and an entry whose configuration differs is updated to the seeded one, each as a revocation-class change audited as `system:bootstrap`. Run it after a failed seed, after a route was deleted or changed directly in the database, and without `--iam-host` it exits 2.
+
+The platform refuses every change that would leave it without an active global administrator: revoking the last active global assignment of `iam-platform-admin`, or giving it an earlier expiry than it has, answers `409` with the problem type `/problems/last-administrator` over REST and the code `LAST_ADMINISTRATOR` over GraphQL, changes nothing and appends an audit record with the outcome `rejected` and the reason `last_administrator`. An expired assignment counts as no administrator.
+
+### Break-glass procedure
+
+When every administrator has lost access (all of them expired, or the identities are gone from the User service), the operator creates a new first administrator without any API call:
+
+1. Check that no active global assignment of `iam-platform-admin` exists, for example in the access log or with `SELECT * FROM iam_user_roles WHERE revoked_at IS NULL` joined to `iam_roles` on `name = 'iam-platform-admin'`; the command exits 1 while one is active.
+2. Run the `iam-bootstrap` Job with `--admin-user <uuid>` of a person who is entitled to administer the platform, in the production environment, with the ticket that authorizes it. The command reuses the existing role and restores any key it lacks.
+3. Read the audit log: the record with the actor `system:bootstrap` and the action `iam.bootstrap` is the evidence of the procedure; attach it to the ticket.
+4. The new administrator assigns the roles of the other administrators through the API. Do not edit the tables by hand.
+
+The Schemathesis credential target `make schemathesis-iam` bootstraps the service principal `schemathesis` with `--admin-service schemathesis` in the isolated load-test environment before it runs; against a service you started yourself (`SCHEMATHESIS_URL` set) run the command there first.
+
+Every IAM operation of the OpenAPI document lists the problem responses 400, 401, 403, 413, 415, 422 and `default` with the `application/problem+json` media type and the `Problem` schema, so that Schemathesis and Spectral check the same contract. Unknown fields in a request body or query string are refused with 400 or 422 problem documents that name the offending field of the operation alone; no message names an operation of another service or tells whether one exists.
+
+### Refused IAM requests
+
+Every REST operation of IAM requires a valid bearer token (`401` otherwise, and nothing is audited) and the keys of its row in the rule table of the application layer: its catalogue key (`rest:iam:POST /api/roles`), except the decision API (`/api/access-validations`, its batch form and `/api/token-resolutions`), which requires the reserved key `iam:validate:*` and no catalogue key. A caller that lacks a key receives `403` with a problem document, and so does a request for an operation that has no row in the table. The refusal is offered, without waiting, to a per-replica buffer, and the rejected-attempt writer appends the buffered records to the audit log in one batch at most once a second: the log holds a record with the outcome `rejected` and the reason `forbidden` (`operation_unlisted` for an operation without a row), whose summary reads `attempts=<n>`. Identical refusals of one actor, action and reason are summarised: the first one is appended at the next flush, the others within 60 seconds are appended together as one record with their count when the window ends. A refusal that was not appended, because the database was unreachable, stays in the buffer for the next flush; a replica that stops flushes once more. When the policy of the caller cannot be read, the request fails closed with `500` and nothing is audited.
+
+The same rule protects IAM's GraphQL fields (Story 6.12). The `IamAuthorizationExtension` of the schema reads the operation of every request before it runs and collects the IAM root fields it selects (`Query.roles`, `Mutation.createRole` and the others of the GraphQL rule table). A document that selects none behaves as in the template and needs no token. A document that selects any IAM field needs a valid bearer token (`UNAUTHENTICATED` otherwise, nothing audited) and, for every IAM field, the catalogue key `gql:iam:{coordinate}` (`validateAccess`, `validateAccessBatch` and `resolveToken` require `iam:validate:*` instead); a caller that lacks one receives `FORBIDDEN` before any field runs, even when the document also selects example fields, and the refusal is offered to the audit log under the same action name as the REST operation (`role.list`, `role.create`, `access.validate`).
+
+### Escalation guards over reserved keys
+
+A custom role may grant a reserved `iam:` key (FR-24), and the escalation guard of FR-25 decides who may hand it out. Adding a reserved key to a role or removing one from it (`PUT /api/roles/{id}/permissions`, mutation `setRolePermissions`), creating, changing or revoking an assignment of a role that grants one (`POST`, `PATCH` and `DELETE /api/user-roles`, mutations `assignUserRole`, `updateUserRole` and `revokeUserRole`) and deleting such a role, which revokes its assignments (`DELETE /api/roles/{id}`, single or bulk), each need, at global scope, `iam:grant:iam` (or `iam:grant:*`) and the reserved key itself. A reserved wildcard counts only where `ReservedPermission::covers` defines it: `iam:grant:*` and `iam:validate:*` cover the key of any one service, `iam:spec:*` and `iam:route:*` the key of any one service except `iam`; `iam:route:*` does not cover `iam:route:anonymous`, and the key of one service never covers the wildcard. An administrator that holds `iam:grant:iam` but not `iam:upstream:credentials` therefore cannot put that key into a role or assign a role that grants it. The refusal is a `403` problem document (`FORBIDDEN` on GraphQL), offered to the rejected-attempt buffer with the reason `escalation.denied`. The bootstrapped `iam-platform-admin` role holds every reserved key, so its holders are not affected.
+
+## Anonymous routes and the User service reference configuration
+
+A route flagged `anonymous` is served without a token (FR-63), so that the public endpoints of User service work through the gateway: signing in, refreshing tokens, resetting a password and registering. The pipeline treats such a route as follows.
+
+- The request is not authenticated and not authorized: the token, valid or not, is never read, and no key is checked. A request without a token and one with an invalid token are both forwarded, and the invalid token reaches the upstream unchanged when the upstream has `forwardCredentials` true.
+- Every `X-IAM-*`, `Forwarded` and `X-Forwarded-*` header that the client sent is removed, and no principal header (`X-IAM-Subject`, `X-IAM-Subject-Kind`, `X-IAM-Session`, `X-IAM-Policy-Version`) is set, because the request has no principal. `X-Forwarded-For` carries the client address.
+- Everything else stays: the freshness fence (a proof older than `FRESHNESS_HARD_BOUND` is 503 `iam_stale`, exactly as on a protected route), the body limit of the route (413 above it) and the rate limits that count by address or route (429 `rate_limited`; Story 12.2 proves them on anonymous routes).
+- The decision is read from the snapshot of the request, so a route that a newer version makes protected needs a token again on every pod that has applied that version: a request without one is 401.
+
+Only a holder of `iam:route:anonymous` can make a route anonymous or change one that is (the route configuration refuses the whole set otherwise), and clearing `anonymous` is a revocation-class change.
+
+Only a holder of `iam:upstream:credentials` can create an upstream with `forwardCredentials` true or turn the flag on (403, recorded as a rejected attempt with the reason `forward_credentials_forbidden`); turning it off, or changing a tuning setting (timeouts, limits) of an upstream that already forwards, needs only the route key, while moving the destination (namespace, service name, port, protocol or catalogue service) of an upstream that forwards needs the credentials key too. A role that an earlier run of `iam-bootstrap` seeded does not hold the key: the break-glass re-run on a database without an active administrator replaces the grants of `iam-platform-admin` with the seeded ones.
+
+The reference route configuration for User service is `deploy/kubernetes/routes/user-service.json`, in the request format of `PUT /api/route-configurations/{host}` (the body is `{"routes": [...]}`). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
+
+| Route | Methods |
+| --- | --- |
+| `/api/signin` | `POST` |
+| `/api/signin/2fa` | `POST` |
+| `/api/token` | `POST` |
+| `/api/oauth/token` | `POST` |
+| `/api/auth/social/{provider}` | `GET` (social sign-in, a top-level navigation without CORS) |
+| `/api/auth/social/{provider}/callback` | `GET` (the provider's redirect, without CORS) |
+| `/api/reset-password` | `POST` |
+| `/api/reset-password/confirm` | `POST` |
+| `/api/users` | `POST` (registration) |
+| `/api/users/confirm` | `POST` |
+| `/api/health` | `GET` |
+
+`/api/oauth/authorize` is deliberately not anonymous: User service requires a signed-in user for it (its `^/api/` firewall rule), so it belongs to the authenticated routes of the host. User service exposes no other path under `/api/oauth/` (decided 2026-11-29 from its `security.yaml` and OpenAPI document; the earlier `/api/oauth/{rest:*}` wildcard made `authorize` anonymous too).
+
+The upstream of the routes is the User service upstream, which must set `forwardCredentials` true, because User service re-checks the session of the routes it protects itself. Creating that upstream, or turning the flag on later, needs `iam:upstream:credentials` besides `iam:route:user-service` or `iam:route:*`, because the flag hands the callers' tokens to the backend ([ADR 0032](adr/0032-forwarding-client-credentials-needs-its-own-grant-key.md)). The file holds the placeholder `UPSTREAM` as the `upstreamId` of every route: replace it with the id of that upstream (`GET /api/upstreams`) before sending the file, and send it first with `?dryRun=true` and the `If-Match` header of `GET /api/route-configurations/{host}`. A dry run returns the diff and writes nothing; check that `added` lists the eleven routes above and that nothing is `removed` before the set is applied. Applying the set replaces the whole route set of the host, so merge these routes into the full set of the host when it has other routes. The e2e scenario "The reference route configuration of User service validates in a dry run" runs this dry run against the file in the repository.
+
+## CORS preflights and cross-site cookie requests
+
+The gateway is the only edge for the CRM single-page application (FR-89), so it answers CORS preflights and refuses cross-site requests that ride on the session cookie. Both rules read the `cors` policy of the matched route (exact origins, methods, headers, `allowCredentials`, `maxAgeSeconds`).
+
+- A preflight is an `OPTIONS` request with `Origin` and `Access-Control-Request-Method`. It is matched on the host and the path for the requested method and answered before authentication, so it carries no token and never reaches the upstream. When the origin, the method and every requested header are in the policy the answer is 204 with `Access-Control-Allow-Origin` (the exact origin), `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Allow-Credentials: true` (when the policy allows credentials) and `Access-Control-Max-Age`. Otherwise, and for a route without a `cors` policy, the answer is 403 `cors_rejected`. A preflight for a path without a route is 404.
+- Every other response to an allowed origin, the gateway's own refusals included, carries `Access-Control-Allow-Origin` with the exact origin, never `*`, and `Vary: Origin`; it replaces any such header of the upstream.
+- The CSRF rule runs right after authentication. An unsafe method (anything but `GET`, `HEAD` and `OPTIONS`) or a WebSocket upgrade authenticated by the `__Host-auth_token` cookie needs an `Origin`, or a `Referer` when `Origin` is absent, that equals the origin of the request itself (`https` and the `Host` it was sent to) or is listed in the route's allowed origins; otherwise the answer is 403 `csrf_rejected` and nothing is forwarded. A request authenticated by `Authorization: Bearer`, and any request that has no cookie token, is exempt.
+
+The CSRF rule is one layer, not the only one: the gateway depends on User service setting `SameSite` (`Lax` or `Strict`) on the `__Host-auth_token` cookie when it issues it, so that a browser does not send the cookie on cross-site sub-requests in the first place. Check the attribute of the cookie after every change of User service's session handling; the gateway cannot set it, because it forwards the cookie unchanged.
+
+The reference route configuration of User service lists the CRM origin (`https://crm.example.test` in the file; replace it with the real origin before sending the file) with credentials on every route except the health probe, with the methods of the route and the headers `Accept` and `Content-Type`.
 
 ## Health-probe runbook
 
@@ -115,13 +237,381 @@ Checks:
 3. From the service's network run the AWS CLI against the same endpoint, for example `aws sqs list-queues --max-items 1 --endpoint-url "$AWS_ENDPOINT_URL_SQS"`.
 4. In AWS check the role policy for `sqs:ListQueues`.
 
+### `Kafka is not available`
+
+Wire identifier: `dependency` is `kafka`. The probe asks the cluster once: it reads the settings of the state topic `POLICY_TOPIC` (`DescribeConfigs`), its partitions and replicas (`DescribeTopics`) and, under `KAFKA_CONFIG_GATES=enforce`, the ACLs of the topic (`DescribeAcls`) and `allow.everyone.if.no.acl.found`. It is healthy when the cluster answers and the verdict passes: `cleanup.policy` is `compact`, `unclean.leader.election.enable` is `false`, `min.insync.replicas` is 2, the replication factor is 3, the topic has exactly one partition, `message.timestamp.type` is `LogAppendTime`, only `User:iam-control` may write the topic and the cluster does not allow everyone when no ACL is found. `allow.everyone.if.no.acl.found` is read from every broker (`DescribeConfigs` per broker id) and the verdict fails when any broker reports a value other than `false`. When a broker does not return it (the usual case, see ADR 0026), the negative probe decides: an authenticated principal without an ACL on the topic (`KAFKA_PROBE_SASL_USERNAME` and `KAFKA_PROBE_SASL_PASSWORD` under `SASL_SSL`) must be refused with `TOPIC_AUTHORIZATION_FAILED` or `CLUSTER_AUTHORIZATION_FAILED`; the verdict then names the fallback as the source of the check. A network error, a failed login or any other failure is never a refusal, and without probe credentials under `SASL_SSL` the probe is not checked and the gate fails closed ("not checked") unless every broker reported `false`. `KAFKA_CONFIG_GATES=relaxed` (`dev` and `test` only) accepts any replication factor and any `min.insync.replicas` of at least 1, skips the ACL checks and logs a warning that names the relaxed gate on every check.
+
+Likely causes:
+
+- the broker is down, `KAFKA_BOOTSTRAP_SERVERS` is wrong or the call exceeds `KAFKA_CONNECT_TIMEOUT` or `KAFKA_REQUEST_TIMEOUT`;
+- the credentials or the CA file are wrong (`KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_CA_FILE`);
+- the topic breaks a rule: the `cause` of the `health probe failed` line and the `the Kafka topic configuration breaks a rule` line name each offending setting.
+
+Checks:
+
+1. Read the `cause` of the `health probe failed` line with `dependency` equal to `kafka`, and the `violations` of the preceding warning.
+2. In development run `docker compose ps` and check that `kafka` is healthy and that `kafka-topics` completed.
+3. Describe the topic with the Kafka tools of the broker image and compare each setting with the list above.
+
 ### Several failures at once
 
-When more than one probe fails, `detail` lists all messages in registration order (database, cache, message broker) and `failures` holds one entry for each. Work through each section above independently. A body that contains the message of a healthy dependency is a defect; report it.
+When more than one probe fails, `detail` lists all messages in registration order (database, cache, message broker, Kafka) and `failures` holds one entry for each. Work through each section above independently. A body that contains the message of a healthy dependency is a defect; report it.
 
 ### Starting without dependencies
 
-`serve` does not wait for dependencies. With the database and the SQS endpoint down, `/ping` answers at once and `/api/health` answers with the problem document within about 2 seconds, naming both. This is the intended behaviour, not a failure of the service.
+`serve` does not wait for the SQS endpoint. With it down, `/ping` answers at once and `/api/health` answers with the problem document within about 2 seconds, naming the message broker. This is the intended behaviour, not a failure of the service.
+
+The database is different: before it listens, `serve` registers IAM's own specifications in the catalogue (the operations of its OpenAPI document tagged `iam` and its own GraphQL operations, as actor `system:startup`) under a PostgreSQL advisory lock, so of several instances that start together one registers and the others find the active version. A second start of the same build changes nothing; a new IAM contract is activated beside the older active versions, so no grant is orphaned. With the database unreachable or not migrated, `serve` writes one `serve failed` entry and exits with status 1 without listening: restart it after `make migrate` or when the database is back. After the start the pool is lazy again, and a later database outage is reported by `/api/health` as before.
+
+Singleton tasks (a task that exactly one replica may run at a time, such as the outbox relay of a later story) run inside `service serve`; there is no separate worker mode, and a subcommand that does not exist is rejected with exit status 2. Every replica runs the loop of each singleton task. A batch opens a transaction with `pg_try_advisory_xact_lock(<task constant>)`: the replica that gets the lock leads the batch, records the run in `iam_task_state` and commits, and the others skip the batch and retry at the task's next interval, which is at most 10 seconds. The lock ends with the transaction, so a leader that dies or whose connection is terminated rolls its batch back, and another replica leads the next batch within one interval. On SIGTERM a batch in flight commits or rolls back within `SHUTDOWN_GRACE_PERIOD`; a batch that outlives it is aborted and rolled back.
+
+The maintenance task (`PolicyMaintenance`, story 7.8) is a singleton task of `service serve`. Every `MAINTENANCE_INTERVAL` (default 10 minutes) the replica that leads the batch runs one pass, and the others skip it; a replica polls at the shorter of the interval and 10 seconds, and a poll that finds the last committed pass younger than the interval ends without running anything and without recording a run in `iam_task_state`. A pass does four things, in this order. It purges the grants that stayed orphaned for more than `ORPHANED_GRANT_RETENTION` (default 90 days; at most 1 000 grants per pass, the rest go with the next pass): one change per role through the unit of work, which removes the grants, writes `iam.role_permissions.changed`, takes the next policy version and appends one audit record `role.orphaned_grant.purged` of the actor `system:maintenance` for each purged grant; a role that changed while the pass ran keeps its grants until the next pass. It removes idempotency records and change receipts created more than 24 hours ago and the ids of consumed User service events processed more than 7 days ago. It never removes session revocations or cut-offs, which leave only through the tombstones of a later story, and it reconciles no cache: drift detection is the anti-entropy task of Story 7.7. Last it publishes the head of the audit chain as the outbox event `iam.security_audit.anchored` (`seq` and the hex `hash` of the newest audit record, actor `system:maintenance`), so that the audit history can be verified from outside IAM by comparing a chain head with its anchor. A pass that fails is logged as `singleton batch rolled back` and retried at the next poll; what it already committed stays, because every purge is a transaction of its own.
+
+The revocation tombstone emitter (`RevocationTombstoneEmitter`, story 13.6) is a second singleton task of `service serve`, fenced by the advisory lock `7010` and run every `MAINTENANCE_INTERVAL`. A run reads at most 500 session revocations and user cut-offs whose stored `prune_after` lies strictly before the time of the controlled `Clock`, oldest first, and commits one versioned transaction that deletes their rows, so that each `revocation/session/<sid>` and `revocation/user/<uid>` state record becomes a null tombstone under the next policy version, with one audit record `revocation.tombstoned` of the actor `system:maintenance` for each; a cut-off that was moved after it was read keeps its row, and the rest of an over-full backlog goes with the next run. The `prune_after` of a record is fixed when it is written, so lowering `MAX_TOKEN_LIFETIME` later never brings a tombstone forward. The global cut-off is never tombstoned. Gateway pods never prune revocation state by their own clock: an entry leaves a pod only when its tombstone is applied.
+
+The outbox relay (`OutboxRelay`, story 7.4) is the singleton task that publishes the outbox to Kafka. The replica that leads a batch (advisory lock `7004`) publishes up to 500 unpublished rows in `(policy_version, seq)` order: state rows to partition 0 of `POLICY_TOPIC`, event rows to `EVENTS_TOPIC` keyed by the aggregate id, through the transactional producer `iam-relay` (`KAFKA_TRANSACTION_TIMEOUT`, 1 to 10 seconds) with the headers `iam-version`, `iam-seq`, `iam-count`, `iam-digest-after`, `iam-op`, `iam-schema`, `iam-log-epoch` and `iam-relay-epoch`. A row is marked published, with its offset, only after its transaction committed; while the broker is down the rows stay unpublished and are sent again. A replica that starts to lead increments `iam_policy_epoch.relay_epoch` and publishes the latest state of every key again under the new epoch, and a replica whose epoch is no longer the current one cannot mark a row. The relay publishes nothing and logs `the Kafka topics are misconfigured: nothing is published` while the configuration verdict of the topics fails (the state topic must have exactly one partition). It wakes on the `LISTEN iam_outbox` connection of `DATABASE_LISTEN_URL`, which only the leader holds, or every 100 ms, and it deletes rows published more than 7 days ago.
+
+## Anti-entropy alerts
+
+The `AntiEntropyChecker` task of `iam-control` (Story 7.7) compares the state topic `POLICY_TOPIC` with PostgreSQL. Every `ANTI_ENTROPY_HEAD_INTERVAL` it republishes a record that was lost or that a zombie relay left lower than the PostgreSQL version, by clearing the publication marks of its outbox row so the relay sends it again; every `ANTI_ENTROPY_FULL_INTERVAL` it rebuilds the state from the whole topic and compares the digest with the newest `__head` and with PostgreSQL. A repair is counted in `anti_entropy_repairs_total`. What the task cannot repair is an alert: an `error` line `anti-entropy alert: follow the runbook in docs/operations.md` with the fields `alert`, `runbook` and `metric`, and the same counter. The `runbook` field names the section below that applies.
+
+### topic-ahead
+
+The `runbook` field is `topic-ahead`: the newest `__head` of the state topic carries a version above the PostgreSQL version, so something other than the relay of this database wrote the topic (a restored database, a test producer or another environment). The task holds the relay: it publishes nothing while the alert stands, so no record is appended to a log that already diverged, and logs `the state topic is ahead of PostgreSQL, or no anti-entropy check has completed since this replica took leadership: nothing is published`. The hold is shared state, not memory of one replica: every committed check writes it to `iam_task_state` (the row `anti-entropy.topic-ahead` exists while the topic is ahead), and the relay reads it in every leader batch, so the task and the relay may run on different replicas. A relay that took leadership also publishes nothing until a check of the task has completed since. It does not wait for the period of `ANTI_ENTROPY_HEAD_INTERVAL` for that check: the first batch of a leadership (and the first one after every later takeover) asks the task of the same replica for a check, which then runs at once whatever the age of the last one, so a cold start publishes within the time of one check. The request only brings the check forward; the topic is still never appended to while it is ahead of PostgreSQL. If the task leads on another replica, that replica checks at its next poll, within `ANTI_ENTROPY_HEAD_INTERVAL`. A database that is dropped or restored under a running service leaves the topic ahead for good (the case above), so the isolated load-test environment stops the service while `scripts/setup-load-test-db.sh` replaces the database and empties the state topic.
+
+Checks:
+
+1. Read the `alert` field: it names the topic version and the PostgreSQL version.
+2. Find out why the database is behind: a restore from a backup, a failover to a replica that lagged, or a topic shared with another environment.
+3. If the database lost committed versions, restore it from the most recent consistent state and run the [resync](#resync-the-policy-state) (Story 7.10), which republishes the full state as a new log epoch with versions above the highest `__head` of the topic.
+4. If the topic belongs to another environment, point `POLICY_TOPIC` at the right topic and restart the replicas.
+
+The hold ends by itself at the next head check that finds the topic no longer ahead.
+
+### resync
+
+The `runbook` field is `resync`: a digest mismatch, a loss older than the 7-day outbox retention, an unreadable record, or a topic that stays behind PostgreSQL with nothing left to publish. The task cannot repair these from the outbox. Run the [resync](#resync-the-policy-state) of Story 7.10 (`POST /api/policy-resyncs` or the GraphQL mutation `resyncPolicy`), which republishes the complete current policy as a new log epoch, and check that the next shadow bootstrap raises no alert.
+
+## Resync the policy state
+
+A resync republishes the complete current policy as a new log epoch (Story 7.10). It repairs the state topic `POLICY_TOPIC` after an incident without touching a gateway pod by hand, and it is the only operator action on the topic: there is no cache flush, so `POST /api/authorization-cache/flushes` and the mutation `flushAuthorizationCache` do not exist. A pod that bootstraps or reseeks reads the topic again and rebuilds its state from it.
+
+When to resync:
+
+- the anti-entropy task raised the `resync` alert: a digest mismatch, a loss older than the 7-day outbox retention, an unreadable record, or a topic that stays behind PostgreSQL with nothing left to publish (see [Anti-entropy alerts](#anti-entropy-alerts));
+- the topic was deleted, recreated or compacted by hand, or restored from a backup that lags the database;
+- PostgreSQL was restored and the `topic-ahead` alert stands: restore the database first, then resync, so the new versions continue above the highest `__head` of the topic.
+
+Do not resync to refresh one pod or to apply a change that is already committed: committed changes reach the topic through the outbox relay on their own.
+
+How to resync:
+
+1. Call `POST /api/policy-resyncs` with `{"reason": "<why>"}` or the GraphQL mutation `resyncPolicy(input: {reason: "<why>"})`. The caller needs the reserved key `iam:policy:resync`, and `reason` is required (one line of 1 to 500 characters; a missing or blank reason is refused with 422, `VALIDATION_FAILED`). Send an `Idempotency-Key` (`idempotencyKey` in GraphQL) so that a retry returns the original operation and starts no second resync.
+2. The answer is 202 with the bulk operation (`kind` `resync`) and its `Location`. In one transaction the handler moved `iam_policy_epoch.log_epoch` on, raised the policy version above both the stored version and the highest `__head` version of the topic (read through the bounded reads of `KrafkaPolicyLogTail`), stored the pending operation and wrote the audit record `policy.resync` and the event `iam.policy.resynced` (`logEpoch`, `fromVersion`, `toVersion`, `reason`, `bulkOperationId`).
+3. The `BulkOperationRunner` then publishes the unchanged state of every entity (roles, subjects, upstreams, routes, rate policies and the catalogue of every service) under the new log epoch, at most `BULK_CHUNK_ENTITIES` entities per policy version and `BULK_MAX_RECORDS_PER_SECOND` records per second. Follow `GET /api/bulk-operations/{id}` until `status` is `completed`; `firstVersion` is above the previous topic maximum, and every later chunk continues above it. A chunk writes no entity, so the policy digest does not change from one chunk to the next. The digest that the transaction of step 2 stores in the `__head` record and in `iam_policy_epoch.digest` is recomputed from the tables, from exactly the state that the chunks publish (a catalogue manifest embeds the global catalogue epoch, so its payload can differ from the one the topic held), and it includes the revocation records that the topic keeps, so a pod that bootstraps after the resync verifies its digest against the head.
+4. Check that the next shadow bootstrap of the anti-entropy task raises no alert. The records of the previous epoch stay on the topic until compaction removes them; the shadow bootstrap and a pod take the highest version of every key.
+
+Notes:
+
+- A change that commits while the resync runs is published under the new epoch by its own transaction. A resync of a policy that is changing fast can miss an entity that moved in the order of the listing between two chunks; the anti-entropy task republishes such a key, or run the resync again.
+- A resync is refused with 409 when the policy holds no entity, when the log epoch changed while it started, and when the highest version of the topic is at the end of the range of a policy version.
+- Revocation records (`revocation/...`) are not part of a resync; the revocation story owns their republication and tombstones.
+
+## Revoke sessions and cut off tokens
+
+A security officer who holds `iam:revoke:sessions` revokes the sessions of a user with `POST /api/session-revocations` or the GraphQL mutation `revokeSessions`, and one who holds `iam:revoke:global` sets the global cut-off with `POST /api/global-token-cutoffs` or `setGlobalTokenCutoff` (Story 13.1). Both are audited, and each commits in one versioned transaction its revocation rows with `source = operator` and the revoker, the state records `revocation/session/<sid>`, `revocation/user/<uid>` or `revocation/global`, the event `iam.session.revoked`, `iam.user_tokens.cut_off` or `iam.global_tokens.cut_off`, and the audit record. Once a gateway pod applied that policy version it refuses the tokens.
+
+- A list of `sessionIds` revokes those sessions. An empty or missing list sets the cut-off of the user instead: tokens of the user issued at or before the commit time plus 2 seconds are refused, and a token issued after it is accepted.
+- The global cut-off refuses every token issued at or before the commit time plus 2 seconds. A cut-off never moves back.
+- A revocation record is kept until its prune instant: the later of the revocation time and the cut-off instant, plus the longest `MAX_TOKEN_LIFETIME` ever configured, plus 120 seconds of clock-skew allowance and a 60-second margin. The longest lifetime is kept in the single-row table `iam_token_lifetime_floor` and is raised at startup when the configured `MAX_TOKEN_LIFETIME` is higher; lowering the setting later does not shorten how long records are kept.
+- A repeated `Idempotency-Key` with the same body within 24 hours returns the original result and writes no second record.
+
+## User service events
+
+When `USER_EVENTS_TOPIC` is set, every `iam-control` replica consumes it as a member of the group `USER_EVENTS_CONSUMER_GROUP` and applies the session and user events of the User service (Story 13.5, FR-18, ADR 0025): `user.session.revoked` records the session as revoked, `user.all_sessions_revoked` and `user.refresh_token_theft_detected` set the cut-off of the user to the time of the event plus `JWT_CLOCK_SKEW`, and `user.deleted` sets the same cut-off and revokes every assignment of the user. Each event commits one policy version with the source `user-service` on its revocation rows, an audit record of the actor `system:user-service` and the event `iam.session.revoked`, `iam.user_tokens.cut_off` or `iam.user_role.revoked`. Without `USER_EVENTS_TOPIC` no consumer starts and the 900-second token lifetime is the only bound on a session that the User service ended.
+
+- The consumer is idempotent by event id in `iam_inbound_events` and commits the Kafka position only after the PostgreSQL commit. `applied` is an event that changed the revocation state, `ignored` a well-formed event of another type, and `dead_letter` a record that is neither envelope, lacks a field its type needs or has an `occurredAt` that is not an RFC 3339 time, or a revocation that the handler refused for good (an invalid value, a refusal of the domain, or a PostgreSQL refusal of SQLSTATE class 22, `23502` or `23514`, the log line `a user event was refused and was skipped`). A connection, pool or timeout failure is never a dead letter: it is tried again. An `occurredAt` more than 300 seconds (the constant `FUTURE_TOLERANCE`) ahead of the clock of `iam-control` is not a dead letter: the revocation is applied with `occurredAt` clamped to now plus 300 seconds, so clock skew of the producer never drops a revocation, and the warning `a user event claims a time beyond the tolerance` with the metric `user_events_future_clamped_total` names its event id.
+- Metric events: `user_events_consumer_lag_seconds` (how old an event is when it is applied; the alert is above 2 seconds and the page above 10), `user_events_dead_letters_total` (a record that could not be decoded or a revocation that the handler refused for good, logged at error level with the topic, the partition and the offset of the record, never its payload), `user_events_future_clamped_total` (a warning for a revocation whose `occurredAt` was clamped to now plus 300 seconds and applied) and `revocation_propagation_seconds` (the time from the commit to the end of the Sync-Fence of the version, by status). The consumer never waits for the fence, so a slow gateway pod shows up there and not in the lag.
+- Evidence: the decoding of both envelopes and the redelivery of records that were not committed are tested in `crates/authorization/iam/infrastructure/tests/integration/user_event_source.rs`. The end-to-end behaviour (a record of the topic applied by the consumer, published by the relay and refused with 401 by two in-process gateways, the cut-off with the skew, the deletion of a user, no consumer without the topic, and a restart between the PostgreSQL commit and the offset commit) is tested in `crates/service/tests/integration/user_events.rs`, which prints the time from the acknowledgement of the event to its enforcement next to the 1-second target of NFR-19; `crates/service/tests/integration/user_events/latency.rs` measures p50 and p99 over 100 events one at a time and a burst of 30 and asserts both p99 values below 1 second (the budget per stage is in [Latency budget of a revocation event](#latency-budget-of-a-revocation-event-nfr-19)). The manual-assignment fallback is not built because capability 8 of ADR 0026 passed.
+- A dead letter is skipped for good (it is recorded in `iam_inbound_events` with outcome `dead_letter` and its reason). Read the record at the offset of the log line with a console consumer, correct the producer, and apply the revocation by hand with the operator API (`POST /api/session-revocations`) when it matters.
+- A consumer that cannot apply a record (the database is away) tries it again after a pause and commits nothing until it is applied, so no revocation is skipped; the lag grows meanwhile.
+
+### Latency budget of a revocation event (NFR-19)
+
+NFR-19 asks for a p99 of at most 1 second from the acknowledgement of a User service revocation event to its enforcement on every healthy gateway pod. The stages, in order, with the wait each can add and where the setting lives:
+
+| Stage | What bounds it | Typical cost |
+| --- | --- | --- |
+| Consume | The poll returns on the first record (`fetch.min.bytes` 1; the 500 ms poll timeout only ends an idle poll), and a polled batch is applied at once. No idle wait. | a few ms |
+| Apply | One PostgreSQL transaction per polled batch (at most 50 events, one savepoint each, in log order): the revocation records, the audit record, the announcing event and the idempotency record of every event; the offset is committed once per polled batch, after the commit. | one commit per batch (before the batch: 10 to 70 ms per event) |
+| Relay | The commit notifies `iam_outbox`, which wakes the relay at once; without a notification it polls every `POLL_INTERVAL` (100 ms). The anti-entropy hold (`ANTI_ENTROPY_HEAD_INTERVAL`, 5 s) only delays a relay that has just taken the lease or finds the topic ahead; it is not in the steady path. | a few ms, 100 ms at most |
+| Topic | One Kafka append and its acknowledgement. | a few ms |
+| Gateway tail | `fetch.max.wait.ms` is `KAFKA_FETCH_MAX_WAIT` (100 ms) with `fetch.min.bytes` 1, so a fetch returns when the record exists; the wait only bounds an idle fetch. | a few ms, 100 ms at most |
+| Snapshot | The apply thread applies the batch and the builder publishes every `PUBLISH_INTERVAL` (5 ms); the thread ticks every `RECLAIM_INTERVAL` (50 ms). `DERIVED_STATE_CHECK_INTERVAL` is a consistency check, not a publish delay. | 5 to 55 ms |
+
+The idle waits at their defaults add up to about 255 ms in the worst case (100 + 100 + 5 + 50), and `crates/service/tests/integration/user_events/latency.rs` asserts that they stay at or below half of the budget. Nothing in the path polls on a 1 second interval, so a slow event is a slow stage, not a timer.
+
+- Measured on the compose stack by `the_p99_from_acknowledgement_to_enforcement_stays_below_one_second` (production consumer, relay and two in-process pods, time from the broker acknowledgement of each event to the first 401 on both pods): one event at a time (100 events) p50 46 to 120 ms and p99 150 to 200 ms; a burst of 30 events produced back to back p50 170 to 500 ms and p99 250 to 620 ms (five runs; the p99 of 30 samples is the slowest event). The test asserts both p99 values below 1 second and that every event was applied once (one `iam_inbound_events` row, one revoked session and one outbox row each, no dead letter). The spread is the load of a shared host.
+- The consumer applies a polled batch (at most 50 events, so that the savepoints stay below the 64 subtransaction ids that a PostgreSQL backend caches, `PGPROC_MAX_CACHED_SUBXIDS`) in one PostgreSQL transaction, in log order, with a savepoint per event: an event that the database refuses for good (SQLSTATE class 22, `23502`, `23514`) rolls back only itself and is recorded as a dead letter, a redelivered event finds its `iam_inbound_events` row and changes nothing, and the policy versions are taken in log order inside the transaction. Two events about the same user never share a batch (the second one is applied in the next batch, at once), since the second would read assignments that the first has not committed yet. A batch holds the `iam_policy_epoch` and audit chain-head locks until it commits, so concurrent administrative writes wait for at most one batch. The apply stage therefore costs one commit per poll instead of 10 to 70 ms per event, and the old limit of about 25 events per second no longer comes from it. A burst of 100 events produced back to back measured p50 0.6 to 2.1 s and p99 1.0 to 2.7 s, so a sustained burst of that size is bound by the stages after the consumer (the relay publishes and the pods apply one policy version per event), which the compose test does not measure stage by stage; read `outbox_oldest_unpublished_seconds` and `revocation_propagation_seconds` to find the slow one before raising the burst of the test.
+- The 6.5 s steady and 18 s burst values of T32 on kind include the load tool and the console producer (their start-up, the batching of the producer and the polling of the checker), which are outside the path above; the stages above measured in the compose test sum to well under a second for single events. A kind run that stays above 1 s for single events points at a stage that this table does not explain: read `user_events_consumer_lag_seconds` (consume and apply), `outbox_oldest_unpublished_seconds` (relay) and `revocation_propagation_seconds` (the whole path) to find it.
+
+## Inspect policy propagation
+
+An operator finds where a policy change is stuck with `GET /api/policy-status` or the GraphQL query `policyStatus`, and waits for a published version with `GET /api/policy-versions/{version}/propagation` or `policyVersionPropagation(policyVersion)` (Story 13.7). Both are authorized by their catalogue keys, `policy_status.read` and `policy_version_propagation.read`.
+
+- `committedVersion` is the version of the system of record. `publishedVersion` and `publishedOffset` are the newest version whose `__head` record Kafka acknowledged and its offset in the state topic; a committed version above the published one means the outbox relay is behind, and `outboxAgeMs` is the age of the oldest outbox row that Kafka did not acknowledge (0 when every row is published).
+- `userEventsConsumerLagMs` is how far the consumer of the User service events is behind; it is 0 while no consumer is configured. `logEpoch` is the epoch of the policy log.
+- `pods` has one entry per gateway pod of the pod list with the `appliedVersion` and the `proofAgeMs` that the pod reports on `/internal/freshness`. A pod that runs no gateway container, has no address or does not answer within 2 seconds reports both as null.
+- The status is 503 when the Kafka metadata or the pod list cannot be read: a status with a missing part would look healthy.
+- The propagation wait counts as a write in `propagated` mode does: `complete` once every gateway pod enforces the version, `bounded` with `podsAcknowledged` and `podsTimedOut` when `FRESHNESS_HARD_BOUND` plus `SYNC_FENCE_MARGIN` passed first. A version that is not published yet is 422 (`VALIDATION_FAILED` in GraphQL), and a pod list that cannot be read is 503.
+
+## Write modes of revocation-class writes
+
+Every write that removes a right runs in `propagated` mode unless the request names `Prefer: wait=published` over REST or `consistency: PUBLISHED` over GraphQL, so that no revocation returns while a gateway pod can still allow the removed right (Story 13.8, FR-75). The response then carries `Iam-Propagation: complete` (GraphQL status `COMPLETE`) with `Iam-Propagation-Pods-Acknowledged`, or `bounded` when `FRESHNESS_HARD_BOUND` plus `SYNC_FENCE_MARGIN` passed with a pod that did not answer.
+
+- The writes that default to `propagated`: a grant replacement that removes at least one key, an assignment expiry that is newly set or shortened, a revoked assignment, a role deletion, an activation or a retirement of a specification version that orphans grants, a route update that clears `anonymous` or moves `enforcement` from `audit` to `enforce`, a deleted route, an applied route configuration whose diff does any of these, `revokeSessions` and `setGlobalTokenCutoff`.
+- Every other write defaults to `published`: a grant replacement that only adds keys, a route update that sets `anonymous`, and an expiry that is extended or cleared.
+- A role deletion above `BULK_CHUNK_ENTITIES` assignments stays a `202` bulk operation. The runner fences each chunk with Sync-Fence before it commits the next one, and the bulk operation reports the outcome of its last fenced chunk in `propagation` (`status`, `policyVersion`, `podsAcknowledged`, `podsTimedOut`). `propagation` is null while no chunk is fenced and for an operation that only adds grants.
+
+## IAM runbooks
+
+Story 15.5 (NFR-14, NFR-28, NFR-30). The runbooks below cover the failures that the design of the IAM planes can meet. Each one names its symptom, the metric or alert that shows it ([Metrics](#metrics) lists every metric), the steps and the check that confirms recovery. The shell commands assume the Kubernetes manifests of `deploy/kubernetes/` in the namespace `iam`; on the compose world replace `kubectl` with `docker compose`. Every figure in this section is a target or an estimate: the first measurement runs belong to Stories 16.7 and 16.8 and have not happened, so no figure here is a measured value. [Availability, recovery and alert targets](#availability-recovery-and-alert-targets) lists each figure with its label and how it is measured.
+
+- [A state topic ahead of PostgreSQL](#a-state-topic-ahead-of-postgresql)
+- [Rebootstrap of a fleet or of one pod](#rebootstrap-of-a-fleet-or-of-one-pod)
+- [Valkey degraded](#valkey-degraded)
+- [Loki down](#loki-down)
+- [Planned JWT key rotation](#planned-jwt-key-rotation)
+- [Emergency global cut-off](#emergency-global-cut-off)
+- [Tuning `T_hard`](#tuning-t_hard)
+- [User service consumer lag](#user-service-consumer-lag)
+- [Availability, recovery and alert targets](#availability-recovery-and-alert-targets)
+
+### A state topic ahead of PostgreSQL
+
+Symptom: the log of `iam-control` shows the `topic-ahead` alert (see [Anti-entropy alerts](#anti-entropy-alerts)); administrative writes still commit and answer 202 with `committed_pending_propagation`, but nothing new reaches the gateways, and the gateways keep serving the last state they applied.
+
+Metric or alert: the `anti_entropy_repairs_total` counter grows with the alert line `runbook=topic-ahead`; `outbox_oldest_unpublished_seconds` rises above 5 seconds (warn) and 30 seconds (page) while `relay_published_offset` does not advance, because the task holds the relay; every gateway keeps `policy_fresh` at 1.
+
+Steps:
+
+1. Stop the relay. The anti-entropy task already holds it while the alert stands, so no record is appended to a log that diverged; do not scale `iam-control` down, because the resync needs it. Stop whatever else writes the topic (a test producer, a second environment that shares `POLICY_TOPIC`, a restored database that still runs a relay) and confirm with `relay_published_offset` that the offset does not move.
+2. Read the `alert` field: it names the topic version and the PostgreSQL version. Decide the cause: a restore from a backup, a failover to a lagging replica, or a shared topic. If the topic belongs to another environment, point `POLICY_TOPIC` at the right topic, restart the replicas and stop here.
+3. If the database lost committed versions, restore it from the most recent consistent state first.
+4. Resync to a new log epoch: `POST /api/policy-resyncs` with `{"reason": "<why>"}` (or the GraphQL mutation `resyncPolicy`) and an `Idempotency-Key`, as in [Resync the policy state](#resync-the-policy-state). The caller needs `iam:policy:resync`. The new epoch publishes the full state with versions above the highest `__head` of the topic.
+5. Follow `GET /api/bulk-operations/{id}` until `status` is `completed`.
+
+Recovery check: the `__head` digest of the topic equals the digest of PostgreSQL. In practice the shadow bootstrap of the anti-entropy task reads the topic from the start and reaches the PostgreSQL digest, the `topic-ahead` alert does not return at the next head check, `outbox_oldest_unpublished_seconds` is 0, `relay_published_offset` advances again, and every pod reports the same `policy_applied_version`, `policy_digest_info` and `policy_derived_hash_info` (`GET /api/policy-status` lists them per pod). The scenario `A resync leaves the outbox head digest equal to the policy epoch digest` of `features/iam_operations.feature` proves only that, after a resync, the `__head` row of the outbox in PostgreSQL carries the digest of the policy epoch row. No scenario yet creates a topic that is ahead of PostgreSQL or compares the digest read from the Kafka topic with the PostgreSQL digest, so the topic side of this check is unproven by an end-to-end scenario; follow the steps above against a real environment.
+
+### Rebootstrap of a fleet or of one pod
+
+Symptom: a gateway pod is unready (`/internal/ready` fails) or answers 503 `iam_stale`, after a log-level fault (a gap, a digest or derived-state mismatch, a lower log epoch), a node loss or a stuck apply thread. A pod rebootstraps by itself after a random delay of 0 to `FRESHNESS_READY_BOUND`; the steps below force it when it does not.
+
+Metric or alert: `policy_fresh` is 0 with its `reason` for more than 30 seconds on a pod (page); `policy_applied_version` of the pod trails the fleet for longer than `FRESHNESS_HARD_BOUND`; `policy_digest_info` or `policy_derived_hash_info` differs between pods at one version for 1 minute; `policy_bootstrap_seconds` above 30 seconds (warn) after the restart.
+
+A pod whose first bootstrap fails (a malformed record, a digest mismatch, an unreachable broker) does not stay not started for good: it keeps no snapshot, stays not ready and answers 503 (fail closed), and it retries the bootstrap with a bounded exponential backoff of 1 second, doubled after each failed attempt up to 30 seconds (fixed bounds, not configurable). Each failed attempt logs `the gateway bootstrap failed` and `the bootstrap failed; the pod stays not ready and tries again after the delay` with the failure count and the delay in milliseconds. Once the topic is repaired (a resync, or the removal of the faulty record by the repair procedure) the next attempt succeeds and the pod becomes ready without a restart.
+
+Steps for one pod:
+
+1. Read the pod with `GET /api/policy-status` and the log of the pod for the fence reason. A fence that names a digest or log fault points at the topic: run [A state topic ahead of PostgreSQL](#a-state-topic-ahead-of-postgresql) or the [resync](#resync-the-policy-state) first, because a restarted pod would read the same faulty log.
+2. Replace the pod: `kubectl -n iam delete pod <pod>`, or evict it with `kubectl drain` when the PodDisruptionBudget must protect the fleet (a PodDisruptionBudget limits evictions only, not a direct delete, so never delete several pods at once). The Deployment starts a replacement, which bootstraps from the state topic with the principal `iam-gateway-bootstrap`, whose consumer quota is a third of the leader egress budget.
+3. Wait for the replacement to become ready.
+
+Steps for the fleet:
+
+1. Make sure the topic is healthy (no `topic-ahead` or `resync` alert, `outbox_oldest_unpublished_seconds` is 0).
+2. Run `kubectl -n iam rollout restart deployment/iam-gateway`. The rolling update (`maxSurge: 3`, `maxUnavailable: 0` in `deploy/kubernetes/gateway-deployment.yaml`) starts up to 3 surge pods that bootstrap at the same time, and removes no serving pod before its replacement is ready. Watch the progress with `kubectl -n iam rollout status deployment/iam-gateway`. Never delete every gateway pod at once: a fleet that is cold at the same moment answers 503 until the first pod finishes its bootstrap.
+
+Recovery check: the replaced pods are ready, `policy_fresh` is 1 on every pod, `policy_proof_age_seconds` stays below half of `FRESHNESS_HARD_BOUND`, all pods report one `policy_applied_version` with one `policy_digest_info` and one `policy_derived_hash_info`, and `policy_bootstrap_seconds` of each new pod is below 30 seconds (an estimate pending Story 16.7).
+
+### Kafka credentials and the cluster CA in namespace `iam`
+
+Strimzi creates the Secrets of the KafkaUsers and the cluster CA in namespace `kafka`, and a pod can mount a Secret of its own namespace only. The pods of namespace `iam` therefore need copies, kept current by a replicator (for example reflector, or External Secrets reading the `kafka` namespace as its store); the manifests do not create them, and a pod whose Secret is missing stays in `CreateContainerConfigError`.
+
+| Source in namespace `kafka` | Copy in namespace `iam` | Used by |
+| --- | --- | --- |
+| `iam-control` (KafkaUser) | `iam-control` | `iam-control`, key `password` |
+| `iam-gateway` (KafkaUser) | `iam-gateway` | the gateway tail and probe fetches, key `password` |
+| `iam-gateway-bootstrap` (KafkaUser) | `iam-gateway-bootstrap` | the gateway bootstrap read, key `password` |
+| `iam-cluster-ca-cert` | `iam-cluster-ca-cert` | every pod that verifies the brokers, key `ca.crt` |
+
+The copy keeps the name of the source, which is the name of the KafkaUser. After a password rotation or a CA renewal check that each copy changed before the pods are restarted.
+
+### Valkey degraded
+
+Symptom: rate-limited routes may admit less than their global limit, because the pods fall back to the conservative local limiter (`limit / N_ready` per pod, or the full limit per pod for a policy with `fallback = full`). Authorization is unchanged and the limiter never answers 503.
+
+Metric or alert: `rate_limit_store_degraded` grows for 5 minutes (warn); `rate_limit_store_latency_seconds` has a p99 above 5 ms for 10 minutes; the gateway log shows the breaker opening after five consecutive failed or timed-out calls (`RATE_LIMIT_STORE_TIMEOUT`, `RATE_LIMIT_BREAKER_OPEN_DURATION`).
+
+Steps:
+
+1. Confirm the symptom is Valkey and not the gateway: `rate_limit_store_latency_seconds` by `outcome` and the state of the Valkey primary and its Sentinels.
+2. Check that `RATE_LIMIT_STORE_URL` names the Sentinel group and that the `url` key of the Secret `iam-valkey` carries the current Valkey password in the form `redis+sentinel://:<password>@host:26379,host:26379/iam` (the Sentinels and the servers share the password, so the gateway authenticates to both with it). A failover of the primary loses recent counters (replication is asynchronous), so a short over-admission after a failover is expected and not an incident.
+3. Restore the primary: wait for the Sentinel failover, or restart the failed Valkey pod. Do not restart gateway pods: the breaker closes by itself after `RATE_LIMIT_BREAKER_OPEN_DURATION` once a probe call succeeds.
+4. Where a stricter limit hurts a sticky client for long, switch the policy to `fallback = full` through the management API of rate policies, and switch it back afterwards.
+
+Recovery check: `rate_limit_store_degraded` stops growing, the p99 of `rate_limit_store_latency_seconds` is back below 5 ms, rate-limited routes answer 429 at the policy limit again, and the authorization decisions (`gateway_decisions_total` by `reason`) did not change during the incident.
+
+### Loki down
+
+Symptom: audit-or-deny is engaged. When the oldest audit record has waited in the audit lane for `ACCESS_LOG_AUDIT_MAX_PENDING`, requests that need an audit record are refused with 503 `audit_unavailable`; the ordinary access lane buffers on the node and may drop lines; the access-log queries of `iam-control` answer 503 or 504. Requests that do not need an audit record, and every authorization decision, are unaffected.
+
+Metric or alert: `access_log_audit_pending` above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` (page); `access_log_dropped_total` grows on the audit lane (page) or keeps growing on the ordinary lane (warn); `access_log_query_seconds` has a p99 above 2 seconds for 10 minutes.
+
+Steps:
+
+1. Check the Loki distributor and query frontend (`LOKI_PUSH_URL`, `LOKI_QUERY_URL` come from the ConfigMap `iam-fleet`) and the NetworkPolicy of the namespace `loki`, which denies ingress by default.
+2. Restore Loki. Do not restart the gateways: the audit lane flushes by itself when Loki accepts writes, and a restart would lose the pending records that Loki has not acknowledged.
+3. Tell the callers of audit-required operations that they may retry: the 503 carries `Retry-After: 1`.
+4. After recovery, list the dropped counts and decide whether the ordinary lane loss needs a note in the incident record. The audit lane loses no acknowledged record.
+
+Recovery check: `access_log_audit_pending` returns to 0, `access_log_dropped_total` stops growing, audit-required requests no longer answer 503 `audit_unavailable`, and `GET /api/access-decisions` answers with the records that were written after the recovery.
+
+### Planned JWT key rotation
+
+Symptom: none; this is a planned change. User service starts signing with a new RS256 key, so every gateway pod and every `iam-control` replica must hold the new public key before the first token that it signs arrives.
+
+Metric or alert: a token signed with a key that a pod does not hold is refused as unauthenticated (401), so watch the share of denials in `gateway_decisions_total` by `reason` during the change; the log line `reloaded the JWT public keys` with the number of keys shows each pod picking up the file.
+
+Steps:
+
+1. Add the new public key to the Secret behind `JWT_PUBLIC_KEYS_FILE` (1 to 3 PEM keys, newest last). Never remove the old key in this step.
+2. Wait until every gateway pod and every `iam-control` replica logged `reloaded the JWT public keys` with the new count. The file watch reloads the set without a restart and keeps the last valid set when a reload fails, so a malformed file is an alert, not an outage; fix the file and wait again.
+3. Ask the User service team to switch signing to the new key.
+4. Wait the configured `MAX_TOKEN_LIFETIME` plus `JWT_CLOCK_SKEW` (960 seconds with the defaults of 900 and 30 seconds), counted from the moment User service switched signing, so that every token signed with the old key has expired even under the clock-skew tolerance of the verifier.
+5. Remove the old key from the Secret and wait for the reload log line on every pod. The identity memo flushes when the key set changes, so the removal takes effect at once.
+
+Recovery check: the denial share of `gateway_decisions_total` is unchanged, every pod logged the reload with the final key count, and a token signed with the removed key is refused with 401.
+
+### Emergency global cut-off
+
+Symptom: a signing key leaked, or token theft is suspected on a scale that per-session revocation cannot cover.
+
+Metric or alert: none by itself; the trigger is a security report. After the call, `revocation_propagation_seconds` shows how long the cut-off took (p99 above 1 second raises an alert) and `sync_fence_outcomes_total` shows the write ending `complete` or `bounded`.
+
+Steps:
+
+1. A security officer who holds `iam:revoke:global` calls `POST /api/global-token-cutoffs` (or the GraphQL mutation `setGlobalTokenCutoff`) with a reason and an `Idempotency-Key`. The write is revocation-class: it returns when every pod enforces it (`Iam-Propagation: complete`) or when the bound `FRESHNESS_HARD_BOUND` plus `SYNC_FENCE_MARGIN` passed (`bounded`). It does not wait for a Secret to propagate.
+2. Every token issued at or before the commit time plus 2 seconds is now refused. A cut-off never moves back; users sign in again and get tokens that are accepted.
+3. If the cause was a leaked signing key, run the [key rotation](#planned-jwt-key-rotation) afterwards and remove the leaked key in the same change; the cut-off alone does not stop a leaked key from signing new tokens.
+
+Recovery check: the response shows `complete` (or `bounded` with the pods that timed out, which the [propagation](#inspect-policy-propagation) read lists), a token issued before the cut-off is refused on every pod, and a token issued after it is accepted.
+
+### Tuning `T_hard`
+
+`FRESHNESS_HARD_BOUND` (`T_hard`) is the maximum age of the freshness proof on which a pod may still allow. It is 15 seconds at the start. It may move to 5 seconds only after Story 16.8 measures a proof gap of at most 2 seconds with the Strimzi broker timings tuned; until that measurement exists, 5 seconds is a target and the value stays at 15 seconds.
+
+Symptom of a bound that is too low: `policy_fresh` flaps to 0 and pods answer 503 `iam_stale` during a partition leader crash (about 11 to 12 seconds without a valid proof, an estimate). Symptom of a bound that is too high: a revocation can wait that long on a pod that lost its proof.
+
+Metric or alert: `policy_proof_age_seconds` warns above half of `FRESHNESS_HARD_BOUND` and pages at it; `policy_fresh` is 0 for more than 30 seconds.
+
+Steps: both Deployments read the value from the one ConfigMap key `FRESHNESS_HARD_BOUND` of `deploy/kubernetes/configmap-iam-fleet.yaml`, so there is no second place to edit.
+
+1. Edit the key in the ConfigMap and roll the Deployments in the right order. To raise it, restart `iam-control` first and the gateways after it. To lower it, restart the gateways first and `iam-control` after them. Sync-Fence waits for the larger of its own value and the highest `T_hard` that any gateway pod reported in the last 24 hours, plus `SYNC_FENCE_MARGIN`, so a mixed fleet in the middle of a change is covered.
+2. Keep the other settings in range: `FRESHNESS_HARD_BOUND` is 3 to 30 seconds and above `FRESHNESS_READY_BOUND`, and `KAFKA_TRANSACTION_TIMEOUT` is below it in control mode; a value outside these rules stops the pod at startup with exit status 2 (`service check-config` names the variable).
+3. Roll one Deployment at a time and wait until every pod is ready before the next.
+
+Recovery check: every pod reports the new bound (`hardBoundMs` on `/internal/freshness`), `policy_fresh` is 1 on all pods, `policy_proof_age_seconds` stays below half of the new bound, and a write in `propagated` mode returns `complete` with the fence wait that the new bound implies.
+
+### User service consumer lag
+
+Symptom: sessions that User service logged out stay usable on upstreams without their own session check until the consumer catches up or the token expires (at most 900 seconds). Replicated revocations stay enforced, and new ones wait.
+
+Metric or alert: `user_events_consumer_lag_seconds` above 2 seconds (alert) and above 10 seconds (page); `user_events_dead_letters_total` grows (page); `GET /api/policy-status` shows a growing `userEventsConsumerLagMs`.
+
+Steps:
+
+1. Check that `iam-control` runs and that PostgreSQL is reachable: a consumer that cannot apply a record retries after a pause and commits nothing, so the lag grows while the database is away. Fix the database first.
+2. Check the broker and the topic `USER_EVENTS_TOPIC`, and the group `USER_EVENTS_CONSUMER_GROUP` for its lag per partition.
+3. Check `user_events_dead_letters_total`: a dead letter is skipped for good, so it does not hold the lag. Read the record at the offset in the error log line, correct the producer, and apply the revocation by hand with `POST /api/session-revocations` when it matters (see [User service events](#user-service-events)).
+4. If User service stopped publishing, the lag cannot recover from IAM's side: ask the User service team, and meanwhile revoke the sessions that matter through the operator API.
+
+Recovery check: `user_events_consumer_lag_seconds` is back below 2 seconds, `userEventsConsumerLagMs` of the policy status is near 0, and no dead letter was added after the fix.
+
+### Availability, recovery and alert targets
+
+Every figure in this section is a target (a number that the operation commits to try to meet) or an estimate (a number derived from the design and not measured). None of them is a measured value: the benchmarks and fault runs of Stories 16.7 and 16.8 need an EKS cluster that does not exist yet, and until they run each estimate stays an estimate.
+
+| Figure | Value | Label | How it is measured |
+| --- | --- | --- | --- |
+| Availability of the gateway | 99.95% per calendar month | target (NFR-14) | Synthetic checks in production: a probe that sends one authorized request through the public listener of the gateway and one anonymous request to `/ping`, every 10 seconds from outside the cluster; the month's share of successful probes. |
+| Availability of the management API | 99.9% per calendar month | target (NFR-14) | Synthetic checks in production: a probe that calls `GET /api/policy-status` on `iam-control` with a service token, every 30 seconds from outside the cluster; the month's share of successful probes. |
+| Recovery point of PostgreSQL (RPO) | at most 1 minute | target (NFR-28), with synchronous replication | A failover drill in production: the newest committed `policy_version` before the failure against the newest one after it; the difference in committed time is the RPO. |
+| Recovery time objective of PostgreSQL | at most 15 minutes | target (NFR-28), with synchronous replication | A failover drill in production: the time from the failure to the first successful `GET /api/policy-status`. |
+| Gateway pod bootstrap | 30 seconds | estimate until Story 16.7 | `policy_bootstrap_seconds` on a replaced pod. |
+| Proof gap at a partition leader crash | 11 to 12 seconds | estimate until Story 16.8 | `policy_proof_age_seconds` maximum during a leader crash on the EKS Kafka cluster. |
+| `T_hard` | 15 seconds now, 5 seconds later | target of 5 seconds, which Story 16.8 must justify | `policy_fresh` and `policy_proof_age_seconds` during the leader crash drill of Story 16.8. |
+| Revocation propagation | p99 at most 1 second | target (NFR-19) | `revocation_propagation_seconds`. |
+| Gateway residence time | p99 at most 1 ms | target (NFR-33), unmeasured until Story 16.7 | `gateway_residence_seconds`. |
+
+The gated part of NFR-14 (the gateway keeps deciding and proxying from a fresh snapshot with PostgreSQL, `iam-control`, User service and Valkey stopped, and shutdown and drain fail no in-flight request) is proven by the integration tests, not by this table; the production availability figures are not gated.
+
+The alerts below are the thresholds of this guide; each threshold is a target that the first production weeks tune, not a measured value.
+
+| Alert | Threshold | Severity | Runbook |
+| --- | --- | --- | --- |
+| `outbox_oldest_unpublished_seconds` | above 5 seconds / above 30 seconds | warn / page | [A state topic ahead of PostgreSQL](#a-state-topic-ahead-of-postgresql) |
+| `anti_entropy_repairs_total` | any growth | warn | [Anti-entropy alerts](#anti-entropy-alerts) |
+| `policy_fresh` | 0 for more than 30 seconds on any pod | page | [Rebootstrap of a fleet or of one pod](#rebootstrap-of-a-fleet-or-of-one-pod) |
+| `policy_proof_age_seconds` | above half of `FRESHNESS_HARD_BOUND` / at it | warn / page | [Tuning `T_hard`](#tuning-t_hard) |
+| `policy_digest_info`, `policy_derived_hash_info` | pods at one version disagree for 1 minute | page | [Rebootstrap of a fleet or of one pod](#rebootstrap-of-a-fleet-or-of-one-pod) |
+| `policy_bootstrap_seconds` | above 30 seconds | warn | [Rebootstrap of a fleet or of one pod](#rebootstrap-of-a-fleet-or-of-one-pod) |
+| `rate_limit_store_degraded` | grows for 5 minutes | warn | [Valkey degraded](#valkey-degraded) |
+| `access_log_audit_pending` | above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` | page | [Loki down](#loki-down) |
+| `access_log_dropped_total` | any growth on the audit lane / sustained growth on the ordinary lane | page / warn | [Loki down](#loki-down) |
+| `user_events_consumer_lag_seconds` | above 2 seconds / above 10 seconds | warn / page | [User service consumer lag](#user-service-consumer-lag) |
+| `user_events_dead_letters_total` | any growth | page | [User service consumer lag](#user-service-consumer-lag) |
+| `revocation_propagation_seconds` | p99 above 1 second | warn | [Emergency global cut-off](#emergency-global-cut-off) |
+| `sync_fence_outcomes_total` | share of statuses other than complete above 1% for 15 minutes | warn | [Inspect policy propagation](#inspect-policy-propagation) |
+
+## Database roles
+
+Story 16.9 (NFR-23, NFR-30). The security audit chain ([ADR 0019](adr/0019-security-audit-log-and-access-decision-log.md)) detects corruption and tampering by anyone who cannot also disable its trigger and rewrite the external anchors. That holds in production only when the process that serves traffic cannot disable the trigger, so production uses two PostgreSQL roles, and the service never holds the owner role.
+
+| Role | Used by | Secret in `deploy/kubernetes/` | Rights |
+| --- | --- | --- | --- |
+| Owner (for example `iam_owner`) | the `iam-migrate` Job (`service migrate`) only | `iam-migrate-database` | owns every `iam_*` table and the audit trigger; the only role that can run DDL, `ALTER TABLE`, `DISABLE TRIGGER` or `TRUNCATE` |
+| Runtime (for example `iam_runtime`) | `iam-control` (`service serve`) and the `iam-bootstrap` Job | `iam-control-database` | `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the tables whose rows change; on the audit table `iam_security_audit_events` only `SELECT` and `INSERT`; `SELECT` and `UPDATE` on the one-row `iam_security_audit_chain_head`; no `ALTER`, `TRUNCATE`, `REFERENCES` or `TRIGGER` right and no ownership |
+
+The gateway pods hold no database Secret and no database network path ([ADR 0015](adr/0015-iam-is-the-api-gateway-split-planes-one-image-two-run-modes.md)).
+
+Neither the migrations nor the manifests create the roles or grant the rights: they are an operational prerequisite of the production database, set up by the operator before the first migration. The migrations create the tables, so the grants for the runtime role are applied after each migration that adds a table, by the operator, as a step of the same change.
+
+1. Create the two roles and make the owner own the database objects: connect as the database administrator, create `iam_owner` and `iam_runtime` with `LOGIN` and a password each from the secret store, and run `service migrate` with the owner's URL in `iam-migrate-database`.
+2. Grant the runtime role `USAGE` on the schema, the rights of the table above on every `iam_*` table, and the rights on any sequence a table uses. Revoke everything else from `PUBLIC`.
+3. Put the runtime role's URL in `iam-control-database` and restart `iam-control`.
+4. Check the separation: as the runtime role, `UPDATE iam_security_audit_events SET summary = summary` and `ALTER TABLE iam_security_audit_events DISABLE TRIGGER ALL` must both fail with `permission denied` (or with the message of the trigger for the update), and an audited change through the API must still succeed. Record the result in the ticket.
+5. Keep the chain anchors outside the database owner's control: an external pipeline stores the `seq` and `hash` of every `iam.security_audit.anchored` event of `iam.events.v1` and passes them to the chain verification (`GET /api/security-audit-events/chain-verification`).
+
+A grant that the service needs and the runtime role lacks shows as an `iam-control` log line with `permission denied for table <name>` and a 500 on the operation that touched it; add the grant, never the owner role. The exact grant list follows from the migrations and is not generated by this repository, so the check of step 4 and a run of the end-to-end flows against a staging database with the two roles are the proof; neither has been run yet, because the staging environment of Story 16.7 does not exist.
+
+## Rebuildability of a gateway pod
+
+Story 16.9 (NFR-28). A gateway pod keeps no state of its own: it rebuilds its complete policy from the state topic `POLICY_TOPIC` and never reads PostgreSQL. A pod that is bootstrapped from the state topic reaches the PostgreSQL digest and decides the corpus as `iam-control` does, which NFR-28 relies on: the bootstrap refuses to publish a snapshot whose computed digest differs from the digest of the highest complete `__head` record, and that digest is the one PostgreSQL computes for the same policy version, so a pod that serves is at the PostgreSQL state of its published version. The decision rule is one function over the same inputs in both planes (`DecisionPolicy`), so the same policy gives the same decision.
+
+That is why every recovery of the gateway in this guide is a restart: a lost pod, a lost node or a wiped fleet is replaced by pods that bootstrap from the topic ([Rebootstrap of a fleet or of one pod](#rebootstrap-of-a-fleet-or-of-one-pod)), and a damaged topic is repaired from PostgreSQL by the [resync](#resync-the-policy-state). The anti-entropy task keeps proving the equality: it bootstraps a shadow copy from the topic every `ANTI_ENTROPY_FULL_INTERVAL`, compares its digest with PostgreSQL, and raises the `resync` alert on a mismatch ([Anti-entropy alerts](#anti-entropy-alerts)); the pods of a healthy fleet report one `policy_digest_info` at one `policy_applied_version` ([Metrics](#metrics)).
+
+Evidence: the bootstrap of a pod against the compose broker is tested in `crates/service/tests/integration/gateway_bootstrap.rs`, the mismatch of a topic digest with PostgreSQL in `crates/authorization/iam/application/src/anti_entropy/tests.rs`, the equality of the two decision paths over the maintained decision corpus (`crates/authorization/iam/domain/src/policy/decision_policy/tests/corpus_cases.rs`) in `crates/service/tests/integration/decision_corpus.rs` (PostgreSQL against the snapshot replayed from its state rows) and the equality of a bootstrapped pod with PostgreSQL (version, digest and corpus decisions, from a topic that the relay publishes from a real database) in `crates/service/tests/integration/gateway_bootstrap_equivalence.rs`. The pure rule over the same cases is `crates/authorization/iam/domain/src/policy/decision_policy/tests/corpus.rs`. The equality at the scale of an EKS fleet (50, 200 and 400 MB of state, one and several joiners) is test T8 of Story 16.7 and is not measured yet.
+
+## Results of the benchmark and fault runs
+
+Story 16.9 (NFR-30). The measured results of Story 16.7 (latency, capacity, propagation, bootstrap, memory, Valkey and Loki on EKS reference nodes) and of Story 16.8 (broker failover, zombie leader, zone partitions, Sync-Fence and stream scale) replace the estimates of this guide. Both stories need an EKS cluster with the AWS Load Balancer Controller, cert-manager, Strimzi, Valkey, Loki and Grafana Alloy, which is an external prerequisite that does not exist yet, so neither has run and this guide holds no measured result of either. Every figure in [Availability, recovery and alert targets](#availability-recovery-and-alert-targets), in the runbooks above and in [ADR 0031](adr/0031-first-release-sizing-and-deferred-large-fleet-mechanisms.md) is a target or an estimate, and stays labelled that way until the run that replaces it has happened.
+
+| Estimate or target | Replaced by | Status |
+| --- | --- | --- |
+| Gateway residence time, end-to-end added latency, capacity per worker vCPU, knee | T1 to T4, T11, T12 (Story 16.7) | pending the EKS run of Story 16.7 |
+| Commit-to-applied propagation, Sync-Fence latency, request latency during bulk changes | T6, T6b, T7 (Story 16.7), T19 (Story 16.8) | pending the EKS runs of Stories 16.7 and 16.8 |
+| Single-joiner bootstrap time and snapshot memory | T8, T13 (Story 16.7) | pending the EKS run of Story 16.7 |
+| Scale-out, rolling update and pod kill at 1,000 rps | T9, T10, T25 (Story 16.7) | pending the EKS run of Story 16.7 |
+| Zone-local routing share, Valkey degradation, Loki query durations | T24, T30, T31 (Story 16.7) | pending the EKS run of Story 16.7 |
+| `T_hard` of 15 seconds and the proof gap at a leader crash | T14, T15 (Story 16.8) | pending the EKS run of Story 16.8 |
+| Pod and zone behaviour under a Kafka loss | T16, T16b, T17 (Story 16.8) | pending the EKS run of Story 16.8 |
+| Digest and derived-state corruption, zombie relay batch | T20 (Story 16.8) | pending the EKS run of Story 16.8 |
+| User service revocation end to end | T32 (Story 16.8) | pending the EKS run of Story 16.8 |
+| Subscription scale and stream re-authorization | T22, T33 (Story 16.8) | pending the EKS run of Story 16.8 |
+| RPO of 1 minute and recovery time objective of 15 minutes of PostgreSQL | a failover drill in production | not run |
+
+When a run completes, its result is entered in the table of the [first measurements](#first-measurements) style (value, node type, date, commit), the row above is removed, the estimate it replaced is relabelled as measured with the node type and the date, and ADR 0031 is updated in the same pull request.
 
 ## Logs and request ids
 
@@ -154,7 +644,7 @@ Fixed messages:
 | `stopped` | INFO | none | `serve` then exits with status 0 |
 | `serve failed` | ERROR | `error` | bind or runtime failure; `serve` then exits with status 1 |
 
-Lines written outside a request (start-up, shutdown) carry no request span; the AWS SDK writes a few start-up entries at `debug` level inside spans of its own.
+Lines written outside a request (start-up, shutdown) carry no request span; the AWS SDK writes a few start-up entries at `debug` level inside spans of its own. Each batch of a singleton task (such as the maintenance task) runs inside a `singleton.batch` span whose field `task` names the task, so its `debug` entries, the SQL statements among them, are told apart from those of a request.
 
 The level filter is `LOG_LEVEL`. It takes `tracing_subscriber::EnvFilter` directives: a level such as `debug`, or per-target levels such as `info,sqlx=warn,audit=info`. An invalid directive is a configuration error. Request and response bodies, request headers other than the request id, and `DATABASE_URL` are never logged.
 
@@ -168,6 +658,49 @@ docker compose logs --no-log-prefix app | jq -c 'select(any(.spans[]?; .request_
 
 A client that reports a problem should quote the `x-request-id` of the response; the bug-report template asks for it.
 
+## Metrics
+
+Story 16.2 (NFR-20, NFR-27). Every metric is a `tracing` event that carries a `metric` field and the reading in one named field; the registry of the process folds those events into series, whatever their target and level (`LOG_LEVEL` filters the JSON log only, never a metric), and renders them in the Prometheus text format (`text/plain; version=0.0.4`):
+
+- the gateway serves the text on `GET /metrics` of the probe listener (`GATEWAY_PROBE_LISTEN`), beside `/ping` and `/internal/ready`;
+- `iam-control` serves it on `GET /metrics` of its listener, outside `/api`, so the route is in neither contract snapshot (`.github/openapi-spec/spec.yaml`, `.github/graphql-spec/spec`).
+
+Each process renders the metrics of its own plane and nothing else. A counter or histogram without labels reads zero before its first event; a gauge, and a metric with labels, has no sample before the first event that feeds it, so alert on a missing series only for the metrics that every pod reports continuously (`policy_fresh`, `policy_proof_age_seconds`). The registry keeps at most 128 label sets per metric and drops the events of any further set.
+
+A label value is a word of 1 to 64 ASCII letters, digits, `_` or `-` that is not a UUID. Any other value is rendered as `invalid`, so no credential, cookie, GraphQL document, concrete path, subject id or IP address can reach a label, whatever an event carries. A zone label has its dots replaced by underscores. The label names are `reason`, `lane`, `class`, `outcome`, `zone`, `status`, `kind`, `digest` and `derived_hash`; no other field of an event is ever rendered.
+
+| Metric | Type | Labels | Meaning | Alert |
+| --- | --- | --- | --- | --- |
+| `gateway_residence_seconds` | histogram | none | Time a request spends in the gateway itself: from the accept to the upstream write, plus from the first byte of the upstream to the last byte to the client. A response that never ends (a stream) reports nothing. | p99 above 1 ms for 10 minutes (NFR-33 target) |
+| `gateway_decisions_total` | counter | `reason` | Access decisions of the gateway. | no fixed threshold; alert on a sudden change in the share of the denial reasons |
+| `policy_applied_version` | gauge | none | The policy version of the published snapshot. | a pod behind the highest version of the fleet for longer than `FRESHNESS_HARD_BOUND` |
+| `policy_digest_info` | info (value 1) | `digest` | The digest of the published snapshot, as 32 hexadecimal characters. | pods at one `policy_applied_version` that report different digests for 1 minute |
+| `policy_derived_hash_info` | info (value 1) | `derived_hash` | The hash of the derived structures of the published snapshot. | pods at one `policy_applied_version` that report different hashes for 1 minute |
+| `policy_proof_age_seconds` | gauge | none | Age of the freshness proof of the pod. | warn above half of `FRESHNESS_HARD_BOUND`, page at `FRESHNESS_HARD_BOUND` |
+| `policy_fresh` | gauge | `reason` | 1 while the pod is fresh, 0 with the reason it is stale; only the latest reading is kept. | page when 0 for more than 30 seconds on any pod |
+| `policy_bootstrap_seconds` | gauge | none | How long the last bootstrap of the policy took. | warn above 30 seconds |
+| `token_memo_hit_ratio` | gauge | none | Share of token resolutions that the memos answered without verifying the token. | warn below 0.9 for 15 minutes |
+| `graphql_document_cache_hit_ratio` | gauge | none | Share of GraphQL document lookups that the cache answered. | warn below 0.8 for 15 minutes |
+| `streams_open` | gauge | none | Open WebSocket and SSE streams. | warn at 80% of the capacity that the load test proved |
+| `graphql_subscriptions_open` | gauge | none | Open GraphQL subscription operations. | warn at 80% of the capacity that the load test proved |
+| `rate_limit_store_degraded` | counter | `reason` | Requests decided by the local limiter because the shared store is degraded. | warn when it grows for 5 minutes |
+| `rate_limit_store_latency_seconds` | histogram | `outcome` | Latency of the calls to the rate limit store. | p99 above 5 ms for 10 minutes |
+| `access_log_audit_pending` | gauge | none | Audit records that wait for Loki. | above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` |
+| `access_log_dropped_total` | counter | `lane`, `class` | Access records that were dropped. | page on any growth of the audit lane, warn on sustained growth of the ordinary lane |
+| `upstream_rtt_seconds` | histogram | `zone` | Time from the upstream write to the response headers, by the zone of the endpoint (`unknown` when it reports none). | trend; compare the zones |
+| `upstream_cross_zone_ratio` | gauge | none | Share of the upstream attempts that went to another zone than the pod's, over the attempts whose zones are both known. | warn above 0.1 for 15 minutes |
+| `outbox_oldest_unpublished_seconds` | gauge | none | Age of the oldest outbox row that the relay has not published, sampled by the leading relay once per second; 0 when nothing waits. | warn above 5 seconds, page above 30 seconds |
+| `relay_published_offset` | gauge | none | The highest offset of the last batch that the relay published. | no advance for 60 seconds while `outbox_oldest_unpublished_seconds` is above zero |
+| `user_events_consumer_lag_seconds` | histogram | none | How long ago the User service says an applied event happened. | above 2 seconds, page above 10 seconds (NFR-19) |
+| `user_events_dead_letters_total` | counter | none | User service events that could not be decoded, or that the handler refused for good (invalid value, refusal of the domain, deterministic PostgreSQL refusal), and were skipped. | page on any growth |
+| `user_events_future_clamped_total` | counter | none | User service revocations whose `occurredAt` lay more than 300 seconds (`FUTURE_TOLERANCE`) ahead of the clock; applied with the time clamped to the limit. | investigate clock skew of the User service |
+| `revocation_propagation_seconds` | histogram | `status` | Time from the commit of a revocation to its propagation to the gateways. | p99 above 1 second (NFR-19) |
+| `anti_entropy_repairs_total` | counter | none | Records that the anti-entropy task published again, and its alerts. | warn on any growth; the alert line names the [runbook](#anti-entropy-alerts) |
+| `sync_fence_outcomes_total` | counter | `status` | Outcomes of the synchronous propagation fence. | warn when the share of statuses other than the complete one is above 1% for 15 minutes |
+| `access_log_query_seconds` | histogram | `kind`, `outcome` | Duration of the queries of the access log store. | p99 above 2 seconds for 10 minutes |
+
+Duration histograms share the buckets 0.5 ms, 1 ms, 2.5 ms, 5 ms, 10 ms, 25 ms, 50 ms, 0.1 s, 0.25 s, 0.5 s, 1 s, 2.5 s, 5 s, 10 s, 30 s, 60 s and 300 s. The gateway metrics are in the first 18 rows and the control plane metrics in the last 8. To read them locally: `curl -s http://localhost:8081/metrics` on the control plane, and the same path on the probe port of a gateway.
+
 ## Shutdown sequence
 
 1. At t = 0 the process receives SIGTERM or SIGINT and logs `shutdown signal received`. The listener closes: new connections are refused within about 10 milliseconds. In-flight requests continue.
@@ -177,6 +710,21 @@ A client that reports a problem should quote the `x-request-id` of the response;
 An exit status 1 after a deployment therefore means that at least one request was cut off by the end of the grace period. Check the access log for requests that did not log `request completed`, and consider raising `SHUTDOWN_GRACE_PERIOD` or lowering `HTTP_REQUEST_TIMEOUT` (default 10 seconds). A bind failure or runtime failure also exits with status 1 and logs `serve failed`. Status 2 is always an invalid configuration.
 
 Set the orchestrator's termination timeout to at least 15 seconds, so that SIGKILL does not arrive before the grace period ends. The container healthcheck runs `["/app/service", "healthcheck"]` (the image has no shell) every 10 seconds with a timeout of 3 seconds and 3 retries; it probes `/ping` on the address in `APP_HOST` (the loopback address when `APP_HOST` is `0.0.0.0` or `::`, as in the image), so a service bound to one specific address is probed on that address.
+
+The gateway runs from the same image as `service gateway` ([ADR 0015](adr/0015-iam-is-the-api-gateway-split-planes-one-image-two-run-modes.md)): the public listener on `GATEWAY_LISTEN` (TLS 1.3 and 1.2, ALPN `h2` and `http/1.1`), the east-west listener on `GATEWAY_MESH_LISTEN` (the same TLS certificate and pipeline, reached through the Service `iam-gateway-mesh`), the internal listener on `GATEWAY_INTERNAL_LISTEN`, the decision listener on `GATEWAY_DECISION_LISTEN` (the network policy admits only the namespaces of decision-API callers) and the probe listener on `GATEWAY_PROBE_LISTEN`. It needs no database and starts with `DATABASE_URL` unset. Its container health check is `["/app/service", "healthcheck", "--mode", "gateway"]`, which requests `/ping` on the probe listener (the loopback address when the listener's host is `0.0.0.0` or `::`); validate its variables with `service check-config --mode gateway`. A new certificate pair is picked up within a second of the files changing, and an unparsable pair is logged as `gateway certificate reload failed` while the last valid pair stays in force. On SIGTERM or SIGINT it stops accepting, drains for at most `SHUTDOWN_GRACE_PERIOD` and exits with the same codes as `serve`. The public listener serves its requests through the pipeline of Story 10.2: a pod without a published snapshot or without a proof of freshness answers 503 `iam_stale` with `Retry-After: 1`, a request without a route 404, a path that breaks the path rule 400, a missing, invalid, expired or revoked token 401 with `WWW-Authenticate: Bearer`, a caller without the key of the operation 403, and an authorized request is proxied to the upstream of its route. The tokens are verified with `JWT_PUBLIC_KEYS_FILE` and the memo of `TOKEN_MEMO_CAPACITY` and `TOKEN_MEMO_MAX_TTL`, and revocations are read from the snapshot. The public listener bounds every connection (Story 10.9): a header block of at most 16 KiB (431 above it), 10 seconds to send the headers, HTTP/2 `max_concurrent_streams` 128 and `max_header_list_size` 16 KiB, flow-control windows of 256 KiB, at most 64 connections per client address, a connection age of 10 minutes plus or minus 20% (drawn through the `Rng` port) that ends with GOAWAY while in-flight streams finish, and an earlier GOAWAY for a connection above 2,000 requests per second after 2 minutes or above 100,000 requests. A request with both `Content-Length` and `Transfer-Encoding`, with two different `Content-Length` values, or with a path that is not an absolute path of printable characters is answered 400. With `GATEWAY_PROXY_PROTOCOL=true` every connection must start with a Proxy Protocol v2 header, whose client address is the one the limits and `X-Forwarded-For` use; a connection without one is closed. A route flagged `streaming` relays WebSocket upgrades and SSE responses (Story 11.1): the opening request is authorized like any other (403 or 401 before any upgrade), the gateway splices the upgraded connections without parsing frames and relays the event stream unbuffered, without compression and without a response timeout, and every open stream is held in the stream registry under its subject and session with its token expiry, the earliest expiry of the assignments that authorized it and the snapshot version. A stream closes at its token expiry (WebSocket 1008, SSE ended), after `STREAM_IDLE_TIMEOUT` without traffic in either direction (1001), at the earliest assignment expiry when the current snapshot no longer allows it (1008, an assignment expiry produces no policy version), and, because `GOAWAY` never reaches an upgraded connection, when the pod fences or its proof is older than `FRESHNESS_HARD_BOUND` (1013). A subject also holds at most 32 streams, which the per-subject connection cap bounds (429 `connection_limit_exceeded`), and the log event `streams_open` reports the number of open streams. A route flagged both `graphql` and `streaming` carries GraphQL subscriptions over WebSocket (Story 11.3, [ADR 0030](adr/0030-streams-through-the-gateway-websocket-sse-and-graphql-subscriptions.md)): the gateway answers the upgrade itself for the subprotocols `graphql-transport-ws` and `graphql-ws` only (any other is 400 before the upgrade), reads `connection_init` within `GRAPHQL_WS_INIT_TIMEOUT` (silence closes with 4408), takes the token from the upgrade request or else from the `authorization` member of the `connection_init` payload (missing or invalid closes with 4401), authorizes the route on the authenticated principal (denied closes with 4403) and only then opens the upstream WebSocket, forwarding a `connection_init` without `authorization` unless the upstream has `forwardCredentials = true`. Every `subscribe` or `start` message, and every query or mutation sent over the socket, is authorized on every coordinate it selects, the `Subscription` root field included, before it is forwarded; a denial answers its id with an `error` carrying `extensions.code = FORBIDDEN` and the socket stays open. The route decision of the connection and the decision of every operation, allowed or denied, each write one access record like an HTTP request (status 101 for the route, 200 for an operation, the status of the matching HTTP refusal otherwise), and the per-subject rate limits of the route apply once the connection is authenticated and at every operation start, a subject over them being closed with 4429. A batch sent to a route flagged `graphql` and `streaming` is refused 400, since a stream is only served with the one operation that authorized it. A `connection_init` payload member named `authorization` in any letter case is never forwarded as the client sent it: only the gateway's own credential reaches an upstream with `forwardCredentials = true`. Messages are at most 64 KiB and a frame that does not decode closes the socket with 4400. Every open operation is held in the stream registry and decided again like a stream: when a policy version or an assignment expiry denies it the upstream receives `complete` and the client an `error`, and a revoked session or cut-off closes the socket with 4403. The log event `graphql_subscriptions_open` reports the number of open operations. GraphQL over SSE (Story 11.4) is the `graphql-sse` protocol in distinct-connections mode only: a `POST` on a route flagged `graphql` and `streaming` is authorized like any GraphQL request (403 and no stream when a selected field is not held), registered and decided again like a stream, and ends when its subject loses the key; the single-connection mode's `PUT` reservation is answered 405 with `Allow: POST` and reserves nothing. Every stream closes at `min(token expiry, STREAM_MAX_LIFETIME)` (default 1 hour) and a GraphQL socket holds at most `GRAPHQL_WS_MAX_SUBSCRIPTIONS` operations (default 100), the next one being answered with an `error` for its id while the socket stays open. Shutdown is two steps (Story 15.2, FR-86). The preStop hook is an `exec` of `["/app/service", "drain"]`, which calls `GET /internal/drain` on the probe listener over loopback (the image has no shell, and a `sleep` hook could not signal the process): the gateway answers only the peers `127.0.0.1` and `::1` (403 for any other, readiness unchanged), makes `/internal/ready` answer 503 at once, sends `GOAWAY` and `Connection: close` on existing connections, keeps serving connections that still arrive and answers after `DRAIN_PROPAGATION_DELAY` (default 45 seconds, an estimate of the endpoint removal and NLB deregistration), so set `terminationGracePeriodSeconds` above `DRAIN_PROPAGATION_DELAY` plus `SHUTDOWN_GRACE_PERIOD`. `service drain` exits 0 on 200, 2 for an invalid `DRAIN_PROPAGATION_DELAY` and 1 otherwise. On SIGTERM the gateway then stops accepting, sends `GOAWAY` again, lets in-flight requests finish within `SHUTDOWN_GRACE_PERIOD` (default 20 seconds), closes WebSockets with 1001, ends SSE streams and completes GraphQL subscriptions, each at a moment drawn through the `Rng` port within 5 seconds (within half the grace period when that is shorter), stops the Kafka tail (there are no offsets to commit), flushes both log lanes, waits for the Loki acknowledgement of the audit lane and exits 0, or 1 when a request outlived the grace period. Start it locally with `docker compose --profile gateway up iam-gateway`.
+
+A route flagged `graphql` (Story 10.8) accepts `POST` with `Content-Type: application/json` only: any other method is answered 405 with `Allow: POST`, any other content type 415, and a body above the limit of the route (64 KiB by default, 6 MiB on the seeded IAM GraphQL route) 413. The envelope may hold only `query`, `operationName`, `variables` and `extensions`; a repeated member, an empty `query`, `extensions.persistedQuery`, `documentId`, `queryId` or `id` is answered 400, and a JSON array is a batch of at most 10 operations. The gateway authorizes every coordinate that the documents select (introspection needs `gql:{service}:__introspection`), all or nothing, and forwards the original bytes. A GraphQL route forwards no query string to the upstream at all, whatever it holds (`query=` with a leading space, `query[]=`, `QUERY=` and every other spelling that an upstream framework may normalise into an operation parameter): operations travel in the body only, and a REST route keeps forwarding its query string unchanged. A subject may cause `GRAPHQL_PARSE_MISSES_PER_SECOND` cache misses and have `GRAPHQL_PARSE_BYTES_PER_SECOND` bytes parsed per second, otherwise it is answered 429; documents above 8 KB are parsed on the blocking pool (`max_blocking_threads` 16). The hit ratio of the document cache is the metric event `graphql_document_cache_hit_ratio`.
+
+Every decision of the gateway, on the public listener and on the decision listener, produces one access record (Story 14.1, FR-50) with the fields `decision_id`, `occurred_at`, `method`, `host`, `route_id`, `route_template`, `status`, `upstream`, `latency_us`, `bytes_in`, `bytes_out`, `request_id`, `subject_id`, `subject_kind`, `decision`, `reason`, `permission_key` or `denied`, `project_id`, `policy_version` and `credential_digest_prefix` (the first 8 hexadecimal characters of the SHA-256 digest of the credential); a record never holds a token, a cookie, a GraphQL document or a concrete path. A record goes to exactly one lane: the audit lane takes every denial, every decision on an always-audit or sensitive key and every wildcard allow, and the ordinary lane takes the rest, where allows are sampled at `LOG_ALLOW_SAMPLE_RATE`. The request path sends the record to a bounded channel of `LOG_CHANNEL_CAPACITY` records with a send that never waits, and a dedicated writer thread writes the ordinary lane as JSON lines to stdout; a full channel drops the record and counts it in the metric event `access_log_dropped_total` by lane and class, and no decision changes. The audit lane is pushed to Loki instead of stdout (Story 14.2, FR-50, NFR-24): `LokiPushAccessLogSink` pushes batches to `LOKI_PUSH_URL` (`/loki/api/v1/push`, `X-Scope-OrgID` from `LOKI_TENANT_ID`) every `ACCESS_LOG_AUDIT_FLUSH_INTERVAL` or at 1 MiB, with the labels `app`, `env`, `lane`, `decision` and `upstream` and the structured metadata `subject_id`, `decision_id`, `request_id`, `route_id`, `status`, `reason`, `policy_version` and `subject_kind`, and the writer counts only the batches that Loki acknowledged (a 2xx answer). Audit-or-deny: while the oldest unacknowledged audit record has waited longer than `ACCESS_LOG_AUDIT_MAX_PENDING`, or the audit lane is full, a request on an always-audit or sensitive key is answered 503 `audit_unavailable` with `Retry-After: 1`, requests on other keys are still served, and their audit-lane records are dropped and counted in `access_log_dropped_total`; the metric event `access_log_audit_pending` carries the number of audit records that wait for Loki, so an alert on it that stays above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` warns before audited requests are refused ([ADR 0019](adr/0019-security-audit-log-and-access-decision-log.md)). Beyond the budget of its class in `LOG_CLASS_BUDGETS`, the writer emits one aggregate record per second, route, status and reason with the number of records it stands for. Every decision is counted in the metric event `gateway_decisions_total` by reason.
+
+## Platform resources
+
+The resources that the gateway relies on outside its own Deployments are plain, already-rendered YAML under `deploy/platform/` ([ADR 0029](adr/0029-kafka-on-strimzi-and-the-configuration-gates.md)): `strimzi/` (the KRaft `Kafka` with its node pools, the two `KafkaTopic` resources and the four `KafkaUser` resources), `valkey/` (one primary and two replicas with Sentinel), `loki/` (retention per lane) and `alloy/` (the log pipeline). The `Kafka` resource is Kafka 4.0.0 (`metadataVersion` 4.0-IV3) and requires the Strimzi operator 0.47.0 or a later release that lists Kafka 4.0.x; the KIP-848 consumer group protocol is generally available there and needs no broker setting. Review them like code and apply them with the platform team's own tooling; the configuration gates of FR-72 fail a pod's readiness when a gated Kafka setting drifts, and no Bats file checks the other settings yet (a file under the protected directory `tests/CLI/bats/` needs an approved configuration change). The Strimzi operator, the Valkey chart or operator and the Loki chart are assumptions of that team.
+
+- Valkey TLS (ADR 0029, finding SX-09). The gateway client reads `rediss://` and `rediss+sentinel://` URLs and trusts the CA of `RATE_LIMIT_STORE_CA_FILE`. On the platform, `statefulset.yaml` mounts the Secret `valkey-tls` (`tls.crt`, `tls.key`, `ca.crt`; created outside this repository, for example by cert-manager, with the names `*.iam-valkey.valkey.svc` and `iam-valkey-sentinel.valkey.svc`) at `/etc/valkey-tls` in both containers and exposes the TLS ports 6380 and 26380, and `services.yaml` publishes them. The ConfigMap `valkey-config` must then carry, in `valkey.conf`, `port 0`, `tls-port 6380`, `tls-cert-file /etc/valkey-tls/tls.crt`, `tls-key-file /etc/valkey-tls/tls.key`, `tls-ca-cert-file /etc/valkey-tls/ca.crt`, `tls-auth-clients no` and `tls-replication yes`; in `sentinel.conf`, `port 0`, `tls-port 26380`, the same three file settings, `tls-auth-clients no` and `tls-replication yes`, with `sentinel monitor iam ... 6380 2`; and the `valkey-cli` calls of the start scripts need `--tls --cacert /etc/valkey-tls/ca.crt -p 26380`. The NetworkPolicy of namespace `valkey` admits 6380 and 26380 from the gateway pods, and `RATE_LIMIT_STORE_URL` becomes `rediss+sentinel://:<password>@iam-valkey-0.iam-valkey.valkey.svc:26380,.../iam` with `RATE_LIMIT_STORE_CA_FILE` pointing at the mounted `ca.crt`. The `tls` volume of `statefulset.yaml` is `optional: true`, so the pods start before the Secret exists and the servers stay in plaintext; drop `optional` in the change that adds the ConfigMap directives, because from then on a missing Secret must stop the rollout. Until the ConfigMap, the NetworkPolicy and the gateway URL carry these settings, the servers still answer in plaintext on 6379 and 26379 and the gateway still connects with `redis://`.
+- The startup gates of FR-72 only detect drift. A gateway pod that reports `Kafka is not available` because the topic configuration differs is fixed by correcting the `KafkaTopic` resource, never by relaxing `KAFKA_CONFIG_GATES` outside `dev` and `test`.
+- Loki keeps the `access` lane for 90 days and the `audit` lane for 400 days. The pipeline of Alloy sets only the labels `app`, `env`, `lane`, `decision` and `upstream`; ids stay in the log line.
+- Alloy reads the gateway's stdout, so the kubelet rotates the log file under it. Raise `containerLogMaxSize` on the gateway node pool (for example to 200Mi, an estimate) in the kubelet configuration of that pool, so a burst of access records is read before the file rotates; the default of 10Mi can rotate a busy pod's file between two reads and lose lines. The audit lane is not affected, because the gateway pushes it to Loki itself.
 
 ## Toolchain update procedure
 
@@ -471,6 +1019,39 @@ The keys `crate-isolation` and `query-metadata` (pull request #2) are checked th
 1. The first push to `main` after the merge: in `Crate isolation` and `Persistence query metadata`, the gate step passed and the post step of the toolchain action printed `... Saving cache ...` for `v0-rust-crate-isolation-Linux-x64-<hash>` and `v0-rust-query-metadata-Linux-x64-<hash>`, each with its `Cache Size`. Result: to be measured after the merge of pull request #2.
 2. The rerun of one unchanged pull-request commit after that push, the run of the previous paragraph: both jobs print `Restored from cache key ... full match: true.` and `Third-party crates compiled: 0`. Result: to be measured after the merge of pull request #2.
 3. The quota: in the same rerun, every other job that restores a key still restores the entry that `main` saved. A `No cache found.` there means that the quota of 10 GB evicted an entry of `main`. Then the two keys cannot be kept within the quota, and the counts of the table in [the package selection](#what-a-restored-cache-cannot-cover-the-package-selection) are recorded as a fifth exception of NFR40 instead. Result: to be measured after the merge of pull request #2.
+
+## Mutation runtime budget
+
+Every mutant reruns the whole test suite of its crate, and the integration suites of `crates/service` and of the IAM infrastructure crate start the compose Kafka broker. The mutation gate stays attainable only while each mutant, build and suite together, fits the shard limit (NFR-2, section 19 of `specs/8-iam-scaffolding-and-spikes/architecture.md`).
+
+Where the gate runs:
+
+- On a pull request, each `Mutation shard k/n` job of `tests.yml` runs `make mutation-tests-diff` against `origin/main`.
+- On a push to `main`, the same jobs run `make mutation-tests-diff` against the previous commit of the pushed branch (`base_ref=HEAD~1`), so they judge the code that the merged commit changed. Before Story 1.8 a push ran `make mutation-tests` over the whole workspace, which no longer fits the shards. `scripts/ci/mutation-plan.sh` is unchanged and still counts the mutants of the whole workspace on a push, so its shard count is an over-estimate, capped at 8 shards, and each shard runs its part of the diff.
+- The scheduled workflow keeps the full run, `make mutation-tests`.
+
+Every shard keeps `timeout-minutes: 45`, the limit of rule (a) of the protected `scripts/check-invariants.sh`, and `.cargo/mutants.toml` is unchanged. The seam check `crates/service/tests/integration/template_seams.rs` (run by `make integration-tests`) fails when the push step or the pull-request step calls another target, when the push step is judged against another base, or when the shard timeout changes.
+
+Suite budget: the integration suite of the IAM infrastructure crate and that of `crates/service` each finish in at most 15 seconds on the CI runner while the matrix holds 150 mutants per shard. This budget stays in force until the owner approves the resize below; after it, the budget becomes 30 seconds. Every story that adds integration tests to either crate keeps its suite inside the budget before it closes; `make integration-tests` prints the time of each suite.
+
+Shard capacity (ESTIMATE, not measured): 8 shards of at most 150 mutants in 45 minutes leave about 18 seconds per mutant for its build and its crate suite, so one run holds about 1,200 mutants. With the resize below, 16 shards of 60 mutants at about 30 seconds each would hold about 960 mutants per diff. The figures are replaced by measurements once a shard of the IAM crates has run on a hosted runner.
+
+Fallback when the changed code of a story still exceeds the budget:
+
+- split the story, so that its changed code fits the matrix (8 × 150 mutants at about 18 seconds, or 16 × 60 at about 30 seconds after the resize);
+- move further broker tests from the compose broker to the in-process `test-broker` of krafka;
+- if that is not enough, stop and report to the owner.
+
+A shard timeout is never raised above 45 minutes, no mutant or file is excluded and no test is deleted to make a run fit.
+
+## Protected-change requests
+
+Changes that need a protected file, each with its decision. A request is applied only after the owner approves it: the pull request carries the `approved-config-change` label and the session that edits the files runs with `ALLOW_PROTECTED_CONFIG_EDIT=1`.
+
+| Request | Protected paths | Requested | Decision | Record |
+| --- | --- | --- | --- | --- |
+| Allow-list additions for the gateway | `architecture.toml` | 2026-11-21 | approved by the owner on 2026-11-21, applied by Story 2.3 | `docs/adr/0023-allow-list-additions-for-the-gateway.md` |
+| Resize the mutation matrix to 16 shards of 60 mutants: `per_shard=60` and `max_shards=16` in `scripts/ci/mutation-plan.sh` (not protected itself), with the assertions of `tests/CLI/bats/ci_scripts.bats` updated in the same change (961 mutants give 16 shards, 120 give 2) | `tests/CLI/bats/ci_scripts.bats` | 2026-11-22 (Story 1.8) | not approved (2026-11-22); both files stay unchanged and the 15-second suite budget stays in force | this section and [Mutation runtime budget](#mutation-runtime-budget) |
 
 ## Accepted findings: `.trivyignore` and `.gitleaksignore`
 

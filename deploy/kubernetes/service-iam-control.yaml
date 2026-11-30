@@ -1,0 +1,18 @@
+# The management API (architecture.md section 17.2): reachable from gateway pods and Jobs only (network policy).
+apiVersion: v1
+kind: Service
+metadata:
+  name: iam-control
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-control
+    app.kubernetes.io/part-of: iam
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: iam-control
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8081
+      protocol: TCP

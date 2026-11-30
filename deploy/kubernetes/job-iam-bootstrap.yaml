@@ -1,0 +1,110 @@
+# Creates the first administrator and seeds the routes of IAM's own management API (architecture.md section 16.3).
+# Edit --admin-user (or use --admin-service) and --iam-host for the environment, then apply the Job once.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: iam-bootstrap
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: iam-bootstrap
+    app.kubernetes.io/component: job
+    app.kubernetes.io/part-of: iam
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: iam-bootstrap
+        app.kubernetes.io/component: job
+        app.kubernetes.io/part-of: iam
+    spec:
+      serviceAccountName: iam-job
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          image: ghcr.io/vilnacrm-org/api-gateway-service:0.1.0
+          args:
+            - iam-bootstrap
+            - --admin-user
+            - 00000000-0000-0000-0000-000000000000
+            - --iam-host
+            - iam.example.test
+          env:
+            - name: APP_ENV
+              value: prod
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: iam-control-database
+                  key: url
+            # `iam-bootstrap` loads the whole service configuration (docs/environment.md), so the Job carries the
+            # variables that `serve` requires. It writes to PostgreSQL only: the Kafka and Loki values are checked at
+            # start-up and never dialled, which is why the Job's egress rule needs no rule for them.
+            - name: AWS_REGION
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: AWS_REGION
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: KAFKA_BOOTSTRAP_SERVERS
+            - name: LOKI_QUERY_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: iam-fleet
+                  key: LOKI_QUERY_URL
+            - name: JWT_PUBLIC_KEYS_FILE
+              value: /etc/service/jwt/jwt-public-keys.pem
+            # The Job has no service account token, so the Kubernetes pod discovery of the Sync-Fence coordinator
+            # cannot be wired; the static entry is never polled because the bootstrap commits to PostgreSQL only.
+            - name: SYNC_FENCE_POD_DISCOVERY
+              value: static
+            - name: SYNC_FENCE_STATIC_PODS
+              value: iam-gateway-internal.iam.svc:9090
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: KAFKA_CONFIG_GATES
+              value: enforce
+            - name: KAFKA_CA_FILE
+              value: /etc/service/kafka-ca/ca.crt
+            - name: KAFKA_SASL_USERNAME
+              value: iam-control
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iam-control
+                  key: password
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: jwt-public-keys
+              mountPath: /etc/service/jwt
+              readOnly: true
+            - name: kafka-ca
+              mountPath: /etc/service/kafka-ca
+              readOnly: true
+      volumes:
+        - name: jwt-public-keys
+          secret:
+            secretName: iam-jwt-public-keys
+        - name: kafka-ca
+          secret:
+            secretName: iam-cluster-ca-cert

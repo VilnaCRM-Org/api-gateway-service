@@ -1,0 +1,9 @@
+# The namespace of both planes (architecture.md section 17.1). The label asks the AWS Load Balancer Controller to
+# inject its pod readiness gate, which holds an old pod until the new targets are healthy in the NLB.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: iam
+  labels:
+    elbv2.k8s.aws/pod-readiness-gate-inject: enabled
+    pod-security.kubernetes.io/enforce: restricted

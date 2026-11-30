@@ -1,0 +1,123 @@
+# The Kafka principals (architecture.md section 17.11). Only iam-control writes the IAM topics. The gateway has
+# two principals because Strimzi quotas apply per user: the bootstrap read of iam-gateway-bootstrap is throttled
+# to a third of the leader egress budget (an estimate: 32 MiB/s), and the tail and probe fetches of iam-gateway
+# never are.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: iam-control
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: iam
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: iam.policy.state.v1
+          patternType: literal
+        operations: [Write, Describe, DescribeConfigs, Read]
+      - resource:
+          type: topic
+          name: iam.events.v1
+          patternType: literal
+        operations: [Write, Describe, DescribeConfigs]
+      - resource:
+          type: transactionalId
+          name: iam-relay
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: user.events.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: iam-control-user-events
+          patternType: literal
+        operations: [Read]
+      - resource:
+          type: cluster
+        operations: [IdempotentWrite, Describe, DescribeConfigs]
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: iam-gateway
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: iam
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: iam.policy.state.v1
+          patternType: literal
+        operations: [Read, Describe, DescribeConfigs]
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: iam-gateway-bootstrap
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: iam
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: iam.policy.state.v1
+          patternType: literal
+        operations: [Read, Describe, DescribeConfigs]
+  quotas:
+    consumerByteRate: 33554432
+---
+# The principal of the negative probe of the state-topic gate (KAFKA_PROBE_SASL_USERNAME): an authenticated user that
+# holds no ACL on any topic. The broker does not report allow.everyone.if.no.acl.found through DescribeConfigs, so the
+# gate proves the setting by showing that this principal is refused on iam.policy.state.v1.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: iam-control-probe
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: iam
+spec:
+  authentication:
+    type: scram-sha-512
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: notification-service
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: iam
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: iam.events.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: notifications
+          patternType: literal
+        operations: [Read, Describe]

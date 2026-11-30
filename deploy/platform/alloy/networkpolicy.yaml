@@ -1,0 +1,10 @@
+# Alloy only pushes to Loki and reads the Kubernetes API; nothing needs to reach it, so all ingress is denied.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alloy-default-deny-ingress
+  namespace: alloy
+spec:
+  # prettier-ignore
+  podSelector: { }
+  policyTypes: [Ingress]

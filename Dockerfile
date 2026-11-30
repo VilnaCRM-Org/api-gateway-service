@@ -26,7 +26,8 @@ RUN cargo chef cook --release --locked --package service --recipe-path recipe.js
 # Application layer. `.sqlx/` and `migrations/` arrive with this COPY.
 COPY . .
 RUN cargo build --release --locked --package service --bin service \
- && install -D target/release/service /out/service
+ && install -D target/release/service /out/service \
+ && install -D "$(gcc -print-file-name=libgcc_s.so.1)" /out/lib/libgcc_s.so.1
 
 FROM base AS dev
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -56,16 +57,22 @@ ENV CARGO_INCREMENTAL=1 \
 EXPOSE 8081
 CMD ["watchexec", "--restart", "--stop-signal", "SIGTERM", "--watch", "crates", "--watch", "migrations", "--watch", "Cargo.toml", "--watch", "Cargo.lock", "--", "cargo", "run", "--locked", "-p", "service", "--", "serve"]
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:cc66d222f0a7ec996b78a99fe76a969bc80b539a5016ad866c14d1949bc6d0ab AS prod
+# The binary links only glibc and libgcc_s (TLS is rustls), so the image carries no OpenSSL: base-nossl plus the
+# builder's libgcc_s, which is all that `cc` adds that the binary uses.
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5 AS prod
 LABEL org.opencontainers.image.licenses="CC0-1.0"
 COPY --from=builder /out/service /app/service
+COPY --from=builder /out/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
 ENV APP_ENV=prod \
     APP_HOST=0.0.0.0 \
     APP_PORT=8081
 USER 65532:65532
-EXPOSE 8081
+# 8081: `service serve` (iam-control); 8443, 9090 and 9092: the public, internal and probe listeners of `service gateway`.
+EXPOSE 8081 8443 9090 9092
 STOPSIGNAL SIGTERM
-# distroless has no shell, curl or wget: the binary probes itself (exec form is mandatory).
+# distroless has no shell, curl or wget: the binary probes itself (exec form is mandatory). This is the check of the
+# default mode; a container that runs `service gateway` replaces it with `["/app/service", "healthcheck", "--mode",
+# "gateway"]`, which probes `/ping` on the probe listener (the compose service `iam-gateway` does).
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 CMD ["/app/service", "healthcheck"]
 ENTRYPOINT ["/app/service"]
 CMD ["serve"]

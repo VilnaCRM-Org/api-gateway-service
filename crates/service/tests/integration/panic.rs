@@ -12,15 +12,48 @@ use axum::http::{Request, StatusCode};
 use clap::Parser as _;
 use health_check_domain::Dependency;
 use http_body_util::BodyExt as _;
+use iam_application::MaintenanceSettings;
+use iam_domain::{BulkChunker, BulkPacing};
+use iam_infrastructure::BufferedRejectedAttemptLog;
 use serde_json::Value;
+use service::bootstrap::gateway::metrics::{Metrics, Plane};
 use service::bootstrap::{Adapters, event_bus, router};
 use service::cli::{Cli, Command};
-use service::config::Config;
+use service::config::{BulkSettings, Config};
 use service::telemetry;
+use test_support::access_log_query::FakeAccessLogQuery;
+use test_support::access_token::{DEVELOPMENT_PUBLIC_KEYS_FILE, FakeAccessTokenVerifier};
+use test_support::anti_entropy::FakePolicyLogTail;
+use test_support::bulk_operation::{FakeBulkOperationRepository, FakeBulkRoleTargetStore};
+use test_support::change_receipt::FakeChangeReceiptRepository;
 use test_support::clock::FixedClock;
+use test_support::expired_revocation_store::FakeExpiredRevocationStore;
+use test_support::graphql_permission::FakeGraphQlPermissionRepository;
+use test_support::graphql_spec::FakeGraphQlSpecRepository;
 use test_support::id::SequenceUuidGenerator;
+use test_support::idempotency::FakeIdempotencyRepository;
+use test_support::maintenance_store::FakeMaintenanceStore;
+use test_support::openapi_spec::FakeOpenApiSpecRepository;
+use test_support::policy_epoch::FakePolicyEpochRepository;
+use test_support::policy_read::FakePolicyReadRepository;
+use test_support::policy_state_inventory::FakePolicyStateInventory;
 use test_support::probe::StubProbe;
+use test_support::rate_policy::FakeRatePolicyRepository;
 use test_support::repository::InMemoryExampleApiResourceRepository;
+use test_support::request_digester::FakeRequestDigester;
+use test_support::rest_permission::FakeRestPermissionRepository;
+use test_support::revocation::FakeRevocationRepository;
+use test_support::role::FakeRoleRepository;
+use test_support::route::FakeRouteRepository;
+use test_support::security_audit::FakeSecurityAuditLog;
+use test_support::singleton_leadership::FakeSingletonLeadership;
+use test_support::startup_lock::FakeStartupLock;
+use test_support::task_state::FakeTaskStateRepository;
+use test_support::token::FakeTokenRepository;
+use test_support::token_lifetime_floor::FakeTokenLifetimeFloor;
+use test_support::unit_of_work::FakeIamUnitOfWork;
+use test_support::upstream::FakeUpstreamRepository;
+use test_support::user_role::FakeUserRoleRepository;
 use tower::ServiceExt as _;
 
 const REQUEST_ID: &str = "panic-test-1";
@@ -49,6 +82,7 @@ fn config() -> Config {
     };
     args.aws_region = Some("us-east-1".to_owned());
     args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned());
+    args.tokens.public_keys_file = Some(DEVELOPMENT_PUBLIC_KEYS_FILE.to_owned());
     Config::from_args(args).unwrap()
 }
 
@@ -57,8 +91,50 @@ async fn a_panic_is_one_json_line_with_the_request_id_and_a_500_problem() {
     let output = Captured::default();
     let sink = output.clone();
     telemetry::init("info", move || sink.clone()).unwrap();
+    tracing::trace!(metric = "streams_open", streams = 1_u64);
     let adapters = Adapters {
         repository: Arc::new(InMemoryExampleApiResourceRepository::new()),
+        policy_epochs: Arc::new(FakePolicyEpochRepository::new()),
+        policy_reads: Arc::new(FakePolicyReadRepository::new()),
+        bulk_operations: Arc::new(FakeBulkOperationRepository::new()),
+        bulk_targets: Arc::new(FakeBulkRoleTargetStore::new()),
+        bulk: BulkSettings {
+            chunker: BulkChunker::new(1_000).unwrap(),
+            pacing: BulkPacing::new(2_000).unwrap(),
+        },
+        policy_inventory: Arc::new(FakePolicyStateInventory::new()),
+        policy_tail: Arc::new(FakePolicyLogTail::with(Vec::new())),
+        security_audit_log: Arc::new(FakeSecurityAuditLog::new()),
+        access_log_query: Arc::new(FakeAccessLogQuery::new()),
+        startup_lock: Arc::new(FakeStartupLock::new()),
+        singleton_leadership: Arc::new(FakeSingletonLeadership::leading()),
+        maintenance_store: Arc::new(FakeMaintenanceStore::new()),
+        expired_revocations: Arc::new(FakeExpiredRevocationStore::new()),
+        task_states: Arc::new(FakeTaskStateRepository::new()),
+        maintenance: MaintenanceSettings::default(),
+        outbox_relay: None,
+        change_receipts: Arc::new(FakeChangeReceiptRepository::new()),
+        idempotency_records: Arc::new(FakeIdempotencyRepository::new()),
+        roles: Arc::new(FakeRoleRepository::new()),
+        upstreams: Arc::new(FakeUpstreamRepository::new()),
+        routes: Arc::new(FakeRouteRepository::new()),
+        rate_policies: Arc::new(FakeRatePolicyRepository::new()),
+        propagation: None,
+        user_events: None,
+        unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
+        write_unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
+        request_digester: Arc::new(FakeRequestDigester),
+        user_roles: Arc::new(FakeUserRoleRepository::new()),
+        graphql_specs: Arc::new(FakeGraphQlSpecRepository::new()),
+        openapi_specs: Arc::new(FakeOpenApiSpecRepository::new()),
+        graphql_permissions: Arc::new(FakeGraphQlPermissionRepository::new()),
+        rest_permissions: Arc::new(FakeRestPermissionRepository::new()),
+        access_tokens: Arc::new(FakeAccessTokenVerifier::new()),
+        tokens: Arc::new(FakeTokenRepository::new()),
+        revocations: Arc::new(FakeRevocationRepository::new()),
+        token_lifetime_floor: Arc::new(FakeTokenLifetimeFloor::new()),
+        max_token_lifetime: std::time::Duration::from_mins(15),
+        rejected_attempts: Arc::new(BufferedRejectedAttemptLog::new()),
         probes: vec![Arc::new(StubProbe::panicking(Dependency::Database))],
         event_bus: event_bus(),
         clock: Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
@@ -97,6 +173,11 @@ async fn a_panic_is_one_json_line_with_the_request_id_and_a_500_problem() {
         messages,
         ["panic", "request failed", "request completed"],
         "{captured}"
+    );
+    let text = Metrics::global().render(Plane::Gateway);
+    assert!(
+        text.contains("\nstreams_open 1\n"),
+        "the metric event reaches the registry below the level of the log: {text}"
     );
     assert!(
         lines

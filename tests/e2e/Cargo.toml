@@ -10,13 +10,23 @@ repository.workspace = true
 autotests = false
 
 [dev-dependencies]
+async-trait.workspace = true
+aws-lc-rs.workspace = true
 axum.workspace = true
 clap.workspace = true
 cucumber.workspace = true
 health-check-domain.workspace = true
 http-body-util.workspace = true
+humantime.workspace = true
+iam-application.workspace = true
+iam-domain.workspace = true
+iam-infrastructure.workspace = true
+jsonwebtoken.workspace = true
+krafka.workspace = true
+pem.workspace = true
 serde_json.workspace = true
 service.workspace = true
+shared-domain.workspace = true
 shared-infrastructure.workspace = true
 sqlx.workspace = true
 test-support.workspace = true
