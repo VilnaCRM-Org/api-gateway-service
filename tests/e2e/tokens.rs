@@ -36,6 +36,12 @@ pub(crate) const ROUTE_SCOPED_ADMINISTRATOR_ID: &str = "0190f2a8-7b3c-7d4e-8f10-
 /// the escalation guard over reserved keys: the scenario policy gives it the keys of the
 /// bootstrapped role except `iam:grant:*`.
 pub(crate) const GRANT_LIMITED_ADMINISTRATOR_ID: &str = "0190f2a8-7b3c-7d4e-8f10-00000000ad07";
+/// The administrator that holds `iam:grant:*`, so `iam:grant:iam`, but not
+/// `iam:upstream:credentials`, for the scenarios of the escalation guard that hands out a reserved
+/// key only to an actor that holds it: the scenario policy gives it the keys of the bootstrapped
+/// role except `iam:upstream:credentials`.
+pub(crate) const CREDENTIALS_LIMITED_ADMINISTRATOR_ID: &str =
+    "0190f2a8-7b3c-7d4e-8f10-00000000ad09";
 /// A service caller that holds no IAM key, for the scenarios of the authorization rule.
 pub(crate) const UNPRIVILEGED_SERVICE: &str = "e2e-unprivileged-caller";
 
@@ -133,6 +139,17 @@ impl SigningKey {
         self.sign(&user_claims(
             GRANT_LIMITED_ADMINISTRATOR_ID,
             "e2e-grant-limited-administrator-session",
+            0,
+            600,
+        ))
+    }
+
+    /// A `ROLE_USER` token of [`CREDENTIALS_LIMITED_ADMINISTRATOR_ID`], issued now and valid for
+    /// 10 minutes.
+    pub(crate) fn credentials_limited_administrator_token(&self) -> String {
+        self.sign(&user_claims(
+            CREDENTIALS_LIMITED_ADMINISTRATOR_ID,
+            "e2e-credentials-limited-administrator-session",
             0,
             600,
         ))

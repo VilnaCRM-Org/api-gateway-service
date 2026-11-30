@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 use iam_domain::{
     ActorRef, AssignmentExpiry, AssignmentScope, AuditOutcome, AuditSummary, ChangeId,
     ChangeStatement, DecisionEffect, EntityVersion, IamUnitOfWork, IdempotencyKey,
-    IdempotencyRequest, PermissionGrantSet, RequestDigest, RoleId, RoleKind, RoleName, RoleParts,
-    RoleRepository, SubjectRef, UserRoleId, UserRoleParts, UserRoleRepository,
+    IdempotencyRequest, PermissionGrant, PermissionGrantSet, RequestDigest, RoleId, RoleKind,
+    RoleName, RoleParts, RoleRepository, SubjectRef, UserRoleId, UserRoleParts, UserRoleRepository,
 };
 use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::clock::FixedClock;
@@ -16,7 +16,9 @@ use test_support::user_role::FakeUserRoleRepository;
 
 use super::{RevokeUserRoleCommand, RevokeUserRoleCommandHandler, RevokeUserRoleReads};
 use crate::error::IamError;
-use crate::rejected_attempt_fixtures::{FakeRejectedAttemptLog, guarded_over};
+use crate::rejected_attempt_fixtures::{
+    FakeRejectedAttemptLog, guarded_over, guarded_reading, policy_holding,
+};
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -406,4 +408,75 @@ async fn a_revocation_defaults_to_the_propagated_mode() {
     standard(&unit_of_work).handle(command()).await.unwrap();
 
     assert_eq!(unit_of_work.modes(), [iam_domain::WriteMode::Propagated]);
+}
+
+/// The handler over a guarded unit of work in which the actor holds `held`, revoking an
+/// assignment of the role that grants `grants`.
+fn guarded_by(
+    held: &[&str],
+    grants: &[&str],
+    unit_of_work: &Arc<FakeIamUnitOfWork>,
+) -> (RevokeUserRoleCommandHandler, Arc<FakeRejectedAttemptLog>) {
+    let user_roles = Arc::new(FakeUserRoleRepository::holding(vec![stored()]));
+    let roles = Arc::new(FakeRoleRepository::holding(vec![RoleParts {
+        grants: PermissionGrantSet::new(
+            grants
+                .iter()
+                .map(|grant| PermissionGrant::parse(grant).unwrap()),
+        )
+        .unwrap(),
+        ..role()
+    }]));
+    let attempts = Arc::new(FakeRejectedAttemptLog::new());
+    let guard = guarded_reading(
+        Arc::clone(unit_of_work),
+        (
+            Arc::<FakeRoleRepository>::clone(&roles),
+            Arc::<FakeUserRoleRepository>::clone(&user_roles),
+        ),
+        &attempts,
+        at(),
+        policy_holding(USER, held),
+    );
+    let user_roles: Arc<dyn UserRoleRepository> = user_roles;
+    let roles: Arc<dyn RoleRepository> = roles;
+    let unit_of_work: Arc<dyn IamUnitOfWork> = guard;
+    let handler = RevokeUserRoleCommandHandler::new(
+        RevokeUserRoleReads { user_roles, roles },
+        unit_of_work,
+        Arc::new(FixedClock::at(at())),
+        Arc::new(SequenceUuidGenerator::starting_at(1)),
+    );
+    (handler, attempts)
+}
+
+#[tokio::test]
+async fn revoking_an_assignment_of_a_role_with_a_reserved_key_the_actor_lacks_is_forbidden() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (handler, attempts) = guarded_by(&["iam:grant:*"], &["iam:route:anonymous"], &unit_of_work);
+
+    let error = handler.handle(command()).await.unwrap_err();
+
+    assert!(matches!(error, IamError::PermissionDenied), "{error:?}");
+    assert_eq!(unit_of_work.committed().len(), 0);
+    let offered = attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.action.as_str(), "user_role.revoke");
+    assert_eq!(attempt.reason.as_str(), "escalation.denied");
+}
+
+#[tokio::test]
+async fn revoking_an_assignment_of_a_role_with_a_reserved_key_the_actor_holds_commits() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (handler, _attempts) = guarded_by(
+        &["iam:grant:*", "iam:route:anonymous"],
+        &["iam:route:anonymous"],
+        &unit_of_work,
+    );
+
+    handler.handle(command()).await.unwrap();
+
+    assert_eq!(unit_of_work.committed().len(), 1);
 }

@@ -13,9 +13,11 @@ use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
 use test_support::role::FakeRoleRepository;
 use test_support::unit_of_work::FakeIamUnitOfWork;
+use test_support::user_role::FakeUserRoleRepository;
 
 use super::{AssignUserRoleCommand, AssignUserRoleCommandHandler};
 use crate::error::IamError;
+use crate::rejected_attempt_fixtures::{FakeRejectedAttemptLog, guarded_reading, policy_holding};
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -406,4 +408,70 @@ async fn an_assignment_asks_for_the_escalation_check_of_its_subject_and_role() {
             role_id: command().role_id,
         })
     );
+}
+
+/// The handler over a guarded unit of work in which the actor holds `held`, assigning the role
+/// that grants `grants`, with the buffer of rejected attempts.
+fn guarded_assignment(
+    held: &[&str],
+    grants: &[&str],
+    unit_of_work: &Arc<FakeIamUnitOfWork>,
+) -> (AssignUserRoleCommandHandler, Arc<FakeRejectedAttemptLog>) {
+    let roles = Arc::new(FakeRoleRepository::holding(vec![role(grants)]));
+    let attempts = Arc::new(FakeRejectedAttemptLog::new());
+    let guard = guarded_reading(
+        Arc::clone(unit_of_work),
+        (
+            Arc::<FakeRoleRepository>::clone(&roles),
+            Arc::new(FakeUserRoleRepository::new()),
+        ),
+        &attempts,
+        at(),
+        policy_holding(USER, held),
+    );
+    let roles: Arc<dyn RoleRepository> = roles;
+    let unit_of_work: Arc<dyn IamUnitOfWork> = guard;
+    let handler = AssignUserRoleCommandHandler::new(
+        roles,
+        unit_of_work,
+        Arc::new(FixedClock::at(at())),
+        Arc::new(SequenceUuidGenerator::starting_at(1)),
+    );
+    (handler, attempts)
+}
+
+#[tokio::test]
+async fn assigning_a_role_that_grants_a_reserved_key_the_actor_lacks_is_forbidden_and_offered() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (handler, attempts) = guarded_assignment(
+        &["iam:grant:*"],
+        &["iam:upstream:credentials"],
+        &unit_of_work,
+    );
+
+    let error = handler.handle(command()).await.unwrap_err();
+
+    assert!(matches!(error, IamError::PermissionDenied), "{error:?}");
+    assert_eq!(unit_of_work.committed().len(), 0);
+    let offered = attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one rejected attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.action.as_str(), "user_role.assign");
+    assert_eq!(attempt.reason.as_str(), "escalation.denied");
+}
+
+#[tokio::test]
+async fn assigning_a_role_that_grants_a_reserved_key_the_actor_holds_commits() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (handler, attempts) = guarded_assignment(
+        &["iam:grant:*", "iam:upstream:credentials"],
+        &["iam:upstream:credentials"],
+        &unit_of_work,
+    );
+
+    handler.handle(command()).await.unwrap();
+
+    assert_eq!(unit_of_work.committed().len(), 1);
+    assert_eq!(attempts.offered().len(), 0);
 }

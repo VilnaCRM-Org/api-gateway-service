@@ -1,14 +1,18 @@
 //! A buffer of refused requests for the tests of the use cases that offer or drain them.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use iam_domain::{
-    AttemptSummary, PolicyReadRepository, RejectedAttempt, RejectedAttemptBuffer,
-    RejectedAttemptLog,
+    AssignmentScope, AttemptSummary, CompiledRoleSet, PermissionGrant, PermissionGrantSet,
+    PolicyReadRepository, RejectedAttempt, RejectedAttemptBuffer, RejectedAttemptLog,
+    RoleAssignment, RoleId, SubjectPolicy, SubjectRef,
 };
+use shared_domain::Uuid;
 use test_support::clock::FixedClock;
 use test_support::graphql_permission::FakeGraphQlPermissionRepository;
+use test_support::policy_epoch::seeded_policy_epoch;
 use test_support::policy_read::FakePolicyReadRepository;
 use test_support::rest_permission::FakeRestPermissionRepository;
 use test_support::role::FakeRoleRepository;
@@ -106,4 +110,29 @@ pub(crate) fn guarded_reading(
         Arc::new(safeguard),
         Arc::new(FixedClock::at(clock)),
     ))
+}
+
+/// The role through which [`policy_holding`] gives its user the keys; no stored role has it.
+const HELD_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-00000000fe01";
+
+/// Policy reads in which the user `user` holds exactly `grants` through one global assignment.
+pub(crate) fn policy_holding(user: &str, grants: &[&str]) -> Arc<dyn PolicyReadRepository> {
+    let role = RoleId::parse(HELD_ROLE).unwrap();
+    let set = CompiledRoleSet::from_active(
+        &PermissionGrantSet::new(
+            grants
+                .iter()
+                .map(|grant| PermissionGrant::parse(grant).unwrap()),
+        )
+        .unwrap(),
+    );
+    let policy = SubjectPolicy::new(
+        seeded_policy_epoch(),
+        vec![RoleAssignment::new(role, AssignmentScope::Global, None)],
+        BTreeMap::from([(role, set)]),
+    );
+    Arc::new(
+        FakePolicyReadRepository::new()
+            .with_subject(SubjectRef::user(Uuid::parse(user).unwrap()), policy),
+    )
 }

@@ -688,6 +688,31 @@ async fn the_replacement_asks_for_the_escalation_check_of_a_removed_grant_too() 
 }
 
 #[tokio::test]
+async fn the_escalation_check_names_each_reserved_key_added_or_removed() {
+    let (handler, unit_of_work) = World::new().handler(vec![stored(
+        RoleKind::Custom,
+        1,
+        &["iam:audit:read", "iam:route:core"],
+    )]);
+
+    handler
+        .handle(command(1, &["iam:route:core", "iam:upstream:credentials"]))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        unit_of_work.committed()[0].guard(),
+        Some(&iam_domain::GuardCheck::Grants {
+            role_id: RoleId::parse(ROLE).unwrap(),
+            grants: vec![
+                PermissionGrant::parse("iam:upstream:credentials").unwrap(),
+                PermissionGrant::parse("iam:audit:read").unwrap(),
+            ],
+        })
+    );
+}
+
+#[tokio::test]
 async fn a_replacement_that_removes_a_key_defaults_to_the_propagated_mode() {
     let (handler, unit_of_work) = World::new().handler(vec![stored(
         RoleKind::Custom,

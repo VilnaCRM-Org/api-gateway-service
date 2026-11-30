@@ -206,3 +206,64 @@ Feature: IAM reserved permission keys as role grants
       {"checks": [{"credential": "{token}", "service": "core", "permissions": ["rest:core:GET /items"], "requestId": "batch-own-only"}]}
       """
     Then the response status code should be 200
+
+  Scenario: A holder of iam:grant:iam cannot grant a reserved key it does not hold itself over REST or GraphQL and the attempt is audited
+    Given a caller authenticated as an administrator that holds iam:grant:iam but not iam:upstream:credentials
+    And an assignable role "Credentials grantor"
+    And the If-Match header '"1"'
+    When PUT request is sent to "/api/roles/{role}/permissions" with body:
+      """
+      {"keys": ["iam:upstream:credentials"]}
+      """
+    Then the response status code should be 403
+    And the response header "content-type" should contain "application/problem+json"
+    And the response body should contain "The caller lacks the permission this operation needs."
+    When the GraphQL operation is sent:
+      """
+      mutation { setRolePermissions(input: {id: "{role}", expectedVersion: 1, keys: ["iam:upstream:credentials"]}) { id } }
+      """
+    Then the GraphQL error code should be "FORBIDDEN"
+    And the audit log should hold 1 escalation-denied "role.permissions.set" record within one second
+    And the audit log should hold 0 committed "role.permissions.set" records
+    And the outbox should hold 0 "iam.role_permissions.changed" events
+    Given the If-Match header '"1"'
+    When PUT request is sent to "/api/roles/{role}/permissions" with body:
+      """
+      {"keys": ["iam:route:anonymous"]}
+      """
+    Then the response status code should be 200
+    And the outbox should hold 1 "iam.role_permissions.changed" event
+
+  Scenario: A holder of iam:grant:iam cannot assign or strip a role that grants a reserved key it does not hold, and the full administrator can
+    Given a caller authenticated as the bootstrapped administrator
+    And an assignable role "Credentials operator"
+    And the If-Match header '"1"'
+    When PUT request is sent to "/api/roles/{role}/permissions" with body:
+      """
+      {"keys": ["rest:iam:POST /api/upstreams", "iam:route:core", "iam:upstream:credentials"]}
+      """
+    Then the response status code should be 200
+    Given a caller authenticated as an administrator that holds iam:grant:iam but not iam:upstream:credentials
+    When POST request is sent to "/api/user-roles" with body:
+      """
+      {"subject": {"kind": "service", "id": "qa-ops"}, "roleId": "{role}", "scope": {"kind": "global"}}
+      """
+    Then the response status code should be 403
+    And the response header "content-type" should contain "application/problem+json"
+    And the audit log should hold 1 escalation-denied "user_role.assign" record within one second
+    And the outbox should hold 0 "iam.user_role.assigned" events
+    Given the If-Match header '"2"'
+    When PUT request is sent to "/api/roles/{role}/permissions" with body:
+      """
+      {"keys": ["rest:iam:POST /api/upstreams", "iam:route:core"]}
+      """
+    Then the response status code should be 403
+    And the audit log should hold 1 escalation-denied "role.permissions.set" record within one second
+    Given a caller authenticated as the bootstrapped administrator
+    When POST request is sent to "/api/user-roles" with body:
+      """
+      {"subject": {"kind": "service", "id": "qa-ops"}, "roleId": "{role}", "scope": {"kind": "global"}}
+      """
+    Then the response status code should be 201
+    And the outbox should hold 1 "iam.user_role.assigned" event
+    And the outbox should hold 1 "iam.privileged_role.assigned" event

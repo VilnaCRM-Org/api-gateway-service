@@ -1,11 +1,13 @@
 //! `EscalationGuard`: nobody grants, assigns or changes more than the administrative rights it
-//! holds itself (FR-24, FR-25).
+//! holds itself (FR-24, FR-25). A reserved `iam:` key is handed out only by an actor that holds
+//! it itself.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use crate::policy::subject_policy::SubjectPolicy;
 use crate::value_object::permission_grant::PermissionGrant;
+use crate::value_object::permission_key::PermissionKey;
 use crate::value_object::reserved_permission::{ReservedPermission, ServiceScope};
 use crate::value_object::service_name::ServiceName;
 use crate::value_object::subject::SubjectRef;
@@ -26,19 +28,39 @@ pub enum GrantedKind {
 pub struct GrantedKey {
     service: ServiceName,
     kind: GrantedKind,
+    reserved: Option<ReservedPermission>,
 }
 
 impl GrantedKey {
-    /// A grant of the service of the given kind.
+    /// A grant of the service of the given kind that is not a reserved key.
     #[must_use]
     pub const fn new(service: ServiceName, kind: GrantedKind) -> Self {
-        Self { service, kind }
+        Self {
+            service,
+            kind,
+            reserved: None,
+        }
+    }
+
+    /// The grant of the reserved key `key`: it belongs to `iam`, and the actor must also hold
+    /// `key` itself.
+    #[must_use]
+    pub fn of_reserved(key: ReservedPermission) -> Self {
+        Self {
+            service: ServiceName::iam().clone(),
+            kind: GrantedKind::Plain,
+            reserved: Some(key),
+        }
     }
 
     /// The grant as the guard sees it: a wildcard needs the wildcard key, a sensitive exact key
-    /// the sensitive key, and every other grant only the key of its service.
+    /// the sensitive key, a reserved key the key itself, and every other grant only the key of
+    /// its service.
     #[must_use]
     pub fn of(grant: &PermissionGrant, sensitive: bool) -> Self {
+        if let PermissionGrant::Key(PermissionKey::Reserved(key)) = grant {
+            return Self::of_reserved(key.clone());
+        }
         let kind = if grant.is_wildcard() {
             GrantedKind::Wildcard
         } else if sensitive {
@@ -47,6 +69,12 @@ impl GrantedKey {
             GrantedKind::Plain
         };
         Self::new(grant.service().clone(), kind)
+    }
+
+    /// The reserved key that the grant hands out; none for a catalogue key or a wildcard.
+    #[must_use]
+    pub const fn reserved(&self) -> Option<&ReservedPermission> {
+        self.reserved.as_ref()
     }
 
     /// The service of the grant; a reserved key belongs to `iam`.
@@ -85,7 +113,11 @@ impl EscalationDenied {
 /// The rule for granting a key of service `s`.
 ///
 /// It needs `iam:grant:s` or `iam:grant:*` at global scope, plus `iam:grant:sensitive` for a
-/// sensitive key and `iam:grant:wildcard` for a wildcard.
+/// sensitive key and `iam:grant:wildcard` for a wildcard. A reserved key `k` belongs to `iam`: it
+/// needs `iam:grant:iam` (or `iam:grant:*`) and `k` itself at global scope, or a reserved key that
+/// covers `k` (`ReservedPermission::covers`: `iam:grant:*`, `iam:validate:*`, `iam:spec:*` or
+/// `iam:route:*` for the key of one service that the wildcard admits), so nobody hands out a
+/// reserved right it does not hold (FR-25).
 #[derive(Debug, Clone, Copy)]
 pub struct EscalationGuard;
 
@@ -105,6 +137,7 @@ impl EscalationGuard {
                     GrantedKind::Sensitive => Some(ReservedPermission::GrantSensitive),
                     GrantedKind::Wildcard => Some(ReservedPermission::GrantWildcard),
                 },
+                key.reserved.clone(),
             ];
             for need in needs.into_iter().flatten() {
                 if seen.insert(need.clone()) {

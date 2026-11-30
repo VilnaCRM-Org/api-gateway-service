@@ -953,6 +953,12 @@ impl AppWorld {
         self.caller_token = Some(self.signing_key().grant_limited_administrator_token());
     }
 
+    /// Makes the following requests carry the bearer token of the administrator that holds
+    /// `iam:grant:*` but not `iam:upstream:credentials`.
+    pub(crate) fn authenticate_as_credentials_limited_administrator(&mut self) {
+        self.caller_token = Some(self.signing_key().credentials_limited_administrator_token());
+    }
+
     /// Makes the following requests carry the bearer token of a valid service caller that holds
     /// no IAM key.
     pub(crate) fn authenticate_as_unprivileged_service(&mut self) {

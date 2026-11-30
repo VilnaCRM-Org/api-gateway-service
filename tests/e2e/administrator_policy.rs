@@ -23,8 +23,8 @@ use iam_domain::{
 use shared_domain::Uuid;
 
 use crate::tokens::{
-    ADMINISTRATOR_ID, GRANT_LIMITED_ADMINISTRATOR_ID, RESTRICTED_ADMINISTRATOR_ID,
-    ROUTE_SCOPED_ADMINISTRATOR_ID, SERVICE_CALLERS,
+    ADMINISTRATOR_ID, CREDENTIALS_LIMITED_ADMINISTRATOR_ID, GRANT_LIMITED_ADMINISTRATOR_ID,
+    RESTRICTED_ADMINISTRATOR_ID, ROUTE_SCOPED_ADMINISTRATOR_ID, SERVICE_CALLERS,
 };
 
 /// The id of the in-memory role that holds the administrator's keys; no stored role has it.
@@ -39,6 +39,9 @@ const ROUTE_SCOPED_ADMINISTRATOR_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-00000000a
 
 /// The id of the in-memory role of the administrator that lacks `iam:grant:*`.
 const GRANT_LIMITED_ADMINISTRATOR_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-00000000ad08";
+
+/// The id of the in-memory role of the administrator that lacks `iam:upstream:credentials`.
+const CREDENTIALS_LIMITED_ADMINISTRATOR_ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-00000000ad0a";
 
 /// The in-memory roles of the service callers of [`SERVICE_CALLERS`], in the same order.
 const SERVICE_ROLES: [&str; 2] = [
@@ -128,6 +131,17 @@ impl AdministratorCallerPolicy {
             GRANT_LIMITED_ADMINISTRATOR_ROLE,
             &grant_limited_grants,
         );
+        let credentials_limited = InjectedCaller::new(
+            SubjectRef::user(
+                Uuid::parse(CREDENTIALS_LIMITED_ADMINISTRATOR_ID).expect("a valid user id"),
+            ),
+            CREDENTIALS_LIMITED_ADMINISTRATOR_ROLE,
+            &PlatformAdministrator::GRANTS
+                .iter()
+                .copied()
+                .filter(|grant| *grant != "iam:upstream:credentials")
+                .collect::<Vec<&str>>(),
+        );
         let services = SERVICE_CALLERS
             .iter()
             .zip(SERVICE_ROLES)
@@ -140,10 +154,16 @@ impl AdministratorCallerPolicy {
             });
         Self {
             inner,
-            callers: [administrator, restricted, route_scoped, grant_limited]
-                .into_iter()
-                .chain(services)
-                .collect(),
+            callers: [
+                administrator,
+                restricted,
+                route_scoped,
+                grant_limited,
+                credentials_limited,
+            ]
+            .into_iter()
+            .chain(services)
+            .collect(),
         }
     }
 

@@ -12,7 +12,7 @@ use iam_domain::{
     RoleParts, SecurityAuditEvent, ServiceName, StartupLock, SubjectPolicy, SubjectRef,
     SystemComponent, UserRoleId, UserRoleParts, WriteMode,
 };
-use iam_domain::{PolicyReadRepository, ServiceCatalog};
+use iam_domain::{PlatformAdministrator, PolicyReadRepository, ServiceCatalog};
 use shared_domain::Uuid;
 use test_support::clock::FixedClock;
 use test_support::graphql_permission::FakeGraphQlPermissionRepository;
@@ -586,6 +586,142 @@ async fn a_reserved_key_among_the_grants_is_checked_without_a_catalogue_read() {
     let result = commit(&world, user_change(grants(&["iam:grant:core"]))).await;
 
     assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn a_reserved_key_the_actor_lacks_is_refused_to_a_holder_of_the_iam_grant_key() {
+    let world = Setup::holding(&["iam:grant:iam", "iam:route:anonymous"]).build();
+
+    let result = commit(
+        &world,
+        user_change(grants(&["iam:route:anonymous", "iam:upstream:credentials"])),
+    )
+    .await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn a_reserved_key_the_actor_holds_with_the_iam_grant_key_commits() {
+    let world = Setup::holding(&["iam:grant:iam", "iam:upstream:credentials"]).build();
+
+    commit(&world, user_change(grants(&["iam:upstream:credentials"])))
+        .await
+        .unwrap();
+
+    assert_eq!(world.committed.committed().len(), 1);
+    assert_eq!(world.attempts.offered(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_reserved_route_key_of_a_service_is_covered_by_the_global_route_key() {
+    let world = Setup::holding(&["iam:grant:iam", "iam:route:*"]).build();
+
+    commit(&world, user_change(grants(&["iam:route:core"])))
+        .await
+        .unwrap();
+
+    assert_eq!(world.committed.committed().len(), 1);
+}
+
+#[tokio::test]
+async fn removing_a_reserved_key_the_actor_lacks_is_refused() {
+    let world = Setup::holding(&["iam:grant:iam"])
+        .with_payer_role(&["iam:audit:read"])
+        .build();
+
+    let result = commit(&world, user_change(grants(&["iam:audit:read"]))).await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn assigning_a_role_that_grants_a_reserved_key_the_actor_lacks_is_refused() {
+    let world = Setup::holding(&["iam:grant:*", "iam:grant:sensitive", "iam:grant:wildcard"])
+        .with_payer_role(&["rest:iam:POST /api/upstreams", "iam:upstream:credentials"])
+        .build();
+
+    let result = commit(&world, user_change(assignment(SUBJECT))).await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn assigning_a_role_that_grants_a_reserved_key_the_actor_holds_commits() {
+    let world = Setup::holding(&["iam:grant:*", "iam:upstream:credentials"])
+        .with_payer_role(&["rest:iam:POST /api/upstreams", "iam:upstream:credentials"])
+        .build();
+
+    commit(&world, user_change(assignment(SUBJECT)))
+        .await
+        .unwrap();
+
+    assert_eq!(world.committed.committed().len(), 1);
+}
+
+#[tokio::test]
+async fn revoking_or_changing_an_assignment_of_a_role_with_a_reserved_key_the_actor_lacks_is_refused()
+ {
+    for attempt in [AssignmentAttempt::Revoke, AssignmentAttempt::Expire(None)] {
+        let world = Setup::holding(&["iam:grant:*"])
+            .with_administrators(
+                &["iam:audit:read"],
+                vec![
+                    admin_assignment(FIRST_ADMIN),
+                    admin_assignment(SECOND_ADMIN),
+                ],
+            )
+            .build();
+
+        let result = commit(&world, administrator_change(FIRST_ADMIN, attempt)).await;
+
+        assert_refused(&world, &result, "escalation.denied");
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_role_that_grants_a_reserved_key_the_actor_lacks_is_refused() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_payer_role(&["iam:revoke:global"])
+        .build();
+
+    let result = commit(&world, user_change(role_deletion(&[SUBJECT]))).await;
+
+    assert_refused(&world, &result, "escalation.denied");
+}
+
+#[tokio::test]
+async fn the_bulk_deletion_check_of_a_role_with_a_reserved_key_the_actor_lacks_refuses() {
+    let world = Setup::holding(&["iam:grant:*"])
+        .with_payer_role(&["iam:policy:resync"])
+        .build();
+
+    let result = world
+        .unit
+        .check_role_deletion(&user_actor(), payer_role(), vec![subject(SUBJECT)])
+        .await;
+
+    assert!(
+        matches!(result, Err(RepositoryError::Forbidden)),
+        "{result:?}"
+    );
+    assert_eq!(
+        world.attempts.offered()[0].reason.as_str(),
+        "escalation.denied"
+    );
+}
+
+#[tokio::test]
+async fn the_platform_administrator_assigns_a_role_with_every_reserved_key() {
+    let world = Setup::holding(&PlatformAdministrator::GRANTS)
+        .with_payer_role(&PlatformAdministrator::GRANTS)
+        .build();
+
+    commit(&world, user_change(assignment(SUBJECT)))
+        .await
+        .unwrap();
+
+    assert_eq!(world.committed.committed().len(), 1);
 }
 
 #[tokio::test]
