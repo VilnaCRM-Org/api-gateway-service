@@ -194,7 +194,11 @@ async fn the_log_lines_of_a_proxied_request_carry_its_request_id_and_no_credenti
         Some("200")
     );
     let recorded = format!("{lines:?}{closed:?}");
-    for secret in [GOOD, "query-secret", "cookie-secret"] {
-        assert!(!recorded.contains(secret), "{secret} was recorded");
+    for (label, secret) in [
+        ("the bearer token", GOOD),
+        ("the query secret", "query-secret"),
+        ("the cookie secret", "cookie-secret"),
+    ] {
+        assert!(!recorded.contains(secret), "{label} was recorded");
     }
 }
