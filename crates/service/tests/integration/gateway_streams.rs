@@ -57,8 +57,6 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
-use crate::gateway_pipeline::tracing::{Capture, field};
-
 const HOST: &str = "api.example.test";
 const NOW: u64 = 1_800_000_000;
 const HARD_BOUND: Duration = Duration::from_secs(15);
@@ -1004,6 +1002,8 @@ async fn the_applied_poll_of_a_pod_that_never_applies_the_version_answers_withou
 #[tokio::test]
 async fn the_log_line_of_a_spliced_websocket_carries_the_request_id() {
     use tracing_subscriber::layer::SubscriberExt as _;
+
+    use crate::gateway_pipeline::tracing::{Capture, field};
 
     let capture = Capture::default();
     let _guard = tracing::subscriber::set_default(
