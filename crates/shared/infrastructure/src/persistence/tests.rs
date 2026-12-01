@@ -83,7 +83,7 @@ async fn an_idle_connection_is_kept_for_a_whole_lifetime_and_sqlx_never_retires_
 }
 
 #[tokio::test]
-async fn a_pool_keeps_as_many_connections_as_it_may_open_without_opening_them_up_front() {
+async fn a_pool_keeps_a_warm_floor_below_its_maximum_without_opening_it_up_front() {
     let settings = |max_connections| PostgresSettings {
         url: "postgres://app:unused@127.0.0.1:1/app".to_owned(),
         max_connections,
@@ -95,10 +95,21 @@ async fn a_pool_keeps_as_many_connections_as_it_may_open_without_opening_them_up
     let single = connect_lazy(&settings(1)).unwrap();
     let service = connect_lazy(&settings(10)).unwrap();
 
-    assert_eq!(single.options().get_min_connections(), 1);
-    assert_eq!(service.options().get_min_connections(), 10);
+    assert_eq!(single.options().get_min_connections(), 0);
+    assert_eq!(service.options().get_min_connections(), WARM_CONNECTIONS);
     assert_eq!(service.options().get_max_connections(), 10);
     assert_eq!(service.size(), 0);
+}
+
+#[test]
+fn the_warm_floor_always_leaves_a_connection_of_the_maximum_free() {
+    assert_eq!(WARM_CONNECTIONS, 6);
+    assert_eq!(warm_floor(1), 0);
+    assert_eq!(warm_floor(2), 1);
+    assert_eq!(warm_floor(WARM_CONNECTIONS), WARM_CONNECTIONS - 1);
+    assert_eq!(warm_floor(WARM_CONNECTIONS + 1), WARM_CONNECTIONS);
+    assert_eq!(warm_floor(10), WARM_CONNECTIONS);
+    assert_eq!(warm_floor(100), WARM_CONNECTIONS);
 }
 
 #[tokio::test]

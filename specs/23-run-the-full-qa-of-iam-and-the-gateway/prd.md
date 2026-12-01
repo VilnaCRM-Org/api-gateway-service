@@ -7,7 +7,7 @@ Run a full black-box QA of the merged IAM bounded context and API gateway, fix e
 ## Functional Requirements
 
 - **FR-1** (issue criterion 1): `GET /ping` on the gateway returns `200` while the stack built from the branch head runs.
-- **FR-2** (issue criterion 2): `GET /api/health` returns `200` with every dependency reported healthy on that stack.
+- **FR-2** (issue criterion 2): `GET /api/health` returns `204` with no body when every dependency is healthy on that stack, as the OpenAPI contract states (amended 2026-12-02 with the issue owner's approval; the issue text says `200`, which the contract never returned).
 - **FR-3** (issue criterion 3): a proxied `GET /api/users/{id}` with a valid bearer token for an allowed route returns the upstream's `200`; without a token it returns `401` with an `application/problem+json` body.
 - **FR-4** (issue criterion 6): every failure of the full black-box QA of `main` is fixed at its root cause with a regression test, and the QA on the branch head reports no failure.
 - **FR-5** (issue criterion 4): consecutive `user.session.revoked` and cut-off events about the same user are applied in one batch transaction; `user.deleted` stays a batch barrier; the order of events per user is preserved.

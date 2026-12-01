@@ -170,6 +170,19 @@ fn a_target_without_a_path_is_the_root() {
 }
 
 #[test]
+fn a_target_in_authority_form_has_no_path_and_is_sent_to_the_root() {
+    let uri = Uri::from_static("gateway.example.test:443");
+    assert_eq!(uri.path_and_query(), None);
+
+    assert_eq!(
+        absolute(&authority("10.0.0.7", 80), &uri)
+            .unwrap()
+            .to_string(),
+        "http://10.0.0.7:80/"
+    );
+}
+
+#[test]
 fn an_address_that_is_no_authority_gives_no_authority() {
     assert_eq!(authority_of(&endpoint("bad host", 80)), None);
 }

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use shared_infrastructure::persistence::{
-    MIGRATOR, POOL_MAX_LIFETIME, PostgresSettings, connect_lazy,
+    MIGRATOR, POOL_MAX_LIFETIME, PostgresSettings, WARM_CONNECTIONS, connect_lazy,
 };
 use sqlx::pool::PoolConnection;
 use sqlx::types::time::OffsetDateTime;
@@ -245,6 +245,51 @@ async fn a_quiet_pool_whose_connections_reached_their_lifetime_serves_the_path_w
     );
 }
 
+/// How long a condition of the pool may take to hold: the background tasks of sqlx (the return of
+/// a connection, the reaper, the reopening of the warm floor) run on the runtime of the test.
+const SETTLE: Duration = Duration::from_secs(5);
+
+/// Waits until `holds` is true of the pool, at most [`SETTLE`]; panics with `what` otherwise.
+async fn settled(pool: &PgPool, what: &str, holds: impl Fn(&PgPool) -> bool) {
+    let started = Instant::now();
+    while !holds(pool) {
+        assert!(
+            started.elapsed() < SETTLE,
+            "{what} did not hold within {SETTLE:?}: {} open, {} idle",
+            pool.size(),
+            pool.num_idle()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Every connection of the pool went back to it or was closed, and no connection is being opened.
+fn returned(pool: &PgPool) -> bool {
+    usize::try_from(pool.size()).is_ok_and(|size| size == pool.num_idle())
+}
+
+/// The server process behind `connection`.
+async fn backend(connection: &mut PoolConnection<Postgres>) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut **connection)
+        .await
+        .unwrap()
+}
+
+/// The server processes behind the idle connections of the pool, which it takes without opening
+/// one and gives back afterwards.
+async fn idle_backends(pool: &PgPool) -> Vec<i32> {
+    let mut idle = Vec::new();
+    while let Some(connection) = pool.try_acquire() {
+        idle.push(connection);
+    }
+    let mut backends = Vec::new();
+    for connection in &mut idle {
+        backends.push(backend(connection).await);
+    }
+    backends
+}
+
 /// FR-9 of #23: connections opened together reach their lifetime together, and when they go back
 /// to the pool together only one of them retires; the others stay idle and retire at later
 /// returns, so the pool never waits for several replacements at once. sqlx's own lifetime closed
@@ -263,14 +308,126 @@ async fn connections_that_reached_their_lifetime_together_retire_one_at_a_time()
     for _ in 0..TOGETHER {
         together.push(acquire_patiently(&pool).await.unwrap());
     }
+    let mut opened = Vec::new();
+    for connection in &mut together {
+        opened.push(backend(connection).await);
+    }
 
     tokio::time::sleep(lifetime.saturating_mul(2)).await;
     drop(together);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    settled(&pool, "the return of the connections", returned).await;
 
-    let idle = pool.num_idle();
+    let kept = idle_backends(&pool)
+        .await
+        .into_iter()
+        .filter(|pid| opened.contains(pid))
+        .count();
     assert!(
-        idle >= usize::try_from(TOGETHER - 1).unwrap(),
-        "only {idle} of {TOGETHER} connections were idle after they went back together"
+        kept >= usize::try_from(TOGETHER - 1).unwrap(),
+        "only {kept} of {TOGETHER} connections stayed open after they went back together"
     );
+}
+
+/// The pool keeps [`WARM_CONNECTIONS`] open while it is quiet, not every connection it opened: the
+/// reaper closes an idle connection above the floor without opening another, and it reopens the
+/// connections of the floor one at a time, so the floor is never short of more than one connection
+/// (FR-9 of #23 and the audit of #23).
+#[tokio::test]
+async fn a_quiet_pool_shrinks_to_its_warm_floor_and_renews_it_one_connection_at_a_time() {
+    let lifetime = Duration::from_millis(300);
+    let settings = PostgresSettings {
+        max_connections: 10,
+        max_lifetime: lifetime,
+        ..support::postgres_settings()
+    };
+    let floor = usize::try_from(WARM_CONNECTIONS).unwrap();
+    let pool = connect_lazy(&settings).unwrap();
+    let mut busy = Vec::new();
+    for _ in 0..settings.max_connections {
+        busy.push(acquire_patiently(&pool).await.unwrap());
+    }
+    drop(busy);
+    settled(&pool, "the return of the connections", returned).await;
+
+    settled(&pool, "the shrinking to the warm floor", |pool| {
+        returned(pool) && pool.num_idle() == floor
+    })
+    .await;
+    let before = idle_backends(&pool).await;
+    settled(&pool, "the return of the warm floor", |pool| {
+        returned(pool) && pool.num_idle() >= floor
+    })
+    .await;
+    let watched = Instant::now();
+    let mut fewest = floor;
+    while watched.elapsed() < lifetime.saturating_mul(4) {
+        fewest = fewest.min(pool.num_idle());
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    settled(&pool, "the renewal of the warm floor", returned).await;
+    let after = idle_backends(&pool).await;
+
+    assert_eq!(before.len(), floor);
+    assert!(
+        fewest >= floor.saturating_sub(1),
+        "the warm floor of {floor} was down to {fewest} idle connections"
+    );
+    assert_eq!(after.len(), floor);
+    assert!(
+        after.iter().all(|pid| !before.contains(pid)),
+        "the warm floor was not renewed: {before:?} then {after:?}"
+    );
+}
+
+/// How long the database stays unreachable in the outage test: long enough for the connection
+/// attempts of the pool to back off several times (10 ms, doubling), and ended just after an
+/// attempt, so the next one is about 4 seconds away, longer than the acquire timeout.
+const OUTAGE: Duration = Duration::from_secs(6);
+
+/// The connections a caller holds at once right after the outage in the outage test.
+const AFTER_THE_OUTAGE: usize = 3;
+
+/// A database outage that closed every connection of the pool does not keep the pool from serving
+/// callers once the database is back (audit of #23). sqlx reopens the warm floor of the pool in
+/// the background after every closed connection, and each of those tasks holds a permit of the
+/// pool while it backs off between failed attempts (up to 60 s). With a floor equal to
+/// `max_connections` every permit was held, and the pool answered `PoolTimedOut` until the next
+/// attempt of a background task, 16 to 37 s after the database came back; with a floor below
+/// `max_connections` a caller opens its own connection at once.
+#[tokio::test]
+async fn a_pool_whose_connections_closed_during_an_outage_serves_callers_once_the_database_is_back()
+{
+    let acquire_timeout = Duration::from_secs(2);
+    let settings = PostgresSettings {
+        max_connections: 10,
+        acquire_timeout,
+        ..support::postgres_settings()
+    };
+    let pool = connect_lazy(&settings).unwrap();
+    let reachable = pool.connect_options();
+    let mut held = Vec::new();
+    for _ in 0..settings.max_connections {
+        held.push(acquire_patiently(&pool).await.unwrap());
+    }
+
+    pool.set_connect_options((*reachable).clone().port(1));
+    for connection in held {
+        connection.close().await.unwrap();
+    }
+    tokio::time::sleep(OUTAGE).await;
+    pool.set_connect_options((*reachable).clone());
+    let back = Instant::now();
+    let first = pool.acquire().await;
+    let waited = back.elapsed();
+    let mut beside = Vec::new();
+    for _ in 1..AFTER_THE_OUTAGE {
+        beside.push(pool.acquire().await);
+    }
+
+    assert!(
+        first.is_ok(),
+        "the first acquire after the outage failed after {waited:?}: {first:?}"
+    );
+    assert!(waited < acquire_timeout, "{waited:?}");
+    assert!(beside.iter().all(Result::is_ok), "{beside:?}");
 }

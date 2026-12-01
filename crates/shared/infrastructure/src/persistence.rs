@@ -31,6 +31,17 @@ pub const POOL_MAX_LIFETIME: Duration = Duration::from_mins(30);
 /// lifetime, so a zero lifetime would keep it running without a pause.
 pub const MIN_POOL_MAX_LIFETIME: Duration = Duration::from_millis(100);
 
+/// The warm floor of the pool: the connections it keeps open, and reopens in the background, while
+/// it is quiet; always below `max_connections` (see [`connect_lazy`]).
+///
+/// It covers what the revocation path of IAM holds at once after a quiet period (FR-9 of #23): the
+/// apply transaction of the User service consumer, and the batch transaction of the outbox relay
+/// with one query of the batch beside it (3), the polls of the singleton tasks that run beside
+/// them, and the floor connection that is being renewed (one at a time). Measured with the idle
+/// test of `latency.rs` (pool lifetime 1 s, eight runs each): a floor of 3, 4 and 5 still opened a
+/// connection on the path in 8, 2 and 1 of the runs, a floor of 6 in none.
+pub const WARM_CONNECTIONS: u32 = 6;
+
 /// Settings of the PostgreSQL pool.
 ///
 /// `url` carries the password: never format a value of this type with `{:?}` and never log it.
@@ -38,8 +49,8 @@ pub const MIN_POOL_MAX_LIFETIME: Duration = Duration::from_millis(100);
 pub struct PostgresSettings {
     /// `postgres://` or `postgresql://` URL of the database.
     pub url: String,
-    /// Upper bound of open connections, and the number of connections the pool keeps open once it
-    /// opened them (see [`connect_lazy`]).
+    /// Upper bound of open connections; a quiet pool keeps [`WARM_CONNECTIONS`] of them open,
+    /// always fewer than this bound (see [`connect_lazy`]).
     pub max_connections: u32,
     /// How long a caller waits for a free connection.
     pub acquire_timeout: Duration,
@@ -58,21 +69,24 @@ pub struct PostgresSettings {
 /// pool pays for its replacement in the background, so the first event after a quiet period never
 /// opens a connection itself (FR-9 of #23):
 ///
-/// - The pool keeps `settings.max_connections` open once it opened them (`min_connections` equal
-///   to `max_connections`), and sqlx opens the replacement of a closed connection in the
-///   background. With a warm floor of one connection, a quiet pool shrank to the connections of the
-///   tasks that kept polling (the relay holds two), and the first revocation after the quiet period
-///   (the consumer's apply transaction, the relay's batch transaction and its queries, beside the
-///   other singleton tasks) opened the others itself: TCP, SCRAM authentication and the start of a
-///   server process, 200 to 430 ms in a debug build on the CI runner.
+/// - The pool keeps [`WARM_CONNECTIONS`] open while it is quiet (always fewer than
+///   `settings.max_connections`), and sqlx opens the replacement of a closed floor connection in
+///   the background. With a warm floor of one connection, a quiet pool shrank to the connections of
+///   the tasks that kept polling (the relay holds two), and the first revocation after the quiet
+///   period (the consumer's apply transaction, the relay's batch transaction and its queries,
+///   beside the other singleton tasks) opened the others itself: TCP, SCRAM authentication and the
+///   start of a server process, 200 to 430 ms in a debug build on the CI runner. The floor stays
+///   below the maximum: while the database is down every task that reopens the floor holds a
+///   permit of the pool through its backoff, and with a floor equal to the maximum the pool
+///   answered `PoolTimedOut` for up to a minute after the database came back.
 /// - A connection that reached its lifetime is closed when it goes back to the pool, and only
 ///   while no other retirement is still being replaced (`Retirement`); the others stay in use and
 ///   retire at a later return. sqlx's own lifetime closed every expired connection at its return,
 ///   so connections opened together retired together and left the pool short of idle connections
 ///   until their replacements were open.
 /// - A connection that stayed idle for a whole lifetime is closed by the reaper of sqlx, which
-///   reopens the pool one connection at a time; a connection is never closed for its age on the
-///   way to a query. The default idle timeout of 10 minutes is not used (story 1.5 of #23): it
+///   reopens the warm floor one connection at a time and does not replace a connection above it;
+///   a connection is never closed for its age on the way to a query. The default idle timeout of 10 minutes is not used (story 1.5 of #23): it
 ///   emptied a quiet pool.
 ///
 /// Nothing is opened before the first query: the pool stays lazy.
@@ -94,7 +108,7 @@ pub fn connect_lazy(settings: &PostgresSettings) -> Result<PgPool, sqlx::Error> 
     Ok(PgPoolOptions::new()
         .max_connections(settings.max_connections)
         .acquire_timeout(settings.acquire_timeout)
-        .min_connections(settings.max_connections)
+        .min_connections(warm_floor(settings.max_connections))
         .max_lifetime(None)
         .idle_timeout(lifetime)
         .after_connect(move |_connection, _metadata| {
@@ -106,6 +120,16 @@ pub fn connect_lazy(settings: &PostgresSettings) -> Result<PgPool, sqlx::Error> 
             Box::pin(std::future::ready(Ok(kept)))
         })
         .connect_lazy_with(options))
+}
+
+/// The connections the pool keeps open: [`WARM_CONNECTIONS`], and always at least one connection
+/// fewer than `max_connections`.
+///
+/// While the database is down, every task that reopens the floor holds a permit of the pool through
+/// its backoff (up to 60 s in sqlx); the permits above the floor stay free, so a caller opens its
+/// own connection as soon as the database is back instead of timing out behind those tasks.
+fn warm_floor(max_connections: u32) -> u32 {
+    WARM_CONNECTIONS.min(max_connections.saturating_sub(1))
 }
 
 /// The lifetime of a connection: `max_lifetime`, never below [`MIN_POOL_MAX_LIFETIME`].

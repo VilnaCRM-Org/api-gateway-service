@@ -389,10 +389,9 @@ async fn connections_opened_since(rig: &Rig, since: OffsetDateTime) -> i64 {
 /// The connections that were idle when the idle began reach their lifetime during it and are
 /// replaced: the test asserts that connections were opened during the idle, so the expiry the
 /// production pool meets after 30 quiet minutes did happen. The pool pays for the expiry in the
-/// background: it keeps every connection it opened (`min_connections` equal to
-/// `DATABASE_MAX_CONNECTIONS`) and retires the connections that reached their lifetime one at a
-/// time, so the revocation finds an idle connection for each one it holds while a replacement is
-/// opened. With a warm floor of one connection, and with sqlx closing every expired connection at
+/// background: it keeps a warm floor of `WARM_CONNECTIONS` open (below `DATABASE_MAX_CONNECTIONS`)
+/// and retires the connections that reached their lifetime one at a time, so the revocation finds
+/// an idle connection for each one it holds while a replacement is opened. With a warm floor of one connection, and with sqlx closing every expired connection at
 /// its return, the pool was short of idle connections after the idle and the revocation opened them
 /// itself: 200 to 430 ms on the CI runner. The test prints the stages of that revocation and the
 /// connections opened while it ran.
