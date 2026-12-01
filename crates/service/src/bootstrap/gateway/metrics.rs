@@ -11,6 +11,8 @@
 //! passed [`label::safe`]: a credential, a cookie, a document, a concrete path, a subject id or an
 //! IP address that an event carries in some field is never rendered.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use axum::extract::State;
@@ -35,10 +37,37 @@ pub mod label;
 /// The media type of the Prometheus text format.
 pub const CONTENT_TYPE_TEXT: &str = "text/plain; version=0.0.4; charset=utf-8";
 
-/// The registry: one family per metric of the catalogue.
+/// The registry: one family per metric of the catalogue, and the index of each family by the name
+/// of its metric, built once with the registry so that an event finds its family without a lock.
 #[derive(Debug)]
 pub struct Metrics {
     families: Vec<Family>,
+    by_name: HashMap<&'static str, usize>,
+}
+
+/// The buffers an event is collected into and the key of its series is written to, reused by every
+/// metric event of a thread.
+#[derive(Debug, Default)]
+struct Scratch {
+    event: Collected,
+    key: String,
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
+}
+
+/// Runs `work` over the buffers of this thread; over fresh buffers when they are in use (an event
+/// emitted while another is folded) or already gone (an event emitted while the thread exits).
+fn with_scratch(work: impl Fn(&mut Scratch)) {
+    let reused = SCRATCH.try_with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut scratch| work(&mut scratch))
+            .is_ok()
+    });
+    if !matches!(reused, Ok(true)) {
+        work(&mut Scratch::default());
+    }
 }
 
 static GLOBAL: OnceLock<Arc<Metrics>> = OnceLock::new();
@@ -49,6 +78,11 @@ impl Metrics {
     pub fn new() -> Self {
         Self {
             families: CATALOGUE.iter().map(Family::new).collect(),
+            by_name: CATALOGUE
+                .iter()
+                .enumerate()
+                .map(|(index, spec)| (spec.name, index))
+                .collect(),
         }
     }
 
@@ -75,16 +109,16 @@ impl Metrics {
 
     /// Folds one event into the family it names; an event that names no metric of the catalogue is
     /// ignored.
-    fn apply(&self, event: &Collected) {
+    fn apply(&self, event: &Collected, key: &mut String) {
         let Some(name) = event.metric() else {
             return;
         };
         if let Some(family) = self
-            .families
-            .iter()
-            .find(|family| family.spec().name == name)
+            .by_name
+            .get(name)
+            .and_then(|index| self.families.get(*index))
         {
-            family.record(event);
+            family.record(event, key);
         }
     }
 
@@ -120,9 +154,11 @@ where
     S: Subscriber + for<'span> LookupSpan<'span>,
 {
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
-        let mut collected = Collected::default();
-        event.record(&mut collected);
-        self.metrics.apply(&collected);
+        with_scratch(|scratch| {
+            scratch.event.clear();
+            event.record(&mut scratch.event);
+            self.metrics.apply(&scratch.event, &mut scratch.key);
+        });
     }
 }
 

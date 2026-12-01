@@ -105,3 +105,50 @@ fn a_reading_renders_as_its_number() {
     assert_eq!(Reading::Float(0.5).to_string(), "0.5");
     assert_eq!(Reading::Float(1.0).to_string(), "1");
 }
+
+/// What one event left in a value that is cleared and reused for every event.
+type Seen = (Option<String>, Option<String>, Option<Reading>);
+
+/// A layer that records every event into the same value.
+#[derive(Debug, Clone, Default)]
+struct Reuse(std::sync::Arc<std::sync::Mutex<(Collected, Vec<Seen>)>>);
+
+impl<S> Layer<S> for Reuse
+where
+    S: tracing::Subscriber + for<'span> LookupSpan<'span>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+        let mut guard = self.0.lock().unwrap();
+        let (collected, seen) = &mut *guard;
+        collected.clear();
+        event.record(collected);
+        seen.push((
+            collected.metric().map(str::to_owned),
+            collected.text("reason").map(str::to_owned),
+            collected.number("count"),
+        ));
+        drop(guard);
+    }
+}
+
+#[test]
+fn a_value_cleared_between_events_keeps_only_the_fields_of_the_latest() {
+    let reuse = Reuse::default();
+    with_default(Registry::default().with(reuse.clone()), || {
+        tracing::info!(metric = "first", reason = %"stale", count = 1_u64);
+        tracing::info!(metric = "second");
+    });
+
+    let seen = std::mem::take(&mut reuse.0.lock().unwrap().1);
+    assert_eq!(
+        seen,
+        [
+            (
+                Some("first".to_owned()),
+                Some("stale".to_owned()),
+                Some(Reading::Unsigned(1))
+            ),
+            (Some("second".to_owned()), None, None),
+        ]
+    );
+}

@@ -1,6 +1,7 @@
 //! The metric events of the forwarder (Story 16.2): the residence of a request in the gateway,
 //! the round trip to an endpoint by its zone and the share of the attempts that cross a zone.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -110,18 +111,24 @@ fn ratio(part: u64, whole: u64) -> f64 {
 /// Emits the metric event `upstream_rtt_seconds`: how long an endpoint in `zone` took to answer
 /// with its headers. A dot of the zone becomes an underscore, since a label value is a word.
 pub(super) fn round_trip(zone: Option<&Zone>, elapsed: Duration) {
-    let zone = zone.map_or_else(
-        || NO_ZONE.to_owned(),
-        |zone| zone.as_str().replace('.', "_"),
-    );
+    let zone = zone.map_or(Cow::Borrowed(NO_ZONE), |zone| label_of(zone.as_str()));
     let seconds = elapsed.as_secs_f64();
-    let zone = zone.as_str();
+    let zone = zone.as_ref();
     tracing::debug!(
         target: "metrics",
         metric = "upstream_rtt_seconds",
         seconds,
         zone,
     );
+}
+
+/// The zone as a label value: copied only when it holds a dot to replace.
+fn label_of(zone: &str) -> Cow<'_, str> {
+    if zone.contains('.') {
+        Cow::Owned(zone.replace('.', "_"))
+    } else {
+        Cow::Borrowed(zone)
+    }
 }
 
 #[cfg(test)]

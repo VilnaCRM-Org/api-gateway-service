@@ -1,6 +1,6 @@
 //! The fields of a metric event, collected as they were recorded.
 
-use std::fmt::{Debug, Display, Formatter};
+use std::fmt::{Debug, Display, Formatter, Write as _};
 
 use tracing::field::{Field, Visit};
 
@@ -52,19 +52,34 @@ impl Display for Reading {
     }
 }
 
+/// Where a text field lies in the text buffer of a [`Collected`].
+type Span = std::ops::Range<usize>;
+
 /// The fields of one event: the metric it names, its numeric fields and its text fields.
+///
+/// The text of every field is written into one buffer, so a value that is cleared and filled again
+/// for each event allocates nothing once its buffers have grown to the size of the largest event.
 #[derive(Debug, Default)]
 pub(super) struct Collected {
-    metric: Option<String>,
+    metric: Option<Span>,
     numbers: Vec<(&'static str, Reading)>,
-    texts: Vec<(&'static str, String)>,
+    texts: Vec<(&'static str, Span)>,
+    buffer: String,
 }
 
 impl Collected {
+    /// Forgets the fields of the last event and keeps the buffers.
+    pub(super) fn clear(&mut self) {
+        self.metric = None;
+        self.numbers.clear();
+        self.texts.clear();
+        self.buffer.clear();
+    }
+
     /// The metric the event names.
     #[must_use]
     pub(super) fn metric(&self) -> Option<&str> {
-        self.metric.as_deref()
+        self.metric.clone().and_then(|span| self.buffer.get(span))
     }
 
     /// The numeric field `name`.
@@ -81,15 +96,19 @@ impl Collected {
     pub(super) fn text(&self, name: &str) -> Option<&str> {
         self.texts
             .iter()
-            .find(|(field, _text)| *field == name)
-            .map(|(_field, text)| text.as_str())
+            .find(|(field, _span)| *field == name)
+            .and_then(|(_field, span)| self.buffer.get(span.clone()))
     }
 
-    fn keep_text(&mut self, name: &'static str, text: String) {
+    /// Keeps the text that `write` appends to the buffer as the field `name`.
+    fn keep_text(&mut self, name: &'static str, write: impl FnOnce(&mut String)) {
+        let start = self.buffer.len();
+        write(&mut self.buffer);
+        let span = start..self.buffer.len();
         if name == METRIC_FIELD {
-            self.metric = Some(text);
+            self.metric = Some(span);
         } else {
-            self.texts.push((name, text));
+            self.texts.push((name, span));
         }
     }
 }
@@ -110,14 +129,21 @@ impl Visit for Collected {
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.keep_text(field.name(), value.to_owned());
+        self.keep_text(field.name(), |buffer| buffer.push_str(value));
     }
 
     /// A field recorded with `%` or `?` arrives here; the message of the event is of no use to a
     /// metric and is not copied.
+    #[expect(
+        clippy::use_debug,
+        reason = "a `%` or `?` field reaches a visitor only as `Debug`; it is written into the reused buffer"
+    )]
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
         if field.name() != "message" {
-            self.keep_text(field.name(), format!("{value:?}"));
+            self.keep_text(field.name(), |buffer| {
+                // Writing into a `String` cannot fail.
+                let _written = write!(buffer, "{value:?}");
+            });
         }
     }
 }

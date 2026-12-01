@@ -5,8 +5,8 @@ use tracing_subscriber::layer::{Context, SubscriberExt as _};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, Registry};
 
-use super::{Cell, Collected, Family, Histogram, MAX_SERIES, Reading};
-use crate::bootstrap::gateway::metrics::catalogue::{CATALOGUE, Spec};
+use super::{Cell, CellReading, Collected, Family, HistogramReading, MAX_SERIES, Reading, Update};
+use crate::bootstrap::gateway::metrics::catalogue::{BUCKETS, CATALOGUE, Spec};
 
 fn spec_of(name: &str) -> &'static Spec {
     CATALOGUE.iter().find(|spec| spec.name == name).unwrap()
@@ -22,7 +22,7 @@ where
     fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
         let mut collected = Collected::default();
         event.record(&mut collected);
-        self.0.record(&collected);
+        self.0.record(&collected, &mut String::new());
     }
 }
 
@@ -353,20 +353,120 @@ fn a_metric_keeps_at_most_max_series_label_sets() {
 }
 
 #[test]
-fn a_cell_that_is_no_counter_totals_zero_and_one_that_is_no_histogram_has_none() {
+fn a_cell_takes_only_the_updates_of_its_kind() {
     let cells = [
-        Cell::Count(7),
-        Cell::Reading(Reading::Unsigned(3)),
-        Cell::Seconds(Histogram::empty()),
-        Cell::Info,
+        Cell::starting(Update::Add(7)),
+        Cell::starting(Update::Set(Reading::Unsigned(3))),
+        Cell::starting(Update::Observe(0.5)),
+        Cell::starting(Update::Mark),
+    ];
+    let foreign = [
+        Update::Set(Reading::Unsigned(9)),
+        Update::Observe(1.0),
+        Update::Add(1),
+        Update::Add(1),
     ];
 
-    let totals: Vec<u64> = cells.iter().map(Cell::total).collect();
-    let histograms: Vec<bool> = cells
-        .iter()
-        .map(|cell| cell.histogram().is_some())
-        .collect();
+    for (cell, update) in cells.iter().zip(foreign) {
+        cell.apply(update);
+        cell.apply(Update::Mark);
+    }
 
-    assert_eq!(totals, [7, 0, 0, 0]);
-    assert_eq!(histograms, [false, false, true, false]);
+    let mut observed = HistogramReading::empty();
+    for (bucket, bound) in observed.buckets.iter_mut().zip(BUCKETS) {
+        *bucket = u64::from(0.5 <= bound);
+    }
+    observed.count = 1;
+    observed.sum = 0.5;
+    let readings: Vec<CellReading> = cells.iter().map(Cell::read).collect();
+    assert_eq!(
+        readings,
+        [
+            CellReading::Count(7),
+            CellReading::Reading(Reading::Unsigned(3)),
+            CellReading::Seconds(observed),
+            CellReading::Info,
+        ]
+    );
+}
+
+#[test]
+fn a_counter_saturates_at_its_largest_value() {
+    let cell = Cell::starting(Update::Add(u64::MAX));
+
+    cell.apply(Update::Add(1));
+
+    assert_eq!(cell.read(), CellReading::Count(u64::MAX));
+}
+
+/// A layer that keeps the last event it saw.
+struct Grab(Arc<std::sync::Mutex<Option<Collected>>>);
+
+impl<S> Layer<S> for Grab
+where
+    S: tracing::Subscriber + for<'span> LookupSpan<'span>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+        let mut collected = Collected::default();
+        event.record(&mut collected);
+        *self.0.lock().unwrap() = Some(collected);
+    }
+}
+
+/// An event of `gateway_decisions_total` with `reason`, as the layer collects it.
+fn decision(reason: &'static str) -> Collected {
+    let keep = Arc::new(std::sync::Mutex::new(None));
+    with_default(Registry::default().with(Grab(Arc::clone(&keep))), || {
+        tracing::info!(metric = "gateway_decisions_total", reason, value = 1_u64);
+    });
+    keep.lock().unwrap().take().unwrap()
+}
+
+#[test]
+fn a_series_published_while_an_event_waited_to_grow_the_family_takes_that_event() {
+    let family = Family::new(spec_of("gateway_decisions_total"));
+    let event = decision("allowed");
+    let mut key = String::new();
+    family.record(&event, &mut key);
+
+    family.grow(&event, &key, Update::Add(1));
+
+    let mut out = String::new();
+    family.render(&mut out);
+    assert!(
+        out.contains("gateway_decisions_total{reason=\"allowed\"} 2\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn events_recorded_from_many_threads_at_once_are_all_counted() {
+    let family = Arc::new(Family::new(spec_of("gateway_decisions_total")));
+    let threads: Vec<_> = (0..4)
+        .map(|thread| {
+            let family = Arc::clone(&family);
+            std::thread::spawn(move || {
+                let shared = decision("allowed");
+                let own = decision(["a", "b", "c", "d"][thread]);
+                let mut key = String::new();
+                for _ in 0..1_000 {
+                    family.record(&shared, &mut key);
+                    family.record(&own, &mut key);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+
+    let mut out = String::new();
+    family.render(&mut out);
+    assert!(out.contains("{reason=\"allowed\"} 4000\n"), "{out}");
+    for reason in ["a", "b", "c", "d"] {
+        assert!(
+            out.contains(&format!("{{reason=\"{reason}\"}} 1000\n")),
+            "{out}"
+        );
+    }
 }
