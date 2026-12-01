@@ -35,6 +35,11 @@ pub struct PostgresSettings {
 
 /// Builds the pool without opening a connection, so the service starts while the database is down.
 ///
+/// An idle connection stays open until its lifetime of 30 minutes ends (story 1.5 of #23): the
+/// default idle timeout of 10 minutes closed every connection of a quiet pool, so the first event
+/// after a long idle period paid for new connections, their authentication and their prepared
+/// statements.
+///
 /// # Errors
 ///
 /// Returns the parse error when `settings.url` is not a valid PostgreSQL URL.
@@ -45,6 +50,7 @@ pub fn connect_lazy(settings: &PostgresSettings) -> Result<PgPool, sqlx::Error> 
     Ok(PgPoolOptions::new()
         .max_connections(settings.max_connections)
         .acquire_timeout(settings.acquire_timeout)
+        .idle_timeout(None)
         .connect_lazy_with(options))
 }
 

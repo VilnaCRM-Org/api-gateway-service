@@ -269,10 +269,15 @@ fn admin_of(kafka: &Kafka, settings: &KafkaSettings) -> AdminClient {
 }
 
 pub(super) fn builder(settings: &KafkaSettings, security: Option<AuthConfig>) -> KafkaBuilder {
+    // A quiet client keeps its connections and the metadata of its topics (story 1.5 of #23): with
+    // the defaults, 9 minutes and 5 minutes, the first record after an idle period waited for a
+    // new connection (and its SASL handshake) and a metadata request.
     let builder = Kafka::builder(settings.bootstrap_servers.clone())
         .client_id(settings.client_id.clone())
         .connect_timeout(settings.connect_timeout)
-        .request_timeout(settings.request_timeout);
+        .request_timeout(settings.request_timeout)
+        .connections_max_idle(None)
+        .metadata_topic_cache_ttl(None);
     match security {
         Some(security) => builder.security(security),
         None => builder,

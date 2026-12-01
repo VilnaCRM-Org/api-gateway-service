@@ -60,3 +60,21 @@ async fn a_valid_url_gives_a_pool_that_has_not_connected() {
         Duration::from_millis(100)
     );
 }
+
+#[tokio::test]
+async fn an_idle_connection_is_kept_until_its_lifetime_ends() {
+    let settings = PostgresSettings {
+        url: "postgres://app:unused@127.0.0.1:1/app".to_owned(),
+        max_connections: 3,
+        acquire_timeout: Duration::from_millis(100),
+        statement_timeout: Duration::from_secs(1),
+    };
+
+    let pool = connect_lazy(&settings).unwrap();
+
+    assert_eq!(pool.options().get_idle_timeout(), None);
+    assert_eq!(
+        pool.options().get_max_lifetime(),
+        Some(Duration::from_mins(30))
+    );
+}
