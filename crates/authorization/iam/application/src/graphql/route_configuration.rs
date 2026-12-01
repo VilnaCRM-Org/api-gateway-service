@@ -340,3 +340,6 @@ pub(super) async fn apply_route_configuration_field(
         ..ApplyRouteConfigurationPayload::from(response)
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -64,3 +64,21 @@ fn an_entry_published_while_a_request_waited_to_grow_the_map_is_the_one_it_gets(
 
     assert!(Arc::ptr_eq(&published, &found));
 }
+
+/// Grows the map with the entry of `"a"` through one closure type, so that one instantiation of
+/// `grow` both publishes the entry and finds it once it is published.
+fn grow_a(map: &SharedMap<Box<str>, AtomicU32>, start: u32) -> Arc<AtomicU32> {
+    map.grow("a", move || counter(start))
+}
+
+#[test]
+fn growing_the_map_twice_with_one_key_publishes_its_entry_once() {
+    let map: SharedMap<Box<str>, AtomicU32> = SharedMap::new();
+
+    let published = grow_a(&map, 1);
+    let found = grow_a(&map, 9);
+
+    assert!(Arc::ptr_eq(&published, &found));
+    assert_eq!(found.load(Ordering::Relaxed), 1);
+    assert_eq!(map.len(), 1);
+}

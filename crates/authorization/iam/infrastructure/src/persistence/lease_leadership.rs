@@ -172,14 +172,19 @@ impl PgLeaseLeadership {
     /// Releases the lease; a connection that fails to close frees the lease on the server all the
     /// same, so the failure is only logged.
     async fn give_up(&self) {
-        if let Err(error) = self.release_lease().await {
-            log_release_failed(&error);
-        }
+        report_release(self.release_lease().await);
     }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Logs a release whose connection did not close cleanly; a clean release logs nothing.
+fn report_release(released: Result<(), RepositoryError>) {
+    if let Err(error) = released {
+        log_release_failed(&error);
+    }
 }
 
 fn log_release_failed(error: &RepositoryError) {

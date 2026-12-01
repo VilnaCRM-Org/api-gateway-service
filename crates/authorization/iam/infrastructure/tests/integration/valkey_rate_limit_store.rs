@@ -426,3 +426,12 @@ async fn every_policy_of_a_stage_reaches_valkey_in_one_script_call() {
     assert!(outcome.is_err());
     assert_eq!(scripts.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn a_stage_without_a_check_is_admitted_by_the_store_of_the_stack() {
+    let store = store();
+
+    let decision = store.check_all(&[]).await.unwrap();
+
+    assert_eq!(decision, RateDecision::Admit);
+}
