@@ -10,7 +10,14 @@
 //! that a commit per event could not sustain. The nearest-rank p99 of the [`PACED`] samples is the
 //! sample at rank 99 of 100, which is not the maximum; the p99 of the [`BURST`] samples is the
 //! maximum, so the burst assertion bounds the slowest event of the burst.
+//!
+//! The test runs on one thread, which carries the consumer, the relay and the tails of the pods.
+//! The watcher of the burst asks the pods in a tight loop, so it runs on a thread of its own, as
+//! the pods run in processes of their own beside `iam-control`: on the thread of the test it took
+//! most of the time of the consumer it measures (story 1.6 of #23).
 
+use std::panic::resume_unwind;
+use std::thread;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -18,8 +25,11 @@ use krafka::{Kafka, Record};
 use service::bootstrap::gateway::apply_thread::RECLAIM_INTERVAL;
 use service::config::DEFAULT_KAFKA_FETCH_MAX_WAIT;
 use sqlx::PgPool;
+use tokio::runtime::Builder;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+use super::pod::Probe;
 use super::{
     APPLIED, Consumer, NFR_19_TARGET, Pod, Rig, SETTLE, credential, enforced, event_time, revoked,
     stop_pods, token, two_pods,
@@ -87,7 +97,7 @@ async fn produce_acknowledged(rig: &Rig, values: &[String]) -> Vec<Instant> {
 }
 
 /// Whether every pod refuses the credential of `session`.
-async fn refused_by_all(pods: &[Pod], session: &str) -> bool {
+async fn refused_by_all(pods: &[Probe], session: &str) -> bool {
     for pod in pods {
         if pod.status_of(&credential(session)).await != StatusCode::UNAUTHORIZED {
             return false;
@@ -100,7 +110,7 @@ async fn refused_by_all(pods: &[Pod], session: &str) -> bool {
 /// the policy versions in log order, and the consumer applies the events in log order, so a pod
 /// that refuses a session refuses every session before it. A watcher that asked every pod about
 /// every session would take longer for one pass than the latency it measures.
-async fn refused_prefix(pods: &[Pod], sessions: &[String]) -> usize {
+async fn refused_prefix(pods: &[Probe], sessions: &[String]) -> usize {
     let (mut refused, mut unknown) = (0, sessions.len());
     while refused < unknown {
         let middle = refused.saturating_add(unknown).saturating_add(1) / 2;
@@ -114,10 +124,28 @@ async fn refused_prefix(pods: &[Pod], sessions: &[String]) -> usize {
     refused
 }
 
+/// The instant at which every pod first refused each of `sessions`, in order, watched from a
+/// thread and a runtime of its own. A panic of the watcher is raised again here.
+async fn watch_enforcement(pods: &[Pod], sessions: &[String]) -> Vec<Instant> {
+    let probes: Vec<Probe> = pods.iter().map(Pod::probe).collect();
+    let sessions = sessions.to_vec();
+    let (sender, receiver) = oneshot::channel();
+    let watcher = thread::spawn(move || {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let seen = runtime.block_on(watch_probes(&probes, &sessions));
+        sender.send(seen).unwrap();
+    });
+    let seen = receiver.await;
+    if let Err(panic) = watcher.join() {
+        resume_unwind(panic);
+    }
+    seen.unwrap()
+}
+
 /// The instant at which every pod first refused each of `sessions`, in order. A pass that finds
 /// several sessions refused stamps them with the instant it found them, which is at most one
 /// search after the moment they were refused.
-async fn watch_enforcement(pods: &[Pod], sessions: &[String]) -> Vec<Instant> {
+async fn watch_probes(pods: &[Probe], sessions: &[String]) -> Vec<Instant> {
     let mut seen: Vec<Instant> = Vec::with_capacity(sessions.len());
     let settled = tokio::time::timeout(SETTLE, async {
         while seen.len() < sessions.len() {
