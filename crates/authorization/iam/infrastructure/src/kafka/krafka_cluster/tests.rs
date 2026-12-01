@@ -227,7 +227,7 @@ fn a_secured_connection_authenticates_with_either_scram_mechanism() {
 }
 
 #[test]
-fn a_quiet_client_keeps_its_connections_and_the_metadata_of_its_topics() {
+fn the_kafka_client_keeps_idle_connections_and_topic_metadata() {
     let settings = secured(SaslMechanism::ScramSha512, None);
 
     assert_eq!(

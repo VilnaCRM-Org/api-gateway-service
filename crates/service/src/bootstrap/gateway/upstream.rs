@@ -50,7 +50,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::CONTENT_LENGTH;
 use axum::http::request::Parts;
-use axum::http::uri::{PathAndQuery, Scheme};
+use axum::http::uri::{Authority, Parts as UriParts, PathAndQuery, Scheme};
 use axum::http::{HeaderMap, Method, Uri, Version};
 use axum::response::Response;
 use hyper::body::Incoming;
@@ -207,11 +207,12 @@ impl<'endpoint> Borrow<dyn EndpointId + 'endpoint> for EndpointKey {
     }
 }
 
-/// What the forwarder keeps for one endpoint: its key in the health records, written once, and the
-/// requests in flight to it.
+/// What the forwarder keeps for one endpoint: its key in the health records and the authority of
+/// its requests, both built once, and the requests in flight to it.
 #[derive(Debug)]
 struct EndpointSlot {
     key: Box<str>,
+    authority: Option<Authority>,
     in_flight: AtomicU32,
 }
 
@@ -223,9 +224,15 @@ impl EndpointSlot {
         };
         let slot = Self {
             key: endpoint_key(endpoint).into_boxed_str(),
+            authority: authority_of(endpoint),
             in_flight: AtomicU32::new(0),
         };
         (key, slot)
+    }
+
+    /// The authority of the requests to the endpoint; `None` when its address names no host.
+    const fn authority(&self) -> Option<&Authority> {
+        self.authority.as_ref()
     }
 
     fn in_flight(&self) -> u32 {
@@ -249,6 +256,11 @@ impl InFlight {
     /// The key of the endpoint in the health records.
     fn key(&self) -> &str {
         &self.0.key
+    }
+
+    /// The slot of the endpoint.
+    fn slot(&self) -> &EndpointSlot {
+        &self.0
     }
 }
 
@@ -397,7 +409,7 @@ impl HyperUpstreamForwarder {
         let in_flight = InFlight::enter(self.slot(endpoint));
         let key = in_flight.key();
         let request = template
-            .request(endpoint, payload.body())
+            .request(in_flight.slot(), payload.body())
             .map_err(Failure::unsent)?;
         self.registry.count_request(target);
         self.zones
@@ -623,13 +635,16 @@ impl Template {
         }
     }
 
-    /// The request for `endpoint`: its absolute target, the headers and `body`.
+    /// The request for the endpoint of `slot`: its absolute target, the headers and `body`.
     fn request(
         &self,
-        endpoint: &UpstreamEndpoint,
+        slot: &EndpointSlot,
         body: ReplayBody,
     ) -> Result<axum::http::Request<ReplayBody>, ForwardError> {
-        let uri = absolute(endpoint, &self.uri).ok_or(ForwardError::NoEndpoint)?;
+        let uri = slot
+            .authority()
+            .and_then(|authority| absolute(authority, &self.uri))
+            .ok_or(ForwardError::NoEndpoint)?;
         let mut request = axum::http::Request::builder()
             .method(self.method.clone())
             .uri(uri)
@@ -684,21 +699,30 @@ async fn within<F: Future>(deadline: Option<Instant>, work: F) -> Result<F::Outp
     }
 }
 
-/// The target of the request on `endpoint`: the path and query that the pipeline decided on.
-fn absolute(endpoint: &UpstreamEndpoint, uri: &Uri) -> Option<Uri> {
+/// The authority of the requests to `endpoint`, with an IPv6 address in brackets; `None` when the
+/// address names no host. It is built once, when the slot of the endpoint is made.
+fn authority_of(endpoint: &UpstreamEndpoint) -> Option<Authority> {
     let address = endpoint.address();
     let authority = if address.contains(':') {
         format!("[{address}]:{}", endpoint.port())
     } else {
         format!("{address}:{}", endpoint.port())
     };
-    let path = uri.path_and_query().map_or("/", PathAndQuery::as_str);
-    Uri::builder()
-        .scheme(Scheme::HTTP)
-        .authority(authority)
-        .path_and_query(path)
-        .build()
-        .ok()
+    Authority::try_from(authority).ok()
+}
+
+/// The target of the request on the endpoint of `authority`: the path and query that the pipeline
+/// decided on. The parts are reused as they are, so nothing is formatted or parsed again.
+fn absolute(authority: &Authority, uri: &Uri) -> Option<Uri> {
+    let mut parts = UriParts::default();
+    parts.scheme = Some(Scheme::HTTP);
+    parts.authority = Some(authority.clone());
+    parts.path_and_query = Some(
+        uri.path_and_query()
+            .cloned()
+            .unwrap_or_else(|| PathAndQuery::from_static("/")),
+    );
+    Uri::from_parts(parts).ok()
 }
 
 /// Removes the fixed list of connection headers from a request. The headers that the client's

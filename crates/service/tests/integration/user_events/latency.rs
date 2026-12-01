@@ -257,8 +257,26 @@ const IDLE_POOL_LIFETIME: Duration = Duration::from_secs(1);
 /// waiting (story 1.5 of #23).
 const IDLE: Duration = Duration::from_secs(4);
 
-/// The sessions of the idle shape: one that warms the pipeline and one revoked after the idle.
-const IDLE_SESSIONS: usize = 2;
+/// The warm revocations measured right before the idle; their median is the warm latency that the
+/// revocation after the idle is compared with, so one slow or fast sample does not decide it.
+const WARM_SAMPLES: usize = 5;
+
+/// The sessions of the idle shape: one that primes the pipeline, the [`WARM_SAMPLES`] measured
+/// right before the idle and one revoked after the idle.
+const IDLE_SESSIONS: usize = WARM_SAMPLES + 2;
+
+/// How much the expiry of idle connections may add to the latency of the first revocation after
+/// the idle, against the warm latency: FR-9 allows at most 100 ms.
+const FR_9_IDLE_EXPIRY_BUDGET: Duration = Duration::from_millis(100);
+
+/// The time from the broker's acknowledgement of the revocation of `session` to the moment every
+/// pod refuses its token.
+async fn revocation_latency(rig: &Rig, pods: &[Pod], session: &str) -> Duration {
+    let event = revoked(rig, session).await;
+    let acknowledged = produce_acknowledged(rig, &[event]).await;
+    let first = acknowledged.first().copied().unwrap();
+    enforced(pods, &credential(session), StatusCode::UNAUTHORIZED, first).await
+}
 
 /// The current time of the database.
 async fn database_now(rig: &Rig) -> OffsetDateTime {
@@ -284,6 +302,9 @@ async fn connections_opened_since(rig: &Rig, since: OffsetDateTime) -> i64 {
 /// The idle shape of NFR-19 (story 1.5 of #23): after the pipeline is warm it stays without a
 /// record for [`IDLE`] while the connections of the application pool live only
 /// [`IDLE_POOL_LIFETIME`], and the next revocation must still reach every pod inside the budget.
+/// FR-9 bounds what the idle costs: the latency of that revocation may exceed the median of the
+/// [`WARM_SAMPLES`] revocations measured right before the idle by at most
+/// [`FR_9_IDLE_EXPIRY_BUDGET`].
 /// The connections that were idle when the idle began reach their lifetime during it and are
 /// replaced: the test asserts that connections were opened during the idle, so the expiry the
 /// production pool meets after 30 quiet minutes did happen, and the warm floor of the pool
@@ -292,8 +313,10 @@ async fn connections_opened_since(rig: &Rig, since: OffsetDateTime) -> i64 {
 /// The Kafka clients cannot be aged out the same way: `connections_max_idle` and
 /// `metadata_topic_cache_ttl` are fixed to "keep" inside the Kafka adapter of IAM and are not part
 /// of its public settings, and the broker's own `connections.max.idle.ms` (10 minutes) is a
-/// setting of the shared compose broker. Their unit tests assert that every client keeps its
-/// connections and topic metadata while idle; the 5, 10 and 15 minute idle runs of the QA stack
+/// setting of the shared compose broker. The unit test
+/// `the_kafka_client_keeps_idle_connections_and_topic_metadata` of the IAM infrastructure crate
+/// asserts that the settings every client is built from keep its connections and topic metadata
+/// while idle; the 5, 10 and 15 minute idle runs of the QA stack
 /// cover the broker side (`docs/operations.md`).
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_revocation_after_an_idle_period_is_enforced_within_the_budget(pool: PgPool) {
@@ -318,18 +341,15 @@ async fn a_revocation_after_an_idle_period_is_enforced_within_the_budget(pool: P
         let ready = enforced(&pods, &credential(session), StatusCode::OK, Instant::now()).await;
         assert!(ready < SETTLE);
     }
-    let (warm, after_idle) = (&idle[0], &idle[1]);
+    let (prime, rest) = idle.split_first().unwrap();
+    let (after_idle, warm) = rest.split_last().unwrap();
 
-    let event = revoked(&rig, warm).await;
-    let acknowledged = produce_acknowledged(&rig, &[event]).await;
-    let warmed = enforced(
-        &pods,
-        &credential(warm),
-        StatusCode::UNAUTHORIZED,
-        acknowledged[0],
-    )
-    .await;
-    assert!(warmed < SETTLE);
+    assert!(revocation_latency(&rig, &pods, prime).await < SETTLE);
+    let mut warm_samples = Vec::with_capacity(warm.len());
+    for session in warm {
+        warm_samples.push(revocation_latency(&rig, &pods, session).await);
+    }
+    let warmed = percentile(&warm_samples, 50);
 
     let idle_began = database_now(&rig).await;
     tokio::time::sleep(IDLE).await;
@@ -338,23 +358,20 @@ async fn a_revocation_after_an_idle_period_is_enforced_within_the_budget(pool: P
         replaced > 0,
         "no connection of the pool reached its lifetime during the idle"
     );
-    let event = revoked(&rig, after_idle).await;
-    let acknowledged = produce_acknowledged(&rig, &[event]).await;
-    let latency = enforced(
-        &pods,
-        &credential(after_idle),
-        StatusCode::UNAUTHORIZED,
-        acknowledged[0],
-    )
-    .await;
+    let latency = revocation_latency(&rig, &pods, after_idle).await;
+    let added = latency.saturating_sub(warmed);
 
     eprintln!(
-        "NFR-19 compose measurement (after {IDLE:?} idle, pool lifetime {IDLE_POOL_LIFETIME:?}, {replaced} connections replaced, 1 event): acknowledgement to 401 on every pod {latency:?}; test budget {NFR_19_TEST_BUDGET:?}"
+        "NFR-19 compose measurement (after {IDLE:?} idle, pool lifetime {IDLE_POOL_LIFETIME:?}, {replaced} connections replaced, 1 event): acknowledgement to 401 on every pod {latency:?}, warm median {warmed:?} of {WARM_SAMPLES}, added by the idle {added:?}; test budget {NFR_19_TEST_BUDGET:?}, FR-9 idle budget {FR_9_IDLE_EXPIRY_BUDGET:?}"
     );
     assert_applied_once(&rig, i64::try_from(idle.len()).unwrap()).await;
     assert!(
         latency < NFR_19_TEST_BUDGET,
         "after an idle period {latency:?}"
+    );
+    assert!(
+        added <= FR_9_IDLE_EXPIRY_BUDGET,
+        "the idle added {added:?} to the warm median {warmed:?} (after the idle {latency:?}, warm samples {warm_samples:?})"
     );
     stop_pods(pods).await;
     rig.stop().await;

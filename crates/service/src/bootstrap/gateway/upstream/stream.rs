@@ -152,7 +152,7 @@ pub(super) async fn forward_upgrade(
     let endpoint = forwarder.choose(&target, None)?;
     let in_flight = InFlight::enter(forwarder.slot(&endpoint));
     let (parts, _body) = request.into_parts();
-    let outgoing = upgrade_template(parts).request(&endpoint, Payload::Empty.body())?;
+    let outgoing = upgrade_template(parts).request(in_flight.slot(), Payload::Empty.body())?;
     forwarder.registry.count_request(&target);
     let mut answered = attempt(forwarder, &target, in_flight.key(), outgoing).await?;
     if answered.status() != StatusCode::SWITCHING_PROTOCOLS {

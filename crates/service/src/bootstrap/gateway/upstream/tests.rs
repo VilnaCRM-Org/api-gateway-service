@@ -118,18 +118,39 @@ fn a_declared_length_above_the_limit_is_refused_and_one_at_the_limit_is_not() {
     assert!(!declared_above(&headers, 10));
 }
 
+fn authority(address: &str, port: u16) -> Authority {
+    authority_of(&endpoint(address, port)).unwrap()
+}
+
+fn slot(address: &str, port: u16) -> EndpointSlot {
+    EndpointSlot::of(&endpoint(address, port)).1
+}
+
+#[test]
+fn a_slot_holds_the_authority_of_its_endpoint_built_once() {
+    assert_eq!(
+        slot("10.0.0.7", 8080).authority().unwrap().as_str(),
+        "10.0.0.7:8080"
+    );
+    assert_eq!(
+        slot("fd00::7", 8080).authority().unwrap().as_str(),
+        "[fd00::7]:8080"
+    );
+    assert_eq!(slot("bad host", 80).authority(), None);
+}
+
 #[test]
 fn the_absolute_target_holds_the_endpoint_the_path_and_the_query() {
     let uri: Uri = "/api/users?page=2".parse().unwrap();
 
     assert_eq!(
-        absolute(&endpoint("10.0.0.7", 8080), &uri)
+        absolute(&authority("10.0.0.7", 8080), &uri)
             .unwrap()
             .to_string(),
         "http://10.0.0.7:8080/api/users?page=2"
     );
     assert_eq!(
-        absolute(&endpoint("fd00::7", 8080), &uri)
+        absolute(&authority("fd00::7", 8080), &uri)
             .unwrap()
             .to_string(),
         "http://[fd00::7]:8080/api/users?page=2"
@@ -141,7 +162,7 @@ fn a_target_without_a_path_is_the_root() {
     let uri = Uri::from_static("http://gateway.example.test");
 
     assert_eq!(
-        absolute(&endpoint("10.0.0.7", 80), &uri)
+        absolute(&authority("10.0.0.7", 80), &uri)
             .unwrap()
             .to_string(),
         "http://10.0.0.7:80/"
@@ -149,11 +170,8 @@ fn a_target_without_a_path_is_the_root() {
 }
 
 #[test]
-fn an_address_that_is_no_authority_gives_no_target() {
-    assert_eq!(
-        absolute(&endpoint("bad host", 80), &Uri::from_static("/x")),
-        None
-    );
+fn an_address_that_is_no_authority_gives_no_authority() {
+    assert_eq!(authority_of(&endpoint("bad host", 80)), None);
 }
 
 #[test]
@@ -193,10 +211,17 @@ fn the_request_of_an_attempt_is_absolute_in_the_version_of_the_protocol() {
     let template = template_of(request, &target());
 
     let sent = template
-        .request(&endpoint("10.0.0.7", 8080), Payload::Empty.body())
+        .request(&slot("10.0.0.7", 8080), Payload::Empty.body())
+        .unwrap();
+    let over_ipv6 = template
+        .request(&slot("fd00::7", 8080), Payload::Empty.body())
         .unwrap();
 
     assert_eq!(sent.uri().to_string(), "http://10.0.0.7:8080/api/users?a=1");
+    assert_eq!(
+        over_ipv6.uri().to_string(),
+        "http://[fd00::7]:8080/api/users?a=1"
+    );
     assert_eq!(sent.version(), Version::HTTP_11);
     assert!(sent.headers().get(CONNECTION).is_none());
     assert_eq!(sent.headers().get("x-kept").unwrap(), "yes");
@@ -213,7 +238,7 @@ fn the_template_keeps_the_method_and_serves_every_attempt() {
 
     for address in ["10.0.0.1", "10.0.0.2"] {
         let sent = template
-            .request(&endpoint(address, 80), Payload::Empty.body())
+            .request(&slot(address, 80), Payload::Empty.body())
             .unwrap();
         assert_eq!(sent.method(), Method::PUT);
         assert_eq!(sent.uri().host(), Some(address));
@@ -225,7 +250,7 @@ fn a_target_with_no_valid_address_cannot_be_built() {
     let request = Request::builder().uri("/x").body(Body::empty()).unwrap();
     let template = template_of(request, &target());
 
-    let outcome = template.request(&endpoint("bad host", 80), Payload::Empty.body());
+    let outcome = template.request(&slot("bad host", 80), Payload::Empty.body());
 
     assert_eq!(outcome.unwrap_err(), ForwardError::NoEndpoint);
 }
