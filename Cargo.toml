@@ -86,6 +86,8 @@ jsonwebtoken = { version = "10.4.0", default-features = false, features = ["aws_
 # Pinned exactly: a krafka upgrade re-runs the phase-0 capabilities (ADR 0026).
 krafka = { version = "=0.32.0", default-features = false, features = ["rustls-aws-lc-rs"] }
 matchit = "0.8.4"
+# The global allocator of the service binary (Story 2.2 of #23, FR-12).
+mimalloc = { version = "0.1.52", default-features = false }
 moka = { version = "0.12.16", features = ["future", "sync"] }
 rand = "0.10.3"
 # The shared rate counters of the gateway (Story 12.2): Valkey over plain TCP or Sentinel, scripts through EVALSHA.
@@ -124,6 +126,8 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["trace", "request-id", "catch-panic", "set-header"] }
 tracing = "0.1.44"
+# Standard output behind a writer thread, so that no tokio worker blocks on it (Story 2.3 of #23).
+tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
 utoipa = { version = "6.0.0", features = ["axum_extras", "uuid", "yaml"] }
 utoipa-axum = "0.3.0"
@@ -149,6 +153,11 @@ toml_edit = "0.25.19"
 
 [profile.release]
 strip = "symbols"
+# Cross-crate inlining of the request path (Story 2.2 of #23, FR-12). Panics keep unwinding: tokio
+# isolates a panicking task and the panic hook writes its log entry.
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
