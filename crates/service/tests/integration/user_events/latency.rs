@@ -39,6 +39,11 @@ use crate::support::stack_variable;
 /// The events produced one at a time: enough that the nearest-rank p99 is not the maximum.
 const PACED: usize = 100;
 
+/// The p99 budget that this test asserts, tighter than the 1 s requirement of NFR-19: the
+/// highest p99 of five runs at commit `baa0ac7` was 156 ms and 332 ms in the coverage build,
+/// and 750 ms leaves more than twice the latter (story 3.2 of #23).
+const NFR_19_TEST_BUDGET: Duration = Duration::from_millis(750);
+
 /// The events of the burst, produced back to back, all about one user. A commit per event (10 to
 /// 25 ms each on the compose stack, up to 70 ms under load) could not follow about 25 events per
 /// second; the consumer applies the events of a poll in one transaction, the session events of one
@@ -65,7 +70,7 @@ fn report(shape: &str, samples: &[Duration]) -> Duration {
     let p99 = percentile(samples, 99);
     let max = samples.iter().max().copied().unwrap_or(Duration::ZERO);
     eprintln!(
-        "NFR-19 compose measurement ({shape}, {} events): acknowledgement to 401 on every pod p50 {p50:?}, p99 {p99:?}, max {max:?}; target p99 {NFR_19_TARGET:?}",
+        "NFR-19 compose measurement ({shape}, {} events): acknowledgement to 401 on every pod p50 {p50:?}, p99 {p99:?}, max {max:?}; target p99 {NFR_19_TARGET:?}, test budget {NFR_19_TEST_BUDGET:?}",
         samples.len()
     );
     p99
@@ -232,8 +237,8 @@ async fn the_p99_from_acknowledgement_to_enforcement_stays_below_one_second(pool
     let paced_p99 = report("one event at a time", &one_by_one);
     let burst_p99 = report("burst", &bursty);
     assert_applied_once(&rig, i64::try_from(all.len()).unwrap()).await;
-    assert!(paced_p99 < NFR_19_TARGET, "paced p99 {paced_p99:?}");
-    assert!(burst_p99 < NFR_19_TARGET, "burst p99 {burst_p99:?}");
+    assert!(paced_p99 < NFR_19_TEST_BUDGET, "paced p99 {paced_p99:?}");
+    assert!(burst_p99 < NFR_19_TEST_BUDGET, "burst p99 {burst_p99:?}");
     stop_pods(pods).await;
     rig.stop().await;
 }
@@ -252,7 +257,7 @@ fn the_idle_waits_of_the_stages_leave_most_of_the_budget_to_the_work() {
         + iam_infrastructure::PUBLISH_INTERVAL
         + RECLAIM_INTERVAL;
     assert!(
-        idle <= NFR_19_TARGET / 2,
-        "the idle waits {idle:?} take more than half of {NFR_19_TARGET:?}"
+        idle <= NFR_19_TEST_BUDGET / 2,
+        "the idle waits {idle:?} take more than half of {NFR_19_TEST_BUDGET:?}"
     );
 }

@@ -624,7 +624,7 @@ When a run completes, its result is entered in the table of the [first measureme
 
 ## Performance baselines (issue #23)
 
-Story 3.1 of #23 measured the baselines after the optimizations of epics 1 and 2. No threshold was changed by this run; story 3.2 applies the budgets derived from it.
+Story 3.1 of #23 measured the baselines after the optimizations of epics 1 and 2. No threshold was changed by this run. Story 3.2 applied the budgets derived from it: three times the highest measured p99, rounded up to 10 ms, at least 50 ms and never above the earlier value. `gateway-proxy` p(99) budgets are 50 ms for every profile (were 500, 200, 1000 and 5000 ms; measured 4.24, 4.55, 7.57 and 5.92 ms). `iam-management` budgets are 170, 200, 1000 and 1350 ms (were 2000, 200, 1000 and 5000 ms) and its write target is 1890 ms (was 2000 ms). The revocation test `latency.rs` asserts a p99 below 750 ms (`NFR_19_TEST_BUDGET`; the 1 s requirement of NFR-19 and its alert are unchanged): its highest p99 was 156 ms here and 332 ms in the coverage build. The `health` budgets are protected configuration and stay unchanged.
 
 - Date: 2026-12-01. Commit: `baa0ac7` (production image `api-gateway-service-app:prod` built from it, release profile with fat LTO and one codegen unit).
 - Machine: 4-core local compose host (Linux), the development project running beside the measurement project; one load or measurement run at a time.

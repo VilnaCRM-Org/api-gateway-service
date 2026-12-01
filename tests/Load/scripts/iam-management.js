@@ -15,7 +15,7 @@ import Utils from '../utils/utils.js';
 // keeps the write target of the whole run and of each profile apart from the reads and the flood.
 
 const scenarioName = 'iam-management';
-const WRITE_P99_TARGET_MS = 2000;
+const WRITE_P99_TARGET_MS = 1890;
 const PROFILES = ['smoke', 'average', 'stress', 'spike'];
 // The tags of every administrative write: budgeted by its profile, and a write for the write target.
 const WRITE_TAGS = { kind: 'budgeted', op: 'write' };
