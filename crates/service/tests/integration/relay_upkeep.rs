@@ -20,6 +20,7 @@ use shared_infrastructure::clock::SystemClock;
 use shared_infrastructure::id::UuidV7Generator;
 use shared_infrastructure::persistence::MIGRATOR;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use test_support::policy_log_producer::FakePolicyLogProducer;
 use test_support::singleton_leadership::FakeSingletonLeadership;
 use test_support::topic_inspector::FakeTopicInspector;
@@ -94,6 +95,34 @@ impl OutboxStore for SlowCleanupStore {
     }
 }
 
+/// The connections the measured batches share with the cleanup and with the test itself: one for
+/// a batch, one for a cleanup chunk and one for the inserts and checks of the test.
+const WARM_CONNECTIONS: u32 = 3;
+
+/// A pool on the database of `pool` that keeps its idle connections like the pool of the service
+/// (`connect_lazy`, story 1.5 of #23: no idle timeout), with [`WARM_CONNECTIONS`] already open.
+///
+/// The pool of `sqlx::test` closes a connection after one second idle. The test pauses 200 ms
+/// between batches and the cleanup holds a connection only every 1.5 s, so that pool kept closing
+/// connections and a measured batch then opened a new one: TCP, startup and SCRAM authentication
+/// in a debug build, 100-500 ms on a loaded runner, which is neither the inspection nor the cleanup
+/// that this test is about. The service never does that in a steady state, so neither does the
+/// pool of the test.
+async fn warm_pool(pool: &PgPool) -> PgPool {
+    let warm = PgPoolOptions::new()
+        .max_connections(WARM_CONNECTIONS + 2)
+        .idle_timeout(None)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut held = Vec::new();
+    for _ in 0..WARM_CONNECTIONS {
+        held.push(warm.acquire().await.unwrap());
+    }
+    drop(held);
+    warm
+}
+
 async fn insert_row(pool: &PgPool, version: i64) -> sqlx::types::Uuid {
     let id = UuidV7Generator.generate().as_uuid();
     sqlx::query(
@@ -121,8 +150,9 @@ async fn is_published(pool: &PgPool, id: sqlx::types::Uuid) -> bool {
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn a_row_committed_during_an_inspection_or_a_cleanup_is_published_by_the_next_batch(
-    pool: PgPool,
+    test_pool: PgPool,
 ) {
+    let pool = warm_pool(&test_pool).await;
     let settings = OutboxRelaySettings {
         verdict_ttl: Duration::from_secs(4),
         cleanup_every: Duration::from_millis(100),
@@ -172,12 +202,12 @@ async fn a_row_committed_during_an_inspection_or_a_cleanup_is_published_by_the_n
 
     // Six seconds of batches: longer than the time to live of the verdict, so a batch that had to
     // inspect itself, or to clean, would show up as a slow batch.
-    let mut slowest = Duration::ZERO;
+    let mut batches = Vec::with_capacity(30);
     for version in 1..=30 {
         let id = insert_row(&pool, version).await;
         let started = tokio::time::Instant::now();
         assert_eq!(singleton.run_batch().await, BatchOutcome::Committed);
-        slowest = slowest.max(started.elapsed());
+        batches.push(started.elapsed());
         assert!(
             is_published(&pool, id).await,
             "row {version} was not published"
@@ -188,8 +218,10 @@ async fn a_row_committed_during_an_inspection_or_a_cleanup_is_published_by_the_n
     stop.send_replace(true);
     inspecting.await.unwrap();
     cleaning.await.unwrap();
-    println!("slowest relay batch during the upkeep: {slowest:?}");
-    assert!(slowest < ONE_WAKE, "a batch took {slowest:?}");
+    pool.close().await;
+    let slowest = batches.iter().copied().max().unwrap_or_default();
+    println!("relay batches during the upkeep: {batches:?}");
+    assert!(slowest < ONE_WAKE, "a batch took {slowest:?}: {batches:?}");
     assert!(inspector.inspections.load(Ordering::SeqCst) >= 3);
     assert!(store.chunks.load(Ordering::SeqCst) >= 2);
 }

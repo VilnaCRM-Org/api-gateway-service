@@ -12,7 +12,7 @@ use iam_domain::{
 };
 use iam_infrastructure::{PgRevocationRepository, PgRevocationView};
 use shared_domain::Uuid;
-use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
+use shared_infrastructure::persistence::{POOL_MAX_LIFETIME, PostgresSettings, connect_lazy};
 use sqlx::PgPool;
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f00-123456789abc";
@@ -364,6 +364,7 @@ async fn an_unreachable_database_makes_every_call_unavailable() {
         max_connections: 1,
         acquire_timeout: Duration::from_millis(200),
         statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
     };
     let pool = connect_lazy(&settings).unwrap();
     let repository = PgRevocationRepository::new(pool.clone());

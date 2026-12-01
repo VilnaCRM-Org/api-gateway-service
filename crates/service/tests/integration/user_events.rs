@@ -159,9 +159,20 @@ impl Rig {
     /// Seeds the first administrator, the IAM routes and the specifications of IAM, and returns
     /// the rig once the relay has published them.
     async fn start(pool: &PgPool, consumer: Consumer) -> Self {
+        Self::start_with(pool, consumer, |_config| {}).await
+    }
+
+    /// [`Rig::start`] on the configuration that `adjust` changed, such as a shorter lifetime of
+    /// the connections of the pool.
+    async fn start_with(
+        pool: &PgPool,
+        consumer: Consumer,
+        adjust: impl FnOnce(&mut Config),
+    ) -> Self {
         let topics = Topics::unique();
         create_topics(&topics).await;
-        let config = config(pool, &topics, true).await;
+        let mut config = config(pool, &topics, true).await;
+        adjust(&mut config);
         let adapters = wired(&config).await;
         let (stop, stopping) = watch::channel(false);
         let tasks = tasks_of(&adapters, consumer, stopping);

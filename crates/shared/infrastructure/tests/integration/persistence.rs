@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use shared_infrastructure::persistence::{MIGRATOR, PostgresSettings, connect_lazy};
+use shared_infrastructure::persistence::{
+    MIGRATOR, POOL_MAX_LIFETIME, PostgresSettings, connect_lazy,
+};
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres, Row as _};
 use tokio::time::Instant;
@@ -57,6 +59,7 @@ async fn a_lazy_pool_is_created_and_fails_a_query_within_the_acquire_timeout() {
         max_connections: 1,
         acquire_timeout: Duration::from_millis(500),
         statement_timeout: Duration::from_secs(5),
+        max_lifetime: POOL_MAX_LIFETIME,
     };
     let started = Instant::now();
 

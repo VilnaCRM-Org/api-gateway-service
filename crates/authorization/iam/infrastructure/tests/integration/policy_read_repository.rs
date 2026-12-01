@@ -11,7 +11,7 @@ use iam_domain::{
     ServiceName, SubjectRef,
 };
 use iam_infrastructure::{PgPolicyEpochRepository, PgPolicyReadRepository, PolicyReadHook};
-use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
+use shared_infrastructure::persistence::{POOL_MAX_LIFETIME, PostgresSettings, connect_lazy};
 use sqlx::PgPool;
 use sqlx::types::time::OffsetDateTime;
 use test_support::seed::TestRng;
@@ -391,6 +391,7 @@ async fn an_unreachable_database_is_unavailable_for_both_reads() {
         max_connections: 1,
         acquire_timeout: Duration::from_millis(500),
         statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
     })
     .unwrap();
     let repository = PgPolicyReadRepository::new(pool);

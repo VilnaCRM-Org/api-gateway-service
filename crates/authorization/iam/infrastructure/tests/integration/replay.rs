@@ -8,7 +8,7 @@ use iam_domain::{
     IdempotencyRepository as _, PolicyVersion, RepositoryError, SecurityAuditEvent,
 };
 use iam_infrastructure::{PgChangeReceiptRepository, PgIamUnitOfWork, PgIdempotencyRepository};
-use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
+use shared_infrastructure::persistence::{POOL_MAX_LIFETIME, PostgresSettings, connect_lazy};
 use sqlx::PgPool;
 use test_support::change_receipt::change_receipt;
 use test_support::seed::TestRng;
@@ -51,6 +51,7 @@ fn dead_pool() -> PgPool {
         max_connections: 1,
         acquire_timeout: Duration::from_millis(500),
         statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
     })
     .unwrap()
 }

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use iam_domain::{PolicyEpoch, PolicyEpochRepository as _, RepositoryError};
 use iam_infrastructure::PgPolicyEpochRepository;
-use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
+use shared_infrastructure::persistence::{POOL_MAX_LIFETIME, PostgresSettings, connect_lazy};
 use sqlx::PgPool;
 use test_support::policy_epoch::{policy_epoch, seeded_policy_epoch};
 use test_support::seed::TestRng;
@@ -105,6 +105,7 @@ async fn an_unreachable_database_is_unavailable_within_the_acquire_timeout() {
         max_connections: 1,
         acquire_timeout,
         statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
     })
     .unwrap();
     let repository = PgPolicyEpochRepository::new(pool);

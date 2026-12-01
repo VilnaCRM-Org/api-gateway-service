@@ -35,6 +35,7 @@ async fn an_unparsable_url_is_rejected_without_network_access() {
         max_connections: 1,
         acquire_timeout: Duration::from_millis(100),
         statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
     };
 
     let result = connect_lazy(&settings);
@@ -49,6 +50,7 @@ async fn a_valid_url_gives_a_pool_that_has_not_connected() {
         max_connections: 3,
         acquire_timeout: Duration::from_millis(100),
         statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
     };
 
     let pool = connect_lazy(&settings).unwrap();
@@ -68,6 +70,7 @@ async fn an_idle_connection_is_kept_until_its_lifetime_ends() {
         max_connections: 3,
         acquire_timeout: Duration::from_millis(100),
         statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
     };
 
     let pool = connect_lazy(&settings).unwrap();
@@ -77,4 +80,50 @@ async fn an_idle_connection_is_kept_until_its_lifetime_ends() {
         pool.options().get_max_lifetime(),
         Some(Duration::from_mins(30))
     );
+}
+
+#[tokio::test]
+async fn a_quiet_pool_keeps_a_warm_connection_without_opening_it_up_front() {
+    let settings = PostgresSettings {
+        url: "postgres://app:unused@127.0.0.1:1/app".to_owned(),
+        max_connections: 3,
+        acquire_timeout: Duration::from_millis(100),
+        statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
+    };
+
+    let pool = connect_lazy(&settings).unwrap();
+
+    assert_eq!(pool.options().get_min_connections(), WARM_CONNECTIONS);
+    assert_eq!(WARM_CONNECTIONS, 1);
+    assert_eq!(pool.size(), 0);
+}
+
+#[tokio::test]
+async fn a_shortened_lifetime_is_kept_and_never_drops_below_the_minimum() {
+    let settings = |max_lifetime| PostgresSettings {
+        url: "postgres://app:unused@127.0.0.1:1/app".to_owned(),
+        max_connections: 3,
+        acquire_timeout: Duration::from_millis(100),
+        statement_timeout: Duration::from_secs(1),
+        max_lifetime,
+    };
+
+    let short = connect_lazy(&settings(Duration::from_secs(1))).unwrap();
+    let zero = connect_lazy(&settings(Duration::ZERO)).unwrap();
+    let floor = connect_lazy(&settings(MIN_POOL_MAX_LIFETIME)).unwrap();
+
+    assert_eq!(
+        short.options().get_max_lifetime(),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(
+        zero.options().get_max_lifetime(),
+        Some(MIN_POOL_MAX_LIFETIME)
+    );
+    assert_eq!(
+        floor.options().get_max_lifetime(),
+        Some(MIN_POOL_MAX_LIFETIME)
+    );
+    assert_eq!(MIN_POOL_MAX_LIFETIME, Duration::from_millis(100));
 }

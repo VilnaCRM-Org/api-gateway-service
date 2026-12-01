@@ -25,6 +25,7 @@ use krafka::{Kafka, Record};
 use service::bootstrap::gateway::apply_thread::RECLAIM_INTERVAL;
 use service::config::DEFAULT_KAFKA_FETCH_MAX_WAIT;
 use sqlx::PgPool;
+use sqlx::types::time::OffsetDateTime;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -243,17 +244,57 @@ async fn the_p99_from_acknowledgement_to_enforcement_stays_below_one_second(pool
     rig.stop().await;
 }
 
-/// How long the idle shape leaves the pipeline without a record: many times the relay's
+/// The lifetime of a pool connection in the idle shape. Production keeps a connection for
+/// `POOL_MAX_LIFETIME` (30 minutes), far too long for the suite, so the idle shape shortens it
+/// through the settings of the pool and ages every idle connection of the application pool out
+/// several times during the idle, as 30 minutes of quiet do in production.
+const IDLE_POOL_LIFETIME: Duration = Duration::from_secs(1);
+
+/// How long the idle shape leaves the pipeline without a record: more than three
+/// [`IDLE_POOL_LIFETIME`]s, so the reaper of the pool, which runs once per lifetime, has closed
+/// every connection that was idle when the idle began, and many times the relay's
 /// `POLL_INTERVAL` plus the tail's `KAFKA_FETCH_MAX_WAIT`, so every stage has gone back to
-/// waiting, and short enough for the suite (story 1.5 of #23).
-const IDLE: Duration = Duration::from_secs(3);
+/// waiting (story 1.5 of #23).
+const IDLE: Duration = Duration::from_secs(4);
 
 /// The sessions of the idle shape: one that warms the pipeline and one revoked after the idle.
 const IDLE_SESSIONS: usize = 2;
 
+/// The current time of the database.
+async fn database_now(rig: &Rig) -> OffsetDateTime {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+}
+
+/// How many connections to the database of the test, other than the one that asks, were opened
+/// after `since`.
+async fn connections_opened_since(rig: &Rig, since: OffsetDateTime) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity \
+         WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_start > $1",
+    )
+    .bind(since)
+    .fetch_one(&rig.pool)
+    .await
+    .unwrap()
+}
+
 /// The idle shape of NFR-19 (story 1.5 of #23): after the pipeline is warm it stays without a
-/// record for [`IDLE`], and the next revocation must still reach every pod inside the budget. A
-/// first record after a quiet period must not wait for a new connection or a metadata request.
+/// record for [`IDLE`] while the connections of the application pool live only
+/// [`IDLE_POOL_LIFETIME`], and the next revocation must still reach every pod inside the budget.
+/// The connections that were idle when the idle began reach their lifetime during it and are
+/// replaced: the test asserts that connections were opened during the idle, so the expiry the
+/// production pool meets after 30 quiet minutes did happen, and the warm floor of the pool
+/// (`WARM_CONNECTIONS`) opens the replacement in the background instead of on the event.
+///
+/// The Kafka clients cannot be aged out the same way: `connections_max_idle` and
+/// `metadata_topic_cache_ttl` are fixed to "keep" inside the Kafka adapter of IAM and are not part
+/// of its public settings, and the broker's own `connections.max.idle.ms` (10 minutes) is a
+/// setting of the shared compose broker. Their unit tests assert that every client keeps its
+/// connections and topic metadata while idle; the 5, 10 and 15 minute idle runs of the QA stack
+/// cover the broker side (`docs/operations.md`).
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_revocation_after_an_idle_period_is_enforced_within_the_budget(pool: PgPool) {
     let waits = iam_application::outbox_relay::POLL_INTERVAL
@@ -263,7 +304,14 @@ async fn a_revocation_after_an_idle_period_is_enforced_within_the_budget(pool: P
         IDLE > waits,
         "the idle {IDLE:?} is not long against {waits:?}"
     );
-    let rig = Rig::start(&pool, Consumer::Production).await;
+    assert!(
+        IDLE > IDLE_POOL_LIFETIME.saturating_mul(3),
+        "the idle {IDLE:?} does not age the pool connections out"
+    );
+    let rig = Rig::start_with(&pool, Consumer::Production, |config| {
+        config.database.max_lifetime = IDLE_POOL_LIFETIME;
+    })
+    .await;
     let idle = sessions("idle", IDLE_SESSIONS);
     let pods = two_pods(&rig, &tokens_of(&idle)).await;
     for session in &idle {
@@ -283,7 +331,13 @@ async fn a_revocation_after_an_idle_period_is_enforced_within_the_budget(pool: P
     .await;
     assert!(warmed < SETTLE);
 
+    let idle_began = database_now(&rig).await;
     tokio::time::sleep(IDLE).await;
+    let replaced = connections_opened_since(&rig, idle_began).await;
+    assert!(
+        replaced > 0,
+        "no connection of the pool reached its lifetime during the idle"
+    );
     let event = revoked(&rig, after_idle).await;
     let acknowledged = produce_acknowledged(&rig, &[event]).await;
     let latency = enforced(
@@ -295,7 +349,7 @@ async fn a_revocation_after_an_idle_period_is_enforced_within_the_budget(pool: P
     .await;
 
     eprintln!(
-        "NFR-19 compose measurement (after {IDLE:?} idle, 1 event): acknowledgement to 401 on every pod {latency:?}; test budget {NFR_19_TEST_BUDGET:?}"
+        "NFR-19 compose measurement (after {IDLE:?} idle, pool lifetime {IDLE_POOL_LIFETIME:?}, {replaced} connections replaced, 1 event): acknowledgement to 401 on every pod {latency:?}; test budget {NFR_19_TEST_BUDGET:?}"
     );
     assert_applied_once(&rig, i64::try_from(idle.len()).unwrap()).await;
     assert!(

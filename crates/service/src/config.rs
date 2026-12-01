@@ -25,7 +25,7 @@ use iam_infrastructure::{
 };
 use shared_infrastructure::messaging::SqsSettings;
 use shared_infrastructure::persistence::{
-    MAX_STATEMENT_TIMEOUT, MIN_STATEMENT_TIMEOUT, PostgresSettings,
+    MAX_STATEMENT_TIMEOUT, MIN_STATEMENT_TIMEOUT, POOL_MAX_LIFETIME, PostgresSettings,
 };
 use sqlx::postgres::PgConnectOptions;
 use tracing_subscriber::EnvFilter;
@@ -1629,6 +1629,7 @@ fn database(collector: &mut Collector, args: &DatabaseArgs) -> Option<PostgresSe
         max_connections: max_connections?,
         acquire_timeout: acquire?,
         statement_timeout: statement?,
+        max_lifetime: POOL_MAX_LIFETIME,
     })
 }
 

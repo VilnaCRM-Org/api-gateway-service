@@ -91,6 +91,7 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(config.database.max_connections, 10);
     assert_eq!(config.database.acquire_timeout, Duration::from_secs(2));
     assert_eq!(config.database.statement_timeout, Duration::from_secs(5));
+    assert_eq!(config.database.max_lifetime, Duration::from_mins(30));
     assert_eq!(config.sqs.region, "us-east-1");
     assert_eq!(config.sqs.endpoint_url, None);
     assert_eq!(config.sqs.connect_timeout, Duration::from_millis(500));

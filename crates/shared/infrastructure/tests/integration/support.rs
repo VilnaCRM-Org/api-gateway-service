@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use shared_infrastructure::messaging::SqsSettings;
-use shared_infrastructure::persistence::PostgresSettings;
+use shared_infrastructure::persistence::{POOL_MAX_LIFETIME, PostgresSettings};
 
 /// URL that nothing listens on: the "unreachable database" case. No container is stopped.
 pub(crate) const DEAD_DATABASE_URL: &str = "postgres://app:unused@127.0.0.1:1/app";
@@ -28,6 +28,7 @@ pub(crate) fn postgres_settings() -> PostgresSettings {
         max_connections: 2,
         acquire_timeout: Duration::from_secs(30),
         statement_timeout: Duration::from_secs(5),
+        max_lifetime: POOL_MAX_LIFETIME,
     }
 }
 
