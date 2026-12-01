@@ -16,6 +16,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [Database roles](#database-roles)
 - [Rebuildability of a gateway pod](#rebuildability-of-a-gateway-pod)
 - [Results of the benchmark and fault runs](#results-of-the-benchmark-and-fault-runs)
+- [Performance baselines (issue #23)](#performance-baselines-issue-23)
 - [The first IAM administrator](#the-first-iam-administrator)
 - [Anonymous routes and the User service reference configuration](#anonymous-routes-and-the-user-service-reference-configuration)
 - [Logs and request ids](#logs-and-request-ids)
@@ -352,8 +353,8 @@ NFR-19 asks for a p99 of at most 1 second from the acknowledgement of a User ser
 The idle waits at their defaults add up to about 205 ms in the worst case (100 + 100 + 5; the 50 ms tick of the apply thread no longer delays a publication), and `crates/service/tests/integration/user_events/latency.rs` asserts that they stay at or below half of the budget. Nothing in the path polls on a 1 second interval, so a slow event is a slow stage, not a timer.
 
 - Measured on the compose stack by `the_p99_from_acknowledgement_to_enforcement_stays_below_one_second` (production consumer, relay and two in-process pods, time from the broker acknowledgement of each event to the first 401 on both pods): one event at a time (100 events) p50 46 to 120 ms and p99 150 to 200 ms; a burst of 30 events produced back to back p50 170 to 500 ms and p99 250 to 620 ms (five runs; the p99 of 30 samples is the slowest event). The test asserts both p99 values below 1 second and that every event was applied once (one `iam_inbound_events` row, one revoked session and one outbox row each, no dead letter). The spread is the load of a shared host.
-- The consumer applies a polled batch (at most 50 events, so that the savepoints stay below the 64 subtransaction ids that a PostgreSQL backend caches, `PGPROC_MAX_CACHED_SUBXIDS`) in one PostgreSQL transaction, in log order, with a savepoint per event: an event that the database refuses for good (SQLSTATE class 22, `23502`, `23514`) rolls back only itself and is recorded as a dead letter, a redelivered event finds its `iam_inbound_events` row and changes nothing, and the policy versions are taken in log order inside the transaction. The session revocations and cut-offs of one user share a batch, since they read no state of the user and their writes apply in log order; a `user.deleted` event is a barrier: it never shares a batch with an earlier event about its user, and no later event about that user shares its batch (that event is applied in the next batch, at once), since a deletion reads assignments that the batch has not committed yet. The roles that the deletions of a batch read are read once per batch. A burst of 100 session events about one user therefore takes two transactions, not 100, which the integration test `a_burst_of_session_events_about_one_user_commits_in_a_few_transactions_in_event_order` asserts (at most 3). A batch holds the `iam_policy_epoch` and audit chain-head locks until it commits, so concurrent administrative writes wait for at most one batch. The apply stage therefore costs one commit per poll instead of 10 to 70 ms per event, and the old limit of about 25 events per second no longer comes from it. A burst of 100 events produced back to back measured p50 0.6 to 2.1 s and p99 1.0 to 2.7 s, so a sustained burst of that size is bound by the stages after the consumer (the relay publishes and the pods apply one policy version per event), which the compose test does not measure stage by stage; read `outbox_oldest_unpublished_seconds` and `revocation_propagation_seconds` to find the slow one before raising the burst of the test.
-- The first event after an idle period (1.9 to 2.7 s before #23) has no single proven cause, and it was not measured again here: no in-process reproduction of 5 to 15 minutes of idle fits the test budget, so the measurement on the QA stack (one revocation after 5, 10 and 15 minutes of idle) belongs to the baseline run of story 3.1. Story 1.5 of #23 removed the idle expiries that could add to it: the PostgreSQL pools keep an idle connection until its 30-minute lifetime ends instead of closing it after 10 minutes (`connect_lazy`, `idle_timeout` off), and every Kafka client of `iam-control` and of the gateway keeps its broker connections and the metadata of its topics while idle (`connections_max_idle` and `metadata_topic_cache_ttl` off, where the defaults were 9 and 5 minutes). A broker still closes a connection that saw no request for its own `connections.max.idle.ms` (10 minutes by default); the client then opens a new one on the next request. The sticky relay lease of story 1.2 removes the other candidate on two replicas, a takeover with its producer registration. The consumer still waits 1 second after a failed poll (`RETRY_DELAY` of `crates/service/src/bootstrap/user_events.rs`); if the QA run finds `user events could not be polled` after an idle period, that path is the next one to shorten.
+- The consumer applies a polled batch (at most 50 events, so that the savepoints stay below the 64 subtransaction ids that a PostgreSQL backend caches, `PGPROC_MAX_CACHED_SUBXIDS`) in one PostgreSQL transaction, in log order, with a savepoint per event: an event that the database refuses for good (SQLSTATE class 22, `23502`, `23514`) rolls back only itself and is recorded as a dead letter, a redelivered event finds its `iam_inbound_events` row and changes nothing, and the policy versions are taken in log order inside the transaction. The session revocations and cut-offs of one user share a batch, since they read no state of the user and their writes apply in log order; a `user.deleted` event is a barrier: it never shares a batch with an earlier event about its user, and no later event about that user shares its batch (that event is applied in the next batch, at once), since a deletion reads assignments that the batch has not committed yet. The roles that the deletions of a batch read are read once per batch. A burst of 100 session events about one user therefore takes two transactions, not 100, which the integration test `a_burst_of_session_events_about_one_user_commits_in_a_few_transactions_in_event_order` asserts (at most 3). A batch holds the `iam_policy_epoch` and audit chain-head locks until it commits, so concurrent administrative writes wait for at most one batch. The apply stage therefore costs one commit per poll instead of 10 to 70 ms per event, and the old limit of about 25 events per second no longer comes from it. A burst of 100 events produced back to back measured p50 0.6 to 2.1 s and p99 1.0 to 2.7 s before the optimizations of #23, and p50 57 to 81 ms and p99 71 to 156 ms after them (five runs of the compose test at commit `baa0ac7`, [Performance baselines (issue #23)](#performance-baselines-issue-23)), so a sustained burst of that size is bound by the stages after the consumer (the relay publishes and the pods apply one policy version per event), which the compose test does not measure stage by stage; read `outbox_oldest_unpublished_seconds` and `revocation_propagation_seconds` to find the slow one before raising the burst of the test.
+- The first event after an idle period took 1.9 to 2.7 s before #23. No in-process reproduction of 5 to 15 minutes of idle fits the test budget, so it was measured on the QA stack by the baseline run of story 3.1: one revocation after 5, 10 and 15 minutes of idle reached the 401 on both gateways 45 to 55 ms after it was sent ([Performance baselines (issue #23)](#performance-baselines-issue-23)). Story 1.5 of #23 removed the idle expiries that could add to it: the PostgreSQL pools keep an idle connection until its 30-minute lifetime ends instead of closing it after 10 minutes (`connect_lazy`, `idle_timeout` off), and every Kafka client of `iam-control` and of the gateway keeps its broker connections and the metadata of its topics while idle (`connections_max_idle` and `metadata_topic_cache_ttl` off, where the defaults were 9 and 5 minutes). A broker still closes a connection that saw no request for its own `connections.max.idle.ms` (10 minutes by default); the client then opens a new one on the next request. The sticky relay lease of story 1.2 removes the other candidate on two replicas, a takeover with its producer registration. The consumer still waits 1 second after a failed poll (`RETRY_DELAY` of `crates/service/src/bootstrap/user_events.rs`); if the QA run finds `user events could not be polled` after an idle period, that path is the next one to shorten.
 - The 6.5 s steady and 18 s burst values of T32 on kind include the load tool and the console producer (their start-up, the batching of the producer and the polling of the checker), which are outside the path above; the stages above measured in the compose test sum to well under a second for single events. A kind run that stays above 1 s for single events points at a stage that this table does not explain: read `user_events_consumer_lag_seconds` (consume and apply), `outbox_oldest_unpublished_seconds` (relay) and `revocation_propagation_seconds` (the whole path) to find it.
 
 ## Inspect policy propagation
@@ -620,6 +621,90 @@ Story 16.9 (NFR-30). The measured results of Story 16.7 (latency, capacity, prop
 | RPO of 1 minute and recovery time objective of 15 minutes of PostgreSQL | a failover drill in production | not run |
 
 When a run completes, its result is entered in the table of the [first measurements](#first-measurements) style (value, node type, date, commit), the row above is removed, the estimate it replaced is relabelled as measured with the node type and the date, and ADR 0031 is updated in the same pull request.
+
+## Performance baselines (issue #23)
+
+Story 3.1 of #23 measured the baselines after the optimizations of epics 1 and 2. No threshold was changed by this run; story 3.2 applies the budgets derived from it.
+
+- Date: 2026-12-01. Commit: `baa0ac7` (production image `api-gateway-service-app:prod` built from it, release profile with fat LTO and one codegen unit).
+- Machine: 4-core local compose host (Linux), the development project running beside the measurement project; one load or measurement run at a time.
+- Stack: the compose project `api-gateway-service-load` from `docker-compose.yml` and `docker-compose.load_test.override.yml` with the profile `gateway`: `app` (`service serve`) on port 18082, the gateway `iam-gateway` (namespace `iam`, host `iam.qa.test`) on port 18083 and a second gateway in namespace `local` on port 18084 in front of the stub upstream `gateway-stub`; `STREAM_IDLE_TIMEOUT=2s`, `UPSTREAM_ENDPOINTS_HOST_FILE=./config/upstream/gateway-load-endpoints.json`, static Sync-Fence discovery; administrator bootstrapped with `iam-bootstrap --admin-service`, routes of host `localhost` seeded with `scripts/ci/gateway-load-seed.sh`; test tokens signed with a local test key.
+- Load generator: k6 from `make/tool-versions.mk` on the same host (`--network host`), so the generator and the stack share the four cores.
+- Run count: one run per profile and scenario unless the table says otherwise. The p50, p95 and p99 are those of k6's end-of-run summary; for the gateway scenarios they are taken over the requests tagged `kind:budgeted` (the budgeted metric), for `health` over all requests. "rps" is k6's `http_reqs` rate over the whole run. 5xx: none was seen; for each run every check passed or the failing checks are explained in the row, and the logs of `app` and both gateways hold no response status of 500 or above.
+
+### `health` (`GET /api/health`)
+
+Run with `make smoke-load-tests`, `make average-load-tests`, `make stress-load-tests` and `make spike-load-tests` (`BUILD_IMAGE=0`, `LOAD_TEST_APP_PORT=18082`), each in its own freshly started `-load` project (the gateway scenarios were skipped there: the target's environment has no gateway).
+
+| Profile | p50 (ms) | p95 (ms) | p99 (ms) | Budget (ms) | Requests | rps | 5xx | Dropped iterations | Checks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `smoke` | 4.25 | 7.53 | 9.81 | 50 | 101 | 10.1 | 0 | 0 | 101 of 101 |
+| `average` | 3.77 | 6.51 | 8.5 | 200 | 324 | 20.2 | 0 | 0 | 324 of 324 |
+| `stress` | 5.27 | 237.75 | 349.39 | 1000 | 1949 | 121.8 | 0 | 0 | 1949 of 1949 |
+| `spike` | 6.36 | 206.47 | 232.79 | 5000 | 999 | 99.9 | 0 | 0 | 999 of 999 |
+
+The same scenario run by `tests/Load/run-<profile>-load-tests.sh` against `app` of the QA stack measured p99 12.49 ms (smoke), 9.28 ms (average), 72.51 ms (stress) and 15.4 ms (spike), every check passed.
+
+### `gateway-proxy` (data plane, port 18084)
+
+Run by the runner of the make targets, `tests/Load/run-<profile>-load-tests.sh` (or `tests/Load/execute-load-test.sh gateway-proxy …` for a single scenario), with `API_HOST`/`API_PORT`, `GATEWAY_URL=http://localhost:18084`, `GATEWAY_ACCESS_TOKEN`, `GATEWAY_REVOKED_TOKEN` and `GATEWAY_EXPECT_1001=true` against the running QA stack. The make targets themselves cannot run this scenario on that stack: `scripts/with-load-test-stack.sh` starts its own `-load` project without a gateway, drops its database and removes the project with its volumes on exit.
+
+| Profile | Configuration | p50 (ms) | p95 (ms) | p99 (ms) | Budget (ms) | Requests | rps | 5xx | Dropped iterations | Checks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `smoke` | as shipped (20 rps) | 0.88 | 2.45 | 4.24 | 500 | 223 | 14.3 | 0 | 0 | 286 of 286; passed |
+| `average` | as shipped (1,000 rps, 1,000 virtual users) | 0.21 | 1.12 | 3.2 | 200 | 132003 | 1100.0 | 0 | 0 | 2.82%; failed: about 97% of the requests ended with `EOF` (connection limits, below) |
+| `stress` | as shipped (2,000 rps, 2,000 virtual users) | 0.27 | 2.33 | 6.22 | 1000 | 264003 | 2199.9 | 0 | 0 | 1.62%; failed, same cause |
+| `spike` | as shipped (2,000 rps, 2,000 virtual users) | 0.27 | 1.77 | 4.82 | 5000 | 66001 | 2199.8 | 0 | 0 | 1.47%; failed, same cause |
+| `average` | variant: same rate, at most 14 virtual users per workload, GraphQL parse limits raised | 0.47 | 1.95 | 4.55 | 200 | 108690 | 868.4 | 0 | 11665 (streams) | 99.99%; 5 SSE checks failed |
+| `stress` | variant, as above | 0.62 | 3.89 | 7.57 | 1000 | 215316 | 1724.7 | 0 | 25044 (streams) | 99.99%; 15 SSE checks failed |
+| `spike` | variant, as above | 0.61 | 2.93 | 5.92 | 5000 | 54007 | 1606.3 | 0 | 6090 (streams) | 99.98%; 9 SSE checks failed |
+
+The shipped `average`, `stress` and `spike` profiles cannot pass from one load generator against one gateway. k6 opens one connection per virtual user, and the gateway admits 64 connections per client address and 32 per subject (`EdgeLimits::default()`, `crates/service/src/bootstrap/gateway/edge.rs`; not configurable), so it closes the others before any response, which k6 reports as `EOF`. The p99 of those runs is therefore mostly the time of a refused connection and is not a latency baseline. The unique documents of the cache-miss share also exceed `GRAPHQL_PARSE_MISSES_PER_SECOND` (default 20 per subject), so with one token they are answered 429 by design. The variant keeps the offered rates of the shipped profiles and caps the virtual users with a local, git-ignored `tests/Load/config.json` (`vus` 12, `maxVus` 14), and raises `GRAPHQL_PARSE_MISSES_PER_SECOND` and `GRAPHQL_PARSE_BYTES_PER_SECOND` on the gateway: every proxied check then passes at about 900 and 1,800 proxied requests per second. Its dropped iterations are the stream share (100 or 200 iterations per second that each hold a connection for 2 to 12 seconds), which 16 virtual users cannot carry. `http_req_failed` (about 15%) counts the expected 401 of the revocation probe and the 429 of the rate-limited route. These are the proxied latencies to derive the budgets from; a run of the shipped profiles needs several client addresses and subjects, which is the setting of the benchmark runs of Story 16.7.
+
+### `iam-management` (control plane, port 18082)
+
+Run with `IAM_ADMIN_TOKEN` (the bootstrapped administrator) and `IAM_NO_RIGHTS_TOKEN`. Each of `average`, `stress` and `spike` ran on a freshly reset and seeded stack: a second run against the same database replays the role creates of the first (the names and idempotency keys `load-role-<VU>-<ITER>` repeat), and its permission writes then fail with 412 (1,701 such checks in the first attempt, exactly the 412 responses in the log of `app`).
+
+| Profile | p50 (ms) | p95 (ms) | p99 (ms) | Budget (ms) | Write target (ms) | Requests | rps | 5xx | Dropped iterations | Checks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `smoke` | 38.25 | 50.42 | 56.33 | 2000 | 2000 | 224 | 22.2 | 0 | 0 | 224 of 224 |
+| `average` | 40.03 | 78.06 | 107.51 | 200 | 2000 | 10560 | 88.0 | 0 | 0 | 10560 of 10560 |
+| `stress` | 49.72 | 384.44 | 628.3 | 1000 | 2000 | 21121 | 175.9 | 0 | 0 | 21121 of 21121 |
+| `spike` | 85.97 | 357.73 | 449.46 | 5000 | 2000 | 5285 | 173.3 | 0 | 0 | 5285 of 5285 |
+
+The budgeted requests are the administrative writes (create, both permission replacements and any repeat of a 409), so p50, p95 and p99 above are write latencies; the requests and rps include the refused flood.
+
+### Revocation (NFR-19)
+
+On the QA stack, five runs of `POST /api/session-revocations` for one session each: 50 events one at a time (a new user each), and a burst of 100 concurrent revocations of 100 sessions of one user. The time is measured from the acknowledgement (the `201` of the write) to the first `401` of the revoked token on each gateway (port 18083, host `iam.qa.test`, and port 18084, host `localhost`); "every gateway" is the later of the two. The `201` of a revocation-class write already waits for its propagation (see [Write modes of revocation-class writes](#write-modes-of-revocation-class-writes)), so the time from sending the request to the 401 is given as well. No event was missed (750 of 750 enforced on both gateways).
+
+| Shape | Runs | Acknowledgement to 401, every gateway: p50 (ms) | p99 per run (ms) | Highest p99 (ms) | Send to 401: highest p99 (ms) |
+| --- | --- | --- | --- | --- | --- |
+| one at a time, 50 events | 5 | 1.21 to 1.58 | 3.79, 2.91, 2.98, 5.46, 9.59 | 9.59 | 76.0 |
+| burst of 100 about one user | 5 | 22.45 to 68.69 | 47.71, 90.23, 124.29, 88.69, 38.4 | 124.29 | 713.2 |
+
+The burst times include the scheduling of the 100 polling threads of the measuring client on the same four cores.
+
+`crates/service/tests/integration/user_events/latency.rs` (`the_p99_from_acknowledgement_to_enforcement_stays_below_one_second`), run five times in the development `app` container: from the broker acknowledgement of each event to the first 401 on both in-process pods.
+
+| Shape | p50 per run (ms) | p99 per run (ms) | Highest p99 (ms) |
+| --- | --- | --- | --- |
+| one event at a time, 100 events | 42.9, 44.3, 42.5, 43.8, 42.3 | 80.59, 78.77, 83.33, 81.70, 79.24 | 83.33 |
+| burst of 100 events | 60.8, 59.7, 57.1, 58.2, 80.9 | 80.24, 77.93, 70.96, 73.39, 156.25 | 156.25 |
+
+All five runs passed. The revocation baseline is the highest p99 of the five runs: 156.25 ms (burst of 100, compose test) and 124.29 ms (burst of 100, QA stack, acknowledgement to 401 on every gateway).
+
+### The first event after an idle period
+
+The acceptance check of story 1.5 of #23: the QA stack received no request for 5, 10 and 15 minutes (back to back, the last request of each period being the readiness check of the session that is then revoked), then one session was revoked through `POST /api/session-revocations`.
+
+| Idle period | Acknowledgement (ms) | Acknowledgement to 401, port 18083 (ms) | Acknowledgement to 401, port 18084 (ms) | Send to 401 on every gateway (ms) |
+| --- | --- | --- | --- | --- |
+| 5 minutes (revoked at 03:45:22 UTC) | 47.19 | 2.39 | 1.45 | 49.58 |
+| 10 minutes (revoked at 03:55:23 UTC) | 43.43 | 1.89 | 1.05 | 45.32 |
+| 15 minutes (revoked at 04:10:23 UTC) | 53.09 | 1.29 | 2.35 | 55.44 |
+
+The first event after an idle period is no longer slow: all three stay below 60 ms from the request to the 401, against 1.9 to 2.7 seconds before #23. Over the idle windows the logs of `app` and both gateways hold no warning or error other than the periodic `KAFKA_CONFIG_GATES is relaxed` notice, and none of `user events could not be polled`, `a user event could not be applied; it is tried again`, a producer back-off or `state topic is ahead`. The stack runs one control-plane replica, so the takeover of candidate (a) cannot occur, and it does not consume the User service topic (`USER_EVENTS_TOPIC` is not set for `app`), so the consumer's failure path, candidate (b), is not covered by this check; the compose test above covers the consumer without an idle period.
 
 ## Logs and request ids
 
