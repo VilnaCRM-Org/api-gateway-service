@@ -102,6 +102,13 @@ impl StoreBreaker {
         }
     }
 
+    /// Whether the breaker is closed without a failure: a call is permitted and a good answer
+    /// changes nothing, which a caller may know without taking the breaker's lock.
+    #[must_use]
+    pub const fn is_healthy(&self) -> bool {
+        matches!(self.state, BreakerState::Closed { failures: 0 })
+    }
+
     fn open(&mut self, now: BootInstant) {
         self.state = BreakerState::Open {
             until: self.deadline(now),

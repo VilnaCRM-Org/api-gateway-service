@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use iam_domain::{
-    EntityVersion, PolicyVersion, RateDecision, RateDecisionRule, RateFallback, RateKey,
+    EntityVersion, PolicyVersion, RateCheck, RateDecision, RateDecisionRule, RateFallback, RateKey,
     RateKeyKind, RateLimitStore, RateLimitStoreError, RatePolicyDraft, RatePolicyFields,
     RatePolicyId, RatePolicyState, RouteId, SubjectRef,
 };
@@ -512,4 +512,89 @@ async fn every_degraded_decision_and_the_opening_of_the_breaker_are_metric_event
     let mut expected = vec!["unavailable"; 5];
     expected.extend(["breaker_opened", "breaker_open"]);
     assert_eq!(reasons, expected);
+}
+
+/// A store that answers every stage in one call and records the policies of each call.
+#[derive(Debug, Default)]
+struct BatchStore {
+    batches: std::sync::Mutex<Vec<Vec<RatePolicyId>>>,
+    down: AtomicBool,
+}
+
+#[async_trait]
+impl RateLimitStore for BatchStore {
+    async fn check(
+        &self,
+        _policy_id: &RatePolicyId,
+        _key: &RateKey,
+        _rule: &RateDecisionRule,
+    ) -> Result<RateDecision, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable(
+            "a stage is decided in one call".into(),
+        ))
+    }
+
+    async fn check_all(
+        &self,
+        checks: &[RateCheck<'_>],
+    ) -> Result<RateDecision, RateLimitStoreError> {
+        let batch = checks.iter().map(|check| *check.policy_id).collect();
+        self.batches.lock().unwrap().push(batch);
+        if self.down.load(Ordering::SeqCst) {
+            return Err(RateLimitStoreError::Unavailable("down".into()));
+        }
+        Ok(RateDecision::Admit)
+    }
+}
+
+#[tokio::test]
+async fn every_policy_of_a_stage_reaches_the_store_in_one_call() {
+    let store = Arc::new(BatchStore::default());
+    let local = Arc::new(FakeLocalRateLimiter::new());
+    let (gate, _clock) = gate(Arc::<BatchStore>::clone(&store), &local);
+    let snapshot = snapshot();
+    let policies = [id(1), id(2), id(3), id(4)];
+    let subject = subject();
+
+    let anonymous = gate
+        .check(RateStage::Anonymous, &request(&snapshot, &policies, None))
+        .await;
+    let authenticated = gate
+        .check(
+            RateStage::Authenticated,
+            &request(&snapshot, &policies, Some(&subject)),
+        )
+        .await;
+
+    assert!(anonymous.is_admitted() && authenticated.is_admitted());
+    assert_eq!(
+        *store.batches.lock().unwrap(),
+        [vec![id(1), id(3)], vec![id(2), id(4)]]
+    );
+}
+
+#[tokio::test]
+async fn a_stage_the_store_cannot_decide_is_decided_by_the_local_limiter_for_each_policy_in_order()
+{
+    let store = Arc::new(BatchStore::default());
+    store.down.store(true, Ordering::SeqCst);
+    let local = Arc::new(FakeLocalRateLimiter::new());
+    let (gate, _clock) = gate(Arc::<BatchStore>::clone(&store), &local);
+    let snapshot = snapshot();
+
+    let decision = gate
+        .check(
+            RateStage::Anonymous,
+            &request(&snapshot, &[id(1), id(3)], None),
+        )
+        .await;
+
+    assert!(decision.is_admitted());
+    assert_eq!(store.batches.lock().unwrap().len(), 1);
+    let fallbacks: Vec<RatePolicyId> = local
+        .fallback_calls()
+        .iter()
+        .map(|call| call.policy_id)
+        .collect();
+    assert_eq!(fallbacks, [id(1), id(3)]);
 }

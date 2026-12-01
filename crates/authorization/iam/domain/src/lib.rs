@@ -201,7 +201,7 @@ pub use port::policy_tail_log::{PolicyTailLog, TailBatch, TimedRecord};
 pub use port::policy_view::PolicyView;
 pub use port::propagation_store::PropagationStore;
 pub use port::publication_reader::{Publication, PublicationReader, PublishedHead};
-pub use port::rate_limit_store::{RateLimitStore, RateLimitStoreError};
+pub use port::rate_limit_store::{RateCheck, RateLimitStore, RateLimitStoreError};
 pub use port::rate_policy_repository::{RatePolicyPageQuery, RatePolicyRepository};
 pub use port::ready_peers::ReadyPeers;
 pub use port::rejected_attempt_log::RejectedAttemptLog;

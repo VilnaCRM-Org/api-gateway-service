@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use iam_domain::{
-    RateDecision, RateDecisionRule, RateKey, RateKeyKind, RateKeyParts, RateLimitStore as _,
-    RatePolicyId,
+    RateCheck, RateDecision, RateDecisionRule, RateKey, RateKeyKind, RateKeyParts,
+    RateLimitStore as _, RatePolicyId,
 };
 use iam_infrastructure::{Sha256RequestDigester, ValkeyEndpoint, ValkeyRateLimitStore};
 use shared_domain::UuidGenerator as _;
@@ -291,4 +291,138 @@ async fn a_call_that_its_caller_drops_while_the_connection_hangs_drops_the_conne
         2,
         "the second call must open a new connection, not reuse the hung one"
     );
+}
+
+/// The checks of a stage of three policies over one key.
+fn stage<'check>(
+    policies: [&'check RatePolicyId; 3],
+    key: &'check RateKey,
+    rules: [&'check RateDecisionRule; 3],
+) -> [RateCheck<'check>; 3] {
+    let [first, second, third] = policies;
+    let [first_rule, second_rule, third_rule] = rules;
+    [
+        RateCheck {
+            policy_id: first,
+            key,
+            rule: first_rule,
+        },
+        RateCheck {
+            policy_id: second,
+            key,
+            rule: second_rule,
+        },
+        RateCheck {
+            policy_id: third,
+            key,
+            rule: third_rule,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_stage_is_decided_in_order_and_its_first_rejection_ends_it_before_the_later_policies() {
+    let store = store();
+    let (loose, strict, later) = (policy(), policy(), policy());
+    let key = key("203.0.113.17");
+    let loose_rule = RateDecisionRule::new(100, Duration::from_mins(60), 10);
+    let strict_rule = RateDecisionRule::new(1, Duration::from_mins(1), 0);
+    let fresh = policy();
+    let first = store
+        .check_all(&stage(
+            [&loose, &strict, &later],
+            &key,
+            [&loose_rule, &strict_rule, &loose_rule],
+        ))
+        .await
+        .unwrap();
+    let second = store
+        .check_all(&stage(
+            [&loose, &strict, &fresh],
+            &key,
+            [&loose_rule, &strict_rule, &loose_rule],
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(first, RateDecision::Admit);
+    let RateDecision::Reject { retry_after } = second else {
+        panic!("the strict policy must reject the second request, got {second:?}");
+    };
+    assert!(retry_after > Duration::from_secs(50) && retry_after <= Duration::from_mins(1));
+    assert!(
+        expiry_millis(&later, &key).await > 0,
+        "the first call counts every policy"
+    );
+    assert_eq!(
+        expiry_millis(&fresh, &key).await,
+        -2,
+        "no policy after the rejection is counted"
+    );
+}
+
+/// A server that answers `+OK` to every command but the script call, which it refuses, and the
+/// number of script calls it received.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an integration test serves its fake Valkey on a free loopback port"
+)]
+fn script_counting_server() -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let scripts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&scripts);
+    drop(std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let counted = Arc::clone(&counted);
+            drop(std::thread::spawn(move || refuse_scripts(stream, &counted)));
+        }
+    }));
+    (port, scripts)
+}
+
+/// Replies `-ERR` to each script call, counting it, and `+OK` to every other command.
+fn refuse_scripts(mut stream: TcpStream, scripts: &AtomicUsize) {
+    let mut buffer = [0_u8; 4096];
+    while let Ok(read @ 1..) = stream.read(&mut buffer) {
+        let text = String::from_utf8_lossy(buffer.get(..read).unwrap_or_default());
+        let calls = text.matches("EVALSHA").count();
+        scripts.fetch_add(calls, Ordering::SeqCst);
+        let commands = text
+            .split("\r\n")
+            .filter(|line| line.starts_with('*'))
+            .count();
+        let reply = if calls > 0 {
+            "-ERR boom\r\n".repeat(commands)
+        } else {
+            "+OK\r\n".repeat(commands)
+        };
+        if stream.write_all(reply.as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_policy_of_a_stage_reaches_valkey_in_one_script_call() {
+    let (port, scripts) = script_counting_server();
+    let store = ValkeyRateLimitStore::new(
+        ValkeyEndpoint::parse(&format!("redis://127.0.0.1:{port}")).unwrap(),
+    );
+    let rule = RateDecisionRule::new(10, Duration::from_secs(1), 0);
+    let (first, second, third) = (policy(), policy(), policy());
+    let key = key("198.51.100.3");
+    let checks: Vec<RateCheck<'_>> = [&first, &second, &third]
+        .into_iter()
+        .map(|policy_id| RateCheck {
+            policy_id,
+            key: &key,
+            rule: &rule,
+        })
+        .collect();
+
+    let outcome = store.check_all(&checks).await;
+
+    assert!(outcome.is_err());
+    assert_eq!(scripts.load(Ordering::SeqCst), 1);
 }
