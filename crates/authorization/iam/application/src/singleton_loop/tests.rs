@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use iam_domain::{LeaderBatch, SingletonLeadership, SingletonTask};
 use shared_domain::BoxError;
 use test_support::clock::FixedClock;
+use test_support::log::LogRecorder;
 use test_support::singleton_leadership::{Event, FakeSingletonLeadership, Step};
 use tokio::sync::{Notify, watch};
 
@@ -591,4 +592,30 @@ async fn a_leadership_without_a_lease_has_nothing_to_give_up() {
         BatchOnlyLeadership.begin(&TASK).await,
         Ok(iam_domain::Leadership::Follower)
     ));
+}
+
+#[tokio::test]
+async fn giving_the_leadership_up_is_logged_with_the_task_and_the_failures() {
+    let leadership = Arc::new(FakeSingletonLeadership::new(&[], Step::Fail));
+    let work = Arc::new(CountingWork::default());
+    let singleton = singleton(&leadership, &work);
+    let (recorder, guard) = LogRecorder::install();
+
+    for _ in 0..MAX_FAILED_BATCHES {
+        singleton.run_batch().await;
+    }
+    drop(guard);
+
+    let released: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .filter(|line| line.message == "the singleton leadership is given up after failed batches")
+        .collect();
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].level, tracing::Level::WARN);
+    assert_eq!(released[0].field("task"), Some(TASK.name()));
+    assert_eq!(
+        released[0].field("failures"),
+        Some(MAX_FAILED_BATCHES.to_string().as_str())
+    );
 }

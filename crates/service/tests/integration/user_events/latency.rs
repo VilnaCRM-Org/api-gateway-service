@@ -243,6 +243,69 @@ async fn the_p99_from_acknowledgement_to_enforcement_stays_below_one_second(pool
     rig.stop().await;
 }
 
+/// How long the idle shape leaves the pipeline without a record: many times the relay's
+/// `POLL_INTERVAL` plus the tail's `KAFKA_FETCH_MAX_WAIT`, so every stage has gone back to
+/// waiting, and short enough for the suite (story 1.5 of #23).
+const IDLE: Duration = Duration::from_secs(3);
+
+/// The sessions of the idle shape: one that warms the pipeline and one revoked after the idle.
+const IDLE_SESSIONS: usize = 2;
+
+/// The idle shape of NFR-19 (story 1.5 of #23): after the pipeline is warm it stays without a
+/// record for [`IDLE`], and the next revocation must still reach every pod inside the budget. A
+/// first record after a quiet period must not wait for a new connection or a metadata request.
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_revocation_after_an_idle_period_is_enforced_within_the_budget(pool: PgPool) {
+    let waits = iam_application::outbox_relay::POLL_INTERVAL
+        .saturating_add(DEFAULT_KAFKA_FETCH_MAX_WAIT)
+        .saturating_mul(10);
+    assert!(
+        IDLE > waits,
+        "the idle {IDLE:?} is not long against {waits:?}"
+    );
+    let rig = Rig::start(&pool, Consumer::Production).await;
+    let idle = sessions("idle", IDLE_SESSIONS);
+    let pods = two_pods(&rig, &tokens_of(&idle)).await;
+    for session in &idle {
+        let ready = enforced(&pods, &credential(session), StatusCode::OK, Instant::now()).await;
+        assert!(ready < SETTLE);
+    }
+    let (warm, after_idle) = (&idle[0], &idle[1]);
+
+    let event = revoked(&rig, warm).await;
+    let acknowledged = produce_acknowledged(&rig, &[event]).await;
+    let warmed = enforced(
+        &pods,
+        &credential(warm),
+        StatusCode::UNAUTHORIZED,
+        acknowledged[0],
+    )
+    .await;
+    assert!(warmed < SETTLE);
+
+    tokio::time::sleep(IDLE).await;
+    let event = revoked(&rig, after_idle).await;
+    let acknowledged = produce_acknowledged(&rig, &[event]).await;
+    let latency = enforced(
+        &pods,
+        &credential(after_idle),
+        StatusCode::UNAUTHORIZED,
+        acknowledged[0],
+    )
+    .await;
+
+    eprintln!(
+        "NFR-19 compose measurement (after {IDLE:?} idle, 1 event): acknowledgement to 401 on every pod {latency:?}; test budget {NFR_19_TEST_BUDGET:?}"
+    );
+    assert_applied_once(&rig, i64::try_from(idle.len()).unwrap()).await;
+    assert!(
+        latency < NFR_19_TEST_BUDGET,
+        "after an idle period {latency:?}"
+    );
+    stop_pods(pods).await;
+    rig.stop().await;
+}
+
 /// The idle waits that a revocation can meet after the broker acknowledged it, at their defaults,
 /// add up to a fraction of the budget: the relay wakes on the outbox notification and otherwise
 /// polls every `POLL_INTERVAL`, the tail fetch returns as soon as a record exists and waits at

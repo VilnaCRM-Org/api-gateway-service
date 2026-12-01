@@ -7,7 +7,8 @@ use krafka::admin::{ConfigEntry, TopicDescription};
 use krafka::error::ErrorCode;
 
 use super::{
-    ProbeLink, answer_for, answer_of, authenticated, combined_allow_everyone, probe_security,
+    ClientSettings, ProbeLink, answer_for, answer_of, authenticated, client_settings,
+    combined_allow_everyone, probe_security,
 };
 use crate::kafka::cluster::ProbeOutcome;
 use crate::kafka::settings::{
@@ -223,4 +224,21 @@ fn a_plaintext_connection_has_no_security() {
 fn a_secured_connection_authenticates_with_either_scram_mechanism() {
     assert!(authenticated(&secured(SaslMechanism::ScramSha256, None)).is_some());
     assert!(authenticated(&secured(SaslMechanism::ScramSha512, Some("/etc/ca.pem"))).is_some());
+}
+
+#[test]
+fn a_quiet_client_keeps_its_connections_and_the_metadata_of_its_topics() {
+    let settings = secured(SaslMechanism::ScramSha512, None);
+
+    assert_eq!(
+        client_settings(&settings),
+        ClientSettings {
+            bootstrap_servers: "kafka-1:9094".to_owned(),
+            client_id: "iam-control".to_owned(),
+            connect_timeout: Duration::from_secs(1),
+            request_timeout: Duration::from_secs(2),
+            connections_max_idle: None,
+            metadata_topic_cache_ttl: None,
+        }
+    );
 }

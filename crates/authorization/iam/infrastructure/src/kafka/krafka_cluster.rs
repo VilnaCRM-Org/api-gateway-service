@@ -2,6 +2,7 @@
 //! `DescribeAcls` and the negative probe of the fallback recorded by Story 1.3.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use krafka::admin::{
     AclBinding, AclFilter, AclOperation, AclPatternType, AclPermissionType, AclResourceType,
@@ -268,16 +269,44 @@ fn admin_of(kafka: &Kafka, settings: &KafkaSettings) -> AdminClient {
         .default_api_timeout(settings.request_timeout)
 }
 
+/// The settings of the client handle that `builder` applies, kept apart so a test can read them:
+/// the krafka builder exposes none of what it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ClientSettings {
+    pub(super) bootstrap_servers: String,
+    pub(super) client_id: String,
+    pub(super) connect_timeout: Duration,
+    pub(super) request_timeout: Duration,
+    /// How long an unused connection stays open; `None` keeps it.
+    pub(super) connections_max_idle: Option<Duration>,
+    /// How long the metadata of an unused topic stays cached; `None` keeps it.
+    pub(super) metadata_topic_cache_ttl: Option<Duration>,
+}
+
+/// The client settings of `settings`.
+///
+/// A quiet client keeps its connections and the metadata of its topics (story 1.5 of #23): with
+/// the defaults, 9 minutes and 5 minutes, the first record after an idle period waited for a new
+/// connection (and its SASL handshake) and a metadata request.
+pub(super) fn client_settings(settings: &KafkaSettings) -> ClientSettings {
+    ClientSettings {
+        bootstrap_servers: settings.bootstrap_servers.clone(),
+        client_id: settings.client_id.clone(),
+        connect_timeout: settings.connect_timeout,
+        request_timeout: settings.request_timeout,
+        connections_max_idle: None,
+        metadata_topic_cache_ttl: None,
+    }
+}
+
 pub(super) fn builder(settings: &KafkaSettings, security: Option<AuthConfig>) -> KafkaBuilder {
-    // A quiet client keeps its connections and the metadata of its topics (story 1.5 of #23): with
-    // the defaults, 9 minutes and 5 minutes, the first record after an idle period waited for a
-    // new connection (and its SASL handshake) and a metadata request.
-    let builder = Kafka::builder(settings.bootstrap_servers.clone())
-        .client_id(settings.client_id.clone())
-        .connect_timeout(settings.connect_timeout)
-        .request_timeout(settings.request_timeout)
-        .connections_max_idle(None)
-        .metadata_topic_cache_ttl(None);
+    let client = client_settings(settings);
+    let builder = Kafka::builder(client.bootstrap_servers)
+        .client_id(client.client_id)
+        .connect_timeout(client.connect_timeout)
+        .request_timeout(client.request_timeout)
+        .connections_max_idle(client.connections_max_idle)
+        .metadata_topic_cache_ttl(client.metadata_topic_cache_ttl);
     match security {
         Some(security) => builder.security(security),
         None => builder,

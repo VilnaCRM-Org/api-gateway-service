@@ -141,6 +141,21 @@ The rates of `iam-management` follow the one administrative write rate that the 
 
 `workload.firstRelease` in `tests/Load/config.json.dist` names the workload of the first release: a peak of 1,000 requests per second and 2,000 with headroom. The `average` profile of `gateway-proxy` runs at the peak and its `stress` profile at the headroom, so Story 16.7 reuses them for the benchmark runs on EKS. From one load generator against one gateway these two profiles, and the `spike` profile, cannot pass as shipped (story 3.1 of #23, 2026-12-01): k6 opens one connection per virtual user (900 to 1,800 for the proxied share, and every held stream another one), while the gateway admits 64 connections per client address and 32 per subject (`EdgeLimits` in `crates/service/src/bootstrap/gateway/edge.rs`), so about 97% of the requests end with `EOF` before any response; and the unique documents of the GraphQL cache-miss share (about 135 to 270 per second, one token) exceed `GRAPHQL_PARSE_MISSES_PER_SECOND` (20 per subject), so they are answered 429. The latencies of those profiles recorded in [Performance baselines (issue #23)](operations.md#performance-baselines-issue-23) come from a variant with the same offered rates, at most 14 virtual users per workload (a local `config.json`) and the parse limits raised on the gateway. Story 3.2 of #23 set the `gateway-proxy` p(99) budget of every profile to 50 ms (were 500, 200, 1000 and 5000 ms), the floor of the rule, against measured p99 of 4.24 ms (smoke) and 4.55, 7.57 and 5.92 ms (variant).
 
+#### What the shipped profiles of `gateway-proxy` are for
+
+The shipped `average`, `stress` and `spike` profiles of `gateway-proxy` are sized for the multi-generator benchmark of Story 16.7 (several load generators, client addresses and subjects against the EKS fleet), not for one generator on one host. They are kept as shipped: `EdgeLimits` and the rates stay unchanged. Two consequences follow:
+
+- `make average-load-tests` (and the `stress`, `spike` and `load-tests` targets) starts its own `-load` project without a gateway, so it skips `gateway-proxy` with a notice; the scenario runs only against a stack that has a gateway, through the runner below.
+- From one generator most connections end with `EOF` at the edge limits, so their checks fail; their latencies are not a baseline.
+
+NFR-2 (the average scenario against a proxied route has zero `5xx` responses) was verified with the shipped `average` profile on 2026-12-01 (story 3.1 of #23): 132,003 requests at 1,100 requests per second, no response of 500 or above in k6's summary or in the logs of `app` and both gateways. To reproduce it against the QA stack of [Performance baselines (issue #23)](operations.md#performance-baselines-issue-23), with the gateway variables of the table below set (`GATEWAY_URL=http://localhost:18084`, `GATEWAY_ACCESS_TOKEN`, `GATEWAY_REVOKED_TOKEN`, `GATEWAY_EXPECT_1001=true`, `API_HOST` and `API_PORT`), run the average profile alone:
+
+```bash
+tests/Load/execute-load-test.sh gateway-proxy false true false false average-
+```
+
+Count the responses of 500 or above in the logs of both gateways and of `app`; the run itself exits non-zero because of the failed `EOF` checks, which is expected from one generator.
+
 ### Environment
 
 The runner `execute-load-test.sh` passes these variables to K6 when they are set, and skips a gateway scenario (with a notice and status 0) when its required variables are unset, because the isolated environment alone has neither a gateway nor an administrator token. The gateway jobs of the workflows (`gateway-smoke-load-tests` in `load-tests.yml`, `gateway-e2e-tests` in `tests.yml`) set them: they call only `make smoke-load-tests` and `make e2e-tests`, with the data plane started from the compose profile `gateway` and the credentials made by `scripts/ci/gateway-load-env.sh`.

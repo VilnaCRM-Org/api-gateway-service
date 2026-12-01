@@ -962,3 +962,75 @@ async fn a_write_committed_right_after_the_takeover_is_published_once_the_reques
         start().checked_add(Duration::from_millis(1)).unwrap()
     );
 }
+
+#[test]
+fn a_verdict_exactly_as_old_as_its_time_to_live_is_no_longer_trusted() {
+    let verdict = TopicVerdict::default();
+    let ttl = Duration::from_secs(5);
+    verdict.record(start(), true);
+
+    let just_before = start()
+        .checked_add(ttl)
+        .unwrap()
+        .checked_sub(Duration::from_nanos(1))
+        .unwrap();
+    assert_eq!(verdict.recent(just_before, ttl), Some(true));
+    assert_eq!(verdict.recent(start().checked_add(ttl).unwrap(), ttl), None);
+}
+
+#[tokio::test]
+async fn a_batch_at_the_end_of_the_time_to_live_asks_the_cluster_again() {
+    let rig = simple(vec![]);
+
+    run(&rig).await.unwrap();
+    rig.clock.advance(Duration::from_secs(5));
+    run(&rig).await.unwrap();
+
+    assert_eq!(rig.inspector.inspections(), 2);
+}
+
+const MISCONFIGURED: &str = "the Kafka topics are misconfigured: nothing is published";
+
+#[tokio::test]
+async fn a_misconfigured_topic_is_logged_as_an_error_with_its_violations() {
+    let rig = rig(
+        FakeOutboxStore::new().with_rows(vec![row(1)]),
+        FakePolicyLogProducer::acknowledging(),
+        FakeTopicInspector::failing(vec![Violation::new("partitions", "1", "2")]),
+        OutboxRelaySettings::default(),
+    );
+    let (recorder, guard) = LogRecorder::install();
+
+    run(&rig).await.unwrap();
+    drop(guard);
+
+    let lines: Vec<LogLine> = recorder
+        .lines()
+        .into_iter()
+        .filter(|line| line.message == MISCONFIGURED)
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, tracing::Level::ERROR);
+    assert!(
+        lines[0]
+            .field("violations")
+            .is_some_and(|violations| violations.contains("partitions is 2 but must be 1"))
+    );
+}
+
+#[tokio::test]
+async fn a_passing_inspection_logs_no_misconfiguration() {
+    let rig = simple(vec![row(1)]);
+    let (recorder, guard) = LogRecorder::install();
+
+    run(&rig).await.unwrap();
+    drop(guard);
+
+    assert_eq!(rig.inspector.inspections(), 1);
+    assert!(
+        recorder
+            .lines()
+            .iter()
+            .all(|line| line.message != MISCONFIGURED)
+    );
+}

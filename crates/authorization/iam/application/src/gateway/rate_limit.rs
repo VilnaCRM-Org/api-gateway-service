@@ -272,8 +272,10 @@ impl RateLimitGate {
         permit
     }
 
+    /// Records an answer of the store. A healthy breaker is closed without a failure, where an
+    /// answer changes nothing whatever the permit was, so it is left without taking its lock.
     fn answered(&self, permit: BreakerPermit) {
-        if permit == BreakerPermit::Call && self.healthy.load(Ordering::Acquire) {
+        if self.healthy.load(Ordering::Acquire) {
             return;
         }
         let mut breaker = self.breaker();
