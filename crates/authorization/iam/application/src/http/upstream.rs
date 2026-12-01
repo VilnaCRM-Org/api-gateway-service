@@ -17,6 +17,7 @@ use iam_domain::{
     UpstreamParts, UpstreamSettingsDraft,
 };
 use shared_application::http::{ApiPath, Problem, ValidatedJson, ValidatedQuery, Violation};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::{
@@ -327,7 +328,7 @@ pub async fn create(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without the operation key, 404 for an
-/// unknown upstream, 422 for an id that is not a UUID.
+/// unknown upstream, 400 for an id that is not a UUID.
 #[utoipa::path(
     get,
     path = "/upstreams/{id}",
@@ -361,9 +362,9 @@ pub async fn create(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<([(HeaderName, String); 1], Json<UpstreamResponse>), Problem> {
-    let upstream = find_upstream(&state, parse_upstream_id(&id)?)
+    let upstream = find_upstream(&state, UpstreamId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     let tag = etag(upstream.version);
@@ -439,12 +440,18 @@ pub async fn get_one(
 pub async fn update(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
     ValidatedJson(body): ValidatedJson<UpdateUpstreamRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<UpstreamResponse>), Problem> {
-    let (upstream, receipt) =
-        update_upstream(&state, &caller, parse_upstream_id(&id)?, headers, body).await?;
+    let (upstream, receipt) = update_upstream(
+        &state,
+        &caller,
+        UpstreamId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+        body,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::OK),
         change_headers(&receipt),
@@ -458,7 +465,7 @@ pub async fn update(
 ///
 /// A problem document: 401 without a valid token, 403 without the route key of the catalogue
 /// service, 404 for an unknown upstream, 409 for a referenced or system upstream, 412 for a stale
-/// `If-Match`, 422 for an id that is not a UUID or a reused idempotency key, 428 without
+/// `If-Match`, 400 for an id that is not a UUID, 422 for a reused idempotency key, 428 without
 /// `If-Match`, 500 when the storage fails.
 #[utoipa::path(
     delete,
@@ -516,10 +523,16 @@ pub async fn update(
 pub async fn delete(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
 ) -> Result<(StatusCode, WriteHeaders), Problem> {
-    let receipt = delete_upstream(&state, &caller, parse_upstream_id(&id)?, headers).await?;
+    let receipt = delete_upstream(
+        &state,
+        &caller,
+        UpstreamId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::NO_CONTENT),
         change_headers(&receipt),

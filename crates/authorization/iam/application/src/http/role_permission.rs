@@ -12,11 +12,11 @@ use axum::http::header::ETAG;
 use axum::http::{HeaderName, StatusCode};
 use iam_domain::{ChangeId, ChangeReceipt, IdempotencyRequest, RoleId};
 use shared_application::http::{ApiPath, Problem, ValidatedJson};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::{CallerPrincipal, VersionedWriteHeaders};
 use super::response::{WriteHeaders, change_headers, etag, write_status};
-use super::role::parse_role_id;
 use super::user_role::find_replay;
 use crate::command::set_role_permissions::SetRolePermissionsCommand;
 use crate::error::IamError;
@@ -94,7 +94,7 @@ pub(crate) async fn set_role_permissions(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 404 for an unknown role, 422 for an id that is
+/// A problem document: 401 without a valid token, 404 for an unknown role, 400 for an id that is
 /// not a UUID.
 #[utoipa::path(
     get,
@@ -128,9 +128,9 @@ pub(crate) async fn set_role_permissions(
 pub async fn list(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<([(HeaderName, String); 1], Json<RolePermissionsResponse>), Problem> {
-    let permissions = find_role_permissions(&state, parse_role_id(&id)?)
+    let permissions = find_role_permissions(&state, RoleId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     let tag = etag(permissions.version);
@@ -208,12 +208,18 @@ pub async fn list(
 pub async fn replace(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
     ValidatedJson(body): ValidatedJson<SetRolePermissionsRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<RolePermissionsResponse>), Problem> {
-    let (permissions, receipt) =
-        set_role_permissions(&state, &caller, parse_role_id(&id)?, headers, body).await?;
+    let (permissions, receipt) = set_role_permissions(
+        &state,
+        &caller,
+        RoleId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+        body,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::OK),
         change_headers(&receipt),

@@ -11,10 +11,10 @@ use axum::Json;
 use axum::extract::State;
 use iam_domain::PermissionId;
 use shared_application::http::{ApiPath, Problem, ValidatedQuery};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::CallerPrincipal;
-use super::graphql_permission::parse_permission_id;
 use crate::error::IamError;
 use crate::query::get_rest_permission::GetRestPermissionQuery;
 use crate::query::get_rest_permissions::{RestPermissionPage, RestPermissionView};
@@ -86,7 +86,7 @@ pub async fn list(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 404 for an unknown entry, 422 for an id that is
+/// A problem document: 401 without a valid token, 404 for an unknown entry, 400 for an id that is
 /// not a UUID.
 #[utoipa::path(
     get,
@@ -115,9 +115,9 @@ pub async fn list(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<Json<RestPermissionResponse>, Problem> {
-    let view = find_rest_permission(&state, parse_permission_id(&id)?)
+    let view = find_rest_permission(&state, PermissionId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     Ok(Json(RestPermissionResponse::from(view)))

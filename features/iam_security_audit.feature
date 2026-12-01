@@ -177,7 +177,13 @@ Feature: IAM security audit log
       """
     Then the GraphQL error code should be "UNAUTHENTICATED"
 
-  Scenario Outline: An invalid identifier or filter is a validation failure over REST
+  Scenario: An event identifier that is not a UUID is the 400 problem over REST
+    Given a caller authenticated as the bootstrapped administrator
+    When GET request is sent to "/api/security-audit-events/not-a-uuid"
+    Then the response status code should be 400
+    And the response header "content-type" should contain "application/problem+json"
+
+  Scenario Outline: An invalid filter is a validation failure over REST
     Given a caller authenticated as the bootstrapped administrator
     When GET request is sent to "<path>"
     Then the response status code should be 422
@@ -185,7 +191,6 @@ Feature: IAM security audit log
 
     Examples:
       | path                                                 | property   |
-      | /api/security-audit-events/not-a-uuid                | id         |
       | /api/security-audit-events?limit=0                   | limit      |
       | /api/security-audit-events?limit=101                 | limit      |
       | /api/security-audit-events?after=nope                | after      |

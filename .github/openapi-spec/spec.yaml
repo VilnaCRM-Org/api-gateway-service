@@ -1558,7 +1558,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 'Validation failed: an invalid identifier, rename or idempotency key, or the idempotency key was used for another request.'
+          description: 'Validation failed: an invalid rename or idempotency key, or the idempotency key was used for another request.'
           content:
             application/problem+json:
               schema:
@@ -1672,7 +1672,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 'Validation failed: an invalid identifier or idempotency key, or the idempotency key was used for another request.'
+          description: 'Validation failed: an invalid idempotency key, or the idempotency key was used for another request.'
           content:
             application/problem+json:
               schema:
@@ -2171,7 +2171,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 'Validation failed: an invalid identifier, rename or idempotency key, or the idempotency key was used for another request.'
+          description: 'Validation failed: an invalid rename or idempotency key, or the idempotency key was used for another request.'
           content:
             application/problem+json:
               schema:
@@ -2285,7 +2285,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 'Validation failed: an invalid identifier or idempotency key, or the idempotency key was used for another request.'
+          description: 'Validation failed: an invalid idempotency key, or the idempotency key was used for another request.'
           content:
             application/problem+json:
               schema:
@@ -7824,8 +7824,9 @@ components:
         bodyLimitBytes:
           type: integer
           format: int64
-          description: The largest request body, in bytes.
-          default: 1048576
+          description: |-
+            The largest request body, in bytes; when absent, 65,536 on a GraphQL route and 1,048,576
+            on any other route.
           minimum: 1
         cors:
           oneOf:
@@ -9492,8 +9493,8 @@ components:
           items:
             type: string
           description: |-
-            The allowed origins, each an exact `https` (or `http`) origin such as
-            `https://app.example.com`.
+            The allowed origins, each an exact `https` origin such as `https://app.example.com`; a
+            plain `http` origin is refused.
           minItems: 1
       additionalProperties: false
     RouteDeclaration:
@@ -9516,8 +9517,9 @@ components:
         bodyLimitBytes:
           type: integer
           format: int64
-          description: The largest request body, in bytes.
-          default: 1048576
+          description: |-
+            The largest request body, in bytes; when absent, 65,536 on a GraphQL route and 1,048,576
+            on any other route.
           minimum: 1
         cors:
           oneOf:

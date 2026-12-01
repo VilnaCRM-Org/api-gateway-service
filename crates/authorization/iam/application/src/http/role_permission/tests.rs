@@ -135,7 +135,7 @@ async fn a_failing_read_of_the_grants_is_a_server_error() {
 }
 
 #[tokio::test]
-async fn a_role_id_that_is_not_a_uuid_is_a_validation_failure() {
+async fn a_role_id_that_is_not_a_uuid_is_the_400_problem() {
     let (state, ..) = scenario(Answers::default());
     let (routes, _document) = router::<IamState>().split_for_parts();
     let mut bad = Request::builder()
@@ -147,7 +147,7 @@ async fn a_role_id_that_is_not_a_uuid_is_a_validation_failure() {
 
     let (status, ..) = answer(routes.with_state(state), bad).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

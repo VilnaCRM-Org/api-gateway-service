@@ -255,7 +255,7 @@ Feature: IAM revocations
     Then the GraphQL response should have no errors
     And the JSON pointer "/data/sessionRevocation" should be null
     When GET request is sent to "/api/session-revocations/not-a-uuid"
-    Then the response status code should be 422
+    Then the response status code should be 400
 
   Scenario: An auditor reads the cut-off of a user and the global cut-off with their source and actor
     Given a caller authenticated as the bootstrapped administrator
@@ -318,7 +318,7 @@ Feature: IAM revocations
     Then the GraphQL response should have no errors
     And the JSON pointer "/data/globalTokenCutoff" should be null
     When GET request is sent to "/api/users/not-a-uuid/token-cutoff"
-    Then the response status code should be 422
+    Then the response status code should be 400
 
   Scenario: A caller without iam:audit:read is refused every revocation read over REST and over GraphQL
     Given a caller authenticated with a valid service token that holds no IAM key

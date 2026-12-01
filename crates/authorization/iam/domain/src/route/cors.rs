@@ -21,7 +21,7 @@ pub struct CorsDraft {
     pub max_age_seconds: i64,
 }
 
-/// A CORS policy: exact origins (no wildcard), methods, headers, `allowCredentials` and a
+/// A CORS policy: exact `https` origins (no wildcard), methods, headers, `allowCredentials` and a
 /// `maxAgeSeconds` of at most 86,400.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorsPolicy {
@@ -100,13 +100,10 @@ impl CorsPolicy {
     }
 }
 
-/// `http://` or `https://` and a non-empty authority of visible characters without a path, a
-/// query, a wildcard or a space.
+/// `https://` and a non-empty authority of visible characters without a path, a query, a
+/// wildcard or a space; a plain `http://` origin is refused (FR-57, FR-89).
 fn is_exact_origin(value: &str) -> bool {
-    let authority = value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"));
-    authority.is_some_and(|authority| {
+    value.strip_prefix("https://").is_some_and(|authority| {
         !authority.is_empty()
             && authority.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':' | b'[' | b']')

@@ -117,7 +117,7 @@ pub async fn list(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without `iam:audit:read`, 404 for an
-/// unknown decision, 422 for an id that is not a UUID, 503 or 504 for a failing log store.
+/// unknown decision, 400 for an id that is not a UUID, 503 or 504 for a failing log store.
 #[utoipa::path(
     get,
     path = "/access-decisions/{id}",
@@ -148,9 +148,9 @@ pub async fn list(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<Json<AccessDecisionResponse>, Problem> {
-    let entry = find_access_decision(&state, &caller, parse_access_decision_id(&id)?)
+    let entry = find_access_decision(&state, &caller, Uuid::from_uuid(id))
         .await?
         .ok_or(IamError::NotFound)?;
     Ok(Json(AccessDecisionResponse::from(&entry)))

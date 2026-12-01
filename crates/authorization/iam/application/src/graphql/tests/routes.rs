@@ -226,6 +226,30 @@ async fn every_optional_member_of_the_input_reaches_the_command() {
 }
 
 #[tokio::test]
+async fn a_graphql_route_without_a_body_limit_takes_64_kib() {
+    let (state, _commands, _queries, asked) = scenario(Answers::default());
+    let variables = json!({ "input": {
+        "host": "app.example.test",
+        "methods": ["POST"],
+        "pathPattern": "/graphql",
+        "service": "core",
+        "upstreamId": UPSTREAM,
+        "graphql": true,
+    } });
+
+    let response = run(
+        &schema(Some(state)),
+        Caller::Valid,
+        &create_mutation(),
+        variables,
+    )
+    .await;
+
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(recorded(&asked.commands)[0].draft.body_limit, 65_536);
+}
+
+#[tokio::test]
 async fn a_pending_write_reports_its_propagation() {
     let (state, ..) = scenario(Answers {
         receipt: receipt(Some(5)).with_propagation(PropagationOutcome::CommittedPending),

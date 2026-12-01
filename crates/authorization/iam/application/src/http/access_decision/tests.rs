@@ -191,13 +191,13 @@ async fn an_unknown_decision_is_a_404_problem() {
 }
 
 #[tokio::test]
-async fn an_identifier_that_is_not_a_uuid_is_a_422_problem_without_a_query() {
+async fn an_identifier_that_is_not_a_uuid_is_a_400_problem_without_a_query() {
     let (app, asked) = app(None);
 
     let (status, body) = answer(app, get("/access-decisions/nope", true)).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["violations"][0]["propertyPath"], "id");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["title"], "Bad Request");
     assert_eq!(
         asked
             .lock()

@@ -16,6 +16,7 @@ use iam_domain::{
     ActorRef, ChangeId, ChangeReceipt, IdempotencyKey, IdempotencyRequest, UserRoleId,
 };
 use shared_application::http::{ApiPath, Problem, ValidatedJson, ValidatedQuery, Violation};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::{
@@ -351,9 +352,9 @@ pub async fn assign(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<([(HeaderName, String); 1], Json<UserRoleResponse>), Problem> {
-    let user_role = find_user_role(&state, parse_user_role_id(&id)?)
+    let user_role = find_user_role(&state, UserRoleId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     let tag = etag(user_role.user_role.version);
@@ -426,12 +427,18 @@ pub async fn get_one(
 pub async fn update(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
     ValidatedJson(body): ValidatedJson<UpdateUserRoleRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<UserRoleResponse>), Problem> {
-    let (user_role, receipt) =
-        update_user_role(&state, &caller, parse_user_role_id(&id)?, headers, body).await?;
+    let (user_role, receipt) = update_user_role(
+        &state,
+        &caller,
+        UserRoleId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+        body,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::OK),
         change_headers(&receipt),
@@ -444,7 +451,7 @@ pub async fn update(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 404 for an unknown or already revoked
-/// assignment, 412 for a stale `If-Match`, 422 for an id that is not a UUID or a reused
+/// assignment, 412 for a stale `If-Match`, 400 for an id that is not a UUID, 422 for a reused
 /// idempotency key, 428 without `If-Match`, 500 when the storage fails.
 #[utoipa::path(
     delete,
@@ -500,10 +507,16 @@ pub async fn update(
 pub async fn revoke(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
 ) -> Result<(StatusCode, WriteHeaders), Problem> {
-    let receipt = revoke_user_role(&state, &caller, parse_user_role_id(&id)?, headers).await?;
+    let receipt = revoke_user_role(
+        &state,
+        &caller,
+        UserRoleId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::NO_CONTENT),
         change_headers(&receipt),

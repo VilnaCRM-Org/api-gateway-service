@@ -14,10 +14,10 @@ use axum::http::header::LOCATION;
 use axum::response::AppendHeaders;
 use iam_domain::{ChangeId, SpecId};
 use shared_application::http::{ApiPath, Problem, ValidatedJson, ValidatedQuery};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::CallerPrincipal;
-use super::graphql_spec::parse_spec_id;
 use super::response::WriteHeaders;
 use crate::command::load_graphql_spec::{content_hash_of, loadable_service};
 use crate::command::load_openapi_spec::LoadOpenApiSpecCommand;
@@ -241,7 +241,7 @@ pub async fn list(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 404 for an unknown version, 422 for an id that
+/// A problem document: 401 without a valid token, 404 for an unknown version, 400 for an id that
 /// is not a UUID.
 #[utoipa::path(
     get,
@@ -273,12 +273,16 @@ pub async fn list(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     ValidatedQuery(params): ValidatedQuery<GetOpenApiSpecParams>,
 ) -> Result<Json<OpenApiSpecSummaryResponse>, Problem> {
-    let summary = find_openapi_spec(&state, parse_spec_id(&id)?, params.include_document)
-        .await?
-        .ok_or(IamError::NotFound)?;
+    let summary = find_openapi_spec(
+        &state,
+        SpecId::from_uuid(Uuid::from_uuid(id)),
+        params.include_document,
+    )
+    .await?
+    .ok_or(IamError::NotFound)?;
     Ok(Json(OpenApiSpecSummaryResponse::from(summary)))
 }
 
@@ -286,7 +290,7 @@ pub async fn get_one(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 404 for an unknown version, 422 for an id that
+/// A problem document: 401 without a valid token, 404 for an unknown version, 400 for an id that
 /// is not a UUID.
 #[utoipa::path(
     get,
@@ -315,9 +319,9 @@ pub async fn get_one(
 pub async fn get_diff(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<Json<RestSpecDiffResponse>, Problem> {
-    let view = find_openapi_spec_diff(&state, parse_spec_id(&id)?)
+    let view = find_openapi_spec_diff(&state, SpecId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     Ok(Json(RestSpecDiffResponse::from(&view.diff)))

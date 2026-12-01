@@ -288,7 +288,7 @@ Feature: IAM GraphQL specifications
     When GET request is sent to "/api/graphql-specs/0190f2a8-7b3c-7d4e-8f10-1234567890ad/diff"
     Then the response status code should be 404
     When GET request is sent to "/api/graphql-specs/not-a-uuid"
-    Then the response status code should be 422
+    Then the response status code should be 400
     When the GraphQL operation is sent:
       """
       { graphqlSpec(id: "0190f2a8-7b3c-7d4e-8f10-1234567890ad") { id } }
@@ -519,7 +519,7 @@ Feature: IAM GraphQL specifications
       """
       {}
       """
-    Then the response status code should be 422
+    Then the response status code should be 400
     When POST request is sent to "/api/graphql-specs/0190f2a8-7b3c-7d4e-8f10-1234567890ad/permissions" with body:
       """
       {"renames": [{"from": "nonsense", "to": "gql:billing:Query.invoices"}]}

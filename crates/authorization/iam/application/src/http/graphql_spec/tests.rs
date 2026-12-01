@@ -437,13 +437,13 @@ async fn an_unknown_version_is_the_404_problem() {
 }
 
 #[tokio::test]
-async fn an_identifier_that_is_not_a_uuid_is_a_422_problem_naming_the_id() {
+async fn an_identifier_that_is_not_a_uuid_is_a_400_problem() {
     let (app, asked) = read_app(ReadAnswers::default());
 
     let (status, _headers, body) = answer(app, get("/graphql-specs/nope")).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["violations"][0]["propertyPath"], json!("id"));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["title"], "Bad Request");
     assert_eq!(recorded(&asked.ones), Vec::<GetGraphQlSpecQuery>::new());
 }
 
@@ -477,13 +477,13 @@ async fn the_diff_of_an_unknown_version_is_the_404_problem() {
 }
 
 #[tokio::test]
-async fn the_diff_of_an_identifier_that_is_not_a_uuid_is_a_422_problem() {
+async fn the_diff_of_an_identifier_that_is_not_a_uuid_is_a_400_problem() {
     let (app, asked) = read_app(ReadAnswers::default());
 
     let (status, _headers, body) = answer(app, get("/graphql-specs/nope/diff")).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["violations"][0]["propertyPath"], json!("id"));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["title"], "Bad Request");
     assert_eq!(recorded(&asked.diffs), Vec::<SpecId>::new());
 }
 

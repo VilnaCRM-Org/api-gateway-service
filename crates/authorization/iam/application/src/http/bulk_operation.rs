@@ -10,6 +10,7 @@ use axum::Json;
 use axum::extract::State;
 use iam_domain::{BulkOperationId, BulkOperationParts};
 use shared_application::http::{ApiPath, Problem, ValidatedQuery, Violation};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::CallerPrincipal;
@@ -65,7 +66,7 @@ pub(crate) async fn list_bulk_operations(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without the catalogue key, 404 for an
-/// unknown operation, 422 for an id that is not a UUID.
+/// unknown operation, 400 for an id that is not a UUID.
 #[utoipa::path(
     get,
     path = "/bulk-operations/{id}",
@@ -94,9 +95,9 @@ pub(crate) async fn list_bulk_operations(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<Json<BulkOperationResponse>, Problem> {
-    let operation = find_bulk_operation(&state, parse_bulk_operation_id(&id)?)
+    let operation = find_bulk_operation(&state, BulkOperationId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     Ok(Json(BulkOperationResponse::from(operation)))

@@ -159,7 +159,7 @@ The upstream of the routes is the User service upstream, which must set `forward
 
 ## CORS preflights and cross-site cookie requests
 
-The gateway is the only edge for the CRM single-page application (FR-89), so it answers CORS preflights and refuses cross-site requests that ride on the session cookie. Both rules read the `cors` policy of the matched route (exact origins, methods, headers, `allowCredentials`, `maxAgeSeconds`).
+The gateway is the only edge for the CRM single-page application (FR-89), so it answers CORS preflights and refuses cross-site requests that ride on the session cookie. Both rules read the `cors` policy of the matched route (exact `https` origins, methods, headers, `allowCredentials`, `maxAgeSeconds`); IAM refuses a plain `http` origin with 422 naming `cors.origins`.
 
 - A preflight is an `OPTIONS` request with `Origin` and `Access-Control-Request-Method`. It is matched on the host and the path for the requested method and answered before authentication, so it carries no token and never reaches the upstream. When the origin, the method and every requested header are in the policy the answer is 204 with `Access-Control-Allow-Origin` (the exact origin), `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Allow-Credentials: true` (when the policy allows credentials) and `Access-Control-Max-Age`. Otherwise, and for a route without a `cors` policy, the answer is 403 `cors_rejected`. A preflight for a path without a route is 404.
 - Every other response to an allowed origin, the gateway's own refusals included, carries `Access-Control-Allow-Origin` with the exact origin, never `*`, and `Vary: Origin`; it replaces any such header of the upstream.

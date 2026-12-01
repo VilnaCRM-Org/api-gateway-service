@@ -107,13 +107,13 @@ async fn an_unknown_revocation_is_a_404_problem() {
 }
 
 #[tokio::test]
-async fn an_identifier_that_is_not_a_uuid_is_a_422_problem_without_a_query() {
+async fn an_identifier_that_is_not_a_uuid_is_a_400_problem_without_a_query() {
     let (app, asked) = app(None);
 
     let (status, body) = answer(app, get("/session-revocations/nope", true)).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["violations"][0]["propertyPath"], "id");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["title"], "Bad Request");
     assert_eq!(asked_count(&asked), 0);
 }
 
@@ -227,13 +227,13 @@ async fn a_user_without_a_cutoff_is_a_404_problem() {
 }
 
 #[tokio::test]
-async fn a_user_id_that_is_not_a_uuid_is_a_422_problem_without_a_query() {
+async fn a_user_id_that_is_not_a_uuid_is_a_400_problem_without_a_query() {
     let (app, asked) = app(None);
 
     let (status, body) = answer(app, get("/users/nope/token-cutoff", true)).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["violations"][0]["propertyPath"], "userId");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["title"], "Bad Request");
     assert_eq!(asked_count(&asked), 0);
 }
 

@@ -321,7 +321,7 @@ async fn a_policy_is_read_with_its_etag() {
 }
 
 #[tokio::test]
-async fn an_unknown_policy_is_404_and_an_id_that_is_no_uuid_is_422() {
+async fn an_unknown_policy_is_404_and_an_id_that_is_no_uuid_is_400() {
     let missing = Answers {
         rate_policy: Ok(None),
         ..Answers::default()
@@ -333,8 +333,8 @@ async fn an_unknown_policy_is_404_and_an_id_that_is_no_uuid_is_422() {
     let (invalid, _headers, problem) = answer(app_invalid, get(&item("nope"))).await;
 
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(invalid, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(problem["violations"][0]["propertyPath"], json!("id"));
+    assert_eq!(invalid, StatusCode::BAD_REQUEST);
+    assert_eq!(problem["title"], "Bad Request");
     assert_eq!(commands.dispatched(), Vec::<&str>::new());
     assert_eq!(queries.asked(), Vec::<&str>::new());
 }

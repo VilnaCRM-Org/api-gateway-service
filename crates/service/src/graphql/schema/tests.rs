@@ -362,7 +362,7 @@ input CreateRoleInput {
 input CreateRouteInput {
   "Whether the route is served without authentication; needs `iam:route:anonymous`; default `false`."
   anonymous: Boolean
-  "The largest request body in bytes; default 1,048,576."
+  "The largest request body in bytes; default 65,536 on a GraphQL route and 1,048,576 otherwise."
   bodyLimitBytes: Int
   "What the write waits for: `PUBLISHED` (the default) returns once Kafka acknowledged the policy version; `PROPAGATED` also waits until every gateway pod enforces it or the Sync-Fence bound passes."
   consistency: String
@@ -1438,7 +1438,7 @@ input RouteCorsPolicyInput {
   maxAgeSeconds: Int
   "The allowed methods, such as `GET`."
   methods: [String!]
-  "The allowed origins, each an exact `https` (or `http`) origin."
+  "The allowed origins, each an exact `https` origin; a plain `http` origin is refused."
   origins: [String!]!
 }
 
@@ -1478,7 +1478,7 @@ type RouteDeclaration {
 input RouteDeclarationInput {
   "Whether the route is served without authentication; needs `iam:route:anonymous`; default `false`."
   anonymous: Boolean
-  "The largest request body in bytes; default 1,048,576."
+  "The largest request body in bytes; default 65,536 on a GraphQL route and 1,048,576 otherwise."
   bodyLimitBytes: Int
   "The CORS policy of the route."
   cors: RouteCorsPolicyInput

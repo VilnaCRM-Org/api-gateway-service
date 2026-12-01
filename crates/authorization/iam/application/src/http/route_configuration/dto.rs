@@ -13,8 +13,8 @@ use crate::command::route_configuration_plan::indexed;
 use crate::error::IamError;
 use crate::http::route::dto::{
     CorsPolicyDto, CreateRouteRequest, EnforcementDto, HttpMethodDto, RetryPolicyDto,
-    RouteResponse, default_body_limit_bytes, default_enforcement, default_idle_timeout_ms,
-    default_request_timeout_ms, default_retry_policy,
+    RouteResponse, default_enforcement, default_idle_timeout_ms, default_request_timeout_ms,
+    default_retry_policy,
 };
 use crate::query::get_route_configuration::RouteConfiguration;
 use crate::query::preview_route_configuration::RouteConfigurationPreview;
@@ -53,10 +53,11 @@ pub struct RouteDeclarationDto {
     /// The enforcement mode; `audit` needs `iam:route:anonymous`.
     #[serde(default = "default_enforcement")]
     pub enforcement: EnforcementDto,
-    /// The largest request body, in bytes.
-    #[serde(default = "default_body_limit_bytes")]
-    #[schema(minimum = 1, default = 1_048_576)]
-    pub body_limit_bytes: i64,
+    /// The largest request body, in bytes; when absent, 65,536 on a GraphQL route and 1,048,576
+    /// on any other route.
+    #[serde(default)]
+    #[schema(value_type = i64, minimum = 1)]
+    pub body_limit_bytes: Option<i64>,
     /// The request timeout, in milliseconds.
     #[serde(default = "default_request_timeout_ms")]
     #[schema(minimum = 1, default = 30000)]
@@ -119,7 +120,7 @@ impl From<RouteParts> for RouteDeclarationDto {
             streaming: Some(response.traffic.streaming),
             anonymous: Some(response.anonymous),
             enforcement: response.enforcement,
-            body_limit_bytes: i64::try_from(response.body_limit_bytes).unwrap_or(i64::MAX),
+            body_limit_bytes: Some(i64::try_from(response.body_limit_bytes).unwrap_or(i64::MAX)),
             request_timeout_ms: i64::from(response.request_timeout_ms),
             idle_timeout_ms: i64::from(response.idle_timeout_ms),
             retry_policy: response.retry_policy,

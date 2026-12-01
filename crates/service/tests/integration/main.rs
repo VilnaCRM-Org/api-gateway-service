@@ -51,6 +51,8 @@ mod healthcheck;
 #[cfg(test)]
 mod iam_bootstrap;
 #[cfg(test)]
+mod iam_request_validation;
+#[cfg(test)]
 mod maintenance;
 #[cfg(test)]
 mod metrics;
