@@ -496,13 +496,14 @@ async fn a_completed_handshake_reaches_the_server_with_the_address_of_the_client
             .await
             .unwrap()
     });
-    let (_secured, peer) =
+    let (secured, peer) =
         tokio::time::timeout(Duration::from_secs(10), Listener::accept(&mut listener))
             .await
             .unwrap();
     let secured_client = client.await.unwrap();
 
     assert_eq!(peer, secured_client.get_ref().0.local_addr().unwrap());
+    assert!(secured.get_ref().0.nodelay().unwrap());
 }
 
 #[tokio::test(start_paused = true)]
@@ -683,4 +684,41 @@ async fn a_connection_without_a_proxy_header_never_reaches_the_tls_handshake() {
         "connection without a valid Proxy Protocol header closed"
     );
     assert!(completed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_plain_listener_without_delay_sets_tcp_nodelay_on_every_accepted_socket() {
+    let socket = bound().await;
+    let address = socket.local_addr().unwrap();
+    let mut listener = without_delay(socket);
+
+    let _client = connect(address).await;
+    let (accepted, _peer) = Listener::accept(&mut listener).await;
+
+    assert!(accepted.nodelay().unwrap());
+}
+
+#[tokio::test]
+async fn an_accepted_socket_takes_tcp_nodelay() {
+    let (server, _client, _peer) = connected().await;
+    assert!(!server.nodelay().unwrap());
+
+    set_no_delay(&server);
+
+    assert!(server.nodelay().unwrap());
+}
+
+#[test]
+fn a_socket_that_refuses_tcp_nodelay_is_logged_and_still_served() {
+    let (recorder, guard) = LogRecorder::install();
+    log_no_delay(Err(io::Error::other("refused")));
+    log_no_delay(Ok(()));
+    drop(guard);
+
+    let lines = recorder.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0].message,
+        "TCP_NODELAY could not be set on an accepted socket"
+    );
 }

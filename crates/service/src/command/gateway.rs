@@ -26,6 +26,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
+use tracing_appender::non_blocking::NonBlocking;
 
 use super::serve::{
     FORCED_EXIT_LIMIT, Shutdown, Signals, log_forced, log_signal, log_stopped, mode, stopped,
@@ -91,11 +92,9 @@ async fn bind_all(config: &GatewayConfig) -> std::io::Result<Sockets> {
     })
 }
 
-fn spawn_server<L>(listener: L, router: Router, stopping: watch::Receiver<bool>) -> Server
-where
-    L: Listener,
-    L::Addr: std::fmt::Debug,
-{
+/// Serves `listener` with `TCP_NODELAY` on every accepted socket.
+fn spawn_server(listener: TcpListener, router: Router, stopping: watch::Receiver<bool>) -> Server {
+    let listener = listener::without_delay(listener);
     tokio::spawn(async move {
         axum::serve(listener, router)
             .with_graceful_shutdown(stopped(stopping))
@@ -110,6 +109,7 @@ fn spawn_probe_server(
     router: Router,
     stopping: watch::Receiver<bool>,
 ) -> Server {
+    let listener = listener::without_delay(listener);
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -169,7 +169,11 @@ fn start_proxy(
             router,
             signals,
         )),
-        None => Ok(spawn_shedding_server(socket, router, signals)),
+        None => Ok(spawn_shedding_server(
+            listener::without_delay(socket),
+            router,
+            signals,
+        )),
     }
 }
 
@@ -191,7 +195,10 @@ fn start_edge_proxy(
             Ok(tokio::spawn(served))
         }
         None => Ok(tokio::spawn(shedding::serve_with_edge(
-            socket, router, signals, edge,
+            listener::without_delay(socket),
+            router,
+            signals,
+            edge,
         ))),
     }
 }
@@ -607,8 +614,8 @@ async fn gateway(config: &GatewayConfig) -> Result<Shutdown, BoxError> {
     outcome.map(|()| shutdown).map_err(BoxError::from)
 }
 
-fn start(config: &GatewayConfig) -> Result<Shutdown, BoxError> {
-    telemetry::init(&config.log_level, std::io::stdout)?;
+fn start(config: &GatewayConfig, stdout: NonBlocking) -> Result<Shutdown, BoxError> {
+    telemetry::init(&config.log_level, stdout)?;
     let runtime = runtime()?;
     log_runtime(&runtime);
     let outcome = runtime.block_on(gateway(config));
@@ -619,16 +626,22 @@ fn start(config: &GatewayConfig) -> Result<Shutdown, BoxError> {
 
 /// Serves until a signal arrives: 0 when every request finished, 1 when the grace period ended
 /// with a connection open or the gateway failed (an entry `gateway failed` says why).
+///
+/// Standard output is written by a thread of its own, so no tokio worker waits for it; the entries
+/// still queued are written before this returns.
 #[must_use]
 pub fn run(config: &GatewayConfig) -> ExitCode {
-    match start(config) {
+    let (stdout, flushed) = telemetry::non_blocking(std::io::stdout());
+    let code = match start(config, stdout) {
         Ok(Shutdown::Drained) => ExitCode::SUCCESS,
         Ok(Shutdown::Forced) => ExitCode::FAILURE,
         Err(error) => {
             log_failed(&error);
             ExitCode::FAILURE
         }
-    }
+    };
+    drop(flushed);
+    code
 }
 
 #[cfg(test)]
