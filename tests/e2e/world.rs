@@ -86,6 +86,13 @@ const RELAY_DEADLINE: Duration = Duration::from_secs(30);
 /// The pause between two looks at the unpublished rows of a scenario.
 const RELAY_POLL: Duration = Duration::from_millis(100);
 
+/// How long a step that expects a row "within one second" waits for it, from the start of the step:
+/// the buffered audit writer appends what it holds once a second.
+const WITHIN_ONE_SECOND: Duration = Duration::from_secs(1);
+
+/// The pause between two reads of such a step: 20 reads fit into [`WITHIN_ONE_SECOND`].
+const WITHIN_ONE_SECOND_POLL: Duration = Duration::from_millis(50);
+
 /// What the last request answered.
 #[derive(Debug, Clone)]
 pub(crate) struct Reply {
@@ -831,6 +838,26 @@ impl AppWorld {
         self.events_topic
             .clone()
             .expect("the scenario topic exists with the scenario database")
+    }
+
+    /// Reads [`AppWorld::count`] every 50 ms until it is `expected` or one second has passed since
+    /// the call, and returns the last count: the step that asserts it honours "within one second",
+    /// since its last read starts at that deadline.
+    pub(crate) async fn count_within_one_second(
+        &mut self,
+        statement: &'static str,
+        value: &str,
+        expected: i64,
+    ) -> i64 {
+        let started = tokio::time::Instant::now();
+        loop {
+            let found = self.count(statement, value).await;
+            let left = WITHIN_ONE_SECOND.saturating_sub(started.elapsed());
+            if found == expected || left.is_zero() {
+                return found;
+            }
+            tokio::time::sleep(left.min(WITHIN_ONE_SECOND_POLL)).await;
+        }
     }
 
     /// The committed records of the scenario's events topic, read once the relay has published

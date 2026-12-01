@@ -7,12 +7,6 @@ use cucumber::then;
 
 use crate::world::AppWorld;
 
-/// How often a step reads the audit log while it waits for the writer.
-const POLL: Duration = Duration::from_millis(100);
-
-/// How many times a step reads before it gives up: the writer flushes every second.
-const POLLS: u32 = 30;
-
 /// The rejected audit records of the action with the reason `forbidden`.
 const FORBIDDEN_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events \
      WHERE outcome = 'rejected' AND action = $1 AND reason = 'forbidden'";
@@ -30,17 +24,12 @@ const REJECTED_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events \
 /// Every rejected audit record, whatever the action; the value is not used.
 const ANY_REJECTED_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events WHERE outcome = 'rejected' AND $1::text = $1::text";
 
-/// Reads `statement` until it counts `expected` or the writer had its time.
+/// Reads `statement` until it counts `expected` or one second has passed.
 async fn wait_for_count(world: &mut AppWorld, statement: &'static str, value: &str, expected: i64) {
-    let mut found = world.count(statement, value).await;
-    for _ in 0..POLLS {
-        if found == expected {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-        found = world.count(statement, value).await;
-    }
-    assert_eq!(found, expected, "{value}");
+    let found = world
+        .count_within_one_second(statement, value, expected)
+        .await;
+    assert_eq!(found, expected, "{value} within one second");
 }
 
 #[then(expr = "the audit log should hold {int} forbidden {string} record(s) within one second")]

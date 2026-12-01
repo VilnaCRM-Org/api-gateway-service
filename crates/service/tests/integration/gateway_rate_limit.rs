@@ -878,8 +878,12 @@ async fn with_valkey_down_the_limiter_never_answers_503_and_never_changes_who_is
     }
 }
 
+/// The residence p99 budget of a rate-limited route while Valkey is down (NFR-42): the NFR-33 budget
+/// of a rate-limited route (2 ms) plus `RATE_LIMIT_STORE_TIMEOUT` (10 ms in `degraded_pod`).
+const NFR_42_RESIDENCE_P99: Duration = Duration::from_millis(12);
+
 #[tokio::test]
-async fn residence_time_with_valkey_down_is_reported_next_to_the_target_of_nfr_42() {
+async fn residence_time_with_valkey_down_stays_within_the_budget_of_nfr_42() {
     let proxy = fault_proxy().await;
     let snapshot = snapshot(&[route_policy(1_000_000)]);
     let (pod, _clock) = degraded_pod(&proxy, &snapshot, 1, Duration::from_secs(60)).await;
@@ -895,11 +899,14 @@ async fn residence_time_with_valkey_down_is_reported_next_to_the_target_of_nfr_4
     residences.sort();
     let p99 = residences[residences.len() * 99 / 100];
 
-    // A measurement of this compose host, not a gate: NFR-42 asks for NFR-33 (p99 of 2 ms on a
-    // route with a Valkey policy) plus RATE_LIMIT_STORE_TIMEOUT (10 ms here).
+    // NFR-42 asks for NFR-33 (p99 of 2 ms on a route with a Valkey policy) plus
+    // RATE_LIMIT_STORE_TIMEOUT (10 ms here); the measurement of this host is printed beside it.
     println!(
-        "valkey down: residence p99 {p99:?} against the NFR-42 target of {:?} (NFR-33 2 ms plus 10 ms store timeout)",
-        Duration::from_millis(12)
+        "valkey down: residence p99 {p99:?} against the NFR-42 budget of {NFR_42_RESIDENCE_P99:?} (NFR-33 2 ms plus 10 ms store timeout)"
+    );
+    assert!(
+        p99 <= NFR_42_RESIDENCE_P99,
+        "NFR-42: residence p99 {p99:?} with Valkey down exceeds the budget of {NFR_42_RESIDENCE_P99:?}"
     );
 }
 

@@ -2,8 +2,6 @@
 //! an upstream by its name, and the rows that a committed or refused change leaves in the scenario
 //! database.
 
-use std::time::Duration;
-
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use serde_json::json;
@@ -18,12 +16,6 @@ const ROUTES: &str = "/api/routes";
 
 /// The text of a request that stands for the id of the named upstream.
 const UPSTREAM_TOKEN: &str = "UPSTREAM";
-
-/// How often a step reads the audit log while it waits for the writer.
-const POLL: Duration = Duration::from_millis(100);
-
-/// How many times a step reads before it gives up: the writer flushes every second.
-const POLLS: u32 = 30;
 
 /// The id of the upstream with the name that is not deleted.
 const UPSTREAM_ID: &str =
@@ -162,17 +154,12 @@ async fn state_record_is_a_tombstone(world: &mut AppWorld) {
     assert_eq!(world.count(TOMBSTONES, &id).await, 1);
 }
 
-/// Reads the count until it is `expected` or the writer had its time.
+/// Reads the count until it is `expected` or one second has passed.
 async fn wait_for_count(world: &mut AppWorld, statement: &'static str, value: &str, expected: i64) {
-    let mut found = world.count(statement, value).await;
-    for _ in 0..POLLS {
-        if found == expected {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-        found = world.count(statement, value).await;
-    }
-    assert_eq!(found, expected, "{value}");
+    let found = world
+        .count_within_one_second(statement, value, expected)
+        .await;
+    assert_eq!(found, expected, "{value} within one second");
 }
 
 #[then(

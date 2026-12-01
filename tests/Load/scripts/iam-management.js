@@ -8,10 +8,17 @@ import Utils from '../utils/utils.js';
 // (`Prefer: wait=published` and `Prefer: wait=propagated`), reads, and a flood of requests that are refused
 // with 403 while the latency of the writes is measured. Open model: constant-arrival-rate with a threshold of 0
 // on `dropped_iterations`. The write latency threshold is a target, not a capacity gate (Story 16.7).
+//
+// Every administrative write carries the tag `kind:budgeted`, so that the p(99) budget of its profile
+// (`threshold` of `iam-management` in `config.json.dist`, applied by `buildOptions` to
+// `http_req_duration{test_type:<profile>,kind:budgeted}`) fails the run when it is breached. The tag `op:write`
+// keeps the write target of the whole run and of each profile apart from the reads and the flood.
 
 const scenarioName = 'iam-management';
 const WRITE_P99_TARGET_MS = 2000;
 const PROFILES = ['smoke', 'average', 'stress', 'spike'];
+// The tags of every administrative write: budgeted by its profile, and a write for the write target.
+const WRITE_TAGS = { kind: 'budgeted', op: 'write' };
 const utils = new Utils();
 const baseUrl = utils.getBaseHttpUrl();
 const adminToken = utils.getEnv('IAM_ADMIN_TOKEN');
@@ -21,9 +28,9 @@ const refusedToken = utils.getEnv('IAM_NO_RIGHTS_TOKEN');
 // every profile (the management iterations of a profile run in the scenario `<profile>_management`).
 function writeLatencyThresholds() {
   const target = [`p(99)<${WRITE_P99_TARGET_MS}`];
-  const thresholds = { 'http_req_duration{kind:write}': target };
+  const thresholds = { 'http_req_duration{op:write}': target };
   PROFILES.forEach(profile => {
-    thresholds[`http_req_duration{scenario:${profile}_management,kind:write}`] = target;
+    thresholds[`http_req_duration{scenario:${profile}_management,op:write}`] = target;
   });
   return thresholds;
 }
@@ -55,7 +62,7 @@ function permissionsWrite(roleId, version, mode) {
   for (let attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt += 1) {
     response = http.put(`${baseUrl}/roles/${roleId}/permissions`, JSON.stringify({ keys: [] }), {
       headers: writeHeaders({ 'If-Match': version, Prefer: `wait=${mode}` }),
-      tags: { kind: 'write', mode },
+      tags: { ...WRITE_TAGS, mode },
     });
     if (response.status !== 409) {
       break;
@@ -72,7 +79,7 @@ export function management() {
     JSON.stringify({ name, description: 'load test' }),
     {
       headers: writeHeaders({ 'Idempotency-Key': `load-${name}` }),
-      tags: { kind: 'write', mode: 'create' },
+      tags: { ...WRITE_TAGS, mode: 'create' },
     }
   );
   verify(created, 'role is created (status 201)', res => res.status === 201);
