@@ -1,10 +1,14 @@
 //! PostgreSQL pool factory and the migrations embedded in the binary.
 
 use std::str::FromStr as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+use self::retirement::Retirement;
+use crate::clock::SystemClock;
 
 /// Every migration of the `migrations/` directory at the workspace root, embedded at compile time.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -19,19 +23,13 @@ pub const MAX_STATEMENT_TIMEOUT: Duration = Duration::from_hours(24 * 24);
 
 /// How long a connection of the pool lives: 30 minutes, the default of sqlx.
 ///
-/// A connection that reached it is closed when it goes back to the pool or when the reaper of the
-/// pool finds it idle.
+/// A connection that reached it is closed when it goes back to the pool, one at a time (see
+/// [`connect_lazy`]), or when the reaper of the pool finds it idle for a whole lifetime.
 pub const POOL_MAX_LIFETIME: Duration = Duration::from_mins(30);
 
 /// Shortest lifetime [`connect_lazy`] gives a connection. The reaper of the pool runs once per
 /// lifetime, so a zero lifetime would keep it running without a pause.
 pub const MIN_POOL_MAX_LIFETIME: Duration = Duration::from_millis(100);
-
-/// The warm floor of the pool: the connections that sqlx keeps open while the pool is quiet.
-///
-/// When a connection reaches its lifetime, sqlx opens its replacement in the background, so the
-/// first query after a long idle period does not open a connection itself (#23).
-pub const WARM_CONNECTIONS: u32 = 1;
 
 /// Settings of the PostgreSQL pool.
 ///
@@ -40,7 +38,8 @@ pub const WARM_CONNECTIONS: u32 = 1;
 pub struct PostgresSettings {
     /// `postgres://` or `postgresql://` URL of the database.
     pub url: String,
-    /// Upper bound of open connections.
+    /// Upper bound of open connections, and the number of connections the pool keeps open once it
+    /// opened them (see [`connect_lazy`]).
     pub max_connections: u32,
     /// How long a caller waits for a free connection.
     pub acquire_timeout: Duration,
@@ -48,21 +47,35 @@ pub struct PostgresSettings {
     /// [`MIN_STATEMENT_TIMEOUT`] and [`MAX_STATEMENT_TIMEOUT`].
     pub statement_timeout: Duration,
     /// How long a connection lives; [`POOL_MAX_LIFETIME`] in production, and never below
-    /// [`MIN_POOL_MAX_LIFETIME`]. A test shortens it to age the connections out on purpose.
+    /// [`MIN_POOL_MAX_LIFETIME`]. A test shortens it to age the connections out on purpose. It is
+    /// also how long a connection may stay idle before the reaper closes it.
     pub max_lifetime: Duration,
 }
 
 /// Builds the pool without opening a connection, so the service starts while the database is down.
 ///
-/// An idle connection stays open until its lifetime (`settings.max_lifetime`) ends (story 1.5 of
-/// #23): the default idle timeout of 10 minutes closed every connection of a quiet pool, so the
-/// first event after a long idle period paid for new connections, their authentication and their
-/// prepared statements. The pool also keeps [`WARM_CONNECTIONS`] open: without that floor the
-/// reaper of sqlx closed every idle connection that reached its lifetime and opened none, so a
-/// quiet pool was empty again after its lifetime. With the floor, sqlx opens the replacement in
-/// the background as soon as it closes an expired connection, both in the reaper and when an
-/// expired connection goes back to the pool. Nothing is opened before the first query: the pool
-/// stays lazy.
+/// A connection lives `settings.max_lifetime` (never below [`MIN_POOL_MAX_LIFETIME`]), and the
+/// pool pays for its replacement in the background, so the first event after a quiet period never
+/// opens a connection itself (FR-9 of #23):
+///
+/// - The pool keeps `settings.max_connections` open once it opened them (`min_connections` equal
+///   to `max_connections`), and sqlx opens the replacement of a closed connection in the
+///   background. With a warm floor of one connection, a quiet pool shrank to the connections of the
+///   tasks that kept polling (the relay holds two), and the first revocation after the quiet period
+///   (the consumer's apply transaction, the relay's batch transaction and its queries, beside the
+///   other singleton tasks) opened the others itself: TCP, SCRAM authentication and the start of a
+///   server process, 200 to 430 ms in a debug build on the CI runner.
+/// - A connection that reached its lifetime is closed when it goes back to the pool, and only
+///   while no other retirement is still being replaced (`Retirement`); the others stay in use and
+///   retire at a later return. sqlx's own lifetime closed every expired connection at its return,
+///   so connections opened together retired together and left the pool short of idle connections
+///   until their replacements were open.
+/// - A connection that stayed idle for a whole lifetime is closed by the reaper of sqlx, which
+///   reopens the pool one connection at a time; a connection is never closed for its age on the
+///   way to a query. The default idle timeout of 10 minutes is not used (story 1.5 of #23): it
+///   emptied a quiet pool.
+///
+/// Nothing is opened before the first query: the pool stays lazy.
 ///
 /// # Errors
 ///
@@ -71,13 +84,40 @@ pub fn connect_lazy(settings: &PostgresSettings) -> Result<PgPool, sqlx::Error> 
     let timeout = statement_timeout_millis(settings.statement_timeout);
     let options =
         PgConnectOptions::from_str(&settings.url)?.options([("statement_timeout", timeout)]);
+    let lifetime = pool_lifetime(settings.max_lifetime);
+    let retirement = Arc::new(Retirement::new(
+        SystemClock,
+        lifetime,
+        replacement_pause(settings.acquire_timeout, lifetime),
+    ));
+    let on_connect = Arc::clone(&retirement);
     Ok(PgPoolOptions::new()
         .max_connections(settings.max_connections)
         .acquire_timeout(settings.acquire_timeout)
-        .min_connections(WARM_CONNECTIONS)
-        .max_lifetime(settings.max_lifetime.max(MIN_POOL_MAX_LIFETIME))
-        .idle_timeout(None)
+        .min_connections(settings.max_connections)
+        .max_lifetime(None)
+        .idle_timeout(lifetime)
+        .after_connect(move |_connection, _metadata| {
+            on_connect.connected();
+            Box::pin(std::future::ready(Ok(())))
+        })
+        .after_release(move |_connection, metadata| {
+            let kept = !retirement.retires(metadata.age);
+            Box::pin(std::future::ready(Ok(kept)))
+        })
         .connect_lazy_with(options))
+}
+
+/// The lifetime of a connection: `max_lifetime`, never below [`MIN_POOL_MAX_LIFETIME`].
+fn pool_lifetime(max_lifetime: Duration) -> Duration {
+    max_lifetime.max(MIN_POOL_MAX_LIFETIME)
+}
+
+/// How long the retirement of a connection waits for its replacement before the next connection
+/// may retire without one: the time a caller waits for a connection, which bounds the opening of a
+/// connection, and never more than half a lifetime.
+fn replacement_pause(acquire_timeout: Duration, lifetime: Duration) -> Duration {
+    acquire_timeout.min(lifetime.checked_div(2).unwrap_or(lifetime))
 }
 
 /// The `statement_timeout` value in whole milliseconds, never 0 and never above the maximum.
@@ -87,6 +127,8 @@ fn statement_timeout_millis(timeout: Duration) -> String {
         .as_millis()
         .to_string()
 }
+
+mod retirement;
 
 #[cfg(test)]
 mod tests;

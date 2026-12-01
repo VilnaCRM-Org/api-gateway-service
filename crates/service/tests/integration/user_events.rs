@@ -24,6 +24,7 @@ use iam_domain::{
     AccessToken, AccessTokenParts, RouteHost, SessionId, SubjectId, SubjectRef, TokenId,
     UserEventRecord, UserEventSource, UserEventSourceError,
 };
+use iam_infrastructure::{KrafkaPolicyLogProducer, RelayMode};
 use krafka::{Kafka, Record};
 use service::bootstrap::{
     Adapters, TaskMode, TaskStop, TaskSupervisor, UserEventAdapters, bootstrap_with_routes,
@@ -108,12 +109,26 @@ async fn create_topics(topics: &Topics) {
 }
 
 /// The production wiring on `config`, whose relay publishes to the topics of the test without the
-/// gates of the anti-entropy task.
+/// gates of the anti-entropy task, through a transactional producer of its own.
+///
+/// The production relay uses the transactional id `iam-relay`, which one relay of the fleet holds
+/// at a time. Tests run in parallel, so with that id the relays of two tests fenced each other:
+/// each new producer session of one test fenced the session of the other, whose next publication
+/// failed and was sent again after a takeover, a few hundred milliseconds later (#23).
 async fn wired(config: &Config) -> Adapters {
     let mut adapters = Adapters::connect(config).await.unwrap();
     if let Some(relay) = adapters.outbox_relay.as_mut() {
         relay.anti_entropy = None;
         relay.ports.inspector = Arc::new(FakeTopicInspector::passing());
+        relay.ports.producer = Arc::new(
+            KrafkaPolicyLogProducer::new(
+                &config.kafka,
+                RelayMode::Transactional {
+                    transaction_timeout: config.relay.transaction_timeout,
+                },
+            )
+            .with_transactional_id(format!("iam-it-relay-{}", UuidV7Generator.generate())),
+        );
     }
     adapters
 }

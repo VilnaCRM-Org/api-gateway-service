@@ -100,7 +100,8 @@ impl OutboxStore for SlowCleanupStore {
 const WARM_CONNECTIONS: u32 = 3;
 
 /// A pool on the database of `pool` that keeps its idle connections like the pool of the service
-/// (`connect_lazy`, story 1.5 of #23: no idle timeout), with [`WARM_CONNECTIONS`] already open.
+/// (`connect_lazy`, story 1.5 of #23: no idle timeout shorter than the 30-minute lifetime), with
+/// [`WARM_CONNECTIONS`] already open.
 ///
 /// The pool of `sqlx::test` closes a connection after one second idle. The test pauses 200 ms
 /// between batches and the cleanup holds a connection only every 1.5 s, so that pool kept closing

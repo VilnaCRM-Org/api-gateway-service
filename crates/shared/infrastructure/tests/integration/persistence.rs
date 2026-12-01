@@ -4,6 +4,7 @@ use shared_infrastructure::persistence::{
     MIGRATOR, POOL_MAX_LIFETIME, PostgresSettings, connect_lazy,
 };
 use sqlx::pool::PoolConnection;
+use sqlx::types::time::OffsetDateTime;
 use sqlx::{PgPool, Postgres, Row as _};
 use tokio::time::Instant;
 
@@ -175,4 +176,101 @@ async fn the_pool_never_holds_more_connections_than_max_connections() {
     assert!(matches!(second, Err(sqlx::Error::PoolTimedOut)));
     assert!(waited >= acquire_timeout, "{waited:?}");
     assert!(third.is_ok());
+}
+
+/// The connections the revocation path of IAM holds at once: the apply transaction of the User
+/// service consumer, and the batch transaction of the outbox relay with one query of the batch
+/// beside it.
+const PATH_CONNECTIONS: u32 = 3;
+
+/// The connections opened together in the retirement test.
+const TOGETHER: u32 = 4;
+
+/// The lifetime of a connection in the idle test: short, so that the test ages every connection
+/// out several times.
+const SHORT_LIFETIME: Duration = Duration::from_secs(1);
+
+/// The backend start of the server process behind `connection` and whether it is later than
+/// `since`.
+async fn opened_after(connection: &mut PoolConnection<Postgres>, since: OffsetDateTime) -> bool {
+    sqlx::query_scalar(
+        "SELECT backend_start > $1 FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+    )
+    .bind(since)
+    .fetch_one(&mut **connection)
+    .await
+    .unwrap()
+}
+
+/// FR-9 of #23: after a quiet period in which every connection reached its lifetime, the pool still
+/// holds an idle connection for every connection that the revocation path holds at once, so none of
+/// them is opened on the path. With a warm floor of one connection the pool was down to that one
+/// after the idle, and the path opened the others itself (TCP, SCRAM authentication and the start of
+/// a server process), which took 200 to 430 ms on the CI runner.
+#[tokio::test]
+async fn a_quiet_pool_whose_connections_reached_their_lifetime_serves_the_path_without_connecting()
+{
+    let settings = PostgresSettings {
+        max_connections: 10,
+        max_lifetime: SHORT_LIFETIME,
+        ..support::postgres_settings()
+    };
+    let pool = connect_lazy(&settings).unwrap();
+    let mut warm = Vec::new();
+    for _ in 0..PATH_CONNECTIONS {
+        warm.push(acquire_patiently(&pool).await.unwrap());
+    }
+    drop(warm);
+
+    tokio::time::sleep(SHORT_LIFETIME.saturating_mul(4)).await;
+    let observer = support::postgres_settings();
+    let since: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&connect_lazy(&observer).unwrap())
+        .await
+        .unwrap();
+    let mut path = Vec::new();
+    for _ in 0..PATH_CONNECTIONS {
+        path.push(acquire_patiently(&pool).await.unwrap());
+    }
+    let mut opened_on_the_path = 0;
+    for connection in &mut path {
+        if opened_after(connection, since).await {
+            opened_on_the_path += 1;
+        }
+    }
+
+    assert_eq!(
+        opened_on_the_path, 0,
+        "the path opened {opened_on_the_path} of its {PATH_CONNECTIONS} connections after the idle"
+    );
+}
+
+/// FR-9 of #23: connections opened together reach their lifetime together, and when they go back
+/// to the pool together only one of them retires; the others stay idle and retire at later
+/// returns, so the pool never waits for several replacements at once. sqlx's own lifetime closed
+/// all of them at their return and left the pool without an idle connection until the
+/// replacements were open.
+#[tokio::test]
+async fn connections_that_reached_their_lifetime_together_retire_one_at_a_time() {
+    let lifetime = Duration::from_millis(300);
+    let settings = PostgresSettings {
+        max_connections: 10,
+        max_lifetime: lifetime,
+        ..support::postgres_settings()
+    };
+    let pool = connect_lazy(&settings).unwrap();
+    let mut together = Vec::new();
+    for _ in 0..TOGETHER {
+        together.push(acquire_patiently(&pool).await.unwrap());
+    }
+
+    tokio::time::sleep(lifetime.saturating_mul(2)).await;
+    drop(together);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let idle = pool.num_idle();
+    assert!(
+        idle >= usize::try_from(TOGETHER - 1).unwrap(),
+        "only {idle} of {TOGETHER} connections were idle after they went back together"
+    );
 }

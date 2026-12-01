@@ -24,6 +24,8 @@ use axum::http::StatusCode;
 use krafka::{Kafka, Record};
 use service::bootstrap::gateway::apply_thread::RECLAIM_INTERVAL;
 use service::config::DEFAULT_KAFKA_FETCH_MAX_WAIT;
+use shared_domain::Clock as _;
+use shared_infrastructure::clock::SystemClock;
 use sqlx::PgPool;
 use sqlx::types::time::OffsetDateTime;
 use tokio::runtime::Builder;
@@ -251,8 +253,9 @@ async fn the_p99_from_acknowledgement_to_enforcement_stays_below_one_second(pool
 const IDLE_POOL_LIFETIME: Duration = Duration::from_secs(1);
 
 /// How long the idle shape leaves the pipeline without a record: more than three
-/// [`IDLE_POOL_LIFETIME`]s, so the reaper of the pool, which runs once per lifetime, has closed
-/// every connection that was idle when the idle began, and many times the relay's
+/// [`IDLE_POOL_LIFETIME`]s, so every connection that was open when the idle began has reached its
+/// lifetime and been retired, at a return to the pool or by the reaper of the pool, which runs once
+/// per lifetime, and many times the relay's
 /// `POLL_INTERVAL` plus the tail's `KAFKA_FETCH_MAX_WAIT`, so every stage has gone back to
 /// waiting (story 1.5 of #23).
 const IDLE: Duration = Duration::from_secs(4);
@@ -276,6 +279,84 @@ async fn revocation_latency(rig: &Rig, pods: &[Pod], session: &str) -> Duration 
     let acknowledged = produce_acknowledged(rig, &[event]).await;
     let first = acknowledged.first().copied().unwrap();
     enforced(pods, &credential(session), StatusCode::UNAUTHORIZED, first).await
+}
+
+/// The stages of one revocation, on the clocks of the service and of the database: from the
+/// broker's acknowledgement to the consumer's apply, from there to the relay's mark of the outbox
+/// row, from there to the 401 on every pod, and the server processes started while it ran (each
+/// a connection that some pool opened).
+struct Stages {
+    applied: i128,
+    published: i128,
+    enforced: i128,
+    opened: Vec<String>,
+}
+
+impl Stages {
+    /// The stages of the revocation whose acknowledgement was at `acknowledged` and whose 401 on
+    /// every pod was seen at `enforced`; `since` is the time of the database before it was produced.
+    async fn of(
+        rig: &Rig,
+        since: OffsetDateTime,
+        acknowledged: OffsetDateTime,
+        enforced: OffsetDateTime,
+    ) -> Self {
+        let applied: OffsetDateTime =
+            sqlx::query_scalar("SELECT max(processed_at) FROM iam_inbound_events")
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
+        let published: Option<OffsetDateTime> = sqlx::query_scalar(
+            "SELECT published_at FROM iam_outbox WHERE event_type = 'iam.session.revoked' \
+             ORDER BY position DESC LIMIT 1",
+        )
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
+        let started: Vec<(OffsetDateTime, Option<String>)> = sqlx::query_as(
+            "SELECT backend_start, left(query, 40) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid() \
+             AND backend_start > $1 ORDER BY backend_start",
+        )
+        .bind(since)
+        .fetch_all(&rig.pool)
+        .await
+        .unwrap();
+        let millis = |from: OffsetDateTime, to: OffsetDateTime| {
+            to.unix_timestamp_nanos()
+                .saturating_sub(from.unix_timestamp_nanos())
+                .checked_div(1_000_000)
+                .unwrap_or_default()
+        };
+        let published = published.unwrap_or(enforced);
+        Self {
+            applied: millis(acknowledged, applied),
+            published: millis(applied, published),
+            enforced: millis(published, enforced),
+            opened: started
+                .iter()
+                .map(|(start, query)| {
+                    format!(
+                        "{} ms after the acknowledgement (last query {query:?})",
+                        millis(acknowledged, *start)
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+/// [`revocation_latency`] with the [`Stages`] of the revocation.
+async fn revocation_with_stages(rig: &Rig, pods: &[Pod], session: &str) -> (Duration, Stages) {
+    let event = revoked(rig, session).await;
+    let since = database_now(rig).await;
+    let acknowledged = produce_acknowledged(rig, &[event]).await;
+    let acknowledged_at = OffsetDateTime::from(SystemClock.now());
+    let first = acknowledged.first().copied().unwrap();
+    let latency = enforced(pods, &credential(session), StatusCode::UNAUTHORIZED, first).await;
+    let enforced_at = OffsetDateTime::from(SystemClock.now());
+    let stages = Stages::of(rig, since, acknowledged_at, enforced_at).await;
+    (latency, stages)
 }
 
 /// The current time of the database.
@@ -307,8 +388,14 @@ async fn connections_opened_since(rig: &Rig, since: OffsetDateTime) -> i64 {
 /// [`FR_9_IDLE_EXPIRY_BUDGET`].
 /// The connections that were idle when the idle began reach their lifetime during it and are
 /// replaced: the test asserts that connections were opened during the idle, so the expiry the
-/// production pool meets after 30 quiet minutes did happen, and the warm floor of the pool
-/// (`WARM_CONNECTIONS`) opens the replacement in the background instead of on the event.
+/// production pool meets after 30 quiet minutes did happen. The pool pays for the expiry in the
+/// background: it keeps every connection it opened (`min_connections` equal to
+/// `DATABASE_MAX_CONNECTIONS`) and retires the connections that reached their lifetime one at a
+/// time, so the revocation finds an idle connection for each one it holds while a replacement is
+/// opened. With a warm floor of one connection, and with sqlx closing every expired connection at
+/// its return, the pool was short of idle connections after the idle and the revocation opened them
+/// itself: 200 to 430 ms on the CI runner. The test prints the stages of that revocation and the
+/// connections opened while it ran.
 ///
 /// The Kafka clients cannot be aged out the same way: `connections_max_idle` and
 /// `metadata_topic_cache_ttl` are fixed to "keep" inside the Kafka adapter of IAM and are not part
@@ -358,11 +445,15 @@ async fn a_revocation_after_an_idle_period_is_enforced_within_the_budget(pool: P
         replaced > 0,
         "no connection of the pool reached its lifetime during the idle"
     );
-    let latency = revocation_latency(&rig, &pods, after_idle).await;
+    let (latency, stages) = revocation_with_stages(&rig, &pods, after_idle).await;
     let added = latency.saturating_sub(warmed);
 
     eprintln!(
         "NFR-19 compose measurement (after {IDLE:?} idle, pool lifetime {IDLE_POOL_LIFETIME:?}, {replaced} connections replaced, 1 event): acknowledgement to 401 on every pod {latency:?}, warm median {warmed:?} of {WARM_SAMPLES}, added by the idle {added:?}; test budget {NFR_19_TEST_BUDGET:?}, FR-9 idle budget {FR_9_IDLE_EXPIRY_BUDGET:?}"
+    );
+    eprintln!(
+        "NFR-19 compose stages (after {IDLE:?} idle): acknowledgement to apply {} ms, apply to the relay's mark {} ms, mark to 401 on every pod {} ms; connections opened while it ran: {:?}",
+        stages.applied, stages.published, stages.enforced, stages.opened
     );
     assert_applied_once(&rig, i64::try_from(idle.len()).unwrap()).await;
     assert!(
