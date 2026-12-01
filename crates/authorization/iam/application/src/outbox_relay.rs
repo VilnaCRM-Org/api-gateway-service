@@ -1,11 +1,15 @@
 //! The `OutboxRelay` singleton that publishes the outbox to Kafka (FR-46, FR-47, NFR-26).
 //!
 //! It publishes every row in `(policy_version, seq)` order inside a batch fenced by the advisory
-//! lock, and deletes what it published a week ago.
+//! lock. The check of the topic configuration and the deletion of what it published a week ago run
+//! beside the batches, in [`RelayInspection`] and [`RelayCleanup`] (story 1.3 of #23), so a row
+//! committed while either runs is still published at the next wake-up.
 //!
 //! One relay leads the fleet. A replica that starts to lead takes the relay over: it increments
 //! `iam_policy_epoch.relay_epoch`, publishes the latest state of every key again under the new
-//! epoch and only then continues with the unpublished rows.
+//! epoch and only then continues with the unpublished rows. A takeover whose republication failed
+//! is finished under the same epoch by the next batch, as long as no other relay took over since,
+//! so the epoch rises once per real change of leader.
 //!
 //! Every record carries the epoch in its `iam-relay-epoch` header, and the marks of a leader that
 //! was replaced are refused, so a zombie relay's late batch can neither win a key nor mark a row.
@@ -15,7 +19,8 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     KafkaTopicInspector, LeaderBatch, OutboxRow, OutboxStore, PolicyLogError, PolicyLogProducer,
-    PolicyLogRecord, PublishedRow, RelayEpoch, RepositoryError, SingletonLeadership, SingletonTask,
+    PolicyLogRecord, PublishedRow, RelayEpoch, RelayTakeover, RepositoryError, SingletonLeadership,
+    SingletonTask,
 };
 use shared_domain::{BoxError, Clock};
 use tokio::sync::{Notify, watch};
@@ -41,18 +46,21 @@ pub struct OutboxRelaySettings {
     pub retention: Duration,
     /// How often the cleanup runs.
     pub cleanup_every: Duration,
+    /// The most rows that one statement of the cleanup deletes; at least 1.
+    pub cleanup_chunk: u32,
     /// How long a verdict on the topic configuration is trusted before the cluster is asked again.
     pub verdict_ttl: Duration,
 }
 
 impl Default for OutboxRelaySettings {
-    /// 500 rows per batch, a week of retention, a cleanup and a configuration check every minute
-    /// and every 5 seconds.
+    /// 500 rows per batch, a week of retention, a cleanup of at most 5,000 rows per statement every
+    /// minute, and a configuration verdict trusted for 5 seconds.
     fn default() -> Self {
         Self {
             batch_size: 500,
             retention: PUBLISHED_RETENTION,
             cleanup_every: Duration::from_mins(1),
+            cleanup_chunk: 5_000,
             verdict_ttl: Duration::from_secs(5),
         }
     }
@@ -86,6 +94,58 @@ struct Judgement {
     allowed: bool,
 }
 
+/// The last verdict on the configuration of the topics, shared by the relay, which trusts it for
+/// `verdict_ttl`, and the [`RelayInspection`] task, which renews it before it expires.
+#[derive(Debug, Default)]
+pub struct TopicVerdict {
+    judgement: Mutex<Option<Judgement>>,
+}
+
+impl TopicVerdict {
+    /// The verdict at `now` while it is younger than `ttl`.
+    fn recent(&self, now: SystemTime, ttl: Duration) -> Option<bool> {
+        let judgement = (*locked(&self.judgement))?;
+        let age = now.duration_since(judgement.at).ok()?;
+        (age < ttl).then_some(judgement.allowed)
+    }
+
+    fn record(&self, at: SystemTime, allowed: bool) {
+        *locked(&self.judgement) = Some(Judgement { at, allowed });
+    }
+}
+
+/// Asks the cluster about the configuration of the topics at `now` and keeps the answer in
+/// `verdict`.
+async fn judge(
+    inspector: &dyn KafkaTopicInspector,
+    verdict: &TopicVerdict,
+    now: SystemTime,
+) -> Result<bool, BoxError> {
+    let inspected = inspector.inspect().await?;
+    let allowed = inspected.passed();
+    if !allowed {
+        log_misconfiguration(&inspected.describe());
+    }
+    verdict.record(now, allowed);
+    Ok(allowed)
+}
+
+/// A takeover whose epoch is incremented and whose republication is not yet done.
+#[derive(Debug, Clone)]
+struct Takeover {
+    epoch: RelayEpoch,
+    republish: Vec<OutboxRow>,
+}
+
+impl From<RelayTakeover> for Takeover {
+    fn from(takeover: RelayTakeover) -> Self {
+        Self {
+            epoch: takeover.epoch,
+            republish: takeover.republish,
+        }
+    }
+}
+
 /// The relay task: dispatches one fenced batch per poll.
 #[derive(Debug)]
 pub struct OutboxRelay {
@@ -93,8 +153,8 @@ pub struct OutboxRelay {
     clock: Arc<dyn Clock>,
     settings: OutboxRelaySettings,
     held: Mutex<Option<RelayEpoch>>,
-    judged: Mutex<Option<Judgement>>,
-    cleaned: Mutex<Option<SystemTime>>,
+    unfinished: Mutex<Option<Takeover>>,
+    judged: Arc<TopicVerdict>,
     sampled: Mutex<Option<SystemTime>>,
     leading: Arc<watch::Sender<bool>>,
     hold: Option<Arc<TopicAheadHold>>,
@@ -120,10 +180,6 @@ fn log_held_back() {
 
 fn log_takeover(epoch: RelayEpoch) {
     tracing::info!(epoch = epoch.value(), "the relay took over");
-}
-
-fn log_deleted(deleted: u64) {
-    tracing::debug!(deleted, "published outbox rows deleted");
 }
 
 /// The metric event `outbox_oldest_unpublished_seconds`: how long the oldest row has waited.
@@ -159,6 +215,12 @@ impl OutboxRelay {
     /// lock of its batches is taken on.
     pub const TASK: SingletonTask = SingletonTask::new("outbox-relay", 7_004);
 
+    /// The constant of the lease that keeps the relay on one replica across its batches (FR-6 of
+    /// #23); the leadership of the relay takes it as a session lock next to the lock of [`TASK`].
+    ///
+    /// [`TASK`]: Self::TASK
+    pub const LEASE_KEY: i64 = 7_005;
+
     /// A relay over `ports`. `leading` tells the listener of the wake-up whether this replica
     /// leads: `true` while it leads the batches, `false` once another replica does.
     #[must_use]
@@ -173,8 +235,8 @@ impl OutboxRelay {
             clock,
             settings,
             held: Mutex::new(None),
-            judged: Mutex::new(None),
-            cleaned: Mutex::new(None),
+            unfinished: Mutex::new(None),
+            judged: Arc::new(TopicVerdict::default()),
             sampled: Mutex::new(None),
             leading,
             hold: None,
@@ -250,32 +312,23 @@ impl OutboxRelay {
         SingletonLoop::new(Self::TASK, poll, leadership, clock, Arc::new(self)).with_wake(wake)
     }
 
-    /// Whether the configuration of the topics allows publishing now; the cluster is asked at most
-    /// once per `verdict_ttl`.
+    /// The same relay, which shares its verdict on the topics with a [`RelayInspection`] task
+    /// that renews it outside the batches.
+    #[must_use]
+    pub fn with_verdict(mut self, verdict: Arc<TopicVerdict>) -> Self {
+        self.judged = verdict;
+        self
+    }
+
+    /// Whether the configuration of the topics allows publishing now. The verdict is trusted for
+    /// `verdict_ttl`; the inspection task renews it before then, and a batch asks the cluster
+    /// itself only when no verdict is recent (the first batch, or an inspection that is late).
     async fn configuration_allows(&self) -> Result<bool, BoxError> {
         let now = self.clock.now();
-        match self.recent_judgement(now) {
+        match self.judged.recent(now, self.settings.verdict_ttl) {
             Some(allowed) => Ok(allowed),
-            None => self.judge(now).await,
+            None => judge(self.ports.inspector.as_ref(), &self.judged, now).await,
         }
-    }
-
-    /// The last judgement, while it is younger than `verdict_ttl`.
-    fn recent_judgement(&self, now: SystemTime) -> Option<bool> {
-        let judgement = (*locked(&self.judged))?;
-        let age = now.duration_since(judgement.at).ok()?;
-        (age < self.settings.verdict_ttl).then_some(judgement.allowed)
-    }
-
-    /// Asks the cluster and remembers the answer.
-    async fn judge(&self, now: SystemTime) -> Result<bool, BoxError> {
-        let verdict = self.ports.inspector.inspect().await?;
-        let allowed = verdict.passed();
-        if !allowed {
-            log_misconfiguration(&verdict.describe());
-        }
-        *locked(&self.judged) = Some(Judgement { at: now, allowed });
-        Ok(allowed)
     }
 
     /// The epoch this replica publishes under; a replica that is not the latest leader takes the
@@ -285,7 +338,7 @@ impl OutboxRelay {
         if self.holds(current) {
             Ok(current)
         } else {
-            self.take_over().await
+            self.take_over(current).await
         }
     }
 
@@ -293,14 +346,34 @@ impl OutboxRelay {
         *locked(&self.held) == Some(epoch)
     }
 
-    /// Increments the relay epoch and publishes the latest state of every key under it.
-    async fn take_over(&self) -> Result<RelayEpoch, BoxError> {
-        let takeover = self.ports.store.take_over_relay().await?;
+    /// Increments the relay epoch and publishes the latest state of every key under it; a
+    /// takeover of this replica that is still `current` and failed before its republication was
+    /// done is finished instead, without a second increment.
+    async fn take_over(&self, current: RelayEpoch) -> Result<RelayEpoch, BoxError> {
+        let takeover = match self.unfinished_at(current) {
+            Some(takeover) => takeover,
+            None => self.start_takeover().await?,
+        };
         self.publish_in_chunks(&takeover.republish, takeover.epoch)
             .await?;
+        *locked(&self.unfinished) = None;
         *locked(&self.held) = Some(takeover.epoch);
         log_takeover(takeover.epoch);
         Ok(takeover.epoch)
+    }
+
+    /// The unfinished takeover of this replica when its epoch is still `current`.
+    fn unfinished_at(&self, current: RelayEpoch) -> Option<Takeover> {
+        locked(&self.unfinished)
+            .clone()
+            .filter(|takeover| takeover.epoch == current)
+    }
+
+    /// Increments the epoch and remembers the takeover until its republication is done.
+    async fn start_takeover(&self) -> Result<Takeover, BoxError> {
+        let takeover = Takeover::from(self.ports.store.take_over_relay().await?);
+        *locked(&self.unfinished) = Some(takeover.clone());
+        Ok(takeover)
     }
 
     async fn publish_in_chunks(
@@ -351,25 +424,15 @@ impl OutboxRelay {
         Ok(())
     }
 
-    /// A fenced producer means that a newer relay leads: the next batch takes the relay over again.
+    /// A fenced producer means that a newer producer session exists: the next batch takes the
+    /// relay over again. An unfinished takeover is kept: it is finished under its own epoch while
+    /// that is still the relay epoch, which is the case when the session that was fenced is an
+    /// older one of this replica (a replica that leads again after another one led); a relay that
+    /// really took over has moved the epoch before it opened its producer.
     fn forget_epoch_when_fenced(&self, error: &PolicyLogError) {
         if matches!(error, PolicyLogError::Fenced(_)) {
             *locked(&self.held) = None;
         }
-    }
-
-    /// Deletes the rows published before the retention, at most once per `cleanup_every`.
-    async fn clean(&self) -> Result<(), BoxError> {
-        let now = self.clock.now();
-        if self.cleaned_recently(now) {
-            return Ok(());
-        }
-        if let Some(before) = now.checked_sub(self.settings.retention) {
-            let deleted = self.ports.store.delete_published_before(before).await?;
-            log_deleted(deleted);
-        }
-        *locked(&self.cleaned) = Some(now);
-        Ok(())
     }
 
     /// Emits the age of the oldest unpublished row, at most once per
@@ -384,12 +447,6 @@ impl OutboxRelay {
             Ok(oldest) => log_oldest_unpublished(waited(now, oldest)),
             Err(error) => log_backlog_unreadable(&error),
         }
-    }
-
-    fn cleaned_recently(&self, now: SystemTime) -> bool {
-        let last = *locked(&self.cleaned);
-        last.and_then(|last| now.duration_since(last).ok())
-            .is_some_and(|age| age < self.settings.cleanup_every)
     }
 }
 
@@ -424,8 +481,7 @@ impl SingletonWork for OutboxRelay {
             .store
             .claim_unpublished(self.settings.batch_size)
             .await?;
-        self.publish(&rows, epoch).await?;
-        self.clean().await
+        self.publish(&rows, epoch).await
     }
 
     async fn on_follower(&self) {
@@ -433,6 +489,9 @@ impl SingletonWork for OutboxRelay {
         *locked(&self.checks_at_leadership) = None;
     }
 }
+
+mod upkeep;
+pub use upkeep::{RelayCleanup, RelayInspection};
 
 #[cfg(test)]
 mod tests;

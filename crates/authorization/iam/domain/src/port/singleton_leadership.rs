@@ -113,6 +113,11 @@ pub trait SingletonLeadership: std::fmt::Debug + Send + Sync {
     ///
     /// [`RepositoryError::Unavailable`] when the storage fails.
     async fn begin(&self, task: &SingletonTask) -> Result<Leadership, RepositoryError>;
+
+    /// Gives up a leadership that outlives a batch, such as a lease, so that another replica may
+    /// lead the next batch: called when the loop stops and after a run of failed batches. Does
+    /// nothing unless the leadership says otherwise.
+    async fn release(&self) {}
 }
 
 #[cfg(test)]

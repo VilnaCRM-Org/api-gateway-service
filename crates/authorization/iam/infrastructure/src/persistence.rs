@@ -14,6 +14,7 @@ pub mod gateway_precondition;
 pub mod graphql_permission;
 pub mod graphql_spec;
 pub mod idempotency;
+pub mod lease_leadership;
 pub mod maintenance_store;
 pub mod openapi_spec;
 pub mod outbox_listener;

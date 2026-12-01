@@ -860,7 +860,7 @@ pub struct KafkaArgs {
         hide_env_values = true
     )]
     pub request_timeout: Option<String>,
-    /// Pause between two attempts of a retried Kafka request (default 100ms).
+    /// Pause between two attempts of a retried Kafka request (default 20ms).
     #[arg(
         long = "kafka-retry-delay",
         env = "KAFKA_RETRY_DELAY",

@@ -245,6 +245,31 @@ fn a_tick_publishes_what_the_interval_held_back() {
 }
 
 #[test]
+fn the_time_until_a_held_back_version_is_due_counts_down_from_the_last_publication() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.builder.until_due(), None);
+    rig.apply(vec![upstream(1, 8_001)]);
+    assert_eq!(rig.builder.until_due(), None);
+
+    rig.clock.advance(Duration::from_millis(1));
+    rig.apply(vec![upstream(1, 8_002)]);
+    assert_eq!(rig.builder.until_due(), Some(Duration::from_millis(4)));
+
+    rig.clock.advance(Duration::from_millis(6));
+    assert_eq!(rig.builder.until_due(), Some(Duration::ZERO));
+    assert!(rig.builder.tick());
+    assert_eq!(rig.builder.until_due(), None);
+}
+
+#[test]
+fn a_version_applied_before_any_publication_is_due_at_once() {
+    let mut rig = Rig::new();
+    rig.builder.dirty = true;
+
+    assert_eq!(rig.builder.until_due(), Some(Duration::ZERO));
+}
+
+#[test]
 fn roles_subjects_and_the_reverse_index_follow_the_records() {
     let mut rig = Rig::new();
     rig.apply(vec![

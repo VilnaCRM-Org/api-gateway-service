@@ -14,7 +14,9 @@ use iam_application::{
     GetChangeReceiptQuery, GetIdempotentReplayQuery, GetPolicyEpochQuery,
     GetPolicyEpochQueryHandler,
 };
-use iam_application::{MaintenanceSettings, OutboxRelayPorts, OutboxRelaySettings, SingletonLoop};
+use iam_application::{
+    MaintenanceSettings, OutboxRelayPorts, OutboxRelaySettings, SingletonLoop, TopicVerdict,
+};
 use iam_domain::{BulkChunker, BulkPacing};
 use iam_domain::{Credential, PolicyDigestValue, PolicyEpochRepository, TokenRejection};
 use iam_infrastructure::BufferedRejectedAttemptLog;
@@ -837,6 +839,8 @@ fn relay_adapters() -> OutboxRelayAdapters {
             inspector: Arc::new(FakeTopicInspector::passing()),
         },
         settings: OutboxRelaySettings::default(),
+        leadership: Arc::new(FakeSingletonLeadership::leading()),
+        verdict: Arc::new(TopicVerdict::default()),
         listen_pool: sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://nobody:none@127.0.0.1:1/none")
             .unwrap(),
@@ -847,14 +851,14 @@ fn relay_adapters() -> OutboxRelayAdapters {
 }
 
 #[tokio::test]
-async fn the_serve_mode_adds_the_outbox_relay_and_its_listener() {
+async fn the_serve_mode_adds_the_outbox_relay_its_listener_inspection_and_cleanup() {
     let mut adapters = adapters();
     adapters.outbox_relay = Some(relay_adapters());
     let (stop, stopping) = watch::channel(false);
 
     let supervisor = start_tasks(&adapters, TaskMode::Serve, stopping);
 
-    assert_eq!(supervisor.len(), 6);
+    assert_eq!(supervisor.len(), 8);
     let names: Vec<_> = singleton_set(&adapters)
         .iter()
         .map(SingletonLoop::name)

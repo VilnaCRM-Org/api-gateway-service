@@ -1469,7 +1469,7 @@ fn the_kafka_defaults_are_the_documented_ones() {
     assert_eq!(kafka.client_id, "iam-control");
     assert_eq!(kafka.connect_timeout, Duration::from_secs(1));
     assert_eq!(kafka.request_timeout, Duration::from_secs(2));
-    assert_eq!(kafka.retry_delay, Duration::from_millis(100));
+    assert_eq!(kafka.retry_delay, Duration::from_millis(20));
     assert_eq!(kafka.gates, ConfigGates::Enforce);
     assert_eq!(kafka.policy_topic, "iam.policy.state.v1");
     assert_eq!(kafka.events_topic, "iam.events.v1");

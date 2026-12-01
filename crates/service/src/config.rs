@@ -1969,7 +1969,7 @@ fn kafka_timeouts(
     );
     let retry = collector.collect(
         "KAFKA_RETRY_DELAY",
-        duration(args.retry_delay.as_deref(), Duration::from_millis(100)),
+        duration(args.retry_delay.as_deref(), Duration::from_millis(20)),
     );
     collector.at_least(
         "KAFKA_REQUEST_TIMEOUT",

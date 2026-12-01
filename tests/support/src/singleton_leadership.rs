@@ -39,6 +39,8 @@ pub enum Event {
     Committed,
     /// The led batch rolled back.
     RolledBack,
+    /// The leadership was given up.
+    Released,
 }
 
 /// A leadership that follows a script of steps, then repeats its default step.
@@ -119,6 +121,10 @@ impl SingletonLeadership for FakeSingletonLeadership {
                 })))
             }
         }
+    }
+
+    async fn release(&self) {
+        self.push(Event::Released);
     }
 }
 

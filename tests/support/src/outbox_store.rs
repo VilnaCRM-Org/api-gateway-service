@@ -36,6 +36,7 @@ struct Book {
     epoch: i64,
     takeovers: u32,
     deleted_before: Vec<SystemTime>,
+    stale: u64,
     oldest_unpublished: Option<SystemTime>,
 }
 
@@ -60,6 +61,7 @@ impl FakeOutboxStore {
                 epoch: 0,
                 takeovers: 0,
                 deleted_before: Vec::new(),
+                stale: 0,
                 oldest_unpublished: None,
             }),
         }
@@ -91,6 +93,20 @@ impl FakeOutboxStore {
     pub fn with_republish(mut self, rows: Vec<OutboxRow>) -> Self {
         self.republish = rows;
         self
+    }
+
+    /// The same store holding `count` published rows past every cut-off, which deletions remove
+    /// a chunk at a time.
+    #[must_use]
+    pub fn with_stale(self, count: u64) -> Self {
+        locked(&self.book).stale = count;
+        self
+    }
+
+    /// How many stale published rows are left.
+    #[must_use]
+    pub fn stale(&self) -> u64 {
+        locked(&self.book).stale
     }
 
     /// The same store whose `operation` fails.
@@ -205,10 +221,18 @@ impl OutboxStore for FakeOutboxStore {
         Ok(())
     }
 
-    async fn delete_published_before(&self, before: SystemTime) -> Result<u64, RepositoryError> {
+    async fn delete_published_before(
+        &self,
+        before: SystemTime,
+        limit: u32,
+    ) -> Result<u64, RepositoryError> {
         self.check(Failing::Delete)?;
-        locked(&self.book).deleted_before.push(before);
-        Ok(0)
+        let mut book = locked(&self.book);
+        book.deleted_before.push(before);
+        let deleted = book.stale.min(u64::from(limit));
+        book.stale = book.stale.saturating_sub(deleted);
+        drop(book);
+        Ok(deleted)
     }
 
     async fn oldest_unpublished_at(&self) -> Result<Option<SystemTime>, RepositoryError> {

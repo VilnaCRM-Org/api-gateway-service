@@ -1,0 +1,1 @@
+DROP INDEX iam_outbox_published_at_idx;

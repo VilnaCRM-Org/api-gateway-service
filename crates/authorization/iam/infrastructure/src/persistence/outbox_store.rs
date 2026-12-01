@@ -32,11 +32,16 @@ const CLAIM: &str = "SELECT id, kind, topic, record_key, payload, policy_version
     ORDER BY policy_version, seq NULLS LAST, position
     LIMIT $1";
 
-const SELECT_EPOCH: &str = "SELECT relay_epoch FROM iam_policy_epoch WHERE id = 1";
+const SELECT_EPOCH: &str = "SELECT relay_epoch FROM iam_relay_epoch WHERE id = 1";
 
-/// The epoch is read under a share lock, so a takeover that is under way is waited for.
-const LOCK_EPOCH: &str = "SELECT relay_epoch FROM iam_policy_epoch WHERE id = 1 FOR SHARE";
+/// The epoch is read under a share lock, so a takeover that is under way is waited for: the trigger
+/// `iam_policy_epoch_copy_relay_epoch` writes the row of `iam_relay_epoch` in the transaction of
+/// the takeover. The row is not the one of `iam_policy_epoch`, which the consumer of user events
+/// holds for update for a whole batch, so the marks never wait for that batch.
+const LOCK_EPOCH: &str = "SELECT relay_epoch FROM iam_relay_epoch WHERE id = 1 FOR SHARE";
 
+/// A takeover increments the epoch of `iam_policy_epoch`, which replicas of an older release also
+/// fence on; the trigger copies it into `iam_relay_epoch`.
 const INCREMENT_EPOCH: &str =
     "UPDATE iam_policy_epoch SET relay_epoch = relay_epoch + 1 WHERE id = 1 RETURNING relay_epoch";
 
@@ -63,8 +68,14 @@ const MARK_PUBLISHED: &str = "UPDATE iam_outbox
 const OLDEST_UNPUBLISHED: &str =
     "SELECT MIN(occurred_at) FROM iam_outbox WHERE published_at IS NULL";
 
-const DELETE_PUBLISHED: &str =
-    "DELETE FROM iam_outbox WHERE published_at IS NOT NULL AND published_at < $1";
+/// One chunk of the cleanup: the oldest published rows before the cut-off, found through the
+/// partial index `iam_outbox_published_at_idx`.
+const DELETE_PUBLISHED: &str = "DELETE FROM iam_outbox WHERE id IN (
+        SELECT id FROM iam_outbox
+        WHERE published_at IS NOT NULL AND published_at < $1
+        ORDER BY published_at
+        LIMIT $2
+    )";
 
 /// A stored row that no domain value can describe.
 #[derive(Debug, thiserror::Error)]
@@ -165,9 +176,14 @@ impl PgOutboxStore {
         Ok(oldest.map(system_time))
     }
 
-    async fn remove_published(&self, before: SystemTime) -> Result<u64, RepositoryError> {
+    async fn remove_published(
+        &self,
+        before: SystemTime,
+        limit: u32,
+    ) -> Result<u64, RepositoryError> {
         let deleted = sqlx::query(DELETE_PUBLISHED)
             .bind(timestamp(before)?)
+            .bind(i64::from(limit))
             .execute(&self.pool)
             .await
             .map_err(unavailable)?;
@@ -281,8 +297,12 @@ impl OutboxStore for PgOutboxStore {
         self.store_marks(published, epoch, at).await
     }
 
-    async fn delete_published_before(&self, before: SystemTime) -> Result<u64, RepositoryError> {
-        self.remove_published(before).await
+    async fn delete_published_before(
+        &self,
+        before: SystemTime,
+        limit: u32,
+    ) -> Result<u64, RepositoryError> {
+        self.remove_published(before, limit).await
     }
 
     async fn oldest_unpublished_at(&self) -> Result<Option<SystemTime>, RepositoryError> {

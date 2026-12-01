@@ -6,6 +6,7 @@
 //! leader stopped.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{LeaderBatch, Leadership, SingletonLeadership, SingletonTask};
@@ -15,6 +16,12 @@ use tracing::Instrument as _;
 
 /// The longest interval at which a replica without the lock retries.
 pub const MAX_SINGLETON_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How many batches in a row may fail or roll back before the loop gives its leadership up.
+///
+/// A replica that cannot do the work (a broker it cannot reach, an exhausted pool) then does not
+/// keep a lease that another replica could use.
+pub const MAX_FAILED_BATCHES: u32 = 50;
 
 /// The interval of a singleton task is zero or longer than [`MAX_SINGLETON_INTERVAL`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -121,6 +128,7 @@ pub struct SingletonLoop {
     clock: Arc<dyn Clock>,
     work: Arc<dyn SingletonWork>,
     wake: Option<Arc<Notify>>,
+    failures: AtomicU32,
 }
 
 impl SingletonLoop {
@@ -140,6 +148,7 @@ impl SingletonLoop {
             clock,
             work,
             wake: None,
+            failures: AtomicU32::new(0),
         }
     }
 
@@ -165,8 +174,32 @@ impl SingletonLoop {
         self.interval
     }
 
-    /// Tries one batch: leads and runs it when the lock is free, skips it otherwise.
+    /// Tries one batch: leads and runs it when the lock is free, skips it otherwise. After
+    /// [`MAX_FAILED_BATCHES`] failed or rolled back batches in a row the leadership is given up.
     pub async fn run_batch(&self) -> BatchOutcome {
+        let outcome = self.try_batch().await;
+        self.count(outcome).await;
+        outcome
+    }
+
+    /// Counts the failed batches in a row and gives the leadership up when there are too many.
+    async fn count(&self, outcome: BatchOutcome) {
+        if !matches!(outcome, BatchOutcome::Failed | BatchOutcome::RolledBack) {
+            self.failures.store(0, Ordering::Relaxed);
+            return;
+        }
+        let failures = self
+            .failures
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        if failures >= MAX_FAILED_BATCHES {
+            self.failures.store(0, Ordering::Relaxed);
+            log_released(self.task.name(), failures);
+            self.leadership.release().await;
+        }
+    }
+
+    async fn try_batch(&self) -> BatchOutcome {
         match self.leadership.begin(&self.task).await {
             Ok(Leadership::Leader(batch)) => self.lead(batch).await,
             Ok(Leadership::Follower) => {
@@ -192,6 +225,7 @@ impl SingletonLoop {
             }
         }
         self.stop_work().await;
+        self.leadership.release().await;
     }
 
     /// Tells the work that the loop stopped, inside a `singleton.stop` span that names the task.
@@ -289,6 +323,14 @@ impl SingletonLoop {
 
 fn log_unavailable(task: &str, error: &dyn std::error::Error) {
     tracing::warn!(task, error = %error, "singleton leadership storage failed");
+}
+
+fn log_released(task: &str, failures: u32) {
+    tracing::warn!(
+        task,
+        failures,
+        "the singleton leadership is given up after failed batches"
+    );
 }
 
 fn log_rolled_back(task: &str, error: &BoxError) {

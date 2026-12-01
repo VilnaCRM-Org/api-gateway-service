@@ -17,6 +17,7 @@ use tokio::sync::{Notify, watch};
 
 use super::{
     IncompleteAcknowledgement, OutboxRelay, OutboxRelayPorts, OutboxRelaySettings, POLL_INTERVAL,
+    TopicVerdict,
 };
 use crate::singleton_loop::{BatchOutcome, SingletonWork as _};
 
@@ -337,6 +338,97 @@ async fn a_fenced_producer_makes_the_next_batch_take_the_relay_over_again() {
     assert_eq!(rig.store.unpublished(), 0);
 }
 
+fn republishing(producer: FakePolicyLogProducer) -> Rig {
+    rig(
+        FakeOutboxStore::new()
+            .with_rows(vec![row(3)])
+            .with_republish(vec![row(1), row(2)]),
+        producer,
+        FakeTopicInspector::passing(),
+        OutboxRelaySettings::default(),
+    )
+}
+
+#[tokio::test]
+async fn a_takeover_whose_republication_failed_is_finished_under_the_same_epoch() {
+    let rig = republishing(FakePolicyLogProducer::new(
+        &[Answer::Unavailable],
+        Answer::Acknowledge,
+    ));
+
+    assert!(run(&rig).await.is_err());
+    run(&rig).await.unwrap();
+
+    assert_eq!(rig.store.takeovers(), 1);
+    assert_eq!(rig.store.epoch(), 1);
+    let batches = rig.producer.batches();
+    assert_eq!(batches.len(), 3);
+    assert_eq!(batches[1].len(), 2);
+    assert_eq!(header(&batches[1][0], "iam-relay-epoch"), Some("1"));
+    assert_eq!(rig.store.published().len(), 3);
+}
+
+#[tokio::test]
+async fn a_finished_takeover_is_not_republished_by_later_batches() {
+    let rig = republishing(FakePolicyLogProducer::new(
+        &[Answer::Unavailable],
+        Answer::Acknowledge,
+    ));
+    assert!(run(&rig).await.is_err());
+    run(&rig).await.unwrap();
+
+    run(&rig).await.unwrap();
+
+    assert_eq!(rig.producer.batches().len(), 3);
+    assert_eq!(rig.store.takeovers(), 1);
+}
+
+#[tokio::test]
+async fn an_unfinished_takeover_is_started_again_when_another_relay_took_over_since() {
+    let rig = republishing(FakePolicyLogProducer::new(
+        &[Answer::Unavailable],
+        Answer::Acknowledge,
+    ));
+    assert!(run(&rig).await.is_err());
+
+    rig.store.another_relay_takes_over();
+    run(&rig).await.unwrap();
+
+    assert_eq!(rig.store.takeovers(), 2);
+    assert_eq!(rig.store.epoch(), 3);
+    let batches = rig.producer.batches();
+    assert_eq!(header(&batches[1][0], "iam-relay-epoch"), Some("3"));
+}
+
+#[tokio::test]
+async fn a_republication_fenced_by_an_older_session_of_this_replica_keeps_its_epoch() {
+    let rig = republishing(FakePolicyLogProducer::new(
+        &[Answer::Fenced],
+        Answer::Acknowledge,
+    ));
+
+    assert!(run(&rig).await.is_err());
+    run(&rig).await.unwrap();
+
+    assert_eq!(rig.store.takeovers(), 1);
+    assert_eq!(rig.store.epoch(), 1);
+}
+
+#[tokio::test]
+async fn a_republication_fenced_by_a_relay_that_took_over_starts_a_new_takeover() {
+    let rig = republishing(FakePolicyLogProducer::new(
+        &[Answer::Fenced],
+        Answer::Acknowledge,
+    ));
+    assert!(run(&rig).await.is_err());
+
+    rig.store.another_relay_takes_over();
+    run(&rig).await.unwrap();
+
+    assert_eq!(rig.store.takeovers(), 2);
+    assert_eq!(rig.store.epoch(), 3);
+}
+
 #[tokio::test]
 async fn an_incomplete_acknowledgement_marks_nothing() {
     let rig = rig(
@@ -380,49 +472,28 @@ async fn a_failing_store_fails_the_batch() {
 }
 
 #[tokio::test]
-async fn a_failing_cleanup_fails_the_batch() {
-    let rig = rig(
-        FakeOutboxStore::new().failing(Failing::Delete),
-        FakePolicyLogProducer::acknowledging(),
-        FakeTopicInspector::passing(),
-        OutboxRelaySettings::default(),
-    );
-
-    assert!(run(&rig).await.is_err());
-}
-
-#[tokio::test]
-async fn rows_published_more_than_a_week_ago_are_deleted_once_per_cleanup_period() {
-    let rig = simple(vec![]);
-
-    run(&rig).await.unwrap();
-    run(&rig).await.unwrap();
-    assert_eq!(
-        rig.store.deleted_before(),
-        [start() - Duration::from_hours(168)]
-    );
-
-    rig.clock.advance(Duration::from_secs(61));
-    run(&rig).await.unwrap();
-
-    assert_eq!(rig.store.deleted_before().len(), 2);
-}
-
-#[tokio::test]
-async fn a_retention_beyond_what_the_clock_can_reach_back_deletes_nothing() {
-    let rig = rig(
-        FakeOutboxStore::new(),
-        FakePolicyLogProducer::acknowledging(),
-        FakeTopicInspector::passing(),
-        OutboxRelaySettings {
-            retention: Duration::MAX,
-            ..OutboxRelaySettings::default()
-        },
-    );
+async fn a_batch_deletes_no_published_row() {
+    let rig = simple(vec![row(1)]);
 
     run(&rig).await.unwrap();
 
     assert_eq!(rig.store.deleted_before().len(), 0);
+}
+
+#[tokio::test]
+async fn a_verdict_renewed_outside_the_batches_is_trusted_by_them() {
+    let rig = simple(vec![]);
+    let verdict = Arc::new(TopicVerdict::default());
+    let relay = rig.relay.with_verdict(Arc::clone(&verdict));
+    verdict.record(start(), true);
+
+    relay.run(&mut NullBatch::default()).await.unwrap();
+    rig.clock.advance(Duration::from_secs(4));
+    verdict.record(rig.clock.now(), true);
+    rig.clock.advance(Duration::from_secs(4));
+    relay.run(&mut NullBatch::default()).await.unwrap();
+
+    assert_eq!(rig.inspector.inspections(), 0);
 }
 
 #[tokio::test]

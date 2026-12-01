@@ -14,8 +14,8 @@ use std::time::Duration;
 use iam_application::{
     AntiEntropyChecker, BulkChunkRouter, BulkOperationRunner, BulkRunnerPorts,
     EmitRevocationTombstonesCommandHandler, InvalidSingletonInterval, OutboxRelay,
-    PolicyMaintenance, RejectedAttemptWriter, ResyncChunkCommitter, ResyncPorts,
-    RevocationTombstoneEmitter, RoleDeletionChunkCommitter, RoleDeletionPorts,
+    PolicyMaintenance, RejectedAttemptWriter, RelayCleanup, RelayInspection, ResyncChunkCommitter,
+    ResyncPorts, RevocationTombstoneEmitter, RoleDeletionChunkCommitter, RoleDeletionPorts,
     RunMaintenanceCommandHandler, SingletonLoop,
 };
 use tokio::sync::watch;
@@ -220,14 +220,15 @@ fn anti_entropy_loop(adapters: &Adapters, anti_entropy: &AntiEntropyAdapters) ->
 }
 
 /// The loop of the outbox relay: a fenced batch every 100 ms, or as soon as the listener of
-/// `iam_outbox` reports a committed change.
+/// `iam_outbox` reports a committed change, led by the replica that holds the relay lease.
 fn relay_loop(adapters: &Adapters, relay: &OutboxRelayAdapters) -> SingletonLoop {
     let task = OutboxRelay::new(
         relay.ports.clone(),
         Arc::clone(&adapters.clock),
         relay.settings,
         Arc::clone(&relay.leading),
-    );
+    )
+    .with_verdict(Arc::clone(&relay.verdict));
     let task = match &relay.anti_entropy {
         Some(anti_entropy) => task
             .with_hold(Arc::clone(&anti_entropy.hold))
@@ -235,7 +236,7 @@ fn relay_loop(adapters: &Adapters, relay: &OutboxRelayAdapters) -> SingletonLoop
         None => task,
     };
     task.into_loop(
-        Arc::clone(&adapters.singleton_leadership),
+        Arc::clone(&relay.leadership),
         Arc::clone(&adapters.clock),
         Arc::clone(&relay.wake),
     )
@@ -332,6 +333,9 @@ pub fn start_tasks(
         if let Some(consumer) = user_events::consumer(adapters) {
             supervisor.spawn("user-event-consumer", |stop| consumer.run(stop));
         }
+        if let Some(relay) = adapters.outbox_relay.as_ref() {
+            spawn_relay_upkeep(&mut supervisor, adapters, relay);
+        }
         if let Some(relay) = adapters.outbox_relay.clone() {
             // The listener writes inside an `outbox.listener` span, so its entries are told apart
             // from those of a request.
@@ -343,6 +347,42 @@ pub fn start_tasks(
     }
     log_started(mode, supervisor.len());
     supervisor
+}
+
+/// Starts the inspection of the topics and the cleanup of the outbox beside the relay batches;
+/// both work only while this replica leads the relay (story 1.3 of #23).
+fn spawn_relay_upkeep(
+    supervisor: &mut TaskSupervisor,
+    adapters: &Adapters,
+    relay: &OutboxRelayAdapters,
+) {
+    let inspection = RelayInspection::new(
+        Arc::clone(&relay.ports.inspector),
+        Arc::clone(&adapters.clock),
+        Arc::clone(&relay.verdict),
+        &relay.settings,
+        relay.leading.subscribe(),
+    );
+    // Each task writes inside a span that names it, so its entries are told apart from those of a
+    // request.
+    supervisor.spawn("outbox-relay-inspection", |stop| {
+        inspection.run(stop).instrument(tracing::info_span!(
+            "outbox.inspection",
+            task = "outbox-relay-inspection"
+        ))
+    });
+    let cleanup = RelayCleanup::new(
+        Arc::clone(&relay.ports.store),
+        Arc::clone(&adapters.clock),
+        relay.settings,
+        relay.leading.subscribe(),
+    );
+    supervisor.spawn("outbox-relay-cleanup", |stop| {
+        cleanup.run(stop).instrument(tracing::info_span!(
+            "outbox.cleanup",
+            task = "outbox-relay-cleanup"
+        ))
+    });
 }
 
 fn log_started(mode: TaskMode, tasks: usize) {

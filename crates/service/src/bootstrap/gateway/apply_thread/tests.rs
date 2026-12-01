@@ -668,3 +668,52 @@ async fn a_thread_without_a_board_publishes_as_before() {
     assert_eq!(cell.current().unwrap().version(), version(4));
     assert!(thread.stop());
 }
+
+/// A running thread whose builder measures its interval on the returned clock.
+fn clocked() -> (ApplyThread, Arc<FakeBootClock>, Arc<ArcSwapPolicySnapshot>) {
+    let clock = Arc::new(FakeBootClock::new());
+    let cell = Arc::new(ArcSwapPolicySnapshot::deferred());
+    let ports = SnapshotPorts {
+        codec: Arc::new(JsonStateRecordCodec),
+        digest: Arc::new(Sha256PolicyDigest),
+        compiler: Arc::new(MatchitRouteTableCompiler),
+        boot_clock: Arc::<FakeBootClock>::clone(&clock),
+    };
+    let builder = PolicySnapshotBuilder::new(ports, Arc::clone(&cell), PUBLISH_INTERVAL);
+    let (thread, _death) = ApplyThread::spawn(builder, Arc::clone(&cell)).unwrap();
+    (thread, clock, cell)
+}
+
+#[tokio::test]
+async fn a_version_held_back_by_the_interval_is_published_at_its_due_time_not_on_the_next_tick() {
+    let (thread, clock, cell) = clocked();
+    let state = BootstrapSnapshot {
+        log_epoch: LogEpoch::new(1).unwrap(),
+        ..empty_state(3)
+    };
+    thread.install(state).await.unwrap();
+    let digest = subject_digest();
+    let result = TailApplier::apply(
+        &thread,
+        vec![subject_row(10, 4, digest), head_row(11, 4, digest, digest)],
+    )
+    .await;
+    assert_eq!(result, ApplyResult::Applied);
+    assert_eq!(cell.current().unwrap().version(), version(3));
+
+    let started = tokio::time::Instant::now();
+    clock.advance(PUBLISH_INTERVAL);
+    wait_until(|| {
+        cell.current()
+            .is_some_and(|snapshot| snapshot.version() == version(4))
+    });
+    let waited = started.elapsed();
+
+    println!("published {waited:?} after the version fell due");
+    assert!(
+        waited < super::RECLAIM_INTERVAL.saturating_sub(Duration::from_millis(10)),
+        "published {waited:?} after it fell due, the tick is {:?}",
+        super::RECLAIM_INTERVAL
+    );
+    assert!(thread.stop());
+}

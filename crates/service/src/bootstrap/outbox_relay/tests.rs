@@ -1,11 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iam_application::{OutboxRelayPorts, OutboxRelaySettings};
+use iam_application::{OutboxRelayPorts, OutboxRelaySettings, TopicVerdict};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use test_support::outbox_store::FakeOutboxStore;
 use test_support::policy_log_producer::FakePolicyLogProducer;
+use test_support::singleton_leadership::FakeSingletonLeadership;
 use test_support::topic_inspector::FakeTopicInspector;
 use tokio::sync::{Notify, watch};
 
@@ -28,6 +29,8 @@ fn adapters() -> OutboxRelayAdapters {
             inspector: Arc::new(FakeTopicInspector::passing()),
         },
         settings: OutboxRelaySettings::default(),
+        leadership: Arc::new(FakeSingletonLeadership::leading()),
+        verdict: Arc::new(TopicVerdict::default()),
         listen_pool: unreachable_pool(),
         wake: Arc::new(Notify::new()),
         leading: Arc::new(watch::channel(false).0),

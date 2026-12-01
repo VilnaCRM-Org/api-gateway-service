@@ -54,6 +54,7 @@ pub use persistence::change_receipt::PgChangeReceiptRepository;
 pub use persistence::graphql_permission::PgGraphQlPermissionRepository;
 pub use persistence::graphql_spec::PgGraphQlSpecRepository;
 pub use persistence::idempotency::PgIdempotencyRepository;
+pub use persistence::lease_leadership::PgLeaseLeadership;
 pub use persistence::maintenance_store::PgMaintenanceStore;
 pub use persistence::openapi_spec::PgOpenApiSpecRepository;
 pub use persistence::outbox_listener::PgOutboxListener;

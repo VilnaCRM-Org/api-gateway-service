@@ -9,8 +9,8 @@ use test_support::singleton_leadership::{Event, FakeSingletonLeadership, Step};
 use tokio::sync::{Notify, watch};
 
 use super::{
-    BatchOutcome, InvalidSingletonInterval, MAX_SINGLETON_INTERVAL, SingletonInterval,
-    SingletonLoop, SingletonWork,
+    BatchOutcome, InvalidSingletonInterval, MAX_FAILED_BATCHES, MAX_SINGLETON_INTERVAL,
+    SingletonInterval, SingletonLoop, SingletonWork,
 };
 
 const TASK: SingletonTask = SingletonTask::new("test-task", 42);
@@ -280,7 +280,11 @@ async fn the_loop_retries_at_its_interval_and_takes_over_when_the_lock_frees() {
     handle.await.unwrap();
 
     assert_eq!(work.runs.load(Ordering::SeqCst), 1);
-    assert_eq!(leadership.events().last(), Some(&Event::Committed));
+    let events = leadership.events();
+    assert_eq!(
+        events[events.len() - 2..],
+        [Event::Committed, Event::Released]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -491,4 +495,100 @@ fn a_clamped_interval_stays_between_one_millisecond_and_ten_seconds() {
         SingletonInterval::clamped(Duration::from_secs(60)).get(),
         MAX_SINGLETON_INTERVAL
     );
+}
+
+fn released(leadership: &FakeSingletonLeadership) -> usize {
+    leadership
+        .events()
+        .iter()
+        .filter(|event| **event == Event::Released)
+        .count()
+}
+
+#[tokio::test]
+async fn a_run_of_failed_batches_gives_the_leadership_up_once_and_counts_again() {
+    let leadership = Arc::new(FakeSingletonLeadership::new(&[], Step::Fail));
+    let work = Arc::new(CountingWork::default());
+    let singleton = singleton(&leadership, &work);
+
+    for _ in 1..MAX_FAILED_BATCHES {
+        assert_eq!(singleton.run_batch().await, BatchOutcome::Failed);
+    }
+    assert_eq!(released(&leadership), 0);
+    singleton.run_batch().await;
+    assert_eq!(released(&leadership), 1);
+
+    for _ in 1..MAX_FAILED_BATCHES {
+        singleton.run_batch().await;
+    }
+    assert_eq!(released(&leadership), 1);
+}
+
+#[tokio::test]
+async fn rolled_back_batches_count_as_failed() {
+    let leadership = Arc::new(FakeSingletonLeadership::leading());
+    let work = Arc::new(CountingWork {
+        fail: true,
+        ..CountingWork::default()
+    });
+    let failing = singleton(&leadership, &work);
+
+    for _ in 0..MAX_FAILED_BATCHES {
+        assert_eq!(failing.run_batch().await, BatchOutcome::RolledBack);
+    }
+
+    assert_eq!(released(&leadership), 1);
+}
+
+#[tokio::test]
+async fn a_committed_batch_starts_the_count_again() {
+    let leadership = Arc::new(FakeSingletonLeadership::new(
+        &[Step::Fail, Step::Lead],
+        Step::Fail,
+    ));
+    let work = Arc::new(CountingWork::default());
+    let recovering = singleton(&leadership, &work);
+    recovering.run_batch().await;
+    assert_eq!(recovering.run_batch().await, BatchOutcome::Committed);
+
+    for _ in 1..MAX_FAILED_BATCHES {
+        recovering.run_batch().await;
+    }
+
+    assert_eq!(released(&leadership), 0);
+}
+
+#[tokio::test]
+async fn a_stopped_loop_gives_its_leadership_up() {
+    let leadership = Arc::new(FakeSingletonLeadership::leading());
+    let work = Arc::new(CountingWork::default());
+    let (_stop, stopping) = watch::channel(true);
+
+    singleton(&leadership, &work).run(stopping).await;
+
+    assert_eq!(leadership.events(), [Event::Released]);
+}
+
+/// A leadership that keeps nothing beyond a batch.
+#[derive(Debug)]
+struct BatchOnlyLeadership;
+
+#[async_trait::async_trait]
+impl SingletonLeadership for BatchOnlyLeadership {
+    async fn begin(
+        &self,
+        _task: &SingletonTask,
+    ) -> Result<iam_domain::Leadership, iam_domain::RepositoryError> {
+        Ok(iam_domain::Leadership::Follower)
+    }
+}
+
+#[tokio::test]
+async fn a_leadership_without_a_lease_has_nothing_to_give_up() {
+    BatchOnlyLeadership.release().await;
+
+    assert!(matches!(
+        BatchOnlyLeadership.begin(&TASK).await,
+        Ok(iam_domain::Leadership::Follower)
+    ));
 }

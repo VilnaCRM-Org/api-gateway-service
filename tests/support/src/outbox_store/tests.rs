@@ -85,10 +85,21 @@ fn deletions_record_their_cut_off() {
     let store = FakeOutboxStore::new();
     let cutoff = SystemTime::UNIX_EPOCH + Duration::from_secs(9);
 
-    let deleted = block_on(store.delete_published_before(cutoff)).unwrap();
+    let deleted = block_on(store.delete_published_before(cutoff, 10)).unwrap();
 
     assert_eq!(deleted, 0);
     assert_eq!(store.deleted_before(), vec![cutoff]);
+}
+
+#[test]
+fn stale_rows_are_deleted_a_chunk_at_a_time() {
+    let store = FakeOutboxStore::new().with_stale(5);
+
+    let first = block_on(store.delete_published_before(SystemTime::UNIX_EPOCH, 3)).unwrap();
+    let second = block_on(store.delete_published_before(SystemTime::UNIX_EPOCH, 3)).unwrap();
+
+    assert_eq!((first, second), (3, 2));
+    assert_eq!(store.stale(), 0);
 }
 
 #[test]
@@ -107,7 +118,7 @@ fn a_failing_operation_is_unavailable() {
             block_on(store.current_relay_epoch()).is_err(),
             block_on(store.mark_published(&[], epoch(0), SystemTime::UNIX_EPOCH)).is_err(),
             block_on(store.take_over_relay()).is_err(),
-            block_on(store.delete_published_before(SystemTime::UNIX_EPOCH)).is_err(),
+            block_on(store.delete_published_before(SystemTime::UNIX_EPOCH, 10)).is_err(),
         ];
 
         assert_eq!(results.iter().filter(|failed| **failed).count(), 1);

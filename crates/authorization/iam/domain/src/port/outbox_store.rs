@@ -108,12 +108,17 @@ pub trait OutboxStore: std::fmt::Debug + Send + Sync {
         at: SystemTime,
     ) -> Result<(), RepositoryError>;
 
-    /// Deletes the published rows that were published before `before` and counts them.
+    /// Deletes at most `limit` of the rows that were published before `before`, oldest first, and
+    /// counts them; a caller deletes in chunks until a chunk holds fewer than `limit` rows.
     ///
     /// # Errors
     ///
     /// [`RepositoryError::Unavailable`] when the storage fails.
-    async fn delete_published_before(&self, before: SystemTime) -> Result<u64, RepositoryError>;
+    async fn delete_published_before(
+        &self,
+        before: SystemTime,
+        limit: u32,
+    ) -> Result<u64, RepositoryError>;
 
     /// When the oldest row that is not published yet happened, `None` when every row is published.
     ///

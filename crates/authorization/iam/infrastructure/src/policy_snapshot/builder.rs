@@ -200,6 +200,19 @@ impl PolicySnapshotBuilder {
         self.publish_if_due()
     }
 
+    /// How long until the applied versions are due for publication: `None` when nothing waits,
+    /// zero when they are due now. The apply thread wakes at that instant instead of its next tick.
+    #[must_use]
+    pub fn until_due(&self) -> Option<Duration> {
+        if !self.dirty {
+            return None;
+        }
+        Some(self.published_at.map_or(Duration::ZERO, |last| {
+            self.interval
+                .saturating_sub(self.clock.now().saturating_since(last))
+        }))
+    }
+
     /// Publishes the applied versions now, at the version boundary.
     pub fn flush(&mut self) -> bool {
         if !self.dirty {
