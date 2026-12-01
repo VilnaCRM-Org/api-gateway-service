@@ -670,3 +670,36 @@ fn a_payload_with_a_value_of_the_wrong_shape_names_its_field(
 
     assert_eq!(result, Err(InvalidStateRecord::Field { field }));
 }
+
+#[test]
+fn a_route_record_logged_with_a_plain_http_cors_origin_still_decodes() {
+    let key = StateKey::Route(RouteId::parse(ROUTE).unwrap());
+    let encoded = JsonStateRecordCodec.encode(&route()).unwrap();
+    let legacy = encoded.replace("https://app.example.com", "http://app.example.com");
+
+    let decoded = JsonStateRecordCodec.decode(&key, &legacy).unwrap();
+
+    let PolicyState::Route(state) = &decoded else {
+        panic!("a route record decodes to a route: {decoded:?}");
+    };
+    assert_eq!(
+        state.fields.cors().unwrap().origins(),
+        ["http://app.example.com"]
+    );
+    assert_eq!(JsonStateRecordCodec.encode(&decoded).unwrap(), legacy);
+}
+
+#[rstest]
+#[case::wildcard("*")]
+#[case::http_with_path("http://app.example.com/x")]
+#[case::http_with_space("http://app example.com")]
+fn a_route_record_with_an_origin_that_was_never_exact_is_refused(#[case] origin: &str) {
+    let key = StateKey::Route(RouteId::parse(ROUTE).unwrap());
+    let encoded = JsonStateRecordCodec.encode(&route()).unwrap();
+    let invalid = encoded.replace("https://app.example.com", origin);
+
+    assert_eq!(
+        JsonStateRecordCodec.decode(&key, &invalid),
+        Err(InvalidStateRecord::Field { field: "route" })
+    );
+}

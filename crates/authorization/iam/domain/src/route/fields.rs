@@ -70,9 +70,27 @@ impl RouteFields {
     /// Every violation, in the order host, methods, path pattern, service, body limit, timeouts,
     /// rate policies, CORS policy.
     pub fn new(draft: &RouteDraft) -> Result<Self, Vec<InvalidRoute>> {
+        Self::checked(draft, CorsPolicy::new)
+    }
+
+    /// Rebuilds a route that was valid when it was written, from a stored row or a logged
+    /// policy-state record: every rule of [`RouteFields::new`] holds, except that the CORS policy
+    /// is rebuilt with [`CorsPolicy::restored`], which still accepts the exact `http://` origins
+    /// written before FR-57 and FR-89. Every create, update and configuration apply goes through
+    /// [`RouteFields::new`].
+    ///
+    /// # Errors
+    ///
+    /// The violations of [`RouteFields::new`], with a plain `http://` CORS origin accepted.
+    pub fn restored(draft: &RouteDraft) -> Result<Self, Vec<InvalidRoute>> {
+        Self::checked(draft, CorsPolicy::restored)
+    }
+
+    /// Validates the draft, building the CORS policy with `cors_rule`.
+    fn checked(draft: &RouteDraft, cors_rule: CorsRule) -> Result<Self, Vec<InvalidRoute>> {
         let mut found = Vec::new();
         let target = target_of(draft, &mut found);
-        let limits = limits_of(draft, &mut found);
+        let limits = limits_of(draft, cors_rule, &mut found);
         match (target, limits) {
             (
                 Some((host, methods, path_pattern, service)),
@@ -226,13 +244,20 @@ fn target_of(draft: &RouteDraft, found: &mut Vec<InvalidRoute>) -> Option<Target
     Some((host?, methods?, path_pattern?, service?))
 }
 
+/// How a CORS draft becomes a policy: strictly for a write, leniently for a restore.
+type CorsRule = fn(CorsDraft) -> Result<CorsPolicy, Vec<InvalidRoute>>;
+
 /// The validated limits of the draft; the violations are added to `found` otherwise.
-fn limits_of(draft: &RouteDraft, found: &mut Vec<InvalidRoute>) -> Option<Limits> {
+fn limits_of(
+    draft: &RouteDraft,
+    cors_rule: CorsRule,
+    found: &mut Vec<InvalidRoute>,
+) -> Option<Limits> {
     let body_limit = gather(BodyLimit::new(draft.body_limit), found);
     let timeouts = RouteTimeouts::new(draft.request_timeout_ms, draft.idle_timeout_ms);
     let timeouts = gather_all(timeouts, found);
     let rate_policies = gather(rate_policies_of(draft.rate_policies.clone()), found);
-    let cors = gather_all(draft.cors.clone().map(CorsPolicy::new).transpose(), found);
+    let cors = gather_all(draft.cors.clone().map(cors_rule).transpose(), found);
     Some((body_limit?, timeouts?, rate_policies?, cors?))
 }
 

@@ -638,7 +638,7 @@ fn decode_route(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
     };
     Ok(PolicyState::Route(RouteState {
         id: identifier(fields, "id", RouteId::parse)?,
-        fields: RouteFields::new(&draft).map_err(|_violations| field_error("route"))?,
+        fields: RouteFields::restored(&draft).map_err(|_violations| field_error("route"))?,
         system: flag(fields, "system")?,
         version: version(fields)?,
     }))

@@ -23,6 +23,9 @@ pub struct CorsDraft {
 
 /// A CORS policy: exact `https` origins (no wildcard), methods, headers, `allowCredentials` and a
 /// `maxAgeSeconds` of at most 86,400.
+///
+/// A policy rebuilt from storage with [`CorsPolicy::restored`] may still hold the exact `http`
+/// origins written before `https` was required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorsPolicy {
     origins: Vec<String>,
@@ -41,7 +44,25 @@ impl CorsPolicy {
     /// [`InvalidRoute::CorsOriginFormat`], [`InvalidRoute::CorsHeaderFormat`] and
     /// [`InvalidRoute::CorsMaxAgeRange`].
     pub fn new(draft: CorsDraft) -> Result<Self, Vec<InvalidRoute>> {
-        let violations = Self::violations(&draft);
+        Self::checked(draft, OriginRule::HttpsOnly)
+    }
+
+    /// Rebuilds a policy that was valid when it was written: a stored route row or a logged
+    /// policy-state record may still carry the exact `http://` origins accepted before FR-57 and
+    /// FR-89 required `https`, so this accepts an exact `http` or `https` origin and keeps every
+    /// other rule of [`CorsPolicy::new`]. Only persistence adapters call it; every write goes
+    /// through [`CorsPolicy::new`].
+    ///
+    /// # Errors
+    ///
+    /// The violations of [`CorsPolicy::new`], with a plain `http://` origin accepted.
+    pub fn restored(draft: CorsDraft) -> Result<Self, Vec<InvalidRoute>> {
+        Self::checked(draft, OriginRule::HttpOrHttps)
+    }
+
+    /// Validates the draft with the origin rule.
+    fn checked(draft: CorsDraft, rule: OriginRule) -> Result<Self, Vec<InvalidRoute>> {
+        let violations = Self::violations(&draft, rule);
         match u32::try_from(draft.max_age_seconds) {
             Ok(max_age_seconds) if violations.is_empty() => Ok(Self {
                 origins: draft.origins,
@@ -55,11 +76,11 @@ impl CorsPolicy {
     }
 
     /// The violations of the draft, in the order origins, headers, max age.
-    fn violations(draft: &CorsDraft) -> Vec<InvalidRoute> {
+    fn violations(draft: &CorsDraft, rule: OriginRule) -> Vec<InvalidRoute> {
         let origins = if draft.origins.is_empty() {
             Some(InvalidRoute::CorsOriginRequired)
         } else {
-            (!draft.origins.iter().all(|origin| is_exact_origin(origin)))
+            (!draft.origins.iter().all(|origin| rule.admits(origin)))
                 .then_some(InvalidRoute::CorsOriginFormat)
         };
         let headers = (!draft.headers.iter().all(|header| is_token(header)))
@@ -100,15 +121,34 @@ impl CorsPolicy {
     }
 }
 
-/// `https://` and a non-empty authority of visible characters without a path, a query, a
-/// wildcard or a space; a plain `http://` origin is refused (FR-57, FR-89).
-fn is_exact_origin(value: &str) -> bool {
-    value.strip_prefix("https://").is_some_and(|authority| {
-        !authority.is_empty()
-            && authority.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':' | b'[' | b']')
-            })
-    })
+/// Which schemes an exact origin may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OriginRule {
+    /// Only `https://`: the rule of every write (FR-57, FR-89).
+    HttpsOnly,
+    /// `http://` or `https://`: the rule of data written before FR-57 and FR-89.
+    HttpOrHttps,
+}
+
+impl OriginRule {
+    /// Whether the value is an exact origin under this rule.
+    fn admits(self, value: &str) -> bool {
+        let authority = match self {
+            Self::HttpsOnly => value.strip_prefix("https://"),
+            Self::HttpOrHttps => value
+                .strip_prefix("https://")
+                .or_else(|| value.strip_prefix("http://")),
+        };
+        authority.is_some_and(is_exact_authority)
+    }
+}
+
+/// A non-empty authority of visible characters without a path, a query, a wildcard or a space.
+fn is_exact_authority(authority: &str) -> bool {
+    !authority.is_empty()
+        && authority.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':' | b'[' | b']')
+        })
 }
 
 /// An HTTP token: visible ASCII without separators.

@@ -130,3 +130,31 @@ fn the_cors_policy_of_a_route_is_stored_as_its_canonical_json_when_it_has_one() 
     assert_eq!(cors_text(&with).as_deref(), Some(CORS));
     assert_eq!(cors_text(&without), None);
 }
+
+#[test]
+fn a_row_stored_with_a_plain_http_cors_origin_before_https_was_required_is_restored() {
+    let legacy = RouteRow {
+        cors: Some(CORS.replace("https://app.example.com", "http://app.example.com")),
+        ..row()
+    };
+
+    let parts = restore(legacy).unwrap();
+
+    assert_eq!(
+        parts.fields.cors().unwrap().origins(),
+        ["http://app.example.com"]
+    );
+}
+
+#[test]
+fn a_row_with_a_cors_origin_that_was_never_exact_is_unavailable() {
+    let wildcard = RouteRow {
+        cors: Some(CORS.replace("https://app.example.com", "http://*")),
+        ..row()
+    };
+
+    assert!(matches!(
+        restore(wildcard),
+        Err(RepositoryError::Unavailable(_))
+    ));
+}

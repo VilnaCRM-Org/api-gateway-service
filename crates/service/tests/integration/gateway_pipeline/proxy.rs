@@ -1,11 +1,13 @@
 //! The pipeline with the production [`HyperUpstreamForwarder`] against fake upstreams on loopback
 //! sockets (Story 10.3): the response is relayed unchanged, and a body above the limit of the
 //! route, a refused connection and a connect that never completes are answered 413, 502 and 504.
+//! The residence p99 of warm REST requests stays within the rig budget of NFR-33 (story 3.2 of #23).
 //! No database is involved: the decision and the forwarding come from the snapshot alone.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -24,6 +26,7 @@ use service::bootstrap::gateway::probe;
 use service::bootstrap::gateway::upstream::HyperUpstreamForwarder;
 use test_support::boot_clock::FakeBootClock;
 use test_support::gateway_snapshot::{CountingPolicyView, GatewaySnapshot};
+use test_support::log::LogRecorder;
 use test_support::rng::FakeRng;
 use test_support::seed::TestRng;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -307,5 +310,67 @@ async fn proxied_requests_show_up_on_the_probe_listener_with_plausible_counts() 
     assert!(
         (0.5..=1.0).contains(&hit_ratio),
         "one verification, then the memo: {hit_ratio}"
+    );
+}
+
+/// The rig budget of NFR-33: the residence p99 of a warm REST request in this integration rig.
+///
+/// NFR-33 asks for a p99 of at most 1 ms on a release build in a pod at no more than 60% CPU, and
+/// the benchmark of Story 16.7 measures that target. This rig runs a debug or coverage build on a
+/// shared 4-core host, where the coverage build measured p99 0.41 to 1.36 ms over 1,000 requests
+/// (docs/operations.md); 3 ms is about 2.2 times the worst of those runs, so the test catches a
+/// regression of the residence path without asserting the pod target on a host that is not a pod.
+const NFR_33_RIG_RESIDENCE_P99: Duration = Duration::from_millis(3);
+
+/// The warm requests whose residence the test measures.
+const MEASURED_REQUESTS: usize = 1_000;
+
+/// The requests that warm the connection pool, the token memo and the allocator first.
+const WARM_UP_REQUESTS: usize = 50;
+
+/// Sends one REST request through `router` and reads the whole response.
+async fn proxied(router: &Router) {
+    let response = router
+        .clone()
+        .oneshot(request(Body::empty(), None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    drop(text(response).await);
+}
+
+#[tokio::test]
+async fn warm_rest_residence_p99_stays_within_the_rig_budget_of_nfr_33() {
+    let (address, seen) = upstream_answering().await;
+    let router = proxy_to(address);
+    for _ in 0..WARM_UP_REQUESTS {
+        proxied(&router).await;
+    }
+    let (recorder, guard) = LogRecorder::install();
+
+    for _ in 0..MEASURED_REQUESTS {
+        proxied(&router).await;
+    }
+    drop(guard);
+
+    let mut residences: Vec<Duration> = recorder
+        .lines()
+        .iter()
+        .filter(|line| line.field("metric") == Some("gateway_residence_seconds"))
+        .map(|line| Duration::from_secs_f64(line.field("seconds").unwrap().parse().unwrap()))
+        .collect();
+    assert_eq!(residences.len(), MEASURED_REQUESTS);
+    assert_eq!(
+        seen.0.load(Ordering::SeqCst),
+        WARM_UP_REQUESTS + MEASURED_REQUESTS
+    );
+    residences.sort();
+    let p99 = residences[residences.len() * 99 / 100];
+    println!(
+        "warm REST: residence p99 {p99:?} over {MEASURED_REQUESTS} requests against the NFR-33 rig budget of {NFR_33_RIG_RESIDENCE_P99:?} (pod target 1 ms, Story 16.7)"
+    );
+    assert!(
+        p99 <= NFR_33_RIG_RESIDENCE_P99,
+        "NFR-33: warm REST residence p99 {p99:?} exceeds the rig budget of {NFR_33_RIG_RESIDENCE_P99:?}"
     );
 }

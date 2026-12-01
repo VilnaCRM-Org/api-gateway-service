@@ -461,26 +461,37 @@ async fn assert_keys_of(policy: RatePolicyId, expected: usize, forbidden: &[&str
             .query_async(&mut connection)
             .await
             .unwrap();
-        assert!(expiry > 0, "key {key} has no expiry");
+        assert!(expiry > 0, "key {key} has the expiry {expiry} ms");
     }
 }
+
+/// What `PTTL` answers for a key without an expiry; `0` is a key that expires within the current
+/// millisecond and `-2` one that expired between `KEYS` and `PTTL`, and both had an expiry.
+const NO_EXPIRY: i64 = -1;
 
 #[tokio::test]
 async fn every_rate_key_in_valkey_has_the_form_policy_and_hash_with_an_expiry() {
     let url = stack_variable("RATE_LIMIT_STORE_URL");
+    // One request per client and a period of a minute: both keys of this test live a minute, so
+    // they are still there when the test reads them, however loaded the host is.
     let policy = Policy {
         id: policy_id(),
         kind: RateKeyKind::Ip,
-        limit: 100,
+        limit: 1,
         period_seconds: 60,
         burst: 0,
     };
     let pod = pod(&url, &snapshot(&[policy]), true).await;
     for client in ["203.0.113.40:1", "203.0.113.41:1"] {
-        send(&pod, request("/api/limited/1", Some(GOOD), Some(client))).await;
+        let admitted = send(&pod, request("/api/limited/1", Some(GOOD), Some(client))).await;
+        assert_eq!(admitted.status(), StatusCode::OK);
     }
+    assert_keys_of(policy.id, 2, &["203.0.113"]).await;
     let mut connection = valkey().await;
 
+    // Every other key in the shared Valkey, written by the tests that run beside this one, has the
+    // same form and an expiry. Some of them live two milliseconds, so `PTTL` may find one in its
+    // last millisecond (0) or already gone (-2); only -1 is a key without an expiry.
     let keys: Vec<String> = redis::cmd("KEYS")
         .arg("rl:*")
         .query_async(&mut connection)
@@ -499,7 +510,7 @@ async fn every_rate_key_in_valkey_has_the_form_policy_and_hash_with_an_expiry() 
             .query_async(&mut connection)
             .await
             .unwrap();
-        assert!(expiry > 0 || expiry == -2, "key {key} has no expiry");
+        assert_ne!(expiry, NO_EXPIRY, "key {key} has no expiry");
         assert!(!key.contains("203.0.113"), "key {key}");
     }
 }

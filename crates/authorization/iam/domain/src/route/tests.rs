@@ -116,6 +116,62 @@ fn an_invalid_cors_policy_is_reported_with_its_violations() {
     );
 }
 
+/// A draft whose CORS policy allows exactly `origin`.
+fn with_cors_origin(origin: &str) -> RouteDraft {
+    let mut with_cors = draft(HOST, PATH, &[HttpMethod::Get]);
+    with_cors.cors = Some(super::cors::CorsDraft {
+        origins: vec![origin.to_owned()],
+        methods: vec![HttpMethod::Get],
+        headers: Vec::new(),
+        allow_credentials: false,
+        max_age_seconds: 600,
+    });
+    with_cors
+}
+
+#[test]
+fn a_new_route_refuses_a_plain_http_cors_origin() {
+    assert_eq!(
+        RouteFields::new(&with_cors_origin("http://legacy.test")).unwrap_err(),
+        vec![InvalidRoute::CorsOriginFormat]
+    );
+}
+
+#[test]
+fn a_restored_route_keeps_a_plain_http_cors_origin_written_before_https_was_required() {
+    let restored = RouteFields::restored(&with_cors_origin("http://legacy.test")).unwrap();
+
+    assert_eq!(
+        restored.cors().map(super::cors::CorsPolicy::origins),
+        Some(["http://legacy.test".to_owned()].as_slice())
+    );
+    assert_eq!(restored.host().to_string(), HOST);
+}
+
+#[test]
+fn a_restored_route_keeps_every_other_rule() {
+    let mut invalid = with_cors_origin("http://*");
+    invalid.methods = Vec::new();
+
+    assert_eq!(
+        RouteFields::restored(&invalid).unwrap_err(),
+        vec![
+            InvalidRoute::MethodsRequired,
+            InvalidRoute::CorsOriginFormat
+        ]
+    );
+}
+
+#[test]
+fn a_restored_valid_route_equals_the_new_one() {
+    let https = with_cors_origin("https://app.example.com");
+
+    assert_eq!(
+        RouteFields::restored(&https).unwrap(),
+        RouteFields::new(&https).unwrap()
+    );
+}
+
 #[test]
 fn routes_share_a_method_when_their_method_sets_intersect() {
     let first = fields(HOST, PATH, &[HttpMethod::Get, HttpMethod::Post]);

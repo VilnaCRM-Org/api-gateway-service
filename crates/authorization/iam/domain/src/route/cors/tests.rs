@@ -115,3 +115,61 @@ fn a_zero_max_age_is_allowed() {
 
     assert_eq!(policy.max_age_seconds(), 0);
 }
+
+#[rstest]
+#[case::plain_http(vec!["http://insecure.test".to_owned()])]
+#[case::plain_http_with_port(vec!["http://localhost:3000".to_owned()])]
+#[case::http_among_https(vec![
+    "https://app.example.com".to_owned(),
+    "http://app.example.com".to_owned(),
+])]
+#[case::https(vec!["https://app.example.com".to_owned()])]
+fn a_restored_policy_keeps_the_exact_http_origins_written_before_https_was_required(
+    #[case] origins: Vec<String>,
+) {
+    let policy = CorsPolicy::restored(CorsDraft {
+        origins: origins.clone(),
+        ..draft()
+    })
+    .unwrap();
+
+    assert_eq!(policy.origins(), origins.as_slice());
+    assert_eq!(policy.max_age_seconds(), 86_400);
+}
+
+#[rstest]
+#[case::no_origin(vec![], InvalidRoute::CorsOriginRequired)]
+#[case::wildcard(vec!["*".to_owned()], InvalidRoute::CorsOriginFormat)]
+#[case::http_wildcard(vec!["http://*".to_owned()], InvalidRoute::CorsOriginFormat)]
+#[case::no_scheme(vec!["app.example.com".to_owned()], InvalidRoute::CorsOriginFormat)]
+#[case::http_path(vec!["http://app.example.com/x".to_owned()], InvalidRoute::CorsOriginFormat)]
+#[case::http_space(vec!["http://app example.com".to_owned()], InvalidRoute::CorsOriginFormat)]
+#[case::empty_http_authority(vec!["http://".to_owned()], InvalidRoute::CorsOriginFormat)]
+#[case::other_scheme(vec!["ftp://app.example.com".to_owned()], InvalidRoute::CorsOriginFormat)]
+fn a_restored_policy_still_refuses_an_origin_that_was_never_exact(
+    #[case] origins: Vec<String>,
+    #[case] expected: InvalidRoute,
+) {
+    let violations = CorsPolicy::restored(CorsDraft { origins, ..draft() }).unwrap_err();
+
+    assert_eq!(violations, vec![expected]);
+}
+
+#[test]
+fn a_restored_policy_keeps_the_header_and_max_age_rules() {
+    let violations = CorsPolicy::restored(CorsDraft {
+        origins: vec!["http://legacy.test".to_owned()],
+        headers: vec!["bad header".to_owned()],
+        max_age_seconds: 86_401,
+        ..draft()
+    })
+    .unwrap_err();
+
+    assert_eq!(
+        violations,
+        vec![
+            InvalidRoute::CorsHeaderFormat,
+            InvalidRoute::CorsMaxAgeRange
+        ]
+    );
+}

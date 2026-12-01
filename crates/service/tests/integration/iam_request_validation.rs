@@ -3,7 +3,8 @@
 //! contract documents, exactly like the template resource; a CORS policy accepts only exact
 //! `https` origins (FR-57, FR-89); a route without a body limit takes 64 KiB when it serves
 //! GraphQL and 1 MiB otherwise (FR-60); and an upstream in IAM's own seeded namespace is refused
-//! (FR-56). The writes do not wait for the relay, which does not run.
+//! (FR-56). A route stored with a plain `http` origin before that rule is still read, and an update
+//! of it needs `https` origins. The writes do not wait for the relay, which does not run.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -197,6 +198,88 @@ async fn a_cors_policy_takes_only_exact_https_origins(pool: PgPool) {
     assert_eq!(
         secure.body["cors"]["origins"],
         json!(["https://app.example.test"])
+    );
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_route_stored_with_a_plain_http_origin_is_still_read_and_an_update_needs_https(
+    pool: PgPool,
+) {
+    let (app, token) = app(&pool, "iam-request-validation-legacy-cors").await;
+    let upstream = upstream(&app, &token).await;
+    let created = send(
+        &app,
+        Method::POST,
+        "/api/routes",
+        &token,
+        Some(route(
+            &upstream,
+            "/legacy",
+            &json!({"cors": {"origins": ["https://legacy.example.test"]}}),
+        )),
+    )
+    .await;
+    assert!(created.status.is_success(), "{:?}", created.body);
+    let id = created.body["id"].as_str().unwrap().to_owned();
+    // A route written before FR-57 and FR-89 required `https` holds a plain `http` origin.
+    sqlx::query(
+        "UPDATE iam_routes
+        SET cors = replace(cors::text, 'https://legacy', 'http://legacy')::jsonb
+        WHERE id = $1::uuid",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let path = format!("/api/routes/{id}");
+
+    let read = send(&app, Method::GET, &path, &token, None).await;
+    let keeps_http = send(
+        &app,
+        Method::PATCH,
+        &path,
+        &token,
+        Some(json!({"methods": ["GET", "POST"]})),
+    )
+    .await;
+    let sets_http = send(
+        &app,
+        Method::PATCH,
+        &path,
+        &token,
+        Some(json!({"cors": {"origins": ["http://insecure.test"]}})),
+    )
+    .await;
+    let sets_https = send(
+        &app,
+        Method::PATCH,
+        &path,
+        &token,
+        Some(json!({"cors": {"origins": ["https://legacy.example.test"]}})),
+    )
+    .await;
+
+    assert_eq!(read.status, StatusCode::OK, "{:?}", read.body);
+    assert_eq!(
+        read.body["cors"]["origins"],
+        json!(["http://legacy.example.test"])
+    );
+    for refused in [&keeps_http, &sets_http] {
+        assert_eq!(
+            refused.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{:?}",
+            refused.body
+        );
+        assert_eq!(
+            refused.body["violations"][0]["propertyPath"],
+            json!("cors.origins")
+        );
+    }
+    assert_eq!(sets_https.status, StatusCode::OK, "{:?}", sets_https.body);
+    assert_eq!(
+        sets_https.body["cors"]["origins"],
+        json!(["https://legacy.example.test"])
     );
 }
 
