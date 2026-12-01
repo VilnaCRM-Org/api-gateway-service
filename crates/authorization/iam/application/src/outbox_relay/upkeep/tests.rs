@@ -2,17 +2,32 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use test_support::clock::ManualClock;
+use test_support::log::{LogLine, LogRecorder};
 use test_support::outbox_store::{Failing, FakeOutboxStore};
 use test_support::topic_inspector::FakeTopicInspector;
 use tokio::sync::watch;
+use tracing::Level;
 
-use super::{RelayCleanup, RelayInspection};
+use super::{RelayCleanup, RelayInspection, leads_unless_stopped, pause};
 use crate::outbox_relay::{OutboxRelaySettings, TopicVerdict};
 
 fn start() -> SystemTime {
     SystemTime::UNIX_EPOCH
         .checked_add(Duration::from_hours(500_000))
         .unwrap()
+}
+
+/// The longest a loop of this module may take to end, in the paused time of a test: a loop that
+/// never ends fails the test at this bound instead of hanging it.
+const BOUND: Duration = Duration::from_secs(3_600);
+
+/// The lines recorded with `message`.
+fn logged(recorder: &LogRecorder, message: &str) -> Vec<LogLine> {
+    recorder
+        .lines()
+        .into_iter()
+        .filter(|line| line.message == message)
+        .collect()
 }
 
 /// Lets the spawned tasks run until they wait again.
@@ -75,9 +90,11 @@ async fn the_inspection_waits_for_leadership_and_renews_the_verdict_every_half_o
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_inspection_is_logged_and_tried_again() {
+    let (recorder, _guard) = LogRecorder::install();
     let rig = inspection(FakeTopicInspector::unreachable());
     rig.lead.send_replace(true);
     settle().await;
+    assert_eq!(rig.inspector.inspections(), 1);
 
     tokio::time::sleep(Duration::from_millis(2_600)).await;
 
@@ -85,6 +102,13 @@ async fn a_failed_inspection_is_logged_and_tried_again() {
     assert_eq!(rig.verdict.recent(start(), Duration::from_secs(5)), None);
     rig.stop.send_replace(true);
     rig.handle.await.unwrap();
+    let failed = logged(&recorder, "the Kafka topics could not be inspected");
+    assert_eq!(failed.len(), 2);
+    assert_eq!(failed[0].level, Level::WARN);
+    assert_eq!(
+        failed[0].field("error"),
+        Some("the Kafka cluster is unavailable")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -103,7 +127,10 @@ async fn the_inspection_ends_when_the_leadership_flag_is_gone() {
     let rig = inspection(FakeTopicInspector::passing());
     drop(rig.lead);
 
-    rig.handle.await.unwrap();
+    let ended = tokio::time::timeout(BOUND, rig.handle).await;
+
+    assert!(ended.is_ok(), "the inspection never ended");
+    assert_eq!(rig.inspector.inspections(), 0);
     drop(rig.stop);
 }
 
@@ -166,10 +193,35 @@ async fn a_zero_chunk_deletes_one_row_per_statement() {
 #[tokio::test]
 async fn a_failing_chunk_ends_the_cleanup() {
     let store = Arc::new(FakeOutboxStore::new().failing(Failing::Delete));
+    let (recorder, _guard) = LogRecorder::install();
 
     cleanup(&store, settings(5)).clean().await;
 
     assert_eq!(store.deleted_before().len(), 0);
+    let failed = logged(&recorder, "published outbox rows could not be deleted");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].level, Level::WARN);
+    assert!(failed[0].field("error").is_some());
+    let deleted = logged(&recorder, "published outbox rows deleted");
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].field("deleted"), Some("0"));
+}
+
+#[tokio::test]
+async fn a_cleanup_logs_how_many_rows_it_deleted() {
+    let store = Arc::new(FakeOutboxStore::new().with_stale(12));
+    let (recorder, _guard) = LogRecorder::install();
+
+    cleanup(&store, settings(5)).clean().await;
+
+    let deleted = logged(&recorder, "published outbox rows deleted");
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].level, Level::DEBUG);
+    assert_eq!(deleted[0].field("deleted"), Some("12"));
+    assert_eq!(
+        logged(&recorder, "published outbox rows could not be deleted"),
+        Vec::<LogLine>::new()
+    );
 }
 
 #[tokio::test]
@@ -208,4 +260,96 @@ async fn the_cleanup_runs_once_per_period_while_this_replica_leads() {
 
     stop.send_replace(true);
     handle.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_leadership_ends_true_once_this_replica_leads() {
+    let (lead, mut leading) = watch::channel(false);
+    let (_stop, mut stopping) = watch::channel(false);
+    lead.send_replace(true);
+
+    let outcome =
+        tokio::time::timeout(BOUND, leads_unless_stopped(&mut leading, &mut stopping)).await;
+
+    assert_eq!(outcome, Ok(true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_leadership_ends_false_when_the_leadership_flag_is_gone() {
+    let (lead, mut leading) = watch::channel(false);
+    let (_stop, mut stopping) = watch::channel(false);
+    drop(lead);
+
+    let outcome =
+        tokio::time::timeout(BOUND, leads_unless_stopped(&mut leading, &mut stopping)).await;
+
+    assert_eq!(outcome, Ok(false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_leadership_ends_false_when_the_service_stops_first() {
+    let (_lead, mut leading) = watch::channel(false);
+    let (stop, mut stopping) = watch::channel(false);
+    stop.send_replace(true);
+
+    let outcome =
+        tokio::time::timeout(BOUND, leads_unless_stopped(&mut leading, &mut stopping)).await;
+
+    assert_eq!(outcome, Ok(false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_leadership_ends_false_when_stopping_although_this_replica_leads() {
+    let (_lead, mut leading) = watch::channel(true);
+    let (_stop, mut stopping) = watch::channel(true);
+
+    let outcome =
+        tokio::time::timeout(BOUND, leads_unless_stopped(&mut leading, &mut stopping)).await;
+
+    assert_eq!(outcome, Ok(false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pause_ends_true_after_its_period() {
+    let (_stop, mut stopping) = watch::channel(false);
+    let before = tokio::time::Instant::now();
+
+    let paused = pause(Duration::from_secs(60), &mut stopping).await;
+
+    assert!(paused);
+    assert_eq!(before.elapsed(), Duration::from_secs(60));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pause_ends_false_at_once_when_the_service_stops() {
+    let (stop, mut stopping) = watch::channel(false);
+    stop.send_replace(true);
+    let before = tokio::time::Instant::now();
+
+    let paused = pause(Duration::from_secs(60), &mut stopping).await;
+
+    assert!(!paused);
+    assert_eq!(before.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_ends_within_the_bound_once_the_service_stops() {
+    let store = Arc::new(FakeOutboxStore::new());
+    let (_lead, leading) = watch::channel(true);
+    let (stop, stopping) = watch::channel(false);
+    let task = RelayCleanup::new(
+        Arc::<FakeOutboxStore>::clone(&store),
+        Arc::new(ManualClock::at(start())),
+        OutboxRelaySettings::default(),
+        leading,
+    );
+    let handle = tokio::spawn(task.run(stopping));
+    settle().await;
+    assert_eq!(store.deleted_before().len(), 1);
+
+    stop.send_replace(true);
+
+    let ended = tokio::time::timeout(BOUND, handle).await;
+    assert!(ended.is_ok(), "the cleanup never ended");
+    assert_eq!(store.deleted_before().len(), 1);
 }

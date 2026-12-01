@@ -2,7 +2,7 @@ use iam_domain::RepositoryError;
 use test_support::log::LogRecorder;
 use tracing::Level;
 
-use super::{halves, report_release};
+use super::{halves, log_lease_lost, log_lease_taken, report_release};
 
 #[test]
 fn a_small_key_is_all_in_the_low_half() {
@@ -46,4 +46,30 @@ fn a_clean_release_logs_nothing() {
     report_release(Ok(()));
 
     assert_eq!(recorder.lines(), Vec::new());
+}
+
+#[test]
+fn taking_the_lease_is_logged_with_its_key() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    log_lease_taken(7_202);
+
+    let lines = recorder.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, Level::INFO);
+    assert_eq!(lines[0].message, "this replica took the singleton lease");
+    assert_eq!(lines[0].field("lease_key"), Some("7202"));
+}
+
+#[test]
+fn losing_the_lease_is_logged_as_a_warning_with_its_key() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    log_lease_lost(7_202);
+
+    let lines = recorder.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, Level::WARN);
+    assert_eq!(lines[0].message, "this replica lost the singleton lease");
+    assert_eq!(lines[0].field("lease_key"), Some("7202"));
 }

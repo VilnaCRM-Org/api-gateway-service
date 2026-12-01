@@ -540,3 +540,21 @@ fn an_ejected_endpoint_is_left_out_of_the_choice() {
         ForwardError::NoEndpoint
     );
 }
+
+#[test]
+fn endpoint_ids_are_equal_only_with_the_same_address_and_port() {
+    let one = endpoint("10.0.0.1", 1);
+    let same = endpoint("10.0.0.1", 1);
+    let other_port = endpoint("10.0.0.1", 2);
+    let other_address = endpoint("10.0.0.2", 1);
+    let key = EndpointKey {
+        address: "10.0.0.1".into(),
+        port: 1,
+    };
+
+    assert!(id_of(&one) == id_of(&same));
+    assert!(id_of(&one) == Borrow::<dyn EndpointId>::borrow(&key));
+    assert!(id_of(&one) != id_of(&other_port));
+    assert!(id_of(&one) != id_of(&other_address));
+    assert!(Borrow::<dyn EndpointId>::borrow(&key) != id_of(&other_address));
+}

@@ -717,3 +717,90 @@ async fn a_version_held_back_by_the_interval_is_published_at_its_due_time_not_on
     );
     assert!(thread.stop());
 }
+
+/// A guard without a checker, boards or proofs, fenced by `fenced`.
+fn guard(fenced: Option<FenceCause>) -> super::Guard {
+    super::Guard {
+        checker: None,
+        fault: super::Fault::default(),
+        fenced,
+        proofs: super::Proofs::new(None),
+        versions: None,
+        reevaluation: None,
+    }
+}
+
+#[test]
+fn a_thread_with_nothing_held_back_waits_the_whole_reclaim_interval() {
+    let cell = Arc::new(ArcSwapPolicySnapshot::deferred());
+
+    assert_eq!(guard(None).wait(&builder(&cell)), super::RECLAIM_INTERVAL);
+}
+
+#[test]
+fn a_fenced_thread_waits_the_whole_reclaim_interval() {
+    let cell = Arc::new(ArcSwapPolicySnapshot::deferred());
+    let fenced = guard(Some(FenceCause::DerivedMismatch { shard: 3 }));
+
+    assert_eq!(fenced.wait(&builder(&cell)), super::RECLAIM_INTERVAL);
+}
+
+#[test]
+fn a_thread_with_a_version_held_back_waits_only_until_it_is_due() {
+    let clock = Arc::new(FakeBootClock::new());
+    let cell = Arc::new(ArcSwapPolicySnapshot::deferred());
+    let ports = SnapshotPorts {
+        codec: Arc::new(JsonStateRecordCodec),
+        digest: Arc::new(Sha256PolicyDigest),
+        compiler: Arc::new(MatchitRouteTableCompiler),
+        boot_clock: Arc::<FakeBootClock>::clone(&clock),
+    };
+    let interval = Duration::from_millis(30);
+    let mut builder = PolicySnapshotBuilder::new(ports, Arc::clone(&cell), interval);
+    let mut guard = guard(None);
+    let state = BootstrapSnapshot {
+        log_epoch: LogEpoch::new(1).unwrap(),
+        ..empty_state(3)
+    };
+    super::apply(&mut builder, state).unwrap();
+    let digest = subject_digest();
+    let applied = super::apply_batch(
+        &mut builder,
+        &mut guard,
+        vec![subject_row(10, 4, digest), head_row(11, 4, digest, digest)],
+    );
+    assert_eq!(applied, ApplyResult::Applied);
+    assert_eq!(cell.current().unwrap().version(), version(3));
+
+    assert_eq!(guard.wait(&builder), interval);
+    clock.advance(Duration::from_millis(12));
+    assert_eq!(guard.wait(&builder), Duration::from_millis(18));
+    clock.advance(interval);
+    assert_eq!(guard.wait(&builder), Duration::ZERO);
+}
+
+#[test]
+fn a_version_due_later_than_the_reclaim_interval_waits_only_the_interval() {
+    let cell = Arc::new(ArcSwapPolicySnapshot::deferred());
+    let ports = SnapshotPorts {
+        codec: Arc::new(JsonStateRecordCodec),
+        digest: Arc::new(Sha256PolicyDigest),
+        compiler: Arc::new(MatchitRouteTableCompiler),
+        boot_clock: Arc::new(FakeBootClock::new()),
+    };
+    let mut builder = PolicySnapshotBuilder::new(ports, Arc::clone(&cell), Duration::from_secs(10));
+    let mut guard = guard(None);
+    let state = BootstrapSnapshot {
+        log_epoch: LogEpoch::new(1).unwrap(),
+        ..empty_state(3)
+    };
+    super::apply(&mut builder, state).unwrap();
+    let digest = subject_digest();
+    super::apply_batch(
+        &mut builder,
+        &mut guard,
+        vec![subject_row(10, 4, digest), head_row(11, 4, digest, digest)],
+    );
+
+    assert_eq!(guard.wait(&builder), super::RECLAIM_INTERVAL);
+}

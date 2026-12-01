@@ -9,6 +9,8 @@ use iam_infrastructure::PgLeaseLeadership;
 use shared_infrastructure::persistence::MIGRATOR;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use test_support::log::LogRecorder;
+use tracing::Level;
 
 const TASK: SingletonTask = SingletonTask::new("test-sticky", 7_201);
 const LEASE: i64 = 7_202;
@@ -198,4 +200,41 @@ async fn giving_up_a_lease_whose_connection_the_server_ended_still_frees_the_slo
     SingletonLeadership::release(&first).await;
 
     led(&first).await.commit().await.unwrap();
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn taking_and_losing_the_lease_are_logged_with_its_key(pool: PgPool) {
+    let (recorder, _guard) = LogRecorder::install();
+    let first = PgLeaseLeadership::new(pool.clone(), LEASE);
+    led(&first).await.commit().await.unwrap();
+    led(&first).await.commit().await.unwrap();
+
+    terminate_lease_backend(&pool).await;
+    lease_freed(&pool).await;
+    assert!(follows(&first).await);
+
+    let lease_lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .filter(|line| line.message.contains("singleton lease"))
+        .collect();
+    let messages: Vec<_> = lease_lines
+        .iter()
+        .map(|line| line.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "this replica took the singleton lease",
+            "this replica lost the singleton lease",
+        ]
+    );
+    assert_eq!(lease_lines[0].level, Level::INFO);
+    assert_eq!(lease_lines[1].level, Level::WARN);
+    let key = LEASE.to_string();
+    assert!(
+        lease_lines
+            .iter()
+            .all(|line| line.field("lease_key") == Some(key.as_str()))
+    );
 }

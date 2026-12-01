@@ -470,3 +470,53 @@ fn events_recorded_from_many_threads_at_once_are_all_counted() {
         );
     }
 }
+
+#[test]
+fn label_sets_whose_values_join_to_the_same_text_stay_apart() {
+    let text = rendered("access_log_dropped_total", || {
+        tracing::info!(
+            metric = "access_log_dropped_total",
+            lane = "ab",
+            class = "c",
+            value = 1_u64
+        );
+        tracing::info!(
+            metric = "access_log_dropped_total",
+            lane = "a",
+            class = "bc",
+            value = 2_u64
+        );
+    });
+
+    assert_eq!(
+        lines(&text)[2..],
+        [
+            "access_log_dropped_total{lane=\"a\",class=\"bc\"} 2",
+            "access_log_dropped_total{lane=\"ab\",class=\"c\"} 1",
+        ]
+    );
+}
+
+#[test]
+fn the_series_of_a_metric_render_in_the_order_of_their_label_lists() {
+    let text = rendered("access_log_dropped_total", || {
+        for (lane, class) in [("b", "a"), ("a", "b"), ("a", "a-z"), ("a-z", "a")] {
+            tracing::info!(
+                metric = "access_log_dropped_total",
+                lane,
+                class,
+                value = 1_u64
+            );
+        }
+    });
+
+    assert_eq!(
+        lines(&text)[2..],
+        [
+            "access_log_dropped_total{lane=\"a\",class=\"a-z\"} 1",
+            "access_log_dropped_total{lane=\"a\",class=\"b\"} 1",
+            "access_log_dropped_total{lane=\"a-z\",class=\"a\"} 1",
+            "access_log_dropped_total{lane=\"b\",class=\"a\"} 1",
+        ]
+    );
+}

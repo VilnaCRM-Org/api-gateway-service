@@ -18,8 +18,9 @@ use super::label::{ABSENT, word};
 /// The most label sets one metric keeps; an event with a new set beyond it is dropped.
 pub(super) const MAX_SERIES: usize = 128;
 
-/// What separates the label values in the key of a series. It sorts below every byte a label
-/// value may hold, so the keys sort as the lists of their values do.
+/// What ends each label value in the key of a series. It sorts below every byte a label value may
+/// hold, so the keys sort as the lists of their values do, and two lists of values never share a
+/// key.
 const SEPARATOR: char = '\u{1f}';
 
 /// What one event adds to a series.
@@ -203,11 +204,9 @@ impl Family {
             return;
         };
         key.clear();
-        for (index, name) in self.spec.labels.iter().enumerate() {
-            if index > 0 {
-                key.push(SEPARATOR);
-            }
+        for name in self.spec.labels {
             key.push_str(label_value(event, name));
+            key.push(SEPARATOR);
         }
         if let Some(series) = self.series.load().get(key.as_str()) {
             series.cell.apply(update);
