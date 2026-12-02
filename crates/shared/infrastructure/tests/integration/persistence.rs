@@ -4,8 +4,9 @@ use shared_infrastructure::persistence::{
     MIGRATOR, POOL_MAX_LIFETIME, PostgresSettings, WARM_CONNECTIONS, connect_lazy,
 };
 use sqlx::pool::PoolConnection;
+use sqlx::postgres::PgConnection;
 use sqlx::types::time::OffsetDateTime;
-use sqlx::{PgPool, Postgres, Row as _};
+use sqlx::{Connection as _, PgPool, Postgres, Row as _};
 use tokio::time::Instant;
 
 use crate::support;
@@ -251,11 +252,21 @@ const SETTLE: Duration = Duration::from_secs(5);
 
 /// Waits until `holds` is true of the pool, at most [`SETTLE`]; panics with `what` otherwise.
 async fn settled(pool: &PgPool, what: &str, holds: impl Fn(&PgPool) -> bool) {
+    settled_within(pool, what, SETTLE, holds).await;
+}
+
+/// Waits until `holds` is true of the pool, at most `within`; panics with `what` otherwise.
+async fn settled_within(
+    pool: &PgPool,
+    what: &str,
+    within: Duration,
+    holds: impl Fn(&PgPool) -> bool,
+) {
     let started = Instant::now();
     while !holds(pool) {
         assert!(
-            started.elapsed() < SETTLE,
-            "{what} did not hold within {SETTLE:?}: {} open, {} idle",
+            started.elapsed() < within,
+            "{what} did not hold within {within:?}: {} open, {} idle",
             pool.size(),
             pool.num_idle()
         );
@@ -328,19 +339,52 @@ async fn connections_that_reached_their_lifetime_together_retire_one_at_a_time()
     );
 }
 
+/// How many times the time of one renewal pass the lifetime of the renewal test is.
+const RENEWAL_MARGIN: u32 = 4;
+
+/// Shortest lifetime of the renewal test.
+const SHORTEST_RENEWAL_LIFETIME: Duration = Duration::from_millis(300);
+
+/// How long this host takes for one renewal pass of the reaper: [`WARM_CONNECTIONS`] connections
+/// opened and closed one after the other, without a pool, so that nothing is reopened beside them.
+async fn renewal_pass(settings: &PostgresSettings) -> Duration {
+    let started = Instant::now();
+    for _ in 0..WARM_CONNECTIONS {
+        let connection = PgConnection::connect(&settings.url).await.unwrap();
+        connection.close().await.unwrap();
+    }
+    started.elapsed()
+}
+
 /// The pool keeps [`WARM_CONNECTIONS`] open while it is quiet, not every connection it opened: the
 /// reaper closes an idle connection above the floor without opening another, and it reopens the
 /// connections of the floor one at a time, so the floor is never short of more than one connection
 /// (FR-9 of #23 and the audit of #23).
+///
+/// The reaper of sqlx 0.9 (`spawn_maintenance_tasks` of `sqlx-core/src/pool/inner.rs`) runs once
+/// per lifetime; in a pass it takes the idle connections one by one, closes an expired one and
+/// awaits `min_connections_maintenance` before it takes the next, so the replacement is open first.
+/// That replacement must be open by the start of the next pass (`deadline_as_timeout` of
+/// `connect`): a pass that runs past it closes the remaining expired connections without replacing
+/// them until the next pass, and the floor is then short of several. With the 30-minute lifetime
+/// of production a pass, a few connections opened in milliseconds, never runs that long, but a
+/// lifetime of a few hundred milliseconds on a loaded runner did, so the test gives each pass
+/// [`RENEWAL_MARGIN`] times what one takes on this host.
 #[tokio::test]
 async fn a_quiet_pool_shrinks_to_its_warm_floor_and_renews_it_one_connection_at_a_time() {
-    let lifetime = Duration::from_millis(300);
+    let defaults = support::postgres_settings();
+    let pass = renewal_pass(&defaults).await;
+    let lifetime = pass
+        .saturating_mul(RENEWAL_MARGIN)
+        .max(SHORTEST_RENEWAL_LIFETIME);
     let settings = PostgresSettings {
         max_connections: 10,
         max_lifetime: lifetime,
-        ..support::postgres_settings()
+        ..defaults
     };
     let floor = usize::try_from(WARM_CONNECTIONS).unwrap();
+    // The reaper acts once per lifetime: a condition it brings about holds within two of them.
+    let reaped = SETTLE.saturating_add(lifetime.saturating_mul(2));
     let pool = connect_lazy(&settings).unwrap();
     let mut busy = Vec::new();
     for _ in 0..settings.max_connections {
@@ -349,12 +393,12 @@ async fn a_quiet_pool_shrinks_to_its_warm_floor_and_renews_it_one_connection_at_
     drop(busy);
     settled(&pool, "the return of the connections", returned).await;
 
-    settled(&pool, "the shrinking to the warm floor", |pool| {
+    settled_within(&pool, "the shrinking to the warm floor", reaped, |pool| {
         returned(pool) && pool.num_idle() == floor
     })
     .await;
     let before = idle_backends(&pool).await;
-    settled(&pool, "the return of the warm floor", |pool| {
+    settled_within(&pool, "the return of the warm floor", reaped, |pool| {
         returned(pool) && pool.num_idle() >= floor
     })
     .await;
@@ -364,13 +408,18 @@ async fn a_quiet_pool_shrinks_to_its_warm_floor_and_renews_it_one_connection_at_
         fewest = fewest.min(pool.num_idle());
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    settled(&pool, "the renewal of the warm floor", returned).await;
+    // A floor connection can be in renewal at any moment: wait until the floor is whole again.
+    settled_within(&pool, "the renewal of the warm floor", reaped, |pool| {
+        returned(pool) && pool.num_idle() == floor
+    })
+    .await;
     let after = idle_backends(&pool).await;
 
     assert_eq!(before.len(), floor);
     assert!(
         fewest >= floor.saturating_sub(1),
-        "the warm floor of {floor} was down to {fewest} idle connections"
+        "the warm floor of {floor} was down to {fewest} idle connections (lifetime {lifetime:?}, \
+         renewal pass {pass:?})"
     );
     assert_eq!(after.len(), floor);
     assert!(

@@ -85,8 +85,12 @@ pub struct PostgresSettings {
 ///   so connections opened together retired together and left the pool short of idle connections
 ///   until their replacements were open.
 /// - A connection that stayed idle for a whole lifetime is closed by the reaper of sqlx, which
-///   reopens the warm floor one connection at a time and does not replace a connection above it;
-///   a connection is never closed for its age on the way to a query. The default idle timeout of 10 minutes is not used (story 1.5 of #23): it
+///   does not replace a connection above the warm floor and reopens the floor one connection at a
+///   time: it opens the replacement of a floor connection before it closes the next one. The
+///   replacements of a pass must be open before the next pass, one lifetime later; a pass that runs
+///   past it closes the remaining expired connections without replacing them until the next pass,
+///   which a lifetime of minutes leaves no room for. A connection is never closed for its age on
+///   the way to a query. The default idle timeout of 10 minutes is not used (story 1.5 of #23): it
 ///   emptied a quiet pool.
 ///
 /// Nothing is opened before the first query: the pool stays lazy.
