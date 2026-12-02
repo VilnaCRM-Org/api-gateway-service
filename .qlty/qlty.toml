@@ -118,7 +118,6 @@ drivers = ["lint"]
 
 [[plugin]]
 name = "rustfmt"
-version = "1.99.1"
 
 [[plugin]]
 name = "shellcheck"

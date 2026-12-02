@@ -136,7 +136,7 @@ The file is the PHP template's `.coderabbit.yaml` unchanged (FR97). The test "FR
 
 ## Qlty Cloud
 
-`.qlty/qlty.toml` configures the Qlty Cloud checks of the pull request, among them `qlty fmt`. The plugin list is the one Qlty enables by default for the repository except `clippy`, which the required check `Static analysis` already runs with the workspace lints and which cannot build this workspace in Qlty's sandbox; the only addition is `[runtimes.enabled] rust = "1.99.1"` together with `version = "1.99.1"` on the `rustfmt` plugin. Without the pin Qlty formats the Rust files with an old default toolchain (1.77.2), which cannot apply the edition 2024 style of `rustfmt.toml`, and reports incorrect formatting on files that `cargo fmt` accepts. Keep the pin equal to the `channel` of `rust-toolchain.toml`. `.qlty/.gitignore` keeps the cache links of the Qlty CLI out of Git.
+`.qlty/qlty.toml` configures the Qlty Cloud checks of the pull request, among them `qlty fmt`. The plugin list is the one Qlty enables by default for the repository except `clippy`, which the required check `Static analysis` already runs with the workspace lints and which cannot build this workspace in Qlty's sandbox; the only addition is `[runtimes.enabled] rust = "1.99.1"`. Without the pin Qlty formats the Rust files with an old default toolchain (1.77.2), which cannot apply the edition 2024 style of `rustfmt.toml`, and reports incorrect formatting on files that `cargo fmt` accepts. Keep the pin equal to the `channel` of `rust-toolchain.toml`. `.qlty/.gitignore` keeps the cache links of the Qlty CLI out of Git.
 
 ## Secrets and variables
 
