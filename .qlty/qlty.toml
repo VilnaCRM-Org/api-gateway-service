@@ -53,7 +53,7 @@ test_patterns = [
     "**/spec_*.*",
 ]
 
-# Pin the Rust toolchain that Qlty runs rustfmt and clippy with. Without it Qlty
+# Pin the Rust toolchain that Qlty runs rustfmt with. Without it Qlty
 # uses an old default runtime that cannot format edition 2024 code like cargo fmt
 # does. Keep in sync with rust-toolchain.toml.
 [runtimes.enabled]
@@ -73,8 +73,9 @@ name = "actionlint"
 [[plugin]]
 name = "bandit"
 
-[[plugin]]
-name = "clippy"
+# Clippy is not run by Qlty: the required check "Static analysis" (make static-analysis) runs it on
+# every pull request with the workspace lints and fails on any finding, and Qlty's clippy cannot
+# build this workspace in its sandbox.
 
 [[plugin]]
 name = "editorconfig-checker"
