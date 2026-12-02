@@ -87,6 +87,7 @@ Enable link-time optimization with one codegen unit and, when the licence policy
 - **When** `make check-security` runs with `mimalloc` as the global allocator
 - **Then** it passes, else the allocator change is dropped and the reason is recorded
 **Depends on:** none
+**Memory note (2026-12-02):** the default options of mimalloc doubled the resident memory against `main` (gateway idle 55.6 MiB against 26.8, `iam-control` peak 177 MiB against 70). The `prod` stage of the `Dockerfile` sets `MIMALLOC_ARENA_EAGER_COMMIT=0` and `MIMALLOC_PURGE_DELAY=0`, which brings the gateway to 31.1 MiB idle and 44.6 MiB under 800 rps and `iam-control` to a 38 MiB peak, so the allocator stays. The figures and the other variants are in [Memory and the allocator](../../docs/operations.md#memory-and-the-allocator-story-22-of-23).
 
 ### Story 2.3: Remove global locks and string formatting from metrics and logging
 Replace the mutex-per-family metrics registry with pre-resolved atomic handles and make stdout logging non-blocking.

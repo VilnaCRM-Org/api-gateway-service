@@ -27,3 +27,34 @@ fn the_global_allocator_is_mimalloc() {
         "mimalloc::MiMalloc"
     );
 }
+
+/// The `ENV` instruction of the `prod` stage of the `Dockerfile`, one trimmed entry per line, without the
+/// trailing continuation.
+fn prod_environment() -> Vec<&'static str> {
+    include_str!("../../../../Dockerfile")
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| !line.starts_with("FROM gcr.io/distroless/"))
+        .skip_while(|line| !line.starts_with("ENV "))
+        .map(|line| {
+            line.trim_start_matches("ENV ")
+                .trim_end_matches('\\')
+                .trim()
+        })
+        .take_while(|line| !line.starts_with("USER "))
+        .collect()
+}
+
+#[test]
+fn the_production_image_commits_mimalloc_arenas_on_first_touch_and_purges_freed_pages_at_once() {
+    let environment = prod_environment();
+
+    assert!(
+        environment.contains(&"MIMALLOC_ARENA_EAGER_COMMIT=0"),
+        "{environment:?}"
+    );
+    assert!(
+        environment.contains(&"MIMALLOC_PURGE_DELAY=0"),
+        "{environment:?}"
+    );
+}

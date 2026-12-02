@@ -709,6 +709,23 @@ The acceptance check of story 1.5 of #23: the QA stack received no request for 5
 
 The first event after an idle period is no longer slow: all three stay below 60 ms from the request to the 401, against 1.9 to 2.7 seconds before #23. Over the idle windows the logs of `app` and both gateways hold no warning or error other than the periodic `KAFKA_CONFIG_GATES is relaxed` notice, and none of `user events could not be polled`, `a user event could not be applied; it is tried again`, a producer back-off or `state topic is ahead`. The stack runs one control-plane replica, so the takeover of candidate (a) cannot occur, and it does not consume the User service topic (`USER_EVENTS_TOPIC` is not set for `app`), so the consumer's failure path, candidate (b), is not covered by this check; the compose test above covers the consumer without an idle period.
 
+### Memory and the allocator (Story 2.2 of #23)
+
+The first A/B run of the branch against `main` found about twice the memory on the branch (peak of `docker stats`: `iam-control` 65 to 119 MiB against 23 to 45, the gateway 59 to 91 MiB against 29 to 44). The cause is the global allocator, mimalloc, with its default options: every other branch change (copy-on-write metrics and `SharedMap`, the non-blocking log writer with its default queue, the Kafka client settings, the PostgreSQL pool, fat LTO) was left in place by the variant that only removed mimalloc, and that variant is back at the level of `main`. mimalloc commits its arenas up front (`MIMALLOC_ARENA_EAGER_COMMIT`) and keeps freed pages for a short delay before it returns them to the kernel (`MIMALLOC_PURGE_DELAY`, 10 ms), and each of the tokio workers holds heaps of its own. The `prod` stage of the `Dockerfile` therefore sets `MIMALLOC_ARENA_EAGER_COMMIT=0` and `MIMALLOC_PURGE_DELAY=0`, which the process reads when it starts (they are image defaults: a deployment may override them, and a binary run outside the image has to set them itself). The unit test `the_production_image_commits_mimalloc_arenas_on_first_touch_and_purges_freed_pages_at_once` of `crates/service/src/main/tests.rs` asserts the pair.
+
+Measured on 2026-12-02 in the isolated `api-gateway-service-load` project, one image per variant built from a clean `git archive` of commit `4c9171a` (fat LTO, one codegen unit): idle after start plus 10 s, then 15 s of warm-up and the fixed 800 offered rps `gateway-proxy` run of 60 s, then the `iam-management` average run (40 rps, 120 s), then 120 s without load. The figures are the resident anonymous memory of the cgroup in MiB (`memory.stat`, so without the page cache of the binary) and the peak of `docker stats`; the host was shared with other builds and tests (load average 10 to 30), so the CPU column is indicative only (CPU seconds of the gateway per 1,000 requests of the 800 rps run, idle rate subtracted).
+
+| Variant | Gateway idle | Gateway peak under 800 rps | Gateway CPU s/1k | `iam-control` idle | `iam-control` peak after the `iam-management` run | `iam-control` 120 s after the load |
+| --- | --- | --- | --- | --- | --- | --- |
+| `main` (system allocator, no LTO) | 26.8 | 43.4 | 0.502 | 17.0 | 70.4 | 42.6 |
+| branch, mimalloc defaults | 55.6 | 93.5 | 0.535 | 40.2 | 177.1 | 56.3 |
+| branch, system allocator | 30.3 | 47.3 | 0.591 | 15.8 | 53.4 | 44.2 |
+| mimalloc, `PURGE_DELAY=0` | 49.5 | 79.3 | 0.531 | 26.7 | 92.9 | 37.8 |
+| mimalloc, `ARENA_EAGER_COMMIT=0` | 32.0 | 52.5 | 0.530 | 19.3 | 55.7 | 38.1 |
+| mimalloc, both (the image default now) | 31.1 | 44.6 | 0.409 | 12.3 | 38.0 | 28.9 |
+
+A 10-minute run at 800 rps, with a sample every 30 s, shows no growth that is not by design: the gateway grows from about 27 to 30 MiB to about 100 MiB on `main` and with both options, because the `gateway-proxy` scenario sends a document that no earlier request sent for 3 of every 20 iterations and the cache of analysed GraphQL documents fills up to its 64 MiB bound (`DOCUMENT_CACHE_BYTES`, the same on `main`); with the mimalloc defaults the same run ended at 129 MiB (peak 152 MiB). `iam-control` and the second gateway stayed flat in all three runs.
+
 ## Logs and request ids
 
 `serve` writes one JSON object per line on stdout and nothing else on stdout or stderr. The other commands write plain text. Keys:
