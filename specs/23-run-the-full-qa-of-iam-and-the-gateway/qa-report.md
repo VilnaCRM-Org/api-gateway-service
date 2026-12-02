@@ -4,6 +4,24 @@ Verdict: **PASS**. Checks: **642** (PASS 634, FAIL 0, OBS 8). QA run 1 on main h
 
 Build: commit `df7cf13a16962af972efaff8cfc056072c426b4b` (branch `feat/23-run-the-full-qa-of-iam-and-the-gateway`, PR 25), production image built with `docker build --target prod` from `git archive HEAD` (a clean export of the commit, so concurrent uncommitted edits of the working tree are not in the image), image id `sha256:3dc9ac999f88` tagged `api-gateway-service-app:qa-head`. Date 2026-12-01.
 
+## QA run 3 (final code, commit 70bbfec)
+
+Verdict: **PASS**. The production image was built from a clean `git archive` of `70bbfec` (image `sha256:56f2d10c147b`, tagged `api-gateway-service-app:qa-final`; its environment holds `MIMALLOC_ARENA_EAGER_COMMIT=0` and `MIMALLOC_PURGE_DELAY=0`) and run on the same isolated stack. The later commits of the branch change only the Qlty configuration, a test and documentation. Every script of run 2 was re-run: the results equal those of run 2 row for row, and the one harness artefact of run 2 (the audit list read 0.3 s after a write) did not recur, so no row is FAIL. The Cucumber suite, the gateway end-to-end suite, Schemathesis, both smoke load jobs and `Tests and coverage` pass in the pull-request CI on the same code.
+
+| Check | Result |
+| --- | --- |
+| Revocation, 40 sequential sessions, acknowledgement to 401 p99 | 1 ms (send to 401 p99 52 ms) |
+| Revocation, 20 user cut-offs, acknowledgement to 401 p99 | 7 ms (send to 401 p99 55 ms) |
+| Revocation, burst of 30, acknowledgement to 401 p99 | 6 ms (send to 401 p99 167 ms) |
+| Revocation after 310 s of idle, 3 trials | 401 within 1 ms of the acknowledgement; 45 to 50 ms from the send |
+| Database stopped for 20 s | proxied requests kept answering 200 from the gateway's snapshot; management writes answered 500 while the database was down |
+| Database started again | the first revocation answered 201 and the first proxied request 200 after 0.24 s |
+| Memory, idle (cgroup anon MiB) | app 12.4, iam-gateway 30.7, iam-gateway-local 31.0 |
+| Memory, after 800 rps through the gateway | app 11.7, iam-gateway 30.6, iam-gateway-local 41.5 |
+| Memory, after the iam-management average profile, then 120 s later | app 28.9, then 23.2; iam-gateway 38.6; iam-gateway-local 48.6 |
+
+The memory figures are at the level of `main` (story 2.2 of #23, `docs/operations.md`, "Memory and the allocator"), and memory goes back after the load.
+
 ## Environment
 
 - Compose project `api-gateway-service-load` (never the default project `api-gateway-service`, which was not touched): `app` (IAM control plane) on 127.0.0.1:18082, `iam-gateway` on 18083 (namespace `iam`, host `iam.qa.test` to iam-control), `iam-gateway-local` on 18084 (namespace `local`, host `gw.qa.test` to the plugin stub upstream), STREAM_IDLE_TIMEOUT=20s. Same overrides as run 1 (`qa.override.yml`: Sync-Fence static discovery for `app`, second gateway); `JWT_PUBLIC_KEYS_HOST_FILE` is the key that `mint.sh` signs with.
