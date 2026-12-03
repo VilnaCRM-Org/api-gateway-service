@@ -20,6 +20,8 @@
 
 ## Owner decisions (2026-12-04)
 
+- 2026-12-04, sizing: lower the gateway's 2 GiB memory request and limit to the measured need plus headroom (Story 9.4 measures, Story 9.5 applies), and add CPU limits to the gateway and router containers with worker counts matched to them; ADR 0031's no-CPU-limit rule and NFR-38 of the IAM plan are superseded for the gateway pod.
+
 The owner's decisions of 2026-12-04 supersede the router and delivery choices of the first plan. Where the rationale lives: `research.md` sections 3, 3.0, 4, 10, 11 and 12; `architecture.md` "Decision records" and "Non-functional design"; `prd.md` FR-22 to FR-33 and NFR-15 to NFR-20.
 
 - A. Router: Hive Router (`github.com/graphql-hive/router`, Rust, MIT, image `ghcr.io/graphql-hive/router`, 0.x) replaces Hive Gateway. Fallback: Cosmo Router (Go, Apache-2.0). Apollo Router dropped (ELv2; slowest native router in the published benchmarks; JWT, coprocessors and authorization directives are paid GraphOS features). Grafbase excluded (maintenance mode, being archived). Cited: The Guild benchmark `github.com/graphql-hive/graphql-gateways-benchmark` (constant 50 VUs: hive-router 1,709 rps, p95 50 ms; grafbase 1,625; cosmo 628; apollo-router 353; hive-gateway 291), the federation-gateway-performance page on `the-guild.dev` (max memory: Hive Router 102 MB, Grafbase 156 MB, Cosmo 372 MB, Apollo 749 MB) and The Guild federation audit (Hive Router 100 %). Vendor bias noted; Hive Router failed Grafbase's many-plans scenario; Story 1.1 measures it locally.
