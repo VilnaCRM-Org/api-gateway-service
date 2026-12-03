@@ -2,6 +2,7 @@
 
 pub mod applied_poll;
 pub mod graphql_request;
+pub mod openapi_merge;
 pub mod rate_limit;
 pub mod request_authorizer;
 pub mod snapshot_reads;
