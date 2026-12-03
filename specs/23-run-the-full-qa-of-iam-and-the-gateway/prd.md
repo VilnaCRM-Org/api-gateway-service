@@ -24,7 +24,7 @@ Run a full black-box QA of the merged IAM bounded context and API gateway, fix e
 
 - **NFR-1**: revocation p99 below 1 s (NFR-19 of #8) for a burst of 100 events about one user and for the first event after idle, measured by the integration test and on the QA stack; the test budget may be tightened below 1 s, never loosened.
 - **NFR-2**: the k6 average-load scenario against a proxied route has zero `5xx` responses.
-- **NFR-3**: thresholds only tighten: no k6 budget, latency assertion, timeout or quality key is loosened, and no file listed in `protected-config.toml` is edited.
+- **NFR-3**: thresholds only tighten: no k6 budget, latency assertion, timeout or quality key is loosened, and no file listed in `protected-config.toml` is edited without the owner's approval (amended 2026-12-03: the owner approved the mutation-matrix resize, which edits `tests/CLI/bats/ci_scripts.bats`; see `run-summary.md`).
 - **NFR-4**: every change keeps 100 % line and function coverage and passes the verification list of `AGENTS.md`.
 - **NFR-5**: the outbox index migration round-trips and does not block writes on `iam_outbox` for more than one second on the QA data set.
 - **NFR-6**: relay leadership keeps the guarantees of ADRs on the relay: no duplicate publication across a takeover, fencing of a stale leader.
