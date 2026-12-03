@@ -145,7 +145,7 @@ impl<'a> RouteConfigurationPlanner<'a> {
         request: RouteSetRequest<'_>,
     ) -> Result<RouteSetPlan, IamError> {
         let host = host_of(request.host)?;
-        let declared = self.declared(&host, request.routes)?;
+        self.admit_size(&request.routes)?;
         let stored: Vec<RouteParts> = self
             .ports
             .routes
@@ -154,6 +154,7 @@ impl<'a> RouteConfigurationPlanner<'a> {
             .iter()
             .map(|route| route.parts().clone())
             .collect();
+        let declared = declared(&host, request.routes, &stored)?;
         let version = RouteSetVersion::of(&stored);
         version.check(Some(request.expected))?;
         let diff = RouteSetDiff::between(&stored, declared);
@@ -179,12 +180,8 @@ impl<'a> RouteConfigurationPlanner<'a> {
         })
     }
 
-    /// The validated configurations of the declared routes, on `host`.
-    fn declared(
-        &self,
-        host: &RouteHost,
-        routes: Vec<RouteDraft>,
-    ) -> Result<Vec<RouteFields>, IamError> {
+    /// Refuses a set of more routes than the planner accepts.
+    fn admit_size(&self, routes: &[RouteDraft]) -> Result<(), IamError> {
         if routes.len() > self.max_routes {
             return Err(IamError::invalid_property(
                 "routes",
@@ -195,16 +192,7 @@ impl<'a> RouteConfigurationPlanner<'a> {
                 "max_items",
             ));
         }
-        routes
-            .into_iter()
-            .enumerate()
-            .map(|(index, mut draft)| {
-                draft.host = host.to_string();
-                RouteFields::new(&draft)
-                    .map_err(IamError::from)
-                    .map_err(|error| indexed(index, error))
-            })
-            .collect()
+        Ok(())
     }
 
     /// Lets the set through when it writes no route on a host that IAM reserves, changes no route
@@ -338,6 +326,26 @@ impl<'a> Refusal<'a> {
             occurred_at: self.occurred_at,
         }
     }
+}
+
+/// The validated configurations of the declared routes, on `host`: a route that declares the CORS
+/// policy of the `stored` route with its methods and path pattern unchanged keeps it, and a new or
+/// changed CORS policy needs `https` origins (FR-57, FR-89).
+fn declared(
+    host: &RouteHost,
+    routes: Vec<RouteDraft>,
+    stored: &[RouteParts],
+) -> Result<Vec<RouteFields>, IamError> {
+    routes
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut draft)| {
+            draft.host = host.to_string();
+            RouteSetDiff::validated(&draft, stored)
+                .map_err(IamError::from)
+                .map_err(|error| indexed(index, error))
+        })
+        .collect()
 }
 
 /// The error of the route at `index` of the set, with its properties named `routes[index].…`.

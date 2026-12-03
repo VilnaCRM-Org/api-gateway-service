@@ -207,7 +207,8 @@ impl UpdateRouteCommandHandler {
         if RouteScopeGuard::check_changeable(before.fields.service(), before.system).is_err() {
             return Err(self.refuse(command.route_id, &command.actor, now));
         }
-        let fields = RouteFields::new(&command.patch.clone().applied(&before))?;
+        let draft = command.patch.clone().applied(&before);
+        let fields = RouteFields::revised(&draft, before.fields.cors())?;
         let after_service = fields.service().clone();
         let anonymous_key = AnonymousRouteGuard::needs_key_on_update(&before.fields, &fields);
         let stamp = RouteStamp {

@@ -9,7 +9,7 @@ info:
   license:
     name: CC0-1.0
     url: https://creativecommons.org/publicdomain/zero/1.0/
-  version: 1.0.0
+  version: 2.0.0
 servers:
 - url: /
   description: Current host
@@ -9493,8 +9493,9 @@ components:
           items:
             type: string
           description: |-
-            The allowed origins, each an exact `https` origin such as `https://app.example.com`; a
-            plain `http` origin is refused.
+            The allowed origins, each an exact `https` origin such as `https://app.example.com`; a new
+            or changed plain `http` origin is refused, and one stored before `https` was required is
+            kept while the route's CORS policy stays unchanged.
           minItems: 1
       additionalProperties: false
     RouteDeclaration:

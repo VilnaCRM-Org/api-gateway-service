@@ -1,6 +1,10 @@
+use rstest::rstest;
+
 use super::RouteSetDiff;
+use crate::error::InvalidRoute;
 use crate::policy::route_revocation_rule::RouteChangeClass;
 use crate::route::RouteParts;
+use crate::route::cors::CorsDraft;
 use crate::route::fields::{RouteDraft, RouteFields};
 use crate::route::fixtures::{draft, fields, parts};
 use crate::route::settings::{EnforcementMode, RouteFlag, RouteFlags};
@@ -109,4 +113,87 @@ fn deleting_a_route_is_a_revocation() {
 
     assert_eq!(diff.removed().len(), 1);
     assert_eq!(diff.class(), RouteChangeClass::Revocation);
+}
+
+fn with_cors_origin(path: &str, origin: &str) -> RouteDraft {
+    let mut route = draft(HOST, path, &[HttpMethod::Get]);
+    route.cors = Some(CorsDraft {
+        origins: vec![origin.to_owned()],
+        methods: vec![HttpMethod::Get],
+        headers: Vec::new(),
+        allow_credentials: false,
+        max_age_seconds: 600,
+    });
+    route
+}
+
+fn legacy(number: u32, path: &str) -> RouteParts {
+    parts(
+        number,
+        RouteFields::restored(&with_cors_origin(path, "http://legacy.test")).unwrap(),
+    )
+}
+
+#[test]
+fn a_declared_route_keeps_the_http_cors_origin_of_the_stored_route_of_its_key() {
+    let current = [legacy(1, "/a")];
+    let mut slower = with_cors_origin("/a", "http://legacy.test");
+    slower.request_timeout_ms = 5_000;
+
+    let unchanged =
+        RouteSetDiff::validated(&with_cors_origin("/a", "http://legacy.test"), &current);
+    let changed = RouteSetDiff::validated(&slower, &current).unwrap();
+
+    assert_eq!(unchanged.unwrap(), current[0].fields);
+    assert_eq!(changed.cors(), current[0].fields.cors());
+}
+
+#[rstest]
+#[case::changed_http_origin("/a", "http://other.test")]
+#[case::http_origin_on_another_key("/b", "http://legacy.test")]
+fn a_declared_route_with_a_new_or_changed_http_cors_origin_is_refused(
+    #[case] path: &str,
+    #[case] origin: &str,
+) {
+    let current = [legacy(1, "/a")];
+
+    assert_eq!(
+        RouteSetDiff::validated(&with_cors_origin(path, origin), &current).unwrap_err(),
+        vec![InvalidRoute::CorsOriginFormat]
+    );
+}
+
+#[test]
+fn a_declared_route_under_other_methods_does_not_keep_the_stored_http_cors_origin() {
+    let current = [legacy(1, "/a")];
+    let mut other_methods = with_cors_origin("/a", "http://legacy.test");
+    other_methods.methods = vec![HttpMethod::Post];
+
+    assert_eq!(
+        RouteSetDiff::validated(&other_methods, &current).unwrap_err(),
+        vec![InvalidRoute::CorsOriginFormat]
+    );
+}
+
+#[test]
+fn a_declared_route_with_https_origins_is_the_new_one() {
+    let current = [legacy(1, "/a")];
+    let https = with_cors_origin("/a", "https://app.example.com");
+
+    assert_eq!(
+        RouteSetDiff::validated(&https, &current).unwrap(),
+        RouteFields::new(&https).unwrap()
+    );
+}
+
+#[test]
+fn a_declared_route_that_breaks_another_rule_keeps_its_unchanged_http_cors_origin() {
+    let current = [legacy(1, "/a")];
+    let mut invalid = with_cors_origin("/a", "http://legacy.test");
+    invalid.body_limit = 0;
+
+    assert_eq!(
+        RouteSetDiff::validated(&invalid, &current).unwrap_err(),
+        vec![InvalidRoute::BodyLimitRange]
+    );
 }

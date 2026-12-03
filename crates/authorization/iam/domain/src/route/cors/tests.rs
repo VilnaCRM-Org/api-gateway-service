@@ -173,3 +173,76 @@ fn a_restored_policy_keeps_the_header_and_max_age_rules() {
         ]
     );
 }
+
+fn legacy() -> CorsPolicy {
+    CorsPolicy::restored(CorsDraft {
+        origins: vec!["http://legacy.test".to_owned()],
+        ..draft()
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_revised_policy_equal_to_the_stored_one_keeps_its_http_origin() {
+    let kept = legacy();
+
+    let policy = CorsPolicy::revised(
+        CorsDraft {
+            origins: vec!["http://legacy.test".to_owned()],
+            ..draft()
+        },
+        Some(&kept),
+    )
+    .unwrap();
+
+    assert_eq!(policy, kept);
+}
+
+#[rstest]
+#[case::other_http_origin(vec!["http://other.test".to_owned()])]
+#[case::http_origin_added(vec![
+    "http://legacy.test".to_owned(),
+    "http://other.test".to_owned(),
+])]
+fn a_revised_policy_with_a_new_http_origin_is_refused(#[case] origins: Vec<String>) {
+    let violations =
+        CorsPolicy::revised(CorsDraft { origins, ..draft() }, Some(&legacy())).unwrap_err();
+
+    assert_eq!(violations, vec![InvalidRoute::CorsOriginFormat]);
+}
+
+#[test]
+fn a_revised_policy_that_changes_another_member_needs_https() {
+    let violations = CorsPolicy::revised(
+        CorsDraft {
+            origins: vec!["http://legacy.test".to_owned()],
+            max_age_seconds: 60,
+            ..draft()
+        },
+        Some(&legacy()),
+    )
+    .unwrap_err();
+
+    assert_eq!(violations, vec![InvalidRoute::CorsOriginFormat]);
+}
+
+#[test]
+fn a_revised_policy_without_a_stored_one_needs_https() {
+    let violations = CorsPolicy::revised(
+        CorsDraft {
+            origins: vec!["http://legacy.test".to_owned()],
+            ..draft()
+        },
+        None,
+    )
+    .unwrap_err();
+
+    assert_eq!(violations, vec![InvalidRoute::CorsOriginFormat]);
+}
+
+#[test]
+fn a_revised_policy_with_https_origins_is_the_new_one() {
+    let policy = CorsPolicy::revised(draft(), Some(&legacy())).unwrap();
+
+    assert_eq!(policy, CorsPolicy::new(draft()).unwrap());
+}

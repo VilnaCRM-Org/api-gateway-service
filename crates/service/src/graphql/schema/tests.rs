@@ -1438,7 +1438,7 @@ input RouteCorsPolicyInput {
   maxAgeSeconds: Int
   "The allowed methods, such as `GET`."
   methods: [String!]
-  "The allowed origins, each an exact `https` origin; a plain `http` origin is refused."
+  "The allowed origins, each an exact `https` origin; a new or changed plain `http` origin is refused, and one stored before `https` was required is kept while the route's CORS policy stays unchanged."
   origins: [String!]!
 }
 

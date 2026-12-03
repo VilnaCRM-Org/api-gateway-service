@@ -24,8 +24,9 @@ pub struct CorsDraft {
 /// A CORS policy: exact `https` origins (no wildcard), methods, headers, `allowCredentials` and a
 /// `maxAgeSeconds` of at most 86,400.
 ///
-/// A policy rebuilt from storage with [`CorsPolicy::restored`] may still hold the exact `http`
-/// origins written before `https` was required.
+/// A policy rebuilt from storage with [`CorsPolicy::restored`], or kept unchanged by a write through
+/// [`CorsPolicy::revised`], may still hold the exact `http` origins written before `https` was
+/// required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorsPolicy {
     origins: Vec<String>,
@@ -50,14 +51,29 @@ impl CorsPolicy {
     /// Rebuilds a policy that was valid when it was written: a stored route row or a logged
     /// policy-state record may still carry the exact `http://` origins accepted before FR-57 and
     /// FR-89 required `https`, so this accepts an exact `http` or `https` origin and keeps every
-    /// other rule of [`CorsPolicy::new`]. Only persistence adapters call it; every write goes
-    /// through [`CorsPolicy::new`].
+    /// other rule of [`CorsPolicy::new`]. Persistence adapters call it, and
+    /// [`CorsPolicy::revised`] calls it to recognise a policy that a write keeps unchanged.
     ///
     /// # Errors
     ///
     /// The violations of [`CorsPolicy::new`], with a plain `http://` origin accepted.
     pub fn restored(draft: CorsDraft) -> Result<Self, Vec<InvalidRoute>> {
         Self::checked(draft, OriginRule::HttpOrHttps)
+    }
+
+    /// Validates the draft of a write that may keep the policy a route already has: a draft that
+    /// rebuilds exactly the `kept` policy keeps it, plain `http://` origins included, because the
+    /// write changes nothing about it; a new or changed policy follows [`CorsPolicy::new`], so
+    /// every origin it adds or changes is `https` (FR-57, FR-89).
+    ///
+    /// # Errors
+    ///
+    /// The violations of [`CorsPolicy::new`] when the draft is not the `kept` policy.
+    pub fn revised(draft: CorsDraft, kept: Option<&Self>) -> Result<Self, Vec<InvalidRoute>> {
+        match Self::restored(draft.clone()) {
+            Ok(policy) if kept == Some(&policy) => Ok(policy),
+            _ => Self::new(draft),
+        }
     }
 
     /// Validates the draft with the origin rule.

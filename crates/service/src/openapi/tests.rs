@@ -196,7 +196,7 @@ fn carries_the_service_identity_and_the_contract_version() {
             env!("CARGO_PKG_DESCRIPTION")
         )
     );
-    assert_eq!(info["version"], "1.0.0");
+    assert_eq!(info["version"], "2.0.0");
     assert_eq!(info["version"], API_VERSION);
     assert_eq!(
         info["contact"],

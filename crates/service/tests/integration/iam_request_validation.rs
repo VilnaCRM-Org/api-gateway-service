@@ -4,7 +4,8 @@
 //! `https` origins (FR-57, FR-89); a route without a body limit takes 64 KiB when it serves
 //! GraphQL and 1 MiB otherwise (FR-60); and an upstream in IAM's own seeded namespace is refused
 //! (FR-56). A route stored with a plain `http` origin before that rule is still read, and an update
-//! of it needs `https` origins. The writes do not wait for the relay, which does not run.
+//! or a re-applied route configuration keeps it while the CORS policy is unchanged; a new or
+//! changed origin needs `https`. The writes do not wait for the relay, which does not run.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -70,11 +71,22 @@ struct Reply {
 }
 
 async fn send(app: &Router, method: Method, path: &str, token: &str, body: Option<Value>) -> Reply {
+    send_at(app, (method, path), token, "\"1\"", body).await
+}
+
+/// Sends the request with `if_match` as the version the caller read.
+async fn send_at(
+    app: &Router,
+    (method, path): (Method, &str),
+    token: &str,
+    if_match: &str,
+    body: Option<Value>,
+) -> Reply {
     let request = Request::builder()
         .method(method)
         .uri(path)
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::IF_MATCH, "\"1\"")
+        .header(header::IF_MATCH, if_match)
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
         .unwrap();
@@ -201,17 +213,16 @@ async fn a_cors_policy_takes_only_exact_https_origins(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
-async fn a_route_stored_with_a_plain_http_origin_is_still_read_and_an_update_needs_https(
-    pool: PgPool,
-) {
-    let (app, token) = app(&pool, "iam-request-validation-legacy-cors").await;
-    let upstream = upstream(&app, &token).await;
+/// Creates a route on `/legacy` with an `https` origin and rewrites the stored origin to the
+/// plain `http` origin that a route written before FR-57 and FR-89 required `https` may hold;
+/// returns the route's id.
+async fn legacy_route(app: &Router, pool: &PgPool, token: &str) -> String {
+    let upstream = upstream(app, token).await;
     let created = send(
-        &app,
+        app,
         Method::POST,
         "/api/routes",
-        &token,
+        token,
         Some(route(
             &upstream,
             "/legacy",
@@ -221,16 +232,37 @@ async fn a_route_stored_with_a_plain_http_origin_is_still_read_and_an_update_nee
     .await;
     assert!(created.status.is_success(), "{:?}", created.body);
     let id = created.body["id"].as_str().unwrap().to_owned();
-    // A route written before FR-57 and FR-89 required `https` holds a plain `http` origin.
     sqlx::query(
         "UPDATE iam_routes
         SET cors = replace(cors::text, 'https://legacy', 'http://legacy')::jsonb
         WHERE id = $1::uuid",
     )
     .bind(&id)
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
+    id
+}
+
+fn assert_refused_origin(reply: &Reply, property_path: &str) {
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{:?}",
+        reply.body
+    );
+    assert_eq!(
+        reply.body["violations"][0]["propertyPath"],
+        json!(property_path)
+    );
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_route_stored_with_a_plain_http_origin_is_still_read_and_kept_until_its_cors_changes(
+    pool: PgPool,
+) {
+    let (app, token) = app(&pool, "iam-request-validation-legacy-cors").await;
+    let id = legacy_route(&app, &pool, &token).await;
     let path = format!("/api/routes/{id}");
 
     let read = send(&app, Method::GET, &path, &token, None).await;
@@ -242,19 +274,30 @@ async fn a_route_stored_with_a_plain_http_origin_is_still_read_and_an_update_nee
         Some(json!({"methods": ["GET", "POST"]})),
     )
     .await;
-    let sets_http = send(
+    let sets_http = send_at(
         &app,
-        Method::PATCH,
-        &path,
+        (Method::PATCH, &path),
         &token,
+        "\"2\"",
         Some(json!({"cors": {"origins": ["http://insecure.test"]}})),
     )
     .await;
-    let sets_https = send(
+    let adds_http = send_at(
         &app,
-        Method::PATCH,
-        &path,
+        (Method::PATCH, &path),
         &token,
+        "\"2\"",
+        Some(json!({"cors": {"origins": [
+            "http://legacy.example.test",
+            "http://insecure.test",
+        ]}})),
+    )
+    .await;
+    let sets_https = send_at(
+        &app,
+        (Method::PATCH, &path),
+        &token,
+        "\"2\"",
         Some(json!({"cors": {"origins": ["https://legacy.example.test"]}})),
     )
     .await;
@@ -264,23 +307,48 @@ async fn a_route_stored_with_a_plain_http_origin_is_still_read_and_an_update_nee
         read.body["cors"]["origins"],
         json!(["http://legacy.example.test"])
     );
-    for refused in [&keeps_http, &sets_http] {
-        assert_eq!(
-            refused.status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{:?}",
-            refused.body
-        );
-        assert_eq!(
-            refused.body["violations"][0]["propertyPath"],
-            json!("cors.origins")
-        );
-    }
+    assert_eq!(keeps_http.status, StatusCode::OK, "{:?}", keeps_http.body);
+    assert_eq!(keeps_http.body["methods"], json!(["GET", "POST"]));
+    assert_eq!(
+        keeps_http.body["cors"]["origins"],
+        json!(["http://legacy.example.test"])
+    );
+    assert_refused_origin(&sets_http, "cors.origins");
+    assert_refused_origin(&adds_http, "cors.origins");
     assert_eq!(sets_https.status, StatusCode::OK, "{:?}", sets_https.body);
     assert_eq!(
         sets_https.body["cors"]["origins"],
         json!(["https://legacy.example.test"])
     );
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_route_configuration_reapplied_with_a_stored_plain_http_origin_keeps_it(pool: PgPool) {
+    let (app, token) = app(&pool, "iam-request-validation-legacy-configuration").await;
+    legacy_route(&app, &pool, &token).await;
+    let path = "/api/route-configurations/app.example.test";
+    let read = send(&app, Method::GET, path, &token, None).await;
+    assert_eq!(read.status, StatusCode::OK, "{:?}", read.body);
+    let version = format!("\"{}\"", read.body["version"]);
+    let unchanged = json!({"routes": read.body["routes"].clone()});
+    let mut changed = unchanged.clone();
+    changed["routes"][0]["cors"]["origins"] = json!(["http://insecure.test"]);
+    let mut slower = unchanged.clone();
+    slower["routes"][0]["requestTimeoutMs"] = json!(5_000);
+
+    let changes_http = send_at(&app, (Method::PUT, path), &token, &version, Some(changed)).await;
+    let reapplied = send_at(&app, (Method::PUT, path), &token, &version, Some(unchanged)).await;
+    let keeps_http = send_at(&app, (Method::PUT, path), &token, &version, Some(slower)).await;
+    let after = send(&app, Method::GET, path, &token, None).await;
+
+    assert_refused_origin(&changes_http, "routes[0].cors.origins");
+    assert!(reapplied.status.is_success(), "{:?}", reapplied.body);
+    assert!(keeps_http.status.is_success(), "{:?}", keeps_http.body);
+    assert_eq!(
+        after.body["routes"][0]["cors"]["origins"],
+        json!(["http://legacy.example.test"])
+    );
+    assert_eq!(after.body["routes"][0]["requestTimeoutMs"], json!(5_000));
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]

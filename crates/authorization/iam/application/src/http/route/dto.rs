@@ -171,8 +171,9 @@ const fn default_cors_max_age_seconds() -> i64 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schema(as = RouteCorsPolicy)]
 pub struct CorsPolicyDto {
-    /// The allowed origins, each an exact `https` origin such as `https://app.example.com`; a
-    /// plain `http` origin is refused.
+    /// The allowed origins, each an exact `https` origin such as `https://app.example.com`; a new
+    /// or changed plain `http` origin is refused, and one stored before `https` was required is
+    /// kept while the route's CORS policy stays unchanged.
     #[schema(min_items = 1)]
     pub origins: Vec<String>,
     /// The allowed methods.

@@ -26,7 +26,7 @@ use crate::http::route::{
 #[derive(Debug, InputObject)]
 #[graphql(name = "RouteCorsPolicyInput")]
 pub struct CorsPolicyInput {
-    /// The allowed origins, each an exact `https` origin; a plain `http` origin is refused.
+    /// The allowed origins, each an exact `https` origin; a new or changed plain `http` origin is refused, and one stored before `https` was required is kept while the route's CORS policy stays unchanged.
     pub origins: Vec<String>,
     /// The allowed methods, such as `GET`.
     pub methods: Option<Vec<String>>,

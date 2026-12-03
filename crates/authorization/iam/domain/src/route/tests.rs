@@ -173,6 +173,63 @@ fn a_restored_valid_route_equals_the_new_one() {
 }
 
 #[test]
+fn a_revised_route_keeps_the_stored_http_cors_origin_when_its_policy_is_unchanged() {
+    let legacy = with_cors_origin("http://legacy.test");
+    let stored = RouteFields::restored(&legacy).unwrap();
+    let mut patched = legacy;
+    patched.request_timeout_ms = 5_000;
+
+    let revised = RouteFields::revised(&patched, stored.cors()).unwrap();
+
+    assert_eq!(revised.cors(), stored.cors());
+    assert_eq!(revised.changed_fields(&stored), vec!["timeouts"]);
+}
+
+#[rstest]
+#[case::changed_http_origin("http://other.test", true)]
+#[case::same_http_origin_without_a_stored_policy("http://legacy.test", false)]
+fn a_revised_route_refuses_a_new_or_changed_http_cors_origin(
+    #[case] origin: &str,
+    #[case] has_stored_policy: bool,
+) {
+    let stored = RouteFields::restored(&with_cors_origin("http://legacy.test")).unwrap();
+    let kept = if has_stored_policy {
+        stored.cors()
+    } else {
+        None
+    };
+
+    assert_eq!(
+        RouteFields::revised(&with_cors_origin(origin), kept).unwrap_err(),
+        vec![InvalidRoute::CorsOriginFormat]
+    );
+}
+
+#[test]
+fn a_revised_route_keeps_every_other_rule_with_its_stored_cors_policy() {
+    let legacy = with_cors_origin("http://legacy.test");
+    let stored = RouteFields::restored(&legacy).unwrap();
+    let mut invalid = legacy;
+    invalid.methods = Vec::new();
+
+    assert_eq!(
+        RouteFields::revised(&invalid, stored.cors()).unwrap_err(),
+        vec![InvalidRoute::MethodsRequired]
+    );
+}
+
+#[test]
+fn a_revised_route_with_https_origins_equals_the_new_one() {
+    let stored = RouteFields::restored(&with_cors_origin("http://legacy.test")).unwrap();
+    let https = with_cors_origin("https://app.example.com");
+
+    assert_eq!(
+        RouteFields::revised(&https, stored.cors()).unwrap(),
+        RouteFields::new(&https).unwrap()
+    );
+}
+
+#[test]
 fn routes_share_a_method_when_their_method_sets_intersect() {
     let first = fields(HOST, PATH, &[HttpMethod::Get, HttpMethod::Post]);
 
