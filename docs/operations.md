@@ -1145,13 +1145,13 @@ Where the gate runs:
 
 Every shard keeps `timeout-minutes: 45`, the limit of rule (a) of the protected `scripts/check-invariants.sh`, and `.cargo/mutants.toml` is unchanged. The seam check `crates/service/tests/integration/template_seams.rs` (run by `make integration-tests`) fails when the push step or the pull-request step calls another target, when the push step is judged against another base, or when the shard timeout changes.
 
-Suite budget: the integration suite of the IAM infrastructure crate and that of `crates/service` each finish in at most 15 seconds on the CI runner while the matrix holds 150 mutants per shard. This budget stays in force until the owner approves the resize below; after it, the budget becomes 30 seconds. Every story that adds integration tests to either crate keeps its suite inside the budget before it closes; `make integration-tests` prints the time of each suite.
+Suite budget: the integration suite of the IAM infrastructure crate and that of `crates/service` each finish in at most 30 seconds on the CI runner, now that the matrix holds 30 mutants per shard (the resize below, approved on 2026-12-03). Every story that adds integration tests to either crate keeps its suite inside the budget before it closes; `make integration-tests` prints the time of each suite.
 
-Shard capacity (ESTIMATE, not measured): 8 shards of at most 150 mutants in 45 minutes leave about 18 seconds per mutant for its build and its crate suite, so one run holds about 1,200 mutants. With the resize below, 16 shards of 60 mutants at about 30 seconds each would hold about 960 mutants per diff. The figures are replaced by measurements once a shard of the IAM crates has run on a hosted runner.
+Shard capacity: the pull request of issue #23 measured 26 to 64 seconds per mutant on the hosted runner (62 s build and 22 s test for a caught mutant of `iam-application`, 39 s for `iam-infrastructure`, 50 s for `service`; unviable mutants 10 to 32 s), so its 4 shards of 122 mutants ran into the 45-minute timeout. 20 shards of at most 30 mutants leave about 75 seconds per mutant after about 8 minutes of set-up and baseline, so one run holds about 600 mutants; the 488 mutants of that pull request take 17 shards of about 30 to 38 minutes each.
 
 Fallback when the changed code of a story still exceeds the budget:
 
-- split the story, so that its changed code fits the matrix (8 × 150 mutants at about 18 seconds, or 16 × 60 at about 30 seconds after the resize);
+- split the story, so that its changed code fits the matrix (20 × 30 mutants at up to about 75 seconds each);
 - move further broker tests from the compose broker to the in-process `test-broker` of krafka;
 - if that is not enough, stop and report to the owner.
 
@@ -1164,7 +1164,8 @@ Changes that need a protected file, each with its decision. A request is applied
 | Request | Protected paths | Requested | Decision | Record |
 | --- | --- | --- | --- | --- |
 | Allow-list additions for the gateway | `architecture.toml` | 2026-11-21 | approved by the owner on 2026-11-21, applied by Story 2.3 | `docs/adr/0023-allow-list-additions-for-the-gateway.md` |
-| Resize the mutation matrix to 16 shards of 60 mutants: `per_shard=60` and `max_shards=16` in `scripts/ci/mutation-plan.sh` (not protected itself), with the assertions of `tests/CLI/bats/ci_scripts.bats` updated in the same change (961 mutants give 16 shards, 120 give 2) | `tests/CLI/bats/ci_scripts.bats` | 2026-11-22 (Story 1.8) | not approved (2026-11-22); both files stay unchanged and the 15-second suite budget stays in force | this section and [Mutation runtime budget](#mutation-runtime-budget) |
+| Resize the mutation matrix to 16 shards of 60 mutants: `per_shard=60` and `max_shards=16` in `scripts/ci/mutation-plan.sh` (not protected itself), with the assertions of `tests/CLI/bats/ci_scripts.bats` updated in the same change (961 mutants give 16 shards, 120 give 2) | `tests/CLI/bats/ci_scripts.bats` | 2026-11-22 (Story 1.8) | not approved (2026-11-22); superseded by the next row | this section and [Mutation runtime budget](#mutation-runtime-budget) |
+| Resize the mutation matrix to 20 shards of 30 mutants: `per_shard=30` and `max_shards=20` in `scripts/ci/mutation-plan.sh`, with the assertion of `tests/CLI/bats/ci_scripts.bats` updated in the same change (30 mutants give 1 shard, 31 give 2, 1300 give 20) | `tests/CLI/bats/ci_scripts.bats` | 2026-12-02 (issue #23, pull request 25) | approved by the owner on 2026-12-03 (`approved-config-change`), applied by issue #23; the suite budget becomes 30 seconds | this section and [Mutation runtime budget](#mutation-runtime-budget) |
 
 ## Accepted findings: `.trivyignore` and `.gitleaksignore`
 
