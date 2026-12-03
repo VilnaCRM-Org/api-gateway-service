@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use shared_domain::PageRequest;
-use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
+use shared_infrastructure::persistence::{POOL_MAX_LIFETIME, PostgresSettings, connect_lazy};
 use some_module_domain::{
     ExampleApiResource, ExampleApiResourceId, ExampleApiResourceRepository as _, RepositoryError,
 };
@@ -138,6 +138,7 @@ async fn an_unreachable_database_is_unavailable_within_the_acquire_timeout() {
         max_connections: 1,
         acquire_timeout,
         statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
     })
     .unwrap();
     let repository = PgExampleApiResourceRepository::new(pool);

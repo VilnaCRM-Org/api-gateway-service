@@ -22,7 +22,7 @@ pub struct AdvisoryLockLeadership {
 
 /// The open transaction of a batch that this replica leads.
 #[derive(Debug)]
-struct PgLeaderBatch {
+pub(super) struct PgLeaderBatch {
     task: SingletonTask,
     transaction: Transaction<'static, Postgres>,
 }
@@ -65,14 +65,22 @@ impl AdvisoryLockLeadership {
             transaction.rollback().await.map_err(unavailable)?;
             return Ok(Leadership::Follower);
         }
-        Ok(Leadership::Leader(Box::new(PgLeaderBatch {
-            task: *task,
+        Ok(Leadership::Leader(Box::new(PgLeaderBatch::led(
+            *task,
             transaction,
-        })))
+        ))))
     }
 }
 
 impl PgLeaderBatch {
+    /// The batch of `task` that `transaction`, which holds the lock of the task, belongs to.
+    pub(super) const fn led(
+        task: SingletonTask,
+        transaction: Transaction<'static, Postgres>,
+    ) -> Self {
+        Self { task, transaction }
+    }
+
     async fn write_run(&mut self, at: SystemTime) -> Result<(), RepositoryError> {
         sqlx::query(RECORD_RUN)
             .bind(self.task.name())
@@ -122,7 +130,7 @@ impl PgLeaderBatch {
 }
 
 /// Any failure, a pool acquire timeout included, is an unavailable storage.
-fn unavailable(error: sqlx::Error) -> RepositoryError {
+pub(super) fn unavailable(error: sqlx::Error) -> RepositoryError {
     RepositoryError::Unavailable(Box::new(error))
 }
 

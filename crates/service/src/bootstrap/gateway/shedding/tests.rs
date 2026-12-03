@@ -18,8 +18,8 @@ use tokio::time::timeout;
 use test_support::log::LogRecorder;
 
 use super::{
-    BoxError, ClientAddress, ConnectionSignals, Edge, EdgeLimits, log_ended, proxy, serve,
-    serve_with_edge,
+    BoxError, ClientAddress, ConnectionSignals, Edge, EdgeLimits, RequestCount, layered, log_ended,
+    proxy, serve, serve_with_edge,
 };
 
 const LIMIT: Duration = Duration::from_secs(5);
@@ -418,4 +418,52 @@ async fn a_connection_that_carries_too_many_requests_is_shut_down_at_the_next_ti
 
     stop.send_replace(true);
     timeout(LIMIT, server).await.unwrap().unwrap().unwrap();
+}
+
+async fn requests_of(Extension(requests): Extension<RequestCount>) -> String {
+    requests.seen().to_string()
+}
+
+async fn send(sender: &mut http1::SendRequest<Empty<Bytes>>) -> Bytes {
+    sender.ready().await.unwrap();
+    let response = sender.send_request(request()).await.unwrap();
+    response.into_body().collect().await.unwrap().to_bytes()
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test serves the gateway on a free loopback port"
+)]
+#[tokio::test]
+async fn the_layers_built_once_serve_every_connection_with_its_own_request_count() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopping) = watch::channel(false);
+    let router = Router::new().route("/", get(requests_of));
+    let server = tokio::spawn(serve(
+        listener,
+        router,
+        ConnectionSignals::new(stopping, None),
+    ));
+    let (mut first, _first_ended) = h1(address).await;
+    let (mut second, _second_ended) = h1(address).await;
+
+    assert_eq!(send(&mut first).await, "1");
+    assert_eq!(send(&mut first).await, "2");
+    assert_eq!(send(&mut second).await, "1");
+    assert_eq!(send(&mut first).await, "3");
+
+    stop.send_replace(true);
+    timeout(LIMIT, server).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_request_without_the_context_of_a_connection_is_served_without_it() {
+    let router = layered(Router::new().route("/", get(ok)));
+    let request = Request::get("/").body(axum::body::Body::empty()).unwrap();
+
+    let response = tower::ServiceExt::oneshot(router, request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get("connection").is_none());
 }

@@ -247,7 +247,7 @@ Content-Type: application/json
   "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1, "keys": [], "consistency": "PUBLISHED" } }
 }
 
-### Get a role over REST: 200 with its ETag, 404 for an unknown id, 422 for an id that is not a UUID
+### Get a role over REST: 200 with its ETag, 404 for an unknown id, 400 for an id that is not a UUID
 GET {{baseUrl}}/api/roles/01a1c6b5-cb86-7134-868a-7608036facfe
 Authorization: Bearer <caller token>
 
@@ -301,7 +301,7 @@ Content-Type: application/json
   "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1 } }
 }
 
-### Read a bulk operation over REST: its kind, status, applied and total records, the policy versions of its first and last chunk, its requester and propagation (null until the chunks of a revocation-class operation are fenced); 404 for an unknown id, 422 for an id that is not a UUID
+### Read a bulk operation over REST: its kind, status, applied and total records, the policy versions of its first and last chunk, its requester and propagation (null until the chunks of a revocation-class operation are fenced); 404 for an unknown id, 400 for an id that is not a UUID
 GET {{baseUrl}}/api/bulk-operations/0190f2a8-7b3c-7d4e-8f10-1234567890af
 Authorization: Bearer <caller token>
 
@@ -392,7 +392,7 @@ Content-Type: application/json
   "variables": { "first": 30, "filter": { "source": "operator", "userId": "0190f2a8-7b3c-7d4e-8f10-1234567890ab" } }
 }
 
-### Read a session revocation over REST: its session, user, source, actor and time; needs iam:audit:read, 404 for an unknown id, 422 for an id that is not a UUID
+### Read a session revocation over REST: its session, user, source, actor and time; needs iam:audit:read, 404 for an unknown id, 400 for an id that is not a UUID
 GET {{baseUrl}}/api/session-revocations/0190f2a8-7b3c-7d4e-8f20-000000000001
 Authorization: Bearer <caller token>
 
@@ -406,7 +406,7 @@ Content-Type: application/json
   "variables": { "id": "0190f2a8-7b3c-7d4e-8f20-000000000001" }
 }
 
-### Read the token cut-off of a user over REST: the instant at or before which the user's tokens are refused, with its source and actor; needs iam:audit:read, 404 for a user without a cut-off, 422 for a user id that is not a UUID
+### Read the token cut-off of a user over REST: the instant at or before which the user's tokens are refused, with its source and actor; needs iam:audit:read, 404 for a user without a cut-off, 400 for a user id that is not a UUID
 GET {{baseUrl}}/api/users/0190f2a8-7b3c-7d4e-8f10-1234567890ab/token-cutoff
 Authorization: Bearer <caller token>
 
@@ -433,7 +433,7 @@ Content-Type: application/json
   "query": "{ globalTokenCutoff { tokensValidAfter source actor setAt } }"
 }
 
-### Read the permissions of a role over REST: every grant in key order with its key, kind (rest, gql or reserved), service, active flag and wildcard flag, and the ETag of the role; 404 for an unknown role, 422 for an id that is not a UUID
+### Read the permissions of a role over REST: every grant in key order with its key, kind (rest, gql or reserved), service, active flag and wildcard flag, and the ETag of the role; 404 for an unknown role, 400 for an id that is not a UUID
 GET {{baseUrl}}/api/roles/01a1c6b5-cb86-7134-868a-7608036facfe/permissions
 Authorization: Bearer <caller token>
 
@@ -590,7 +590,7 @@ Content-Type: application/json
 GET {{baseUrl}}/api/graphql-permissions?service=billing&type=Mutation&active=true&sensitive=true&keyPrefix=gql:billing:Mutation.&limit=10
 Authorization: Bearer <caller token>
 
-### Read a GraphQL permission over REST: the same entry as a list item; 404 for an unknown permission, 422 for an identifier that is not a UUID
+### Read a GraphQL permission over REST: the same entry as a list item; 404 for an unknown permission, 400 for an identifier that is not a UUID
 GET {{baseUrl}}/api/graphql-permissions/01a1c6b5-cb86-7134-868a-7608036facfe
 Authorization: Bearer <caller token>
 
@@ -672,7 +672,7 @@ Content-Type: application/json
 GET {{baseUrl}}/api/rest-permissions?service=billing&method=POST&active=true&sensitive=true&templatePrefix=/invoices&limit=10
 Authorization: Bearer <caller token>
 
-### Read a REST permission over REST: the same entry as a list item; 404 for an unknown permission, 422 for an identifier that is not a UUID
+### Read a REST permission over REST: the same entry as a list item; 404 for an unknown permission, 400 for an identifier that is not a UUID
 GET {{baseUrl}}/api/rest-permissions/01a1c6b5-cb86-7134-868a-7608036facfe
 Authorization: Bearer <caller token>
 
@@ -847,7 +847,7 @@ Content-Type: application/json
   "variables": { "input": { "name": "per-subject-route", "key": "subject_route", "limit": 100, "periodMs": 60000, "burst": 20, "fallback": "divided" } }
 }
 
-### Get a rate policy over REST: 200 with its ETag, 404 for an unknown id, 422 for an id that is not a UUID
+### Get a rate policy over REST: 200 with its ETag, 404 for an unknown id, 400 for an id that is not a UUID
 GET {{baseUrl}}/api/rate-policies/01a1c6b5-cb86-7134-868a-7608036facfe
 Authorization: Bearer <caller token>
 
@@ -936,7 +936,7 @@ Content-Type: application/json
   "variables": { "input": { "name": "core", "namespace": "platform", "service": "core-service", "catalogService": "core", "port": 8080, "protocol": "h2c", "idempotencyKey": "create-core-upstream-gql" } }
 }
 
-### Read an upstream over REST: 200 with its ETag; 404 for an unknown or deleted id; 422 for an id that is not a UUID
+### Read an upstream over REST: 200 with its ETag; 404 for an unknown or deleted id; 400 for an id that is not a UUID
 GET {{baseUrl}}/api/upstreams/01a1c6b5-cb86-7134-868a-7608036facfe
 Authorization: Bearer <caller token>
 
@@ -1000,7 +1000,7 @@ Content-Type: application/json
   "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1 } }
 }
 
-### Create a route over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{service} or iam:route:* (403 otherwise) and iam:route:anonymous for an anonymous or audit-only route (403 otherwise, audited); the service must equal the catalogService of the upstream (422); 409 for a route that overlaps another route of its host, for a candidate route table that the gateway could not build (route-table-conflict) and for a route of the service iam (system-entry, audited); 422 for an unknown upstream or rate policy, an invalid pattern or an origin that is not exact; the flags default to false, enforcement to enforce, bodyLimitBytes to 1048576, requestTimeoutMs to 30000, idleTimeoutMs to 60000 and retryPolicy to none
+### Create a route over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{service} or iam:route:* (403 otherwise) and iam:route:anonymous for an anonymous or audit-only route (403 otherwise, audited); the service must equal the catalogService of the upstream (422); 409 for a route that overlaps another route of its host, for a candidate route table that the gateway could not build (route-table-conflict) and for a route of the service iam (system-entry, audited); 422 for an unknown upstream or rate policy, an invalid pattern or an origin that is not an exact https origin; the flags default to false, enforcement to enforce, bodyLimitBytes to 65536 on a GraphQL route and 1048576 otherwise, requestTimeoutMs to 30000, idleTimeoutMs to 60000 and retryPolicy to none
 POST {{baseUrl}}/api/routes
 Authorization: Bearer <caller token>
 Idempotency-Key: create-orders-route
@@ -1031,7 +1031,7 @@ Content-Type: application/json
   "variables": { "input": { "host": "app.example.test", "methods": ["GET"], "pathPattern": "/api/orders/{id}", "service": "core", "upstreamId": "01a1c6b5-cb86-7134-868a-7608036facfe", "idempotencyKey": "create-orders-route-gql" } }
 }
 
-### Read a route over REST: 200 with its ETag; 404 for an unknown or deleted id; 422 for an id that is not a UUID
+### Read a route over REST: 200 with its ETag; 404 for an unknown or deleted id; 400 for an id that is not a UUID
 GET {{baseUrl}}/api/routes/01a1c6b5-cb86-7134-868a-7608036facff
 Authorization: Bearer <caller token>
 
@@ -1166,7 +1166,7 @@ Content-Type: application/json
   "variables": { "first": 30, "filter": { "action": "role.update", "outcome": "committed" } }
 }
 
-### Read a security audit record over REST: 200 with its place in the hash chain; 404 for an unknown id; 422 for an id that is not a UUID; the read is itself recorded as security_audit.read
+### Read a security audit record over REST: 200 with its place in the hash chain; 404 for an unknown id; 400 for an id that is not a UUID; the read is itself recorded as security_audit.read
 GET {{baseUrl}}/api/security-audit-events/01a1c6b5-cb86-7134-868a-7608036facfe
 Authorization: Bearer <caller token>
 

@@ -369,7 +369,7 @@ fn restore(row: RouteRow) -> Result<RouteParts, RepositoryError> {
     };
     Ok(RouteParts {
         id: RouteId::from_uuid(Uuid::from_uuid(row.id)),
-        fields: RouteFields::new(&draft).map_err(|_violations| unusable_field("route"))?,
+        fields: RouteFields::restored(&draft).map_err(|_violations| unusable_field("route"))?,
         system: row.system,
         version: EntityVersion::new(row.version).map_err(unusable_value)?,
         created_at: SystemTime::from(row.created_at),

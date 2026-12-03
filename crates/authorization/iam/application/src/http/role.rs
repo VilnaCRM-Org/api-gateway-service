@@ -15,7 +15,7 @@ use iam_domain::{
     IdempotencyKey, IdempotencyRequest, RoleId, RoleParts,
 };
 use shared_application::http::{ApiPath, Problem, ValidatedJson, ValidatedQuery, Violation};
-use shared_domain::BusError;
+use shared_domain::{BusError, Uuid};
 
 use super::IamState;
 use super::bulk_operation::{BULK_OPERATIONS_PATH, find_bulk_operation};
@@ -370,7 +370,7 @@ pub async fn create(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 404 for an unknown role, 422 for an id that is
+/// A problem document: 401 without a valid token, 404 for an unknown role, 400 for an id that is
 /// not a UUID.
 #[utoipa::path(
     get,
@@ -404,9 +404,9 @@ pub async fn create(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<([(HeaderName, String); 1], Json<RoleResponse>), Problem> {
-    let role = find_role(&state, parse_role_id(&id)?)
+    let role = find_role(&state, RoleId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     let tag = etag(role.version);
@@ -474,11 +474,18 @@ pub async fn get_one(
 pub async fn update(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
     ValidatedJson(body): ValidatedJson<UpdateRoleRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<RoleResponse>), Problem> {
-    let (role, receipt) = update_role(&state, &caller, parse_role_id(&id)?, headers, body).await?;
+    let (role, receipt) = update_role(
+        &state,
+        &caller,
+        RoleId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+        body,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::OK),
         change_headers(&receipt),
@@ -491,9 +498,9 @@ pub async fn update(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 for a system role, 404 for an unknown role,
-/// 409 for a concurrent change, 412 for a stale `If-Match`, 422 for an id
-/// that is not a UUID or a reused idempotency key, 428 without `If-Match`, 500 when the storage
-/// fails.
+/// 409 for a concurrent change, 412 for a stale `If-Match`, 400 for an id
+/// that is not a UUID, 422 for a reused idempotency key, 428 without `If-Match`, 500 when the
+/// storage fails.
 #[utoipa::path(
     delete,
     path = "/roles/{id}",
@@ -553,10 +560,17 @@ pub async fn update(
 pub async fn delete(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
 ) -> Result<(StatusCode, WriteHeaders, Json<DeleteRoleResponse>), Problem> {
-    match delete_role(&state, &caller, parse_role_id(&id)?, headers).await? {
+    match delete_role(
+        &state,
+        &caller,
+        RoleId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+    )
+    .await?
+    {
         RoleDeletion::Committed(receipt) => Ok((
             write_status(&receipt, StatusCode::OK),
             change_headers(&receipt),

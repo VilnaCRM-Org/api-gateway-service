@@ -64,7 +64,7 @@ pub struct CreateUpstreamCommandHandler {
 
 impl CreateUpstreamCommandHandler {
     /// The namespace IAM itself runs in; an upstream that targets it is refused (422), like one
-    /// that targets `kube-system` or `kube-public`.
+    /// that targets `kube-system`, `kube-public` or the seeded IAM namespace `iam`.
     #[must_use]
     pub fn with_own_namespace(mut self, namespace: Option<String>) -> Self {
         self.own_namespace = namespace;

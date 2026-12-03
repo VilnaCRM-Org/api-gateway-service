@@ -1,5 +1,6 @@
 //! Role repository double and role fixtures of the IAM context.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -72,6 +73,7 @@ enum Answer {
 pub struct FakeRoleRepository {
     answer: Answer,
     records: Option<Vec<GrantRecord>>,
+    lookups: AtomicUsize,
 }
 
 impl FakeRoleRepository {
@@ -87,6 +89,7 @@ impl FakeRoleRepository {
         Self {
             answer: Answer::Holding(roles),
             records: None,
+            lookups: AtomicUsize::new(0),
         }
     }
 
@@ -104,7 +107,14 @@ impl FakeRoleRepository {
         Self {
             answer: Answer::Failing,
             records: None,
+            lookups: AtomicUsize::new(0),
         }
+    }
+
+    /// How many roles were looked up by identifier.
+    #[must_use]
+    pub fn lookups(&self) -> usize {
+        self.lookups.load(Ordering::Relaxed)
     }
 
     /// The roles that are not deleted, in the order of their identifiers.
@@ -163,6 +173,7 @@ fn role_grant_records(roles: &[&RoleParts]) -> Vec<GrantRecord> {
 #[async_trait]
 impl RoleRepository for FakeRoleRepository {
     async fn find_by_id(&self, id: RoleId) -> Result<Option<Role>, RepositoryError> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
         Ok(self
             .live()?
             .into_iter()

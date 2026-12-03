@@ -24,6 +24,7 @@ use iam_domain::{
     AccessToken, AccessTokenParts, RouteHost, SessionId, SubjectId, SubjectRef, TokenId,
     UserEventRecord, UserEventSource, UserEventSourceError,
 };
+use iam_infrastructure::{KrafkaPolicyLogProducer, RelayMode};
 use krafka::{Kafka, Record};
 use service::bootstrap::{
     Adapters, TaskMode, TaskStop, TaskSupervisor, UserEventAdapters, bootstrap_with_routes,
@@ -79,6 +80,10 @@ async fn config(pool: &PgPool, topics: &Topics, consumer: bool) -> Config {
     };
     let mut config = Config::from_args(args).unwrap();
     config.database.url = database_url(pool).await;
+    // `DATABASE_LISTEN_URL` falls back to `DATABASE_URL`, which `serve` read from the environment
+    // before the URL of this test's database replaced it: without this line the relay listens on
+    // another database, never hears the commits of the consumer and only polls (story 1.6 of #23).
+    config.relay.listen_url.clone_from(&config.database.url);
     config.database.acquire_timeout = Duration::from_secs(30);
     config.kafka.policy_topic.clone_from(&topics.policy);
     config.kafka.events_topic.clone_from(&topics.events);
@@ -104,12 +109,26 @@ async fn create_topics(topics: &Topics) {
 }
 
 /// The production wiring on `config`, whose relay publishes to the topics of the test without the
-/// gates of the anti-entropy task.
+/// gates of the anti-entropy task, through a transactional producer of its own.
+///
+/// The production relay uses the transactional id `iam-relay`, which one relay of the fleet holds
+/// at a time. Tests run in parallel, so with that id the relays of two tests fenced each other:
+/// each new producer session of one test fenced the session of the other, whose next publication
+/// failed and was sent again after a takeover, a few hundred milliseconds later (#23).
 async fn wired(config: &Config) -> Adapters {
     let mut adapters = Adapters::connect(config).await.unwrap();
     if let Some(relay) = adapters.outbox_relay.as_mut() {
         relay.anti_entropy = None;
         relay.ports.inspector = Arc::new(FakeTopicInspector::passing());
+        relay.ports.producer = Arc::new(
+            KrafkaPolicyLogProducer::new(
+                &config.kafka,
+                RelayMode::Transactional {
+                    transaction_timeout: config.relay.transaction_timeout,
+                },
+            )
+            .with_transactional_id(format!("iam-it-relay-{}", UuidV7Generator.generate())),
+        );
     }
     adapters
 }
@@ -155,9 +174,20 @@ impl Rig {
     /// Seeds the first administrator, the IAM routes and the specifications of IAM, and returns
     /// the rig once the relay has published them.
     async fn start(pool: &PgPool, consumer: Consumer) -> Self {
+        Self::start_with(pool, consumer, |_config| {}).await
+    }
+
+    /// [`Rig::start`] on the configuration that `adjust` changed, such as a shorter lifetime of
+    /// the connections of the pool.
+    async fn start_with(
+        pool: &PgPool,
+        consumer: Consumer,
+        adjust: impl FnOnce(&mut Config),
+    ) -> Self {
         let topics = Topics::unique();
         create_topics(&topics).await;
-        let config = config(pool, &topics, true).await;
+        let mut config = config(pool, &topics, true).await;
+        adjust(&mut config);
         let adapters = wired(&config).await;
         let (stop, stopping) = watch::channel(false);
         let tasks = tasks_of(&adapters, consumer, stopping);
@@ -654,5 +684,62 @@ async fn two_deletions_of_one_user_in_one_poll_both_apply_without_a_retry_pause(
             .await,
         0
     );
+    rig.stop().await;
+}
+
+/// The events of the same-user burst: two full batches of the consumer.
+const SAME_USER_BURST: usize = 100;
+
+/// The most transactions that the same-user burst may take.
+const SAME_USER_TRANSACTIONS: i64 = 3;
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_burst_of_session_events_about_one_user_commits_in_a_few_transactions_in_event_order(
+    pool: PgPool,
+) {
+    let rig = Rig::start(&pool, Consumer::Manual).await;
+    let sessions: Vec<String> = (0..SAME_USER_BURST)
+        .map(|index| format!("same-user-{index:03}"))
+        .collect();
+    let mut events = Vec::new();
+    for session in &sessions {
+        events.push(revoked(&rig, session).await);
+    }
+    // Every event is on the topic before the consumer polls, so the batches are bound by the
+    // planner and not by how fast the producer appends.
+    let _acknowledged = rig.produce(&events).await;
+
+    let (stop, task) = spawn_consumer(&rig.adapters, source_of(&rig));
+    let expected = i64::try_from(SAME_USER_BURST).unwrap();
+    rig.reaches(APPLIED, expected).await;
+    stop.send_replace(true);
+    task.await.unwrap();
+
+    // The changes of a batch share the instant of their transaction.
+    let transactions = rig
+        .count(
+            "SELECT count(DISTINCT processed_at) FROM iam_inbound_events WHERE outcome = 'applied'",
+        )
+        .await;
+    assert!(
+        (1..=SAME_USER_TRANSACTIONS).contains(&transactions),
+        "{transactions} transactions"
+    );
+    let out_of_order = rig
+        .count(
+            "SELECT count(*) FROM (SELECT processed_at, lag(processed_at) OVER (ORDER BY \"offset\") AS before \
+             FROM iam_inbound_events WHERE outcome = 'applied') AS ordered WHERE processed_at < before",
+        )
+        .await;
+    assert_eq!(out_of_order, 0);
+    let announced: Vec<String> = sqlx::query_scalar(
+        "SELECT revoked.session_id FROM iam_outbox AS outbox \
+         JOIN iam_revoked_sessions AS revoked ON outbox.aggregate_id = revoked.id::text \
+         WHERE outbox.event_type = 'iam.session.revoked' ORDER BY outbox.policy_version",
+    )
+    .fetch_all(&rig.pool)
+    .await
+    .unwrap();
+    assert_eq!(announced, sessions);
     rig.stop().await;
 }

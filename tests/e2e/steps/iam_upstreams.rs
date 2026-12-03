@@ -2,8 +2,6 @@
 //! the callers of `RouteScopeGuard` and the rows that a committed or refused change leaves in the
 //! scenario database.
 
-use std::time::Duration;
-
 use cucumber::{given, then};
 use serde_json::Value;
 
@@ -14,12 +12,6 @@ const UPSTREAMS: &str = "/api/upstreams";
 
 /// The body of an upstream named `NAME`.
 const BODY: &str = r#"{"name": "NAME", "namespace": "platform", "service": "core-service", "catalogService": "core", "port": 8080, "protocol": "h2c"}"#;
-
-/// How often a step reads the audit log while it waits for the writer.
-const POLL: Duration = Duration::from_millis(100);
-
-/// How many times a step reads before it gives up: the writer flushes every second.
-const POLLS: u32 = 30;
 
 /// The upstreams that are not deleted with the name.
 const UPSTREAMS_NAMED: &str =
@@ -99,28 +91,18 @@ async fn rejected_records_with_reason(
     reason: String,
 ) {
     let value = format!("{action}|{reason}");
-    let mut found = world.count(REJECTED_WITH_REASON, &value).await;
-    for _ in 0..POLLS {
-        if found == count {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-        found = world.count(REJECTED_WITH_REASON, &value).await;
-    }
-    assert_eq!(found, count, "{value}");
+    let found = world
+        .count_within_one_second(REJECTED_WITH_REASON, &value, count)
+        .await;
+    assert_eq!(found, count, "{value} within one second");
 }
 
 #[then(expr = "the audit log should hold {int} system-entry {string} record(s) within one second")]
 async fn system_entry_records(world: &mut AppWorld, count: i64, action: String) {
-    let mut found = world.count(SYSTEM_ENTRY_RECORDS, &action).await;
-    for _ in 0..POLLS {
-        if found == count {
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-        found = world.count(SYSTEM_ENTRY_RECORDS, &action).await;
-    }
-    assert_eq!(found, count, "{action}");
+    let found = world
+        .count_within_one_second(SYSTEM_ENTRY_RECORDS, &action, count)
+        .await;
+    assert_eq!(found, count, "{action} within one second");
 }
 
 #[then(expr = "the JSON boolean at {string} should be {word}")]

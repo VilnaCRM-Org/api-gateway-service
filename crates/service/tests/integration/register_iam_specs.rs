@@ -285,9 +285,9 @@ async fn the_supervisor_of_the_production_wiring_starts_the_writer_the_maintenan
 
     // The rejected-attempt writer, the maintenance loop, the outbox relay loop, the listener of
     // `iam_outbox`, the anti-entropy loop, the revocation tombstone emitter, the bulk operation
-    // runner and the consumer of the User service events, which `USER_EVENTS_TOPIC` of `.env`
-    // configures.
-    assert_eq!(supervisor.len(), 8);
+    // runner, the consumer of the User service events, which `USER_EVENTS_TOPIC` of `.env`
+    // configures, and the topic inspection and the outbox cleanup beside the relay batches.
+    assert_eq!(supervisor.len(), 10);
     stop.send_replace(true);
     assert_eq!(
         supervisor.stop(Duration::from_secs(5)).await,

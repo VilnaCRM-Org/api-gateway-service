@@ -34,12 +34,23 @@ fn a_declaration_has_the_defaults_of_a_created_route() {
     assert_eq!(declaration.streaming, None);
     assert_eq!(declaration.anonymous, None);
     assert_eq!(declaration.enforcement, EnforcementDto::Enforce);
-    assert_eq!(declaration.body_limit_bytes, 1_048_576);
+    assert_eq!(declaration.body_limit_bytes, None);
     assert_eq!(declaration.request_timeout_ms, 30_000);
     assert_eq!(declaration.idle_timeout_ms, 60_000);
     assert_eq!(declaration.retry_policy, RetryPolicyDto::None);
     assert_eq!(declaration.rate_policy_ids.len(), 0);
     assert_eq!(declaration.cors, None);
+    assert_eq!(declaration.into_draft().unwrap().body_limit, 1_048_576);
+}
+
+#[test]
+fn a_graphql_declaration_without_a_body_limit_takes_64_kib() {
+    let declaration = RouteDeclarationDto {
+        graphql: Some(true),
+        ..minimal()
+    };
+
+    assert_eq!(declaration.into_draft().unwrap().body_limit, 65_536);
 }
 
 #[test]
@@ -97,7 +108,7 @@ fn a_stored_route_becomes_the_declaration_that_the_operation_accepts() {
     assert_eq!(declaration.graphql, Some(false));
     assert_eq!(declaration.anonymous, Some(false));
     assert_eq!(declaration.rate_policy_ids, [POLICY]);
-    assert_eq!(declaration.body_limit_bytes, 1_048_576);
+    assert_eq!(declaration.body_limit_bytes, Some(1_048_576));
     let round_trip = declaration.clone().into_draft().unwrap();
     assert_eq!(round_trip.path_pattern, "/a");
     let wire = serde_json::to_value(&declaration).unwrap();

@@ -281,6 +281,47 @@ Feature: IAM routes
       """
     Then the response status code should be 422
     And the response body should contain "cors.origins"
+    When POST request is sent to "/api/routes" for the upstream "core" with body:
+      """
+      {"host": "app.example.test", "methods": ["GET"], "pathPattern": "/api/insecure", "service": "core", "upstreamId": "UPSTREAM", "cors": {"origins": ["http://insecure.test"]}}
+      """
+    Then the response status code should be 422
+    And the response body should contain "cors.origins"
+
+  Scenario: A route without a body limit takes 64 KiB when it serves GraphQL and 1 MiB otherwise
+    Given a caller authenticated as the bootstrapped administrator
+    And an upstream exists with name "core" of the catalogue service "core"
+    When POST request is sent to "/api/routes" for the upstream "core" with body:
+      """
+      {"host": "app.example.test", "methods": ["POST"], "pathPattern": "/graphql", "service": "core", "upstreamId": "UPSTREAM", "graphql": true}
+      """
+    Then the response status code should be 201
+    And the JSON pointer "/bodyLimitBytes" should equal the number 65536
+    When POST request is sent to "/api/routes" for the upstream "core" with body:
+      """
+      {"host": "app.example.test", "methods": ["POST"], "pathPattern": "/api/orders", "service": "core", "upstreamId": "UPSTREAM"}
+      """
+    Then the response status code should be 201
+    And the JSON pointer "/bodyLimitBytes" should equal the number 1048576
+
+  Scenario Outline: A malformed identifier in the path of an IAM operation is the 400 problem
+    Given a caller authenticated as the bootstrapped administrator
+    When <method> request is sent to "<path>"
+    Then the response status code should be 400
+    And the response header "content-type" should contain "application/problem+json"
+
+    Examples:
+      | method | path                          |
+      | GET    | /api/roles/not-a-uuid         |
+      | DELETE | /api/roles/not-a-uuid         |
+      | GET    | /api/upstreams/xyz            |
+      | DELETE | /api/upstreams/xyz            |
+      | GET    | /api/routes/zzz               |
+      | DELETE | /api/routes/zzz               |
+      | GET    | /api/bulk-operations/xyz      |
+      | GET    | /api/user-roles/not-a-uuid    |
+      | GET    | /api/rate-policies/not-a-uuid |
+      | GET    | /api/roles/not-a-uuid/permissions |
 
   Scenario: A principal holding one route key writes only the routes of that service and never a system route
     Given a caller authenticated as the bootstrapped administrator

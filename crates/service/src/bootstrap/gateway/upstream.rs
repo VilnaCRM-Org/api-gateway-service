@@ -36,11 +36,13 @@
 //! - an SSE response of a registered stream is relayed unbuffered under the registration of its
 //!   stream, which ends the body when the stream is closed.
 
-use std::collections::HashMap;
+use std::borrow::Borrow;
 use std::error::Error as StdError;
 use std::future::Future;
+use std::hash::{Hash, Hasher};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -48,7 +50,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::CONTENT_LENGTH;
 use axum::http::request::Parts;
-use axum::http::uri::{PathAndQuery, Scheme};
+use axum::http::uri::{Authority, Parts as UriParts, PathAndQuery, Scheme};
 use axum::http::{HeaderMap, Method, Uri, Version};
 use axum::response::Response;
 use hyper::body::Incoming;
@@ -70,6 +72,7 @@ use self::observe::{Residence, ZoneTally};
 use self::payload::{Payload, ReplayBody};
 use self::registry::{Permit, Registry};
 use self::relay::RelayBody;
+use self::shared::SharedMap;
 pub use self::stream::{Tunnel, TunnelSlot, tunnel};
 use self::stream::{guarded, opens_websocket};
 use crate::bootstrap::gateway::streams::StreamHandle;
@@ -79,6 +82,7 @@ mod observe;
 mod payload;
 mod registry;
 mod relay;
+mod shared;
 mod stream;
 
 /// The headers that describe one connection and are never forwarded (RFC 9110, section 7.6.1).
@@ -147,35 +151,126 @@ where
     }
 }
 
-/// The requests in flight to each endpoint, counted while a [`InFlight`] guard lives.
-type InFlightCounts = Arc<Mutex<HashMap<String, u32>>>;
+/// What tells endpoints apart: their address and port.
+trait EndpointId {
+    fn id(&self) -> (&str, u16);
+}
+
+impl EndpointId for UpstreamEndpoint {
+    fn id(&self) -> (&str, u16) {
+        (self.address(), self.port())
+    }
+}
+
+/// `endpoint` as the key its slot is looked up with.
+fn id_of(endpoint: &UpstreamEndpoint) -> &dyn EndpointId {
+    endpoint
+}
+
+/// The owned identity of an endpoint, the key of its [`EndpointSlot`]. A request looks its slot up
+/// through its `UpstreamEndpoint` as a `dyn EndpointId`, without building a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EndpointKey {
+    address: Box<str>,
+    port: u16,
+}
+
+impl EndpointId for EndpointKey {
+    fn id(&self) -> (&str, u16) {
+        (&self.address, self.port)
+    }
+}
+
+impl Hash for EndpointKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id().hash(state);
+    }
+}
+
+impl Hash for dyn EndpointId + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id().hash(state);
+    }
+}
+
+impl PartialEq for dyn EndpointId + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.id() == other.id()
+    }
+}
+
+impl Eq for dyn EndpointId + '_ {}
+
+impl<'endpoint> Borrow<dyn EndpointId + 'endpoint> for EndpointKey {
+    fn borrow(&self) -> &(dyn EndpointId + 'endpoint) {
+        self
+    }
+}
+
+/// What the forwarder keeps for one endpoint: its key in the health records and the authority of
+/// its requests, both built once, and the requests in flight to it.
+#[derive(Debug)]
+struct EndpointSlot {
+    key: Box<str>,
+    authority: Option<Authority>,
+    in_flight: AtomicU32,
+}
+
+impl EndpointSlot {
+    fn of(endpoint: &UpstreamEndpoint) -> (EndpointKey, Self) {
+        let key = EndpointKey {
+            address: Box::from(endpoint.address()),
+            port: endpoint.port(),
+        };
+        let slot = Self {
+            key: endpoint_key(endpoint).into_boxed_str(),
+            authority: authority_of(endpoint),
+            in_flight: AtomicU32::new(0),
+        };
+        (key, slot)
+    }
+
+    /// The authority of the requests to the endpoint; `None` when its address names no host.
+    const fn authority(&self) -> Option<&Authority> {
+        self.authority.as_ref()
+    }
+
+    fn in_flight(&self) -> u32 {
+        self.in_flight.load(Ordering::Acquire)
+    }
+}
 
 /// One request in flight to an endpoint, counted until the guard drops.
 #[derive(Debug)]
-struct InFlight {
-    counts: InFlightCounts,
-    endpoint: String,
-}
+struct InFlight(Arc<EndpointSlot>);
 
 impl InFlight {
-    fn enter(counts: &InFlightCounts, endpoint: String) -> Self {
-        let mut held = counts.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = held.entry(endpoint.clone()).or_insert(0);
-        *count = count.saturating_add(1);
-        drop(held);
-        Self {
-            counts: Arc::clone(counts),
-            endpoint,
-        }
+    fn enter(slot: Arc<EndpointSlot>) -> Self {
+        slot.in_flight
+            .update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.saturating_add(1)
+            });
+        Self(slot)
+    }
+
+    /// The key of the endpoint in the health records.
+    fn key(&self) -> &str {
+        &self.0.key
+    }
+
+    /// The slot of the endpoint.
+    fn slot(&self) -> &EndpointSlot {
+        &self.0
     }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
-        let mut held = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        held.entry(self.endpoint.clone())
-            .and_modify(|count| *count = count.saturating_sub(1));
-        held.retain(|_endpoint, count| *count > 0);
+        self.0
+            .in_flight
+            .update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.saturating_sub(1)
+            });
     }
 }
 
@@ -185,8 +280,8 @@ pub struct HyperUpstreamForwarder {
     endpoints: EndpointView,
     zone_aware: bool,
     rng: Arc<dyn Rng>,
-    clients: Mutex<HashMap<ClientKey, UpstreamClient>>,
-    in_flight: InFlightCounts,
+    clients: SharedMap<ClientKey, UpstreamClient>,
+    slots: SharedMap<EndpointKey, EndpointSlot>,
     registry: Arc<Registry>,
     zones: ZoneTally,
 }
@@ -224,8 +319,8 @@ impl HyperUpstreamForwarder {
             endpoints,
             zone_aware,
             rng,
-            clients: Mutex::new(HashMap::new()),
-            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            clients: SharedMap::new(),
+            slots: SharedMap::new(),
             registry: Registry::new(),
             zones: ZoneTally::default(),
         }
@@ -311,10 +406,10 @@ impl HyperUpstreamForwarder {
             template,
             payload,
         } = shared;
-        let key = endpoint_key(endpoint);
-        let _in_flight = InFlight::enter(&self.in_flight, key.clone());
+        let in_flight = InFlight::enter(self.slot(endpoint));
+        let key = in_flight.key();
         let request = template
-            .request(endpoint, payload.body())
+            .request(in_flight.slot(), payload.body())
             .map_err(Failure::unsent)?;
         self.registry.count_request(target);
         self.zones
@@ -324,10 +419,10 @@ impl HyperUpstreamForwarder {
         match tokio::time::timeout(wait, self.client(target).request(request)).await {
             Ok(Ok(answered)) => {
                 observe::round_trip(endpoint.zone(), sent.elapsed());
-                self.settle(target, &key, answered.status().is_server_error());
+                self.settle(target, key, answered.status().is_server_error());
                 Ok(answered)
             }
-            Ok(Err(error)) => Err(self.failed(target, &key, classify(&error))),
+            Ok(Err(error)) => Err(self.failed(target, key, classify(&error))),
             Err(_elapsed) => Err(Failure {
                 error: ForwardError::ResponseTimeout,
                 delivery: Delivery::MaybeSent,
@@ -359,7 +454,7 @@ impl HyperUpstreamForwarder {
         if !RetryRule::allows(&case) || !payload.replayable() {
             return None;
         }
-        let next = self.choose(target, Some(&endpoint_key(failed))).ok()?;
+        let next = self.choose(target, Some(failed)).ok()?;
         self.registry.try_retry(target).then_some(next)
     }
 
@@ -386,29 +481,54 @@ impl HyperUpstreamForwarder {
     }
 
     fn record_error(&self, target: &UpstreamTarget, key: &str) {
-        let offered: Vec<String> = self
+        let offered: Vec<Arc<EndpointSlot>> = self
             .endpoints
             .offered(target.service())
             .iter()
-            .map(endpoint_key)
+            .map(|endpoint| self.slot(endpoint))
             .collect();
+        let keys: Vec<&str> = offered.iter().map(|slot| &*slot.key).collect();
         let rule = OutlierRule::for_threshold(target.outlier_threshold());
-        self.registry.record_error(key, &rule, &offered);
+        self.registry.record_error(key, &rule, &keys);
+    }
+
+    /// The slot of `endpoint`, made on its first request: its key is formatted once.
+    fn slot(&self, endpoint: &UpstreamEndpoint) -> Arc<EndpointSlot> {
+        self.slots
+            .get_or_insert(id_of(endpoint), || EndpointSlot::of(endpoint))
+    }
+
+    /// The requests in flight to `endpoint`; none for an endpoint that never had a request.
+    fn in_flight_to(&self, endpoint: &UpstreamEndpoint) -> u32 {
+        self.slots
+            .get(id_of(endpoint))
+            .map_or(0, |slot| slot.in_flight())
+    }
+
+    /// Whether `endpoint` is ejected at `now`; an endpoint that never had a request is not.
+    fn is_ejected(&self, endpoint: &UpstreamEndpoint, now: u64) -> bool {
+        self.slots
+            .get(id_of(endpoint))
+            .is_some_and(|slot| self.registry.is_ejected(&slot.key, now))
     }
 
     /// The endpoints that a new request may go to: those that are not ejected (all of them when
     /// every one is) and, on a retry, not the endpoint `avoid` that just failed.
-    fn pool(&self, target: &UpstreamTarget, avoid: Option<&str>) -> Vec<UpstreamEndpoint> {
+    fn pool(
+        &self,
+        target: &UpstreamTarget,
+        avoid: Option<&UpstreamEndpoint>,
+    ) -> Vec<UpstreamEndpoint> {
         let offered = self.endpoints.offered(target.service());
         let now = self.registry.now_ms();
         let healthy: Vec<UpstreamEndpoint> = offered
             .iter()
-            .filter(|endpoint| !self.registry.is_ejected(&endpoint_key(endpoint), now))
+            .filter(|endpoint| !self.is_ejected(endpoint, now))
             .cloned()
             .collect();
         let pool = if healthy.is_empty() { offered } else { healthy };
         pool.into_iter()
-            .filter(|endpoint| avoid.is_none_or(|key| endpoint_key(endpoint) != key))
+            .filter(|endpoint| avoid.is_none_or(|failed| failed.id() != endpoint.id()))
             .collect()
     }
 
@@ -416,18 +536,14 @@ impl HyperUpstreamForwarder {
     fn choose(
         &self,
         target: &UpstreamTarget,
-        avoid: Option<&str>,
+        avoid: Option<&UpstreamEndpoint>,
     ) -> Result<UpstreamEndpoint, ForwardError> {
         let pool = self.pool(target, avoid);
-        let counts = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         let candidates: Vec<Candidate<'_>> = pool
             .iter()
             .map(|endpoint| Candidate {
                 endpoint,
-                in_flight: counts.get(&endpoint_key(endpoint)).copied().unwrap_or(0),
+                in_flight: self.in_flight_to(endpoint),
             })
             .collect();
         let selector = EndpointSelector::new(
@@ -437,28 +553,23 @@ impl HyperUpstreamForwarder {
         );
         let chosen = selector.select(&candidates, self.rng.as_ref());
         drop(candidates);
-        drop(counts);
         chosen
             .and_then(|index| pool.into_iter().nth(index))
             .ok_or(ForwardError::NoEndpoint)
     }
 
     /// The pooled client for the protocol and the connect timeout of `target`, built on first use.
-    fn client(&self, target: &UpstreamTarget) -> UpstreamClient {
+    fn client(&self, target: &UpstreamTarget) -> Arc<UpstreamClient> {
         self.pooled(ClientKey {
             http2: target.protocol() == UpstreamProtocol::H2c,
             connect_ms: target.connect_timeout_ms(),
         })
     }
 
-    /// The pooled client of `key`, built on first use.
-    fn pooled(&self, key: ClientKey) -> UpstreamClient {
+    /// The pooled client of `key`, built on first use and shared by every later request.
+    fn pooled(&self, key: ClientKey) -> Arc<UpstreamClient> {
         self.clients
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(key)
-            .or_insert_with(|| build_client(key))
-            .clone()
+            .get_or_insert(&key, || (key, build_client(key)))
     }
 }
 
@@ -524,13 +635,16 @@ impl Template {
         }
     }
 
-    /// The request for `endpoint`: its absolute target, the headers and `body`.
+    /// The request for the endpoint of `slot`: its absolute target, the headers and `body`.
     fn request(
         &self,
-        endpoint: &UpstreamEndpoint,
+        slot: &EndpointSlot,
         body: ReplayBody,
     ) -> Result<axum::http::Request<ReplayBody>, ForwardError> {
-        let uri = absolute(endpoint, &self.uri).ok_or(ForwardError::NoEndpoint)?;
+        let uri = slot
+            .authority()
+            .and_then(|authority| absolute(authority, &self.uri))
+            .ok_or(ForwardError::NoEndpoint)?;
         let mut request = axum::http::Request::builder()
             .method(self.method.clone())
             .uri(uri)
@@ -585,21 +699,30 @@ async fn within<F: Future>(deadline: Option<Instant>, work: F) -> Result<F::Outp
     }
 }
 
-/// The target of the request on `endpoint`: the path and query that the pipeline decided on.
-fn absolute(endpoint: &UpstreamEndpoint, uri: &Uri) -> Option<Uri> {
+/// The authority of the requests to `endpoint`, with an IPv6 address in brackets; `None` when the
+/// address names no host. It is built once, when the slot of the endpoint is made.
+fn authority_of(endpoint: &UpstreamEndpoint) -> Option<Authority> {
     let address = endpoint.address();
     let authority = if address.contains(':') {
         format!("[{address}]:{}", endpoint.port())
     } else {
         format!("{address}:{}", endpoint.port())
     };
-    let path = uri.path_and_query().map_or("/", PathAndQuery::as_str);
-    Uri::builder()
-        .scheme(Scheme::HTTP)
-        .authority(authority)
-        .path_and_query(path)
-        .build()
-        .ok()
+    Authority::try_from(authority).ok()
+}
+
+/// The target of the request on the endpoint of `authority`: the path and query that the pipeline
+/// decided on. The parts are reused as they are, so nothing is formatted or parsed again.
+fn absolute(authority: &Authority, uri: &Uri) -> Option<Uri> {
+    let mut parts = UriParts::default();
+    parts.scheme = Some(Scheme::HTTP);
+    parts.authority = Some(authority.clone());
+    parts.path_and_query = Some(
+        uri.path_and_query()
+            .cloned()
+            .unwrap_or_else(|| PathAndQuery::from_static("/")),
+    );
+    Uri::from_parts(parts).ok()
 }
 
 /// Removes the fixed list of connection headers from a request. The headers that the client's

@@ -401,3 +401,29 @@ fn the_clamp_of_a_future_user_event_reaches_the_control_text() {
         "{text}"
     );
 }
+
+#[test]
+fn an_event_folded_while_the_buffers_of_its_thread_are_in_use_gets_fresh_ones() {
+    let runs = std::cell::Cell::new(0_u32);
+
+    super::with_scratch(|outer| {
+        outer.key.push_str("busy");
+        super::with_scratch(|inner| {
+            assert_eq!(inner.key, "");
+            runs.set(runs.get() + 1);
+        });
+        runs.set(runs.get() + 1);
+    });
+
+    assert_eq!(runs.get(), 2);
+}
+
+#[test]
+fn every_metric_of_the_catalogue_is_found_by_its_name() {
+    let metrics = Metrics::new();
+
+    for (index, spec) in CATALOGUE.iter().enumerate() {
+        assert_eq!(metrics.by_name.get(spec.name), Some(&index));
+    }
+    assert_eq!(metrics.by_name.len(), CATALOGUE.len());
+}

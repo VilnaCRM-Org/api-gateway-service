@@ -1,7 +1,7 @@
 //! The shared rate counters in Valkey (Story 12.2, FR-65).
 //!
-//! One `EVALSHA` of the GCRA script per policy and request decides the request on the key
-//! `rl:<policyId>:<keyHash>`, whose theoretical arrival time lives as long as it lies in the future.
+//! One `EVALSHA` of the GCRA script per stage and request decides the request against every
+//! policy of the stage (Story 2.4 of #23), each on its key `rl:<policyId>:<keyHash>`, whose theoretical arrival time lives as long as it lies in the future.
 //! The script reads the time of the server, so every pod of the fleet decides on one clock. When
 //! the server has lost the script (`SCRIPT FLUSH`, a restart) the first call answers `NOSCRIPT`,
 //! the script is loaded again and the same request is decided normally.
@@ -13,12 +13,15 @@
 //! cached and fail every later call. The connection also carries a connect timeout and a response
 //! timeout of its own.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
 use iam_domain::{
-    RateDecision, RateDecisionRule, RateKey, RateLimitStore, RateLimitStoreError, RatePolicyId,
+    RateCheck, RateDecision, RateDecisionRule, RateKey, RateLimitStore, RateLimitStoreError,
+    RatePolicyId,
 };
 use redis::Script;
 use redis::aio::MultiplexedConnection;
@@ -36,37 +39,62 @@ pub struct ValkeyRateLimitStore {
     endpoint: ValkeyEndpoint,
     ca: Option<ValkeyCaCertificates>,
     script: Script,
-    connection: Mutex<ConnectionSlot<MultiplexedConnection>>,
+    connection: ConnectionSlot<MultiplexedConnection>,
+}
+
+/// One cached connection with its number.
+#[derive(Debug)]
+struct Cached<C> {
+    generation: u64,
+    connection: C,
 }
 
 /// The cached connection and the number of the one that is cached, so that a call which used an
-/// older connection cannot drop a newer one that another caller cached since.
+/// older connection cannot drop a newer one that another caller cached since. A call reads it
+/// without a lock (Story 2.4 of #23, FR-11).
 #[derive(Debug)]
 struct ConnectionSlot<C> {
-    generation: u64,
-    connection: Option<C>,
+    generation: AtomicU64,
+    cached: ArcSwapOption<Cached<C>>,
 }
 
 impl<C: Clone> ConnectionSlot<C> {
-    const fn empty() -> Self {
+    fn empty() -> Self {
         Self {
-            generation: 0,
-            connection: None,
+            generation: AtomicU64::new(0),
+            cached: ArcSwapOption::empty(),
         }
+    }
+
+    /// The cached connection with its generation.
+    fn cached(&self) -> Option<(u64, C)> {
+        self.cached
+            .load()
+            .as_ref()
+            .map(|cached| (cached.generation, cached.connection.clone()))
     }
 
     /// Caches `connection` and returns its generation.
-    fn store(&mut self, connection: C) -> u64 {
-        self.generation = self.generation.wrapping_add(1);
-        self.connection = Some(connection);
-        self.generation
+    fn store(&self, connection: C) -> u64 {
+        let generation = self
+            .generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.cached.store(Some(Arc::new(Cached {
+            generation,
+            connection,
+        })));
+        generation
     }
 
     /// Clears the slot only while it still holds the connection of `generation`.
-    fn clear(&mut self, generation: u64) {
-        if self.generation == generation {
-            self.connection = None;
-        }
+    fn clear(&self, generation: u64) {
+        self.cached.rcu(|current| {
+            current
+                .as_ref()
+                .filter(|cached| cached.generation != generation)
+                .map(Arc::clone)
+        });
     }
 }
 
@@ -78,7 +106,7 @@ impl ValkeyRateLimitStore {
             endpoint,
             ca: None,
             script: Script::new(GCRA_SCRIPT),
-            connection: Mutex::new(ConnectionSlot::empty()),
+            connection: ConnectionSlot::empty(),
         }
     }
 
@@ -96,42 +124,31 @@ impl ValkeyRateLimitStore {
         format!("rl:{policy_id}:{}", key.key_hash())
     }
 
-    fn slot(&self) -> std::sync::MutexGuard<'_, ConnectionSlot<MultiplexedConnection>> {
-        self.connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The cached connection with its generation.
-    fn cached(&self) -> Option<(u64, MultiplexedConnection)> {
-        let slot = self.slot();
-        slot.connection
-            .clone()
-            .map(|connection| (slot.generation, connection))
-    }
-
     async fn connected(&self) -> redis::RedisResult<(u64, MultiplexedConnection)> {
-        if let Some(cached) = self.cached() {
+        if let Some(cached) = self.connection.cached() {
             return Ok(cached);
         }
         let fresh = self.endpoint.connect(self.ca.as_ref()).await?;
-        let generation = self.slot().store(fresh.clone());
+        let generation = self.connection.store(fresh.clone());
         Ok((generation, fresh))
     }
 
-    async fn decide(
-        &self,
-        policy_id: &RatePolicyId,
-        key: &RateKey,
-        rule: &RateDecisionRule,
-    ) -> Result<RateDecision, RateLimitStoreError> {
+    /// Decides the request against every check in one call of the script; a stage without a
+    /// check admits it without asking the server.
+    async fn decide(&self, checks: &[RateCheck<'_>]) -> Result<RateDecision, RateLimitStoreError> {
+        if checks.is_empty() {
+            return Ok(RateDecision::Admit);
+        }
         let (generation, mut connection) = self.connected().await.map_err(unavailable)?;
         let mut guard = DropConnection::armed(self, generation);
-        let reply: (i64, i64) = self
-            .script
-            .key(Self::key_of(policy_id, key))
-            .arg(micros_up(rule.emission_interval()))
-            .arg(micros_up(rule.tolerance()))
+        let mut invocation = self.script.prepare_invoke();
+        for check in checks {
+            invocation
+                .key(Self::key_of(check.policy_id, check.key))
+                .arg(micros_up(check.rule.emission_interval()))
+                .arg(micros_up(check.rule.tolerance()));
+        }
+        let reply: (i64, i64) = invocation
             .invoke_async(&mut connection)
             .await
             .map_err(unavailable)?;
@@ -166,7 +183,7 @@ impl<'store> DropConnection<'store> {
 impl Drop for DropConnection<'_> {
     fn drop(&mut self) {
         if self.armed {
-            self.store.slot().clear(self.generation);
+            self.store.connection.clear(self.generation);
         }
     }
 }
@@ -187,7 +204,20 @@ impl RateLimitStore for ValkeyRateLimitStore {
         key: &RateKey,
         rule: &RateDecisionRule,
     ) -> Result<RateDecision, RateLimitStoreError> {
-        self.decide(policy_id, key, rule).await
+        let check = RateCheck {
+            policy_id,
+            key,
+            rule,
+        };
+        self.decide(&[check]).await
+    }
+
+    /// Every policy of a stage in one `EVALSHA`: one round trip per stage, not per policy.
+    async fn check_all(
+        &self,
+        checks: &[RateCheck<'_>],
+    ) -> Result<RateDecision, RateLimitStoreError> {
+        self.decide(checks).await
     }
 }
 

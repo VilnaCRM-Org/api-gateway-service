@@ -18,8 +18,10 @@ use crate::error::IamError;
 use crate::http::dto::DEFAULT_PAGE_SIZE;
 use crate::query::list_routes::{ListRoutesQuery, RoutePage};
 
-/// The default largest request body of a route, in bytes: 1 MiB.
+/// The default largest request body of a route that does not serve GraphQL, in bytes: 1 MiB.
 pub const DEFAULT_BODY_LIMIT_BYTES: i64 = 1_048_576;
+/// The default largest request body of a route that serves GraphQL, in bytes: 64 KiB (FR-60).
+pub const DEFAULT_GRAPHQL_BODY_LIMIT_BYTES: i64 = 65_536;
 /// The default request timeout of a route, in milliseconds.
 pub const DEFAULT_REQUEST_TIMEOUT_MS: i64 = 30_000;
 /// The default idle timeout of a route, in milliseconds.
@@ -142,8 +144,14 @@ pub(crate) const fn default_retry_policy() -> RetryPolicyDto {
     RetryPolicyDto::None
 }
 
-pub(crate) const fn default_body_limit_bytes() -> i64 {
-    DEFAULT_BODY_LIMIT_BYTES
+/// The largest request body of a route that names none: 64 KiB for a GraphQL route (FR-60),
+/// 1 MiB otherwise.
+pub(crate) const fn default_body_limit_bytes(graphql: bool) -> i64 {
+    if graphql {
+        DEFAULT_GRAPHQL_BODY_LIMIT_BYTES
+    } else {
+        DEFAULT_BODY_LIMIT_BYTES
+    }
 }
 
 pub(crate) const fn default_request_timeout_ms() -> i64 {
@@ -163,8 +171,9 @@ const fn default_cors_max_age_seconds() -> i64 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schema(as = RouteCorsPolicy)]
 pub struct CorsPolicyDto {
-    /// The allowed origins, each an exact `https` (or `http`) origin such as
-    /// `https://app.example.com`.
+    /// The allowed origins, each an exact `https` origin such as `https://app.example.com`; a new
+    /// or changed plain `http` origin is refused, and one stored before `https` was required is
+    /// kept while the route's CORS policy stays unchanged.
     #[schema(min_items = 1)]
     pub origins: Vec<String>,
     /// The allowed methods.
@@ -287,10 +296,11 @@ pub struct CreateRouteRequest {
     /// The enforcement mode; `audit` needs `iam:route:anonymous`.
     #[serde(default = "default_enforcement")]
     pub enforcement: EnforcementDto,
-    /// The largest request body, in bytes.
-    #[serde(default = "default_body_limit_bytes")]
-    #[schema(minimum = 1, default = 1_048_576)]
-    pub body_limit_bytes: i64,
+    /// The largest request body, in bytes; when absent, 65,536 on a GraphQL route and 1,048,576
+    /// on any other route.
+    #[serde(default)]
+    #[schema(value_type = i64, minimum = 1)]
+    pub body_limit_bytes: Option<i64>,
     /// The request timeout, in milliseconds.
     #[serde(default = "default_request_timeout_ms")]
     #[schema(minimum = 1, default = 30000)]
@@ -326,6 +336,7 @@ impl CreateRouteRequest {
     /// [`IamError::Invalid`] with a violation of `upstreamId` or `ratePolicyIds` when an
     /// identifier is not a UUID.
     pub fn into_draft(self) -> Result<RouteDraft, IamError> {
+        let graphql = self.graphql.unwrap_or(false);
         Ok(RouteDraft {
             host: self.host,
             methods: self.methods.into_iter().map(HttpMethod::from).collect(),
@@ -333,10 +344,7 @@ impl CreateRouteRequest {
             service: self.service,
             upstream_id: upstream_of(&self.upstream_id)?,
             flags: RouteFlags::default()
-                .with(
-                    iam_domain::RouteFlag::Graphql,
-                    self.graphql.unwrap_or(false),
-                )
+                .with(iam_domain::RouteFlag::Graphql, graphql)
                 .with(
                     iam_domain::RouteFlag::Streaming,
                     self.streaming.unwrap_or(false),
@@ -346,7 +354,9 @@ impl CreateRouteRequest {
                     self.anonymous.unwrap_or(false),
                 ),
             enforcement: self.enforcement.into(),
-            body_limit: self.body_limit_bytes,
+            body_limit: self
+                .body_limit_bytes
+                .unwrap_or_else(|| default_body_limit_bytes(graphql)),
             request_timeout_ms: self.request_timeout_ms,
             idle_timeout_ms: self.idle_timeout_ms,
             retry: self.retry_policy.into(),

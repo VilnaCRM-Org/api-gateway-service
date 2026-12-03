@@ -500,7 +500,7 @@ Feature: IAM specification retirement
       """
       {}
       """
-    Then the response status code should be 422
+    Then the response status code should be 400
     When the GraphQL operation is sent:
       """
       mutation { retireOpenapiSpec(input: {id: "0190f2a8-7b3c-7d4e-8f10-1234567890ad"}) { id } }

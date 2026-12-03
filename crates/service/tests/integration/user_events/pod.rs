@@ -53,10 +53,29 @@ impl UpstreamForwarder for Upstream {
     }
 }
 
+/// What asks a gateway pod for a status: the router of its pipeline, which answers on any thread
+/// and any runtime.
+#[derive(Debug, Clone)]
+pub(super) struct Probe {
+    router: Router,
+}
+
+impl Probe {
+    /// The status of `GET /api/roles` of the IAM host with the bearer `credential`.
+    pub(super) async fn status_of(&self, credential: &str) -> StatusCode {
+        let request = Request::get("/api/roles")
+            .header("host", HOST)
+            .header(AUTHORIZATION, format!("Bearer {credential}"))
+            .body(Body::empty())
+            .unwrap();
+        self.router.clone().oneshot(request).await.unwrap().status()
+    }
+}
+
 /// A gateway pod that follows a policy topic.
 #[derive(Debug)]
 pub(super) struct Pod {
-    router: Router,
+    probe: Probe,
     stop: watch::Sender<bool>,
     tasks: TaskSupervisor,
     _death: oneshot::Receiver<()>,
@@ -121,7 +140,9 @@ impl Pod {
         serves(&adapters, version).await;
         let view: Arc<dyn PolicyView> = Arc::<ArcSwapPolicySnapshot>::clone(&adapters.cell);
         Self {
-            router: pipeline_over(view, tokens),
+            probe: Probe {
+                router: pipeline_over(view, tokens),
+            },
             stop,
             tasks,
             _death: death,
@@ -130,12 +151,12 @@ impl Pod {
 
     /// The status of `GET /api/roles` of the IAM host with the bearer `credential`.
     pub(super) async fn status_of(&self, credential: &str) -> StatusCode {
-        let request = Request::get("/api/roles")
-            .header("host", HOST)
-            .header(AUTHORIZATION, format!("Bearer {credential}"))
-            .body(Body::empty())
-            .unwrap();
-        self.router.clone().oneshot(request).await.unwrap().status()
+        self.probe.status_of(credential).await
+    }
+
+    /// A probe of the pod that can ask it from another thread.
+    pub(super) fn probe(&self) -> Probe {
+        self.probe.clone()
     }
 
     /// Stops the pod.

@@ -17,6 +17,7 @@ use iam_domain::{
     RouteParts,
 };
 use shared_application::http::{ApiPath, Problem, ValidatedJson, ValidatedQuery, Violation};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::{
@@ -318,7 +319,7 @@ pub async fn create(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without the operation key, 404 for an
-/// unknown route, 422 for an id that is not a UUID.
+/// unknown route, 400 for an id that is not a UUID.
 #[utoipa::path(
     get,
     path = "/routes/{id}",
@@ -352,9 +353,9 @@ pub async fn create(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<([(HeaderName, String); 1], Json<RouteResponse>), Problem> {
-    let route = find_route(&state, parse_route_id(&id)?)
+    let route = find_route(&state, RouteId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     let tag = etag(route.version);
@@ -430,12 +431,18 @@ pub async fn get_one(
 pub async fn update(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
     ValidatedJson(body): ValidatedJson<UpdateRouteRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<RouteResponse>), Problem> {
-    let (route, receipt) =
-        update_route(&state, &caller, parse_route_id(&id)?, headers, body).await?;
+    let (route, receipt) = update_route(
+        &state,
+        &caller,
+        RouteId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+        body,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::OK),
         change_headers(&receipt),
@@ -448,8 +455,9 @@ pub async fn update(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without the route key of the service, 404
-/// for an unknown route, 409 for a system route, 412 for a stale `If-Match`, 422 for an id that
-/// is not a UUID or a reused idempotency key, 428 without `If-Match`, 500 when the storage fails.
+/// for an unknown route, 409 for a system route, 412 for a stale `If-Match`, 400 for an id that
+/// is not a UUID, 422 for a reused idempotency key, 428 without `If-Match`, 500 when the storage
+/// fails.
 #[utoipa::path(
     delete,
     path = "/routes/{id}",
@@ -506,10 +514,16 @@ pub async fn update(
 pub async fn delete(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
 ) -> Result<(StatusCode, WriteHeaders), Problem> {
-    let receipt = delete_route(&state, &caller, parse_route_id(&id)?, headers).await?;
+    let receipt = delete_route(
+        &state,
+        &caller,
+        RouteId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::NO_CONTENT),
         change_headers(&receipt),

@@ -202,13 +202,13 @@ async fn a_version_that_cannot_be_read_is_500_without_a_command(#[case] form: &s
 }
 
 #[tokio::test]
-async fn an_id_that_is_not_a_uuid_is_a_422_violation_of_id() {
+async fn an_id_that_is_not_a_uuid_is_a_400_problem() {
     let (app, _dispatched) = app(Answers::default());
 
     let (status, _headers, body) = answer(app, retire("graphql", "nope", "{}", None)).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["violations"][0]["propertyPath"], json!("id"));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["title"], "Bad Request");
 }
 
 #[tokio::test]

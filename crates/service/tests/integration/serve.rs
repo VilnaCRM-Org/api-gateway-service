@@ -30,8 +30,8 @@ const OUTSIDE_REQUESTS: [&str; 3] = ["listening", "shutdown signal received", "s
 const AUDIT_EVENT: &str = "security audit event";
 
 /// The entries of the service itself: every entry but the security audit records and the entries
-/// of the per-replica tasks (the maintenance task, the outbox relay and its listener), which run
-/// beside the server in a span that names the task.
+/// of the per-replica tasks (the maintenance task, the outbox relay, its inspection and its
+/// cleanup), which run beside the server in a span that names the task.
 fn service_entries(lines: &[Value]) -> Vec<&Value> {
     lines
         .iter()
@@ -430,9 +430,10 @@ async fn entries_inside_nested_spans_carry_the_request_id(pool: PgPool) {
     assert_eq!(finished.code, Some(0));
     // The one request is the only work of a request between the start-up marker and the signal;
     // entries of start-up (the AWS configuration is read in spans of its own) come before the
-    // marker, the batches of the singleton tasks write inside a `singleton.batch` span and the
+    // marker, the batches of the singleton tasks write inside a `singleton.batch` span, the
     // outbox listener, which starts whenever this replica takes the lead, inside an
-    // `outbox.listener` span.
+    // `outbox.listener` span, and the inspection and the cleanup of the relay inside
+    // `outbox.inspection` and `outbox.cleanup` spans.
     let listening = finished
         .lines
         .iter()
@@ -446,7 +447,9 @@ async fn entries_inside_nested_spans_carry_the_request_id(pool: PgPool) {
         .filter(|line| {
             !matches!(
                 line["spans"][0]["name"].as_str(),
-                Some("singleton.batch" | "outbox.listener")
+                Some(
+                    "singleton.batch" | "outbox.listener" | "outbox.inspection" | "outbox.cleanup"
+                )
             )
         })
         .collect();

@@ -617,10 +617,13 @@ async fn five_thousand_errors_in_one_second_write_the_budget_and_one_aggregate()
     );
 }
 
-/// The channel send of a full channel, measured on this host: its p99 is printed next to the 1 ms
-/// target of NFR-24, which is a target and not an assertion.
+/// The p99 budget of one access-log channel send (NFR-24): a request never waits for the access log.
+const NFR_24_SEND_P99: Duration = Duration::from_millis(1);
+
+/// The channel send of a full channel, measured on this host: its p99 is printed and must stay within
+/// the 1 ms budget of NFR-24.
 #[tokio::test]
-async fn a_full_channel_never_waits_and_its_send_p99_is_printed_next_to_the_target() {
+async fn a_full_channel_never_waits_and_its_send_p99_stays_within_the_budget_of_nfr_24() {
     let counters = Arc::new(AccessLogCounters::new());
     let (channel, _receiver) = access_log_channel(1, Arc::clone(&counters));
     let recorder = AccessRecorder::new(
@@ -642,7 +645,11 @@ async fn a_full_channel_never_waits_and_its_send_p99_is_printed_next_to_the_targ
     samples.sort_unstable();
     let p99 = samples[p99_index];
     println!(
-        "access log channel send with a full channel: p99 = {p99:?}, target (NFR-24) = 1ms, {sends} sends on this host"
+        "access log channel send with a full channel: p99 = {p99:?}, budget (NFR-24) = {NFR_24_SEND_P99:?}, {sends} sends on this host"
+    );
+    assert!(
+        p99 <= NFR_24_SEND_P99,
+        "NFR-24: channel send p99 {p99:?} exceeds the budget of {NFR_24_SEND_P99:?}"
     );
     assert_eq!(
         counters.dropped_count(AccessLane::Audit, AccessClass::Audit),

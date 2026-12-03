@@ -22,6 +22,8 @@ mod kafka_topic_inspector;
 #[cfg(test)]
 mod kubernetes_watch;
 #[cfg(test)]
+mod lease_leadership;
+#[cfg(test)]
 mod maintenance_store;
 #[cfg(test)]
 mod migration;

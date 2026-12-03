@@ -4,10 +4,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iam_application::{OutboxRelayPorts, OutboxRelaySettings};
-use iam_domain::RepositoryError;
+use iam_application::{OutboxRelay, OutboxRelayPorts, OutboxRelaySettings, TopicVerdict};
+use iam_domain::{RepositoryError, SingletonLeadership};
 use iam_infrastructure::{
-    KrafkaPolicyLogProducer, KrafkaTopicInspector, PgOutboxListener, PgOutboxStore, RelayMode,
+    KrafkaPolicyLogProducer, KrafkaTopicInspector, PgLeaseLeadership, PgOutboxListener,
+    PgOutboxStore, RelayMode,
 };
 use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
 use tokio::sync::{Notify, watch};
@@ -25,6 +26,10 @@ pub struct OutboxRelayAdapters {
     pub ports: OutboxRelayPorts,
     /// The settings of a batch and of the cleanup.
     pub settings: OutboxRelaySettings,
+    /// The leadership of the relay: a lease that one replica keeps across its batches.
+    pub leadership: Arc<dyn SingletonLeadership>,
+    /// The verdict on the topics that the inspection task renews and the batches read.
+    pub verdict: Arc<TopicVerdict>,
     /// The pool of the one connection that holds `LISTEN iam_outbox`.
     pub listen_pool: sqlx::PgPool,
     /// Notified for every notification of the database; the relay loop starts its next batch.
@@ -38,7 +43,9 @@ pub struct OutboxRelayAdapters {
 impl OutboxRelayAdapters {
     /// The production wiring over the pool of the application. The relay publishes through the
     /// transactional producer `iam-relay` with the timeout of `KAFKA_TRANSACTION_TIMEOUT`; the
-    /// pool of the listener holds one connection to `DATABASE_LISTEN_URL` and opens it lazily.
+    /// pool of the listener holds one connection to `DATABASE_LISTEN_URL` and opens it lazily. The
+    /// relay leads while it holds the lease [`OutboxRelay::LEASE_KEY`], on a connection of its own
+    /// taken from the pool of the application.
     ///
     /// # Errors
     ///
@@ -59,6 +66,8 @@ impl OutboxRelayAdapters {
                 inspector: Arc::new(KrafkaTopicInspector::new(&config.kafka)),
             },
             settings: OutboxRelaySettings::default(),
+            leadership: Arc::new(PgLeaseLeadership::new(pool.clone(), OutboxRelay::LEASE_KEY)),
+            verdict: Arc::new(TopicVerdict::default()),
             listen_pool: connect_lazy(&listen)?,
             wake: Arc::new(Notify::new()),
             leading: Arc::new(watch::channel(false).0),

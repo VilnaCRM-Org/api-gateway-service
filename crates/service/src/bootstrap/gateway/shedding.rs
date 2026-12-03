@@ -14,9 +14,8 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use axum::Extension;
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::Request;
 use axum::http::header::CONNECTION;
 use axum::http::{HeaderValue, Version};
 use axum::middleware::{self, Next};
@@ -28,9 +27,10 @@ use hyper_util::service::TowerToHyperService;
 use shared_domain::BoxError;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
+use tower::util::MapRequest;
 
-use super::edge::framing::Scanned;
-use super::edge::{Edge, EdgeLimits, proxy};
+use super::edge::framing::{Scanned, WireFraming};
+use super::edge::{Edge, EdgeLimits, SubjectClaims, proxy};
 use super::pipeline::{ClientAddress, rate_key};
 
 /// The two flags that steer the connections of a server.
@@ -83,15 +83,54 @@ struct ShedState {
     protocol: Arc<Protocol>,
 }
 
+/// The requests a connection carried so far, which the edge reads to retire a connection that
+/// carries too many of them.
+#[derive(Debug, Clone, Default)]
+struct RequestCount(Arc<AtomicU64>);
+
+impl RequestCount {
+    fn record(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn seen(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// What a connection hands each of its requests as extensions: the middleware of the server reads
+/// the first two, the pipeline the last three.
+#[derive(Debug, Clone)]
+struct ConnectionContext {
+    shed: ShedState,
+    requests: RequestCount,
+    client: ClientAddress,
+    claims: Arc<SubjectClaims>,
+    wire: Arc<WireFraming>,
+}
+
+impl ConnectionContext {
+    fn attach<B>(&self, mut request: axum::http::Request<B>) -> axum::http::Request<B> {
+        let extensions = request.extensions_mut();
+        extensions.insert(self.shed.clone());
+        extensions.insert(self.requests.clone());
+        extensions.insert(self.client);
+        extensions.insert(Arc::clone(&self.claims));
+        extensions.insert(Arc::clone(&self.wire));
+        request
+    }
+}
+
 /// Records the protocol of the connection and, while the pod sheds, adds `Connection: close` to
 /// the responses of HTTP/1.1.
-async fn close_on_shed(State(state): State<ShedState>, request: Request, next: Next) -> Response {
+async fn close_on_shed(request: Request, next: Next) -> Response {
+    let state = request.extensions().get::<ShedState>().cloned();
     let http2 = request.version() == Version::HTTP_2;
-    if http2 {
+    if http2 && let Some(state) = state.as_ref() {
         state.protocol.mark_http2();
     }
     let mut response = next.run(request).await;
-    if !http2 && *state.shedding.borrow() {
+    if !http2 && state.is_some_and(|state| *state.shedding.borrow()) {
         response
             .headers_mut()
             .insert(CONNECTION, HeaderValue::from_static("close"));
@@ -99,15 +138,20 @@ async fn close_on_shed(State(state): State<ShedState>, request: Request, next: N
     response
 }
 
-/// Counts the requests of a connection, which the edge reads to retire a connection that carries
-/// too many of them.
-async fn count_requests(
-    State(requests): State<Arc<AtomicU64>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    requests.fetch_add(1, Ordering::Relaxed);
+/// Counts the requests of a connection.
+async fn count_requests(request: Request, next: Next) -> Response {
+    if let Some(requests) = request.extensions().get::<RequestCount>() {
+        requests.record();
+    }
     next.run(request).await
+}
+
+/// The router of every connection: the middleware layers are applied here once, when the server
+/// starts, and each connection only attaches its [`ConnectionContext`] to its requests.
+fn layered(router: Router) -> Router {
+    router
+        .layer(middleware::from_fn(close_on_shed))
+        .layer(middleware::from_fn(count_requests))
 }
 
 /// Completes when the stop flag is set or its sender is gone.
@@ -148,31 +192,27 @@ fn log_failed(error: &BoxError) {
 /// Serves one connection until it ends, until the service stops, or until the edge retires it: a
 /// connection that reached its age, or carries too many requests too fast, is shut down
 /// gracefully, which sends `GOAWAY` on HTTP/2 and lets its streams finish.
-async fn connection<Io>(io: Io, router: Router, mut signals: ConnectionSignals, edge: &Edge)
-where
+async fn connection<Io>(
+    io: Io,
+    router: Router,
+    context: ConnectionContext,
+    mut signals: ConnectionSignals,
+    edge: &Edge,
+) where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let protocol = Arc::new(Protocol::default());
-    let state = ShedState {
-        shedding: signals.shedding.clone(),
-        protocol: Arc::clone(&protocol),
-    };
-    let requests = Arc::new(AtomicU64::new(0));
-    let router = router
-        .layer(middleware::from_fn_with_state(state, close_on_shed))
-        .layer(middleware::from_fn_with_state(
-            Arc::clone(&requests),
-            count_requests,
-        ));
+    let protocol = Arc::clone(&context.shed.protocol);
+    let requests = context.requests.clone();
+    let service = MapRequest::new(router, move |request| context.attach(request));
     let mut builder = Builder::new(TokioExecutor::new());
     edge.tune(&mut builder);
     let mut served = pin!(
-        builder.serve_connection_with_upgrades(TokioIo::new(io), TowerToHyperService::new(router))
+        builder.serve_connection_with_upgrades(TokioIo::new(io), TowerToHyperService::new(service))
     );
     tokio::select! {
         result = served.as_mut() => return log_ended(&result),
         () = leave(&mut signals, &protocol) => served.as_mut().graceful_shutdown(),
-        () = edge.retire(move || requests.load(Ordering::Relaxed)) => {
+        () = edge.retire(move || requests.seen()) => {
             served.as_mut().graceful_shutdown();
         }
     }
@@ -224,11 +264,17 @@ async fn admit_and_serve<Io>(
         return log_refused(peer);
     };
     let (io, wire) = Scanned::new(io);
-    let router = router
-        .layer(Extension(ClientAddress::from(peer)))
-        .layer(Extension(edge.claims()))
-        .layer(Extension(wire));
-    connection(io, router, signals, &edge).await;
+    let context = ConnectionContext {
+        shed: ShedState {
+            shedding: signals.shedding.clone(),
+            protocol: Arc::new(Protocol::default()),
+        },
+        requests: RequestCount::default(),
+        client: ClientAddress::from(peer),
+        claims: edge.claims(),
+        wire,
+    };
+    connection(io, router, context, signals, &edge).await;
 }
 
 /// [`serve_with_edge`] over the default limits of the edge, without Proxy Protocol and without
@@ -265,6 +311,7 @@ where
     L: Listener,
     L::Addr: Into<SocketAddr>,
 {
+    let router = layered(router);
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {

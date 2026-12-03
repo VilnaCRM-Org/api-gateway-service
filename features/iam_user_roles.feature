@@ -312,7 +312,7 @@ Feature: IAM role assignments
     When GET request is sent to "/api/user-roles/00000000-0000-7000-8000-000000000000"
     Then the response status code should be 404
     When GET request is sent to "/api/user-roles/not-a-uuid"
-    Then the response status code should be 422
+    Then the response status code should be 400
     When the GraphQL operation is sent:
       """
       { userRole(id: "00000000-0000-7000-8000-000000000000") { id } }

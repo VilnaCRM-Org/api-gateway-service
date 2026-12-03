@@ -23,8 +23,8 @@ use tracing::Instrument as _;
 
 use super::payload::{Payload, ReplayBody};
 use super::{
-    Answered, ClientKey, HyperUpstreamForwarder, InFlight, Template, classify, endpoint_key,
-    relayed, strip_fixed_hop_by_hop,
+    Answered, ClientKey, HyperUpstreamForwarder, InFlight, Template, classify, relayed,
+    strip_fixed_hop_by_hop,
 };
 use crate::bootstrap::gateway::streams::splice::{self, Upgrades};
 use crate::bootstrap::gateway::streams::{StreamHandle, sse};
@@ -150,12 +150,11 @@ pub(super) async fn forward_upgrade(
     let client = hyper::upgrade::on(&mut request);
     let permit = forwarder.registry.admit(&target)?;
     let endpoint = forwarder.choose(&target, None)?;
-    let key = endpoint_key(&endpoint);
-    let in_flight = InFlight::enter(&forwarder.in_flight, key.clone());
+    let in_flight = InFlight::enter(forwarder.slot(&endpoint));
     let (parts, _body) = request.into_parts();
-    let outgoing = upgrade_template(parts).request(&endpoint, Payload::Empty.body())?;
+    let outgoing = upgrade_template(parts).request(in_flight.slot(), Payload::Empty.body())?;
     forwarder.registry.count_request(&target);
-    let mut answered = attempt(forwarder, &target, &key, outgoing).await?;
+    let mut answered = attempt(forwarder, &target, in_flight.key(), outgoing).await?;
     if answered.status() != StatusCode::SWITCHING_PROTOCOLS {
         return Ok(relayed(answered, None, permit, None));
     }

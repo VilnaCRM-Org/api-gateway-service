@@ -91,13 +91,13 @@ async fn the_project_and_the_service_reach_the_query() {
 }
 
 #[tokio::test]
-async fn an_identifier_that_is_not_a_uuid_is_a_validation_failure_naming_the_user() {
+async fn an_identifier_that_is_not_a_uuid_is_the_400_problem() {
     let (app, queries, _asked) = app(Ok(view()));
 
     let (status, body) = answer(app, get("/users/not-a-uuid/role-permissions", true)).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["violations"][0]["propertyPath"], "userId");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["title"], "Bad Request");
     assert_eq!(queries.asked(), Vec::<&str>::new());
 }
 

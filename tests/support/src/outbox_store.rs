@@ -36,8 +36,12 @@ struct Book {
     epoch: i64,
     takeovers: u32,
     deleted_before: Vec<SystemTime>,
+    stale: u64,
     oldest_unpublished: Option<SystemTime>,
 }
+
+/// The delete statements one fake outbox accepts; a cleanup of a test needs far fewer.
+const MAX_DELETE_STATEMENTS: usize = 1_000;
 
 /// An outbox that answers from memory with the rules of the port and records its calls.
 #[derive(Debug)]
@@ -60,6 +64,7 @@ impl FakeOutboxStore {
                 epoch: 0,
                 takeovers: 0,
                 deleted_before: Vec::new(),
+                stale: 0,
                 oldest_unpublished: None,
             }),
         }
@@ -91,6 +96,20 @@ impl FakeOutboxStore {
     pub fn with_republish(mut self, rows: Vec<OutboxRow>) -> Self {
         self.republish = rows;
         self
+    }
+
+    /// The same store holding `count` published rows past every cut-off, which deletions remove
+    /// a chunk at a time.
+    #[must_use]
+    pub fn with_stale(self, count: u64) -> Self {
+        locked(&self.book).stale = count;
+        self
+    }
+
+    /// How many stale published rows are left.
+    #[must_use]
+    pub fn stale(&self) -> u64 {
+        locked(&self.book).stale
     }
 
     /// The same store whose `operation` fails.
@@ -205,10 +224,25 @@ impl OutboxStore for FakeOutboxStore {
         Ok(())
     }
 
-    async fn delete_published_before(&self, before: SystemTime) -> Result<u64, RepositoryError> {
+    async fn delete_published_before(
+        &self,
+        before: SystemTime,
+        limit: u32,
+    ) -> Result<u64, RepositoryError> {
         self.check(Failing::Delete)?;
-        locked(&self.book).deleted_before.push(before);
-        Ok(0)
+        let mut book = locked(&self.book);
+        // A cleanup that never sees its end condition would call this forever; refusing past a
+        // bound ends it, so the test that drove it fails on its assertions instead of hanging.
+        if book.deleted_before.len() >= MAX_DELETE_STATEMENTS {
+            return Err(RepositoryError::Unavailable(
+                "in-memory outbox: too many delete statements".into(),
+            ));
+        }
+        book.deleted_before.push(before);
+        let deleted = book.stale.min(u64::from(limit));
+        book.stale = book.stale.saturating_sub(deleted);
+        drop(book);
+        Ok(deleted)
     }
 
     async fn oldest_unpublished_at(&self) -> Result<Option<SystemTime>, RepositoryError> {

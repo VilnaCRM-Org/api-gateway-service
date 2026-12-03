@@ -17,13 +17,14 @@
 //! the breaker and exact counting resumes. Every degraded decision is reported as the metric event
 //! `rate_limit_store_degraded`.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use iam_domain::{
-    BootClock, BreakerPermit, LocalRateLimiter, PolicySnapshot, RateDecision, RateDecisionRule,
-    RateKey, RateKeyKind, RateKeyParts, RateLimitStore, RatePolicyFields, RatePolicyId, ReadyPeers,
-    RequestDigester, RouteId, StoreBreaker, SubjectRef,
+    BootClock, BreakerPermit, LocalRateLimiter, PolicySnapshot, RateCheck, RateDecision,
+    RateDecisionRule, RateKey, RateKeyKind, RateKeyParts, RateLimitStore, RatePolicyFields,
+    RatePolicyId, ReadyPeers, RequestDigester, RouteId, StoreBreaker, SubjectRef,
 };
 
 pub use self::peers::EndpointReadyPeers;
@@ -94,7 +95,29 @@ pub struct RateLimitPorts {
 pub struct RateLimitGate {
     ports: RateLimitPorts,
     breaker: Mutex<StoreBreaker>,
+    /// Whether the breaker is closed without a failure, read without its lock: a healthy store
+    /// costs a request no lock (Story 2.4 of #23, FR-11).
+    healthy: AtomicBool,
     timeout: Duration,
+}
+
+/// A policy of the stage that counts the request: its key and the rules it is decided with.
+#[derive(Debug)]
+struct Counted<'snapshot> {
+    id: RatePolicyId,
+    key: RateKey,
+    fields: &'snapshot RatePolicyFields,
+    rule: RateDecisionRule,
+}
+
+impl Counted<'_> {
+    const fn check(&self) -> RateCheck<'_> {
+        RateCheck {
+            policy_id: &self.id,
+            key: &self.key,
+            rule: &self.rule,
+        }
+    }
 }
 
 /// Why a request was decided by the local limiter, for the degraded metric.
@@ -143,6 +166,7 @@ impl RateLimitGate {
         Self {
             ports,
             breaker: Mutex::new(StoreBreaker::new(bounds.breaker_open_duration)),
+            healthy: AtomicBool::new(true),
             timeout: bounds.store_timeout,
         }
     }
@@ -162,8 +186,8 @@ impl RateLimitGate {
     }
 
     /// Decides the policies of the route that belong to `stage`, in order, and stops at the first
-    /// that rejects. Policies the snapshot does not hold, and policies whose key needs a part the
-    /// request lacks, are skipped.
+    /// that rejects; the shared store decides them all in one call. Policies the snapshot does
+    /// not hold, and policies whose key needs a part the request lacks, are skipped.
     pub async fn check(&self, stage: RateStage, request: &RateRequest<'_>) -> RateDecision {
         let route = request.route.to_string();
         let subject = request.subject.map(ToString::to_string);
@@ -172,50 +196,50 @@ impl RateLimitGate {
             ip: request.ip,
             route: Some(route.as_str()),
         };
-        for id in request.policies {
-            let Some(decision) = self.check_policy(stage, request.snapshot, id, &parts).await
-            else {
-                continue;
-            };
-            if !decision.is_admitted() {
-                return decision;
-            }
+        let counted: Vec<Counted<'_>> = request
+            .policies
+            .iter()
+            .filter_map(|id| self.counted(stage, request.snapshot, id, &parts))
+            .collect();
+        if counted.is_empty() {
+            return RateDecision::Admit;
         }
-        RateDecision::Admit
+        self.decide(&counted).await
     }
 
-    async fn check_policy(
+    /// The policy `id` when the snapshot holds it, `stage` counts its key and the request carries
+    /// the parts of its key.
+    fn counted<'snapshot>(
         &self,
         stage: RateStage,
-        snapshot: &dyn PolicySnapshot,
+        snapshot: &'snapshot dyn PolicySnapshot,
         id: &RatePolicyId,
         parts: &RateKeyParts<'_>,
-    ) -> Option<RateDecision> {
+    ) -> Option<Counted<'snapshot>> {
         let fields = &snapshot.rate_policy(*id)?.fields;
         if !stage.counts(fields.key_kind()) {
             return None;
         }
         let key = RateKey::new(fields.key_kind(), parts, self.ports.digester.as_ref()).ok()?;
-        Some(self.decide(id, &key, fields).await)
+        Some(Counted {
+            id: *id,
+            key,
+            fields,
+            rule: RateDecisionRule::for_policy(fields),
+        })
     }
 
-    /// One policy: the shared counter under the timeout and the breaker, the local fallback when
-    /// it cannot answer.
-    async fn decide(
-        &self,
-        id: &RatePolicyId,
-        key: &RateKey,
-        fields: &RatePolicyFields,
-    ) -> RateDecision {
+    /// The shared store decides every counted policy in one call, under the timeout; the local
+    /// limiter decides them when the store cannot.
+    async fn decide(&self, counted: &[Counted<'_>]) -> RateDecision {
         let permit = self.permit();
         if permit == BreakerPermit::Skip {
             log_degraded(Degradation::BreakerOpen);
-            return self.fallback(id, key, fields);
+            return self.fallback(counted);
         }
-        let rule = RateDecisionRule::for_policy(fields);
+        let checks: Vec<RateCheck<'_>> = counted.iter().map(Counted::check).collect();
         let started = self.ports.clock.now();
-        let answer =
-            tokio::time::timeout(self.timeout, self.ports.store.check(id, key, &rule)).await;
+        let answer = tokio::time::timeout(self.timeout, self.ports.store.check_all(&checks)).await;
         let elapsed = self.ports.clock.now().saturating_since(started);
         match answer {
             Ok(Ok(decision)) => {
@@ -226,53 +250,70 @@ impl RateLimitGate {
             Ok(Err(_unavailable)) => {
                 log_latency(elapsed, StoreOutcome::Unavailable);
                 self.failed(permit, Degradation::Unavailable);
-                self.fallback(id, key, fields)
+                self.fallback(counted)
             }
             Err(_elapsed) => {
                 log_latency(elapsed, StoreOutcome::TimedOut);
                 self.failed(permit, Degradation::TimedOut);
-                self.fallback(id, key, fields)
+                self.fallback(counted)
             }
         }
     }
 
     fn permit(&self) -> BreakerPermit {
+        if self.healthy.load(Ordering::Acquire) {
+            return BreakerPermit::Call;
+        }
         let now = self.ports.clock.now();
-        self.breaker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .permit(now)
+        let mut breaker = self.breaker();
+        let permit = breaker.permit(now);
+        self.healthy.store(breaker.is_healthy(), Ordering::Release);
+        drop(breaker);
+        permit
     }
 
+    /// Records an answer of the store. A healthy breaker is closed without a failure, where an
+    /// answer changes nothing whatever the permit was, so it is left without taking its lock.
     fn answered(&self, permit: BreakerPermit) {
-        self.breaker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record_success(permit);
+        if self.healthy.load(Ordering::Acquire) {
+            return;
+        }
+        let mut breaker = self.breaker();
+        breaker.record_success(permit);
+        self.healthy.store(breaker.is_healthy(), Ordering::Release);
     }
 
     fn failed(&self, permit: BreakerPermit, reason: Degradation) {
         let now = self.ports.clock.now();
-        let opened = self
-            .breaker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record_failure(permit, now);
+        let mut breaker = self.breaker();
+        let opened = breaker.record_failure(permit, now);
+        self.healthy.store(breaker.is_healthy(), Ordering::Release);
+        drop(breaker);
         log_degraded(reason);
         if opened {
             log_degraded(Degradation::BreakerOpened);
         }
     }
 
-    /// The local fallback bucket under the conservative limit for the ready pods now.
-    fn fallback(
-        &self,
-        id: &RatePolicyId,
-        key: &RateKey,
-        fields: &RatePolicyFields,
-    ) -> RateDecision {
-        let rule = RateDecisionRule::conservative(fields, self.ports.peers.ready_endpoints());
-        self.ports.local.check_fallback(id, key, &rule)
+    fn breaker(&self) -> MutexGuard<'_, StoreBreaker> {
+        self.breaker.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The local fallback buckets under the conservative limits for the ready pods now, in the
+    /// order of the policies: the first that rejects ends the decision.
+    fn fallback(&self, counted: &[Counted<'_>]) -> RateDecision {
+        let ready = self.ports.peers.ready_endpoints();
+        for policy in counted {
+            let rule = RateDecisionRule::conservative(policy.fields, ready);
+            let decision = self
+                .ports
+                .local
+                .check_fallback(&policy.id, &policy.key, &rule);
+            if !decision.is_admitted() {
+                return decision;
+            }
+        }
+        RateDecision::Admit
     }
 }
 

@@ -264,14 +264,20 @@ async fn the_migrations_name_every_constraint_and_index(pool: PgPool) {
             "iam_outbox_pkey",
             "iam_outbox_policy_version_seq_idx",
             "iam_outbox_position_key",
+            "iam_outbox_published_at_idx",
             "iam_outbox_unpublished_idx",
         ])
     );
     assert!(outbox_indexes[1][1].ends_with("(policy_version, seq)"));
     assert!(
-        outbox_indexes[3][1].ends_with("(\"position\") WHERE (published_at IS NULL)"),
+        outbox_indexes[3][1].ends_with("(published_at) WHERE (published_at IS NOT NULL)"),
         "{}",
         outbox_indexes[3][1]
+    );
+    assert!(
+        outbox_indexes[4][1].ends_with("(\"position\") WHERE (published_at IS NULL)"),
+        "{}",
+        outbox_indexes[4][1]
     );
     assert!(key_indexes[0][1].ends_with("(created_at)"));
     assert!(receipt_indexes[0][1].ends_with("(created_at)"));

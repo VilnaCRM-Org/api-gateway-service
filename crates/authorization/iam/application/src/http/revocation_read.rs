@@ -23,7 +23,7 @@ use crate::query::get_user_token_cutoff::{GetUserTokenCutoffQuery, UserTokenCuto
 use crate::query::list_session_revocations::SessionRevocationPage;
 use dto::{
     GlobalTokenCutoffResponse, ListSessionRevocationsParams, SessionRevocationPageResponse,
-    SessionRevocationResponse, UserTokenCutoffResponse, parse_user,
+    SessionRevocationResponse, UserTokenCutoffResponse,
 };
 
 /// The session revocation id of a path or an argument.
@@ -138,7 +138,7 @@ pub async fn list(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without `iam:audit:read`, 404 for an unknown
-/// revocation, 422 for an id that is not a UUID.
+/// revocation, 400 for an id that is not a UUID.
 #[utoipa::path(
     get,
     path = "/session-revocations/{id}",
@@ -167,11 +167,12 @@ pub async fn list(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<Json<SessionRevocationResponse>, Problem> {
-    let revocation = find_session_revocation(&state, parse_session_revocation_id(&id)?)
-        .await?
-        .ok_or(IamError::NotFound)?;
+    let revocation =
+        find_session_revocation(&state, SessionRevocationId::from_uuid(Uuid::from_uuid(id)))
+            .await?
+            .ok_or(IamError::NotFound)?;
     Ok(Json(SessionRevocationResponse::from(&revocation)))
 }
 
@@ -209,9 +210,9 @@ pub async fn get_one(
 pub async fn user_cutoff(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(user_id): ApiPath<String>,
+    ApiPath(user_id): ApiPath<uuid::Uuid>,
 ) -> Result<Json<UserTokenCutoffResponse>, Problem> {
-    let view = find_user_token_cutoff(&state, parse_user("userId", &user_id)?)
+    let view = find_user_token_cutoff(&state, Uuid::from_uuid(user_id))
         .await?
         .ok_or(IamError::NotFound)?;
     Ok(Json(UserTokenCutoffResponse::from(&view)))

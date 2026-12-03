@@ -189,7 +189,7 @@ Feature: IAM permission catalogue
     When GET request is sent to "/api/graphql-permissions/0190f2a8-7b3c-7d4e-8f12-1234567890ad"
     Then the response status code should be 404
     When GET request is sent to "/api/graphql-permissions/not-a-uuid"
-    Then the response status code should be 422
+    Then the response status code should be 400
     When the GraphQL operation is sent:
       """
       { graphqlPermission(id: "0190f2a8-7b3c-7d4e-8f12-1234567890ad") { id } }
@@ -400,7 +400,7 @@ Feature: IAM permission catalogue
     When GET request is sent to "/api/rest-permissions/0190f2a8-7b3c-7d4e-8f12-1234567890ad"
     Then the response status code should be 404
     When GET request is sent to "/api/rest-permissions/not-a-uuid"
-    Then the response status code should be 422
+    Then the response status code should be 400
     When the GraphQL operation is sent:
       """
       { restPermission(id: "0190f2a8-7b3c-7d4e-8f12-1234567890ad") { id } }

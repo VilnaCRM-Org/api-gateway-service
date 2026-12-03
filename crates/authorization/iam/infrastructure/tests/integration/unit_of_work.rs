@@ -11,7 +11,7 @@ use iam_domain::{
 use iam_infrastructure::persistence::event_encoding::encode;
 use iam_infrastructure::{PgChangeReceiptRepository, PgIamUnitOfWork, PgSecurityAuditLog};
 use serde_json::Value;
-use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
+use shared_infrastructure::persistence::{POOL_MAX_LIFETIME, PostgresSettings, connect_lazy};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::types::Uuid as SqlUuid;
 use sqlx::{PgPool, Row as _};
@@ -674,6 +674,7 @@ async fn an_unreachable_database_is_unavailable() {
         max_connections: 1,
         acquire_timeout: Duration::from_millis(500),
         statement_timeout: Duration::from_secs(1),
+        max_lifetime: POOL_MAX_LIFETIME,
     })
     .unwrap();
     let unit = PgIamUnitOfWork::new(pool);

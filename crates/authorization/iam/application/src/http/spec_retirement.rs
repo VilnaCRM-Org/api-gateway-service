@@ -16,11 +16,12 @@ use iam_domain::{
     SpecStatus,
 };
 use shared_application::http::{ApiPath, Problem, ValidatedJson};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::{CallerPrincipal, IdempotentWriteHeaders};
 use super::graphql_activation::current_policy_version;
-use super::graphql_spec::{find_graphql_spec, parse_spec_id};
+use super::graphql_spec::find_graphql_spec;
 use super::openapi_spec::find_openapi_spec;
 use super::response::{IAM_POLICY_VERSION, WriteHeaders, propagation_headers};
 use super::user_role::find_replay;
@@ -221,8 +222,8 @@ fn retirement_headers(retirement: &SpecRetirement) -> WriteHeaders {
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 for a version of the service `iam`, 404 for
-/// an unknown version, 409 for a version that is not active, a concurrent change or orphaned grants without confirmation, 422 for an id
-/// that is not a UUID or a reused idempotency key, 500 when the storage fails.
+/// an unknown version, 409 for a version that is not active, a concurrent change or orphaned grants without confirmation, 400 for an id
+/// that is not a UUID, 422 for a reused idempotency key, 500 when the storage fails.
 #[utoipa::path(
     post,
     path = "/graphql-specs/{id}/retirement",
@@ -260,7 +261,7 @@ fn retirement_headers(retirement: &SpecRetirement) -> WriteHeaders {
         (status = 409, description = "The version is not active, another change got there first, or the retirement would orphan grants (`/problems/orphan-confirmation-required`) without confirmation.", body = Problem, content_type = "application/problem+json"),
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),
-        (status = 422, description = "Validation failed: an invalid identifier or idempotency key, or the idempotency key was used for another request.", body = Problem, content_type = "application/problem+json"),
+        (status = 422, description = "Validation failed: an invalid idempotency key, or the idempotency key was used for another request.", body = Problem, content_type = "application/problem+json"),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json"),
     )
 )]
@@ -268,10 +269,17 @@ pub async fn retire_graphql(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
     IdempotentWriteHeaders { key }: IdempotentWriteHeaders,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     ValidatedJson(body): ValidatedJson<RetireSpecRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<SpecRetirementResponse>), Problem> {
-    let retirement = retire_graphql_spec(&state, &caller, key, parse_spec_id(&id)?, &body).await?;
+    let retirement = retire_graphql_spec(
+        &state,
+        &caller,
+        key,
+        SpecId::from_uuid(Uuid::from_uuid(id)),
+        &body,
+    )
+    .await?;
     let headers = retirement_headers(&retirement);
     Ok((
         StatusCode::OK,
@@ -285,8 +293,8 @@ pub async fn retire_graphql(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 for a version of the service `iam`, 404 for
-/// an unknown version, 409 for a version that is not active, a concurrent change or orphaned grants without confirmation, 422 for an id
-/// that is not a UUID or a reused idempotency key, 500 when the storage fails.
+/// an unknown version, 409 for a version that is not active, a concurrent change or orphaned grants without confirmation, 400 for an id
+/// that is not a UUID, 422 for a reused idempotency key, 500 when the storage fails.
 #[utoipa::path(
     post,
     path = "/openapi-specs/{id}/retirement",
@@ -324,7 +332,7 @@ pub async fn retire_graphql(
         (status = 409, description = "The version is not active, another change got there first, or the retirement would orphan grants (`/problems/orphan-confirmation-required`) without confirmation.", body = Problem, content_type = "application/problem+json"),
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),
-        (status = 422, description = "Validation failed: an invalid identifier or idempotency key, or the idempotency key was used for another request.", body = Problem, content_type = "application/problem+json"),
+        (status = 422, description = "Validation failed: an invalid idempotency key, or the idempotency key was used for another request.", body = Problem, content_type = "application/problem+json"),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json"),
     )
 )]
@@ -332,10 +340,17 @@ pub async fn retire_openapi(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
     IdempotentWriteHeaders { key }: IdempotentWriteHeaders,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     ValidatedJson(body): ValidatedJson<RetireSpecRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<SpecRetirementResponse>), Problem> {
-    let retirement = retire_openapi_spec(&state, &caller, key, parse_spec_id(&id)?, &body).await?;
+    let retirement = retire_openapi_spec(
+        &state,
+        &caller,
+        key,
+        SpecId::from_uuid(Uuid::from_uuid(id)),
+        &body,
+    )
+    .await?;
     let headers = retirement_headers(&retirement);
     Ok((
         StatusCode::OK,

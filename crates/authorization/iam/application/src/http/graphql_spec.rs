@@ -14,6 +14,7 @@ use axum::http::header::LOCATION;
 use axum::response::AppendHeaders;
 use iam_domain::{ChangeId, SpecId};
 use shared_application::http::{ApiPath, Problem, ValidatedJson, ValidatedQuery, Violation};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::CallerPrincipal;
@@ -252,7 +253,7 @@ pub async fn list(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 404 for an unknown version, 422 for an id that
+/// A problem document: 401 without a valid token, 404 for an unknown version, 400 for an id that
 /// is not a UUID.
 #[utoipa::path(
     get,
@@ -284,12 +285,16 @@ pub async fn list(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     ValidatedQuery(params): ValidatedQuery<GetGraphQlSpecParams>,
 ) -> Result<Json<GraphQlSpecSummaryResponse>, Problem> {
-    let summary = find_graphql_spec(&state, parse_spec_id(&id)?, params.include_sdl)
-        .await?
-        .ok_or(IamError::NotFound)?;
+    let summary = find_graphql_spec(
+        &state,
+        SpecId::from_uuid(Uuid::from_uuid(id)),
+        params.include_sdl,
+    )
+    .await?
+    .ok_or(IamError::NotFound)?;
     Ok(Json(GraphQlSpecSummaryResponse::from(summary)))
 }
 
@@ -297,7 +302,7 @@ pub async fn get_one(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 404 for an unknown version, 422 for an id that
+/// A problem document: 401 without a valid token, 404 for an unknown version, 400 for an id that
 /// is not a UUID.
 #[utoipa::path(
     get,
@@ -326,9 +331,9 @@ pub async fn get_one(
 pub async fn get_diff(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<Json<SpecDiffResponse>, Problem> {
-    let view = find_graphql_spec_diff(&state, parse_spec_id(&id)?)
+    let view = find_graphql_spec_diff(&state, SpecId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     Ok(Json(SpecDiffResponse::from(&view.diff)))

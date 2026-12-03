@@ -435,14 +435,13 @@ async fn an_unknown_upstream_is_the_404_problem() {
 }
 
 #[tokio::test]
-async fn an_id_that_is_not_a_uuid_is_a_422_problem_naming_the_id() {
+async fn an_id_that_is_not_a_uuid_is_a_400_problem() {
     let (app, _commands, queries, _asked) = app(Answers::default());
 
     let (status, _headers, body) = answer(app, get("/upstreams/not-a-uuid")).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["violations"][0]["propertyPath"], json!("id"));
-    assert_eq!(body["violations"][0]["code"], json!("uuid"));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["title"], "Bad Request");
     assert_eq!(queries.asked(), Vec::<&str>::new());
 }
 

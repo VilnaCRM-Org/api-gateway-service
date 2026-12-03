@@ -18,7 +18,7 @@ use test_support::request_digester::FakeRequestDigester;
 use tower::ServiceExt as _;
 
 use crate::error::IamError;
-use crate::http::{IamState, router};
+use crate::http::{IamState, router, specification_router};
 use crate::principal::Principal;
 use crate::query::resolve_subject_token::{ResolveSubjectTokenQuery, TokenResolution};
 
@@ -392,4 +392,106 @@ async fn an_empty_credential_is_asked_as_it_is() {
         json!({ "resolved": false, "reason": "token_missing" })
     );
     assert_eq!(bus.asked().len(), 1);
+}
+
+/// Every operation of the IAM routers whose path names a UUID identifier, as method and path with
+/// the identifier replaced by `segment`.
+fn identifier_operations(segment: &str) -> Vec<(axum::http::Method, String)> {
+    let (_routes, document) = router::<IamState>()
+        .merge(specification_router::<IamState>())
+        .split_for_parts();
+    let mut found = Vec::new();
+    for (path, item) in &document.paths.paths {
+        if !(path.contains("{id}") || path.contains("{userId}")) {
+            continue;
+        }
+        let concrete = path.replace("{id}", segment).replace("{userId}", segment);
+        let methods = [
+            (axum::http::Method::GET, item.get.is_some()),
+            (axum::http::Method::POST, item.post.is_some()),
+            (axum::http::Method::PUT, item.put.is_some()),
+            (axum::http::Method::PATCH, item.patch.is_some()),
+            (axum::http::Method::DELETE, item.delete.is_some()),
+        ];
+        for (method, present) in methods {
+            if present {
+                found.push((method, concrete.clone()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_identifier_operations_cover_every_resource_with_an_id() {
+    let operations = identifier_operations("x");
+
+    for expected in [
+        "/roles/x",
+        "/upstreams/x",
+        "/routes/x",
+        "/bulk-operations/x",
+        "/users/x/role-permissions",
+        "/users/x/token-cutoff",
+        "/graphql-specs/x/retirement",
+        "/openapi-specs/x/permissions",
+    ] {
+        assert!(
+            operations.iter().any(|(_method, path)| path == expected),
+            "{expected} is missing from {operations:?}"
+        );
+    }
+    assert!(operations.len() >= 30, "{}", operations.len());
+}
+
+#[tokio::test]
+async fn a_malformed_path_identifier_is_the_400_problem_of_every_operation_and_asks_nothing() {
+    let (routes, _document) = router::<IamState>()
+        .merge(specification_router::<IamState>())
+        .split_for_parts();
+    let bus = Arc::new(FakeQueryBus::unregistered());
+    let query_bus: Arc<dyn QueryBus> = Arc::<FakeQueryBus>::clone(&bus);
+    let commands = Arc::new(FakeCommandBus::unregistered());
+    let command_bus: Arc<dyn CommandBus> = Arc::<FakeCommandBus>::clone(&commands);
+    let app = routes.with_state(IamState {
+        command_bus,
+        query_bus,
+        uuid_generator: Arc::new(SequenceUuidGenerator::starting_at(1)),
+        clock: Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
+        request_digester: Arc::new(FakeRequestDigester),
+    });
+
+    for (method, path) in identifier_operations("not-a-uuid") {
+        let mut request = Request::builder()
+            .method(method.clone())
+            .uri(&path)
+            .header(CONTENT_TYPE, "application/json")
+            .header("if-match", "\"1\"")
+            .body(Body::from("{}"))
+            .unwrap();
+        request.extensions_mut().insert(principal());
+
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let content_type = response.headers().get(CONTENT_TYPE).cloned();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let problem: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{method} {path}: {problem}"
+        );
+        assert_eq!(
+            content_type.as_ref().and_then(|value| value.to_str().ok()),
+            Some("application/problem+json"),
+            "{method} {path}"
+        );
+        assert_eq!(problem["status"], json!(400), "{method} {path}");
+        assert_eq!(problem["title"], json!("Bad Request"), "{method} {path}");
+    }
+    assert_eq!(bus.asked(), Vec::<&str>::new());
+    assert_eq!(commands.dispatched(), Vec::<&str>::new());
 }

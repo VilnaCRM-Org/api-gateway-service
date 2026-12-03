@@ -127,7 +127,13 @@ Feature: IAM effective permissions
     Then the response status code should be 200
     And the GraphQL error code should be "FORBIDDEN"
 
-  Scenario Outline: An invalid identifier or filter is a validation failure over REST
+  Scenario: A user identifier that is not a UUID is the 400 problem over REST
+    Given a caller authenticated as the bootstrapped administrator
+    When GET request is sent to "/api/users/not-a-uuid/role-permissions"
+    Then the response status code should be 400
+    And the response header "content-type" should contain "application/problem+json"
+
+  Scenario Outline: An invalid filter is a validation failure over REST
     Given a caller authenticated as the bootstrapped administrator
     When GET request is sent to "<path>"
     Then the response status code should be 422
@@ -135,6 +141,5 @@ Feature: IAM effective permissions
 
     Examples:
       | path                                                                                                  | property  |
-      | /api/users/not-a-uuid/role-permissions                                                                | userId    |
       | /api/users/0190f2a8-7b3c-7d4e-8f10-1234567890ab/role-permissions?projectId=nope                       | projectId |
       | /api/users/0190f2a8-7b3c-7d4e-8f10-1234567890ab/role-permissions?service=Not%20A%20Service             | service   |

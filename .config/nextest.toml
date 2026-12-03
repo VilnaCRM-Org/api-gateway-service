@@ -4,10 +4,28 @@ default-filter = 'not binary(e2e)'
 fail-fast = false
 slow-timeout = { period = "30s", terminate-after = 2 }
 
+# The NFR-19 and FR-9 latency tests of the User service events measure milliseconds on the
+# compose stack, so they run with no other test beside them: `threads-required` takes every test
+# thread, and the group runs them one after another (issue #23, approved by the owner on
+# 2026-12-03, see the protected-change requests of `docs/operations.md`). The same override is
+# repeated in every profile below so that none runs them beside other tests. `priority` starts
+# them first, on a stack that earlier tests have not loaded yet.
+[[profile.default.overrides]]
+filter = 'package(service) & binary(integration) & test(/^user_events::latency::/)'
+test-group = 'user-events-latency'
+threads-required = 'num-test-threads'
+priority = 100
+
 [profile.ci]
 fail-fast = false
 retries = 0
 failure-output = "immediate-final"
+
+[[profile.ci.overrides]]
+filter = 'package(service) & binary(integration) & test(/^user_events::latency::/)'
+test-group = 'user-events-latency'
+threads-required = 'num-test-threads'
+priority = 100
 
 [profile.ci.junit]
 path = "junit.xml"
@@ -17,3 +35,12 @@ path = "junit.xml"
 fail-fast = true
 retries = 0
 slow-timeout = { period = "20s" }
+
+[[profile.mutants.overrides]]
+filter = 'package(service) & binary(integration) & test(/^user_events::latency::/)'
+test-group = 'user-events-latency'
+threads-required = 'num-test-threads'
+priority = 100
+
+[test-groups.user-events-latency]
+max-threads = 1

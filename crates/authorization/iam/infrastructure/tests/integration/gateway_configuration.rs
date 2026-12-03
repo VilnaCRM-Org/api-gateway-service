@@ -734,3 +734,76 @@ async fn upstreams_and_rate_policies_are_listed_in_stable_pages(pool: PgPool) {
     assert_eq!(found_upstreams, expected_upstreams);
     assert_eq!(found_policies, expected_policies);
 }
+
+/// Rewrites the stored CORS origin of the route and the payloads of its logged state records from
+/// `https://app.example.com` to the plain `http://app.example.com` that routes written before
+/// FR-57 and FR-89 required `https` still hold.
+async fn downgrade_to_a_legacy_http_origin(pool: &PgPool, id: RouteId) {
+    sqlx::query(
+        "UPDATE iam_routes
+        SET cors = replace(cors::text, 'https://app.example.com', 'http://app.example.com')::jsonb
+        WHERE id = $1::uuid",
+    )
+    .bind(id.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE iam_outbox
+        SET payload = replace(payload, 'https://app.example.com', 'http://app.example.com')
+        WHERE kind = 'state' AND record_key = $1",
+    )
+    .bind(StateKey::Route(id).to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_route_stored_with_a_plain_http_cors_origin_is_read_back_and_its_state_record_decodes(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let core = upstream(&mut rng, "core", "core");
+    let mut draft = route_draft(
+        "api.example.com",
+        "/legacy",
+        &[HttpMethod::Get],
+        "core",
+        core.parts().id,
+    );
+    draft.cors = Some(CorsDraft {
+        origins: vec!["https://app.example.com".to_owned()],
+        methods: vec![HttpMethod::Get],
+        headers: vec!["Authorization".to_owned()],
+        allow_credentials: false,
+        max_age_seconds: 600,
+    });
+    let created = route(&mut rng, &draft);
+    commit(
+        &pool,
+        gateway_change(
+            &mut rng,
+            vec![insert_upstream(&core), insert_route(&created)],
+        ),
+    )
+    .await
+    .unwrap();
+
+    downgrade_to_a_legacy_http_origin(&pool, created.parts().id).await;
+
+    let found = stored_route(&pool, created.parts().id).await.unwrap();
+    assert_eq!(
+        found.fields.cors().unwrap().origins(),
+        ["http://app.example.com"]
+    );
+    let key = StateKey::Route(created.parts().id);
+    let payload = newest_payload(&pool, &key.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let PolicyState::Route(state) = JsonStateRecordCodec.decode(&key, &payload).unwrap() else {
+        panic!("the route record decodes to a route");
+    };
+    assert_eq!(state.fields, found.fields);
+}

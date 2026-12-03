@@ -232,7 +232,10 @@ async fn only_rows_published_before_the_cut_off_are_deleted(pool: PgPool) {
         .await
         .unwrap();
 
-    let deleted = store.delete_published_before(at(NOW - 10)).await.unwrap();
+    let deleted = store
+        .delete_published_before(at(NOW - 10), 100)
+        .await
+        .unwrap();
 
     assert_eq!(deleted, 1);
     let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM iam_outbox")
@@ -240,6 +243,120 @@ async fn only_rows_published_before_the_cut_off_are_deleted(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(remaining, 2);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_cleanup_deletes_a_bounded_chunk_of_the_oldest_published_rows(pool: PgPool) {
+    for number in 1..=5 {
+        state_row(&pool, number, &format!("role/{number}"), 1, 1).await;
+    }
+    let store = PgOutboxStore::new(pool.clone());
+    let epoch = store.current_relay_epoch().await.unwrap();
+    for number in 1..=5_u64 {
+        store
+            .mark_published(
+                &[published(u128::from(number), 0)],
+                epoch,
+                at(NOW.saturating_sub(100).saturating_add(number)),
+            )
+            .await
+            .unwrap();
+    }
+
+    let first = store.delete_published_before(at(NOW), 3).await.unwrap();
+    let left: Vec<SqlUuid> = sqlx::query_scalar("SELECT id FROM iam_outbox ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let second = store.delete_published_before(at(NOW), 3).await.unwrap();
+
+    assert_eq!((first, second), (3, 2));
+    assert_eq!(left, vec![id(4), id(5)]);
+    assert_eq!(published_count(&pool).await, 0);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_cleanup_finds_its_rows_through_the_published_at_index(pool: PgPool) {
+    let mut connection = pool.acquire().await.unwrap();
+    sqlx::query("SET enable_seqscan = off")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+
+    let plan: Vec<String> = sqlx::query_scalar(
+        "EXPLAIN SELECT id FROM iam_outbox
+        WHERE published_at IS NOT NULL AND published_at < now()
+        ORDER BY published_at LIMIT 5000",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("iam_outbox_published_at_idx")),
+        "{plan:?}"
+    );
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_marks_and_the_epoch_do_not_wait_for_a_batch_that_holds_the_policy_epoch(pool: PgPool) {
+    state_row(&pool, 1, "role/a", 1, 1).await;
+    let store = PgOutboxStore::new(pool.clone());
+    let epoch = store.current_relay_epoch().await.unwrap();
+    let mut batch = pool.begin().await.unwrap();
+    sqlx::query("SELECT version FROM iam_policy_epoch WHERE id = 1 FOR UPDATE")
+        .execute(&mut *batch)
+        .await
+        .unwrap();
+
+    let read = tokio::time::timeout(Duration::from_secs(2), store.current_relay_epoch()).await;
+    let marked = tokio::time::timeout(
+        Duration::from_secs(2),
+        store.mark_published(&[published(1, 0)], epoch, at(NOW)),
+    )
+    .await;
+    batch.rollback().await.unwrap();
+
+    assert_eq!(read.unwrap().unwrap(), epoch);
+    assert!(matches!(marked, Ok(Ok(()))), "{marked:?}");
+    assert_eq!(published_count(&pool).await, 1);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn an_epoch_moved_in_the_policy_epoch_row_by_an_older_release_fences_the_marks(pool: PgPool) {
+    state_row(&pool, 1, "role/a", 1, 1).await;
+    let store = PgOutboxStore::new(pool.clone());
+    let epoch = store.take_over_relay().await.unwrap().epoch;
+
+    sqlx::query("UPDATE iam_policy_epoch SET relay_epoch = relay_epoch + 1 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.current_relay_epoch().await.unwrap().value(),
+        epoch.value().checked_add(1).unwrap()
+    );
+    assert!(matches!(
+        store
+            .mark_published(&[published(1, 0)], epoch, at(NOW))
+            .await,
+        Err(RepositoryError::Conflict)
+    ));
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_change_of_the_policy_epoch_that_leaves_the_relay_epoch_does_not_touch_it(pool: PgPool) {
+    let store = PgOutboxStore::new(pool.clone());
+    let epoch = store.take_over_relay().await.unwrap().epoch;
+
+    sqlx::query("UPDATE iam_policy_epoch SET version = version + 1, relay_epoch = relay_epoch")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(store.current_relay_epoch().await.unwrap(), epoch);
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
@@ -260,7 +377,7 @@ async fn a_database_that_fails_is_an_unavailable_store(pool: PgPool) {
         Err(RepositoryError::Unavailable(_))
     ));
     assert!(matches!(
-        store.delete_published_before(at(NOW)).await,
+        store.delete_published_before(at(NOW), 100).await,
         Err(RepositoryError::Unavailable(_))
     ));
     assert!(matches!(

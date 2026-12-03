@@ -17,7 +17,7 @@ use axum::Router;
 use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use axum::serve::Listener;
+use axum::serve::{Listener, ListenerExt as _, TapIo};
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::crypto::aws_lc_rs::sign::any_supported_type;
@@ -354,6 +354,7 @@ async fn accept_one(
 ) {
     match accepted {
         Ok((stream, peer)) => {
+            set_no_delay(&stream);
             let secured = handshake(acceptor.clone(), stream, peer, sender.clone(), edge.clone());
             tokio::spawn(secured);
         }
@@ -362,6 +363,25 @@ async fn accept_one(
             tokio::time::sleep(ACCEPT_BACKOFF).await;
         }
     }
+}
+
+/// Turns Nagle's algorithm off on an accepted socket, so that a response head or a small body frame
+/// leaves at once instead of waiting for the client's delayed acknowledgement.
+pub fn set_no_delay(stream: &TcpStream) {
+    log_no_delay(stream.set_nodelay(true));
+}
+
+/// A plain TCP listener whose accepted sockets have `TCP_NODELAY` set before they are served.
+pub type NoDelayListener = TapIo<TcpListener, fn(&mut TcpStream)>;
+
+/// Wraps `listener` so that every socket it accepts has `TCP_NODELAY` set.
+pub fn without_delay(listener: TcpListener) -> NoDelayListener {
+    let tap: fn(&mut TcpStream) = tap_no_delay;
+    listener.tap_io(tap)
+}
+
+fn tap_no_delay(stream: &mut TcpStream) {
+    set_no_delay(stream);
 }
 
 /// The client address of a connection: the one its Proxy Protocol header names when the edge
@@ -445,6 +465,16 @@ fn log_rejected(error: &CertificateError) {
 
 fn log_reload_failed(error: &tokio::task::JoinError) {
     tracing::error!(error = %error, "gateway certificate reload task failed");
+}
+
+fn log_no_delay(result: io::Result<()>) {
+    if let Err(error) = result {
+        log_no_delay_failed(&error);
+    }
+}
+
+fn log_no_delay_failed(error: &io::Error) {
+    tracing::debug!(error = %error, "TCP_NODELAY could not be set on an accepted socket");
 }
 
 fn log_accept_failed(error: &io::Error) {

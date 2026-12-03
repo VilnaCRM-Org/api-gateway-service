@@ -2,17 +2,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    BatchOutcome, ChangeId, IamChange, IamUnitOfWork, PolicyVersion, PrunePolicy, RepositoryError,
-    SessionId, TokenLifetimeFloor, UserEventPosition, UserRevocationEvent, UserRevocationKind,
-    WriteMode,
+    AssignmentScope, BatchOutcome, ChangeId, IamChange, IamUnitOfWork, PolicyVersion, PrunePolicy,
+    RepositoryError, RoleKind, SessionId, SubjectRef, TokenLifetimeFloor, UserEventPosition,
+    UserRevocationEvent, UserRevocationKind, WriteMode,
 };
 use shared_domain::Uuid;
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
-use test_support::role::FakeRoleRepository;
+use test_support::role::{FakeRoleRepository, role};
+use test_support::seed::TestRng;
 use test_support::token_lifetime_floor::FakeTokenLifetimeFloor;
 use test_support::unit_of_work::FakeIamUnitOfWork;
-use test_support::user_role::FakeUserRoleRepository;
+use test_support::user_role::{FakeUserRoleRepository, user_role};
 
 use super::UserRevocationApplier as _;
 use crate::command::apply_user_revocation_event::{
@@ -392,4 +393,147 @@ async fn an_event_about_a_user_that_is_in_the_batch_already_ends_it_without_an_e
 
     assert_eq!(unit_of_work.handed(), [2]);
     assert_eq!(versions(outcomes), [Some(5), Some(6)]);
+}
+
+/// The receipts of the changes of events `1..=count`, at the policy versions `1..=count`.
+async fn receipts(count: u128) -> Vec<BatchOutcome> {
+    let mut answered = Vec::new();
+    for index in 1..=count {
+        answered.push(receipt_of(index, i64::try_from(index).unwrap()).await);
+    }
+    answered
+}
+
+fn session_of(index: u128, user: Uuid) -> ApplyUserRevocationEventCommand {
+    let session = SessionId::new(&format!("sid-{index}")).unwrap();
+    command_for(index, user, UserRevocationKind::SessionRevoked { session })
+}
+
+#[tokio::test]
+async fn the_session_events_of_one_user_are_committed_in_one_batch_in_event_order() {
+    let unit_of_work = ScriptedBatch::answering(Ok(receipts(50).await));
+    let handler = handler_over(
+        Arc::<ScriptedBatch>::clone(&unit_of_work),
+        FakeTokenLifetimeFloor::new(),
+    );
+    let mine = Uuid::parse(USER).unwrap();
+
+    let outcomes = handler
+        .apply_batch((1..=50).map(|index| session_of(index, mine)).collect())
+        .await;
+
+    assert_eq!(unit_of_work.handed(), [50]);
+    assert_eq!(
+        versions(outcomes),
+        (1..=50).map(Some).collect::<Vec<Option<i64>>>()
+    );
+}
+
+#[tokio::test]
+async fn the_cutoffs_and_session_events_of_one_user_share_a_batch() {
+    let unit_of_work = ScriptedBatch::answering(Ok(receipts(3).await));
+    let handler = handler_over(
+        Arc::<ScriptedBatch>::clone(&unit_of_work),
+        FakeTokenLifetimeFloor::new(),
+    );
+    let mine = Uuid::parse(USER).unwrap();
+
+    let outcomes = handler
+        .apply_batch(vec![
+            session_of(1, mine),
+            command_for(2, mine, UserRevocationKind::AllSessionsRevoked),
+            command_for(3, mine, UserRevocationKind::RefreshTokenTheftDetected),
+        ])
+        .await;
+
+    assert_eq!(unit_of_work.handed(), [3]);
+    assert_eq!(versions(outcomes), [Some(1), Some(2), Some(3)]);
+}
+
+#[tokio::test]
+async fn the_deletion_of_a_user_that_is_in_the_batch_already_ends_it_before_the_deletion() {
+    let unit_of_work = ScriptedBatch::answering(Ok(receipts(2).await));
+    let handler = handler_over(
+        Arc::<ScriptedBatch>::clone(&unit_of_work),
+        FakeTokenLifetimeFloor::new(),
+    );
+    let mine = Uuid::parse(USER).unwrap();
+    let other = Uuid::parse("0190f2a8-7b3c-7d4e-8f10-1234567890ac").unwrap();
+
+    let outcomes = handler
+        .apply_batch(vec![
+            session_of(1, mine),
+            session_of(2, other),
+            command_for(3, mine, UserRevocationKind::UserDeleted),
+            session_of(4, other),
+        ])
+        .await;
+
+    assert_eq!(unit_of_work.handed(), [2]);
+    assert_eq!(versions(outcomes), [Some(1), Some(2)]);
+}
+
+#[tokio::test]
+async fn an_event_about_a_user_that_the_batch_deletes_ends_it() {
+    let unit_of_work = ScriptedBatch::answering(Ok(receipts(2).await));
+    let handler = handler_over(
+        Arc::<ScriptedBatch>::clone(&unit_of_work),
+        FakeTokenLifetimeFloor::new(),
+    );
+    let mine = Uuid::parse(USER).unwrap();
+    let other = Uuid::parse("0190f2a8-7b3c-7d4e-8f10-1234567890ac").unwrap();
+
+    let outcomes = handler
+        .apply_batch(vec![
+            command_for(1, mine, UserRevocationKind::UserDeleted),
+            session_of(2, other),
+            session_of(3, mine),
+        ])
+        .await;
+
+    assert_eq!(unit_of_work.handed(), [2]);
+    assert_eq!(versions(outcomes), [Some(1), Some(2)]);
+}
+
+#[tokio::test]
+async fn the_deletions_of_a_batch_read_each_role_once() {
+    let mut rng = TestRng::from_env();
+    let support = role(&mut rng, "Support", RoleKind::Custom);
+    let mine = Uuid::parse(USER).unwrap();
+    let other = Uuid::parse("0190f2a8-7b3c-7d4e-8f10-1234567890ac").unwrap();
+    let held = |rng: &mut TestRng, user| {
+        user_role(
+            rng,
+            support.parts().id,
+            SubjectRef::user(user),
+            AssignmentScope::Global,
+        )
+        .parts()
+        .clone()
+    };
+    let assignments = vec![held(&mut rng, mine), held(&mut rng, other)];
+    let roles = Arc::new(FakeRoleRepository::holding(vec![support.parts().clone()]));
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let mut handler = handler_holding(
+        Arc::<FakeIamUnitOfWork>::clone(&unit_of_work),
+        FakeTokenLifetimeFloor::new(),
+        FakeUserRoleRepository::holding(assignments),
+    );
+    handler.ports.roles = Arc::<FakeRoleRepository>::clone(&roles);
+
+    let outcomes = handler
+        .apply_batch(vec![
+            command_for(1, mine, UserRevocationKind::UserDeleted),
+            command_for(2, other, UserRevocationKind::UserDeleted),
+        ])
+        .await;
+
+    assert_eq!(versions(outcomes), [Some(1), Some(2)]);
+    assert_eq!(roles.lookups(), 1);
+    let revoked: Vec<Option<u32>> = unit_of_work
+        .committed()
+        .iter()
+        .map(IamChange::revoked_assignments)
+        .collect();
+    assert_eq!(revoked, [Some(1), Some(1)]);
 }

@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use crate::error::InvalidRoute;
 use crate::policy::route_revocation_rule::{RouteChangeClass, RouteRevocationRule};
 use crate::route::RouteParts;
-use crate::route::fields::RouteFields;
+use crate::route::fields::{RouteDraft, RouteFields};
 use crate::value_object::http_method::HttpMethod;
+use crate::value_object::path_pattern::PathPattern;
 
 /// A route that a set keeps under the same methods and path pattern and whose configuration
 /// differs.
@@ -49,6 +51,16 @@ fn key_of(fields: &RouteFields) -> RouteKey {
     )
 }
 
+/// The identity that the route of `draft` has once validated, whatever its other members hold;
+/// `None` when its path pattern is invalid.
+fn draft_key_of(draft: &RouteDraft) -> Option<RouteKey> {
+    let mut methods = draft.methods.clone();
+    methods.sort();
+    methods.dedup();
+    let path_pattern = PathPattern::new(&draft.path_pattern).ok()?;
+    Some((methods, path_pattern.as_str().to_owned()))
+}
+
 impl RouteSetDiff {
     /// The difference between the `stored` routes of a host and the `declared` set; added and
     /// changed routes keep the order of the set, removed routes the order of their identity.
@@ -77,6 +89,23 @@ impl RouteSetDiff {
             removed: remaining.into_values().cloned().collect(),
             unchanged,
         }
+    }
+
+    /// Validates a declared route against the `stored` routes of its host: the route keeps the
+    /// CORS policy of the stored route with the same methods and path pattern when it declares it
+    /// unchanged, plain `http://` origins included; a new or changed CORS policy needs `https`
+    /// origins ([`RouteFields::revised`]).
+    ///
+    /// # Errors
+    ///
+    /// The violations of [`RouteFields::new`], with the kept CORS policy accepted.
+    pub fn validated(
+        draft: &RouteDraft,
+        stored: &[RouteParts],
+    ) -> Result<RouteFields, Vec<InvalidRoute>> {
+        let kept = draft_key_of(draft)
+            .and_then(|key| stored.iter().find(|route| key_of(&route.fields) == key));
+        RouteFields::revised(draft, kept.and_then(|route| route.fields.cors()))
     }
 
     /// The routes the set creates.

@@ -16,11 +16,11 @@ use iam_domain::{
     SpecId, SpecStatus,
 };
 use shared_application::http::{ApiPath, Problem, ValidatedJson};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::{CallerPrincipal, IdempotentWriteHeaders};
 use super::graphql_activation::current_policy_version;
-use super::graphql_spec::parse_spec_id;
 use super::openapi_spec::find_openapi_spec;
 use super::response::{IAM_POLICY_VERSION, WriteHeaders, propagation_headers};
 use super::user_role::find_replay;
@@ -216,7 +216,7 @@ fn activation_headers(activation: &RestActivation) -> WriteHeaders {
         (status = 409, description = "The version is retired, another change got there first, the activation would remove a flag (`/problems/flag-downgrade-confirmation-required`) or orphan grants (`/problems/orphan-confirmation-required`) without confirmation.", body = Problem, content_type = "application/problem+json"),
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),
-        (status = 422, description = "Validation failed: an invalid identifier, rename or idempotency key, or the idempotency key was used for another request.", body = Problem, content_type = "application/problem+json"),
+        (status = 422, description = "Validation failed: an invalid rename or idempotency key, or the idempotency key was used for another request.", body = Problem, content_type = "application/problem+json"),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json"),
     )
 )]
@@ -224,7 +224,7 @@ pub async fn create(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
     IdempotentWriteHeaders { key }: IdempotentWriteHeaders,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     ValidatedJson(body): ValidatedJson<CreateRestPermissionsRequest>,
 ) -> Result<
     (
@@ -234,8 +234,14 @@ pub async fn create(
     ),
     Problem,
 > {
-    let activation =
-        create_rest_permissions(&state, &caller, key, parse_spec_id(&id)?, &body).await?;
+    let activation = create_rest_permissions(
+        &state,
+        &caller,
+        key,
+        SpecId::from_uuid(Uuid::from_uuid(id)),
+        &body,
+    )
+    .await?;
     let status = if activation.committed {
         StatusCode::CREATED
     } else {

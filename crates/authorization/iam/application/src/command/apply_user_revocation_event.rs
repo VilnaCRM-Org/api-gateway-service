@@ -5,17 +5,18 @@
 //! idempotency record of the consumed event, so that a redelivery finds the event recorded and
 //! changes nothing.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     ActorRef, ChangeId, ChangeStatement, DecisionEffect, EntityVersion, EventEnvelope, IamChange,
     IamChangeParts, IamUnitOfWork, InboundEvent, InboundOutcome, InvalidIamValue, PrunePolicy,
-    RepositoryError, RevocationCause, RevocationSource, RevocationStatement, RoleRepository,
-    SecurityAuditEvent, SessionId, SessionRevocation, SessionRevocationId, SessionRevoked,
-    SubjectKind, SystemComponent, TokenLifetimeFloor, UserEventPosition, UserRevocationEvent,
-    UserRevocationKind, UserRole, UserRolePageQuery, UserRoleRepository, UserRoleStamp,
-    UserRoleStatement, UserTokenCutoff, UserTokensCutOff, WriteMode,
+    RepositoryError, RevocationCause, RevocationSource, RevocationStatement, RoleId, RoleName,
+    RoleRepository, SecurityAuditEvent, SessionId, SessionRevocation, SessionRevocationId,
+    SessionRevoked, SubjectKind, SystemComponent, TokenLifetimeFloor, UserEventPosition,
+    UserRevocationEvent, UserRevocationKind, UserRole, UserRolePageQuery, UserRoleRepository,
+    UserRoleStamp, UserRoleStatement, UserTokenCutoff, UserTokensCutOff, WriteMode,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
@@ -130,6 +131,30 @@ struct Audited {
     after: String,
 }
 
+/// The names of the roles that the changes of one batch read, so that a role is read once however
+/// many deleted users hold it; `None` for a role that no longer exists.
+#[derive(Debug, Default)]
+struct RoleNames(HashMap<RoleId, Option<RoleName>>);
+
+impl RoleNames {
+    /// The name of the role `id`, read from `roles` the first time it is asked for.
+    async fn of(
+        &mut self,
+        roles: &dyn RoleRepository,
+        id: RoleId,
+    ) -> Result<Option<RoleName>, IamError> {
+        if let Some(name) = self.0.get(&id) {
+            return Ok(name.clone());
+        }
+        let name = roles
+            .find_by_id(id)
+            .await?
+            .map(|role| role.parts().name.clone());
+        self.0.insert(id, name.clone());
+        Ok(name)
+    }
+}
+
 /// One revoked assignment: its statement, its events and its audit record.
 struct Revoked {
     statement: ChangeStatement,
@@ -163,7 +188,9 @@ impl ApplyUserRevocationEventCommandHandler {
     async fn apply(&self, command: ApplyUserRevocationEventCommand) -> Result<(), IamError> {
         let now = self.ports.clock.now();
         let policy = self.prune_policy().await?;
-        let change = self.change_of(command, policy, now).await?;
+        let change = self
+            .change_of(command, policy, now, &mut RoleNames::default())
+            .await?;
         match self
             .ports
             .unit_of_work
@@ -180,12 +207,13 @@ impl ApplyUserRevocationEventCommandHandler {
     }
 
     /// The change of the command: the record of the consumed event, the revocation statements,
-    /// the events and the audit records.
+    /// the events and the audit records. The names of the roles it reads are kept in `names`.
     async fn change_of(
         &self,
         command: ApplyUserRevocationEventCommand,
         policy: PrunePolicy,
         now: SystemTime,
+        names: &mut RoleNames,
     ) -> Result<IamChange, IamError> {
         let ApplyUserRevocationEventCommand {
             change_id,
@@ -205,7 +233,7 @@ impl ApplyUserRevocationEventCommandHandler {
             }
             UserRevocationKind::AllSessionsRevoked
             | UserRevocationKind::RefreshTokenTheftDetected => self.cutoff_parts(&revoking)?,
-            UserRevocationKind::UserDeleted => self.deletion_parts(&revoking).await?,
+            UserRevocationKind::UserDeleted => self.deletion_parts(&revoking, names).await?,
         };
         let Built {
             statements,
@@ -332,9 +360,13 @@ impl ApplyUserRevocationEventCommandHandler {
 
     /// The cut-off of the deleted user and the revocation of every assignment of the user, each
     /// with its event and audit record.
-    async fn deletion_parts(&self, revoking: &Revoking<'_>) -> Result<Built, IamError> {
+    async fn deletion_parts(
+        &self,
+        revoking: &Revoking<'_>,
+        names: &mut RoleNames,
+    ) -> Result<Built, IamError> {
         let mut built = self.cutoff_parts(revoking)?;
-        let revoked = self.revoke_assignments(revoking).await?;
+        let revoked = self.revoke_assignments(revoking, names).await?;
         let count = u32::try_from(revoked.len()).unwrap_or(u32::MAX);
         for one in revoked {
             built.statements.push(one.statement);
@@ -346,7 +378,11 @@ impl ApplyUserRevocationEventCommandHandler {
     }
 
     /// Revokes every assignment of the user, expired ones included, page by page.
-    async fn revoke_assignments(&self, revoking: &Revoking<'_>) -> Result<Vec<Revoked>, IamError> {
+    async fn revoke_assignments(
+        &self,
+        revoking: &Revoking<'_>,
+        names: &mut RoleNames,
+    ) -> Result<Vec<Revoked>, IamError> {
         let mut revoked = Vec::new();
         let mut after = None;
         let mut more = true;
@@ -365,7 +401,7 @@ impl ApplyUserRevocationEventCommandHandler {
             after = page.last().map(|last| last.parts().id);
             more = page.len() >= usize::try_from(PAGE_LIMIT).unwrap_or(usize::MAX);
             for user_role in page {
-                revoked.extend(self.revoke_one(revoking, user_role).await?);
+                revoked.extend(self.revoke_one(revoking, user_role, names).await?);
             }
         }
         Ok(revoked)
@@ -376,9 +412,10 @@ impl ApplyUserRevocationEventCommandHandler {
         &self,
         revoking: &Revoking<'_>,
         mut user_role: UserRole,
+        names: &mut RoleNames,
     ) -> Result<Option<Revoked>, IamError> {
         let before = user_role.parts().clone();
-        let Some(role) = self.ports.roles.find_by_id(before.role_id).await? else {
+        let Some(name) = names.of(self.ports.roles.as_ref(), before.role_id).await? else {
             return Ok(None);
         };
         let stamp = UserRoleStamp {
@@ -386,7 +423,6 @@ impl ApplyUserRevocationEventCommandHandler {
             actor: revoking.actor.clone(),
             occurred_at: revoking.now,
         };
-        let name = role.parts().name.clone();
         let cause = RevocationCause::UserDeleted;
         user_role.revoke(Some(before.version), name, cause, stamp)?;
         let held = format!(

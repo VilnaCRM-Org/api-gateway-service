@@ -461,26 +461,37 @@ async fn assert_keys_of(policy: RatePolicyId, expected: usize, forbidden: &[&str
             .query_async(&mut connection)
             .await
             .unwrap();
-        assert!(expiry > 0, "key {key} has no expiry");
+        assert!(expiry > 0, "key {key} has the expiry {expiry} ms");
     }
 }
+
+/// What `PTTL` answers for a key without an expiry; `0` is a key that expires within the current
+/// millisecond and `-2` one that expired between `KEYS` and `PTTL`, and both had an expiry.
+const NO_EXPIRY: i64 = -1;
 
 #[tokio::test]
 async fn every_rate_key_in_valkey_has_the_form_policy_and_hash_with_an_expiry() {
     let url = stack_variable("RATE_LIMIT_STORE_URL");
+    // One request per client and a period of a minute: both keys of this test live a minute, so
+    // they are still there when the test reads them, however loaded the host is.
     let policy = Policy {
         id: policy_id(),
         kind: RateKeyKind::Ip,
-        limit: 100,
+        limit: 1,
         period_seconds: 60,
         burst: 0,
     };
     let pod = pod(&url, &snapshot(&[policy]), true).await;
     for client in ["203.0.113.40:1", "203.0.113.41:1"] {
-        send(&pod, request("/api/limited/1", Some(GOOD), Some(client))).await;
+        let admitted = send(&pod, request("/api/limited/1", Some(GOOD), Some(client))).await;
+        assert_eq!(admitted.status(), StatusCode::OK);
     }
+    assert_keys_of(policy.id, 2, &["203.0.113"]).await;
     let mut connection = valkey().await;
 
+    // Every other key in the shared Valkey, written by the tests that run beside this one, has the
+    // same form and an expiry. Some of them live two milliseconds, so `PTTL` may find one in its
+    // last millisecond (0) or already gone (-2); only -1 is a key without an expiry.
     let keys: Vec<String> = redis::cmd("KEYS")
         .arg("rl:*")
         .query_async(&mut connection)
@@ -499,7 +510,7 @@ async fn every_rate_key_in_valkey_has_the_form_policy_and_hash_with_an_expiry() 
             .query_async(&mut connection)
             .await
             .unwrap();
-        assert!(expiry > 0 || expiry == -2, "key {key} has no expiry");
+        assert_ne!(expiry, NO_EXPIRY, "key {key} has no expiry");
         assert!(!key.contains("203.0.113"), "key {key}");
     }
 }
@@ -878,8 +889,12 @@ async fn with_valkey_down_the_limiter_never_answers_503_and_never_changes_who_is
     }
 }
 
+/// The residence p99 budget of a rate-limited route while Valkey is down (NFR-42): the NFR-33 budget
+/// of a rate-limited route (2 ms) plus `RATE_LIMIT_STORE_TIMEOUT` (10 ms in `degraded_pod`).
+const NFR_42_RESIDENCE_P99: Duration = Duration::from_millis(12);
+
 #[tokio::test]
-async fn residence_time_with_valkey_down_is_reported_next_to_the_target_of_nfr_42() {
+async fn residence_time_with_valkey_down_stays_within_the_budget_of_nfr_42() {
     let proxy = fault_proxy().await;
     let snapshot = snapshot(&[route_policy(1_000_000)]);
     let (pod, _clock) = degraded_pod(&proxy, &snapshot, 1, Duration::from_secs(60)).await;
@@ -895,11 +910,14 @@ async fn residence_time_with_valkey_down_is_reported_next_to_the_target_of_nfr_4
     residences.sort();
     let p99 = residences[residences.len() * 99 / 100];
 
-    // A measurement of this compose host, not a gate: NFR-42 asks for NFR-33 (p99 of 2 ms on a
-    // route with a Valkey policy) plus RATE_LIMIT_STORE_TIMEOUT (10 ms here).
+    // NFR-42 asks for NFR-33 (p99 of 2 ms on a route with a Valkey policy) plus
+    // RATE_LIMIT_STORE_TIMEOUT (10 ms here); the measurement of this host is printed beside it.
     println!(
-        "valkey down: residence p99 {p99:?} against the NFR-42 target of {:?} (NFR-33 2 ms plus 10 ms store timeout)",
-        Duration::from_millis(12)
+        "valkey down: residence p99 {p99:?} against the NFR-42 budget of {NFR_42_RESIDENCE_P99:?} (NFR-33 2 ms plus 10 ms store timeout)"
+    );
+    assert!(
+        p99 <= NFR_42_RESIDENCE_P99,
+        "NFR-42: residence p99 {p99:?} with Valkey down exceeds the budget of {NFR_42_RESIDENCE_P99:?}"
     );
 }
 

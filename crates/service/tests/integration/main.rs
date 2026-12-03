@@ -51,6 +51,8 @@ mod healthcheck;
 #[cfg(test)]
 mod iam_bootstrap;
 #[cfg(test)]
+mod iam_request_validation;
+#[cfg(test)]
 mod maintenance;
 #[cfg(test)]
 mod metrics;
@@ -70,6 +72,10 @@ mod publish_wait;
 mod register_iam_specs;
 #[cfg(test)]
 mod rejected_attempts;
+#[cfg(test)]
+mod relay_lease;
+#[cfg(test)]
+mod relay_upkeep;
 #[cfg(test)]
 mod serve;
 #[cfg(test)]

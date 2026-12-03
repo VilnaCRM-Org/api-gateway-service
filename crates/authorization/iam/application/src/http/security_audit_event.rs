@@ -13,6 +13,7 @@ use iam_domain::{
     AuditChainHead, ChainVerification, SecurityAuditEventId, StoredSecurityAuditEvent,
 };
 use shared_application::http::{ApiPath, Problem, ValidatedQuery, Violation};
+use shared_domain::Uuid;
 
 use super::IamState;
 use super::extract::CallerPrincipal;
@@ -174,7 +175,7 @@ pub async fn verify(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without `iam:audit:read`, 404 for an unknown
-/// record, 422 for an id that is not a UUID.
+/// record, 400 for an id that is not a UUID.
 #[utoipa::path(
     get,
     path = "/security-audit-events/{id}",
@@ -203,11 +204,15 @@ pub async fn verify(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<Json<SecurityAuditEventResponse>, Problem> {
-    let record = find_security_audit_event(&state, &caller, parse_security_audit_event_id(&id)?)
-        .await?
-        .ok_or(IamError::NotFound)?;
+    let record = find_security_audit_event(
+        &state,
+        &caller,
+        SecurityAuditEventId::from_uuid(Uuid::from_uuid(id)),
+    )
+    .await?
+    .ok_or(IamError::NotFound)?;
     Ok(Json(SecurityAuditEventResponse::from(&record)))
 }
 

@@ -17,6 +17,7 @@ use iam_domain::{
     RatePolicyParts,
 };
 use shared_application::http::{ApiPath, Problem, ValidatedJson, ValidatedQuery, Violation};
+use shared_domain::Uuid;
 
 use self::dto::{
     CreateRatePolicyRequest, DeleteRatePolicyResponse, ListRatePoliciesParams,
@@ -317,7 +318,7 @@ pub async fn create(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 404 for an unknown rate policy, 422 for an id
+/// A problem document: 401 without a valid token, 404 for an unknown rate policy, 400 for an id
 /// that is not a UUID.
 #[utoipa::path(
     get,
@@ -351,9 +352,9 @@ pub async fn create(
 pub async fn get_one(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
 ) -> Result<([(HeaderName, String); 1], Json<RatePolicyResponse>), Problem> {
-    let policy = find_rate_policy(&state, parse_rate_policy_id(&id)?)
+    let policy = find_rate_policy(&state, RatePolicyId::from_uuid(Uuid::from_uuid(id)))
         .await?
         .ok_or(IamError::NotFound)?;
     let tag = etag(policy.version);
@@ -427,12 +428,18 @@ pub async fn get_one(
 pub async fn update(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
     ValidatedJson(body): ValidatedJson<UpdateRatePolicyRequest>,
 ) -> Result<(StatusCode, WriteHeaders, Json<RatePolicyResponse>), Problem> {
-    let (policy, receipt) =
-        update_rate_policy(&state, &caller, parse_rate_policy_id(&id)?, headers, body).await?;
+    let (policy, receipt) = update_rate_policy(
+        &state,
+        &caller,
+        RatePolicyId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+        body,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::OK),
         change_headers(&receipt),
@@ -445,9 +452,9 @@ pub async fn update(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 404 for an unknown rate policy, 409 while a
-/// route references it or after a concurrent change, 412 for a stale `If-Match`, 422 for an id
-/// that is not a UUID or a reused idempotency key, 428 without `If-Match`, 500 when the storage
-/// fails.
+/// route references it or after a concurrent change, 412 for a stale `If-Match`, 400 for an id
+/// that is not a UUID, 422 for a reused idempotency key, 428 without `If-Match`, 500 when the
+/// storage fails.
 #[utoipa::path(
     delete,
     path = "/rate-policies/{id}",
@@ -505,10 +512,16 @@ pub async fn update(
 pub async fn delete(
     State(state): State<IamState>,
     CallerPrincipal(caller): CallerPrincipal,
-    ApiPath(id): ApiPath<String>,
+    ApiPath(id): ApiPath<uuid::Uuid>,
     headers: VersionedWriteHeaders,
 ) -> Result<(StatusCode, WriteHeaders, Json<DeleteRatePolicyResponse>), Problem> {
-    let receipt = delete_rate_policy(&state, &caller, parse_rate_policy_id(&id)?, headers).await?;
+    let receipt = delete_rate_policy(
+        &state,
+        &caller,
+        RatePolicyId::from_uuid(Uuid::from_uuid(id)),
+        headers,
+    )
+    .await?;
     Ok((
         write_status(&receipt, StatusCode::OK),
         change_headers(&receipt),

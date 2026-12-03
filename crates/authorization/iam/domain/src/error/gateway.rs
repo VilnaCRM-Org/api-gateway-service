@@ -128,8 +128,8 @@ pub enum InvalidRoute {
     /// The CORS policy names no origin.
     #[error("This collection must contain at least 1 origin.")]
     CorsOriginRequired,
-    /// A CORS origin is not an exact `http` or `https` origin.
-    #[error("This value must be an exact origin such as https://app.example.com.")]
+    /// A CORS origin is not an exact `https` origin.
+    #[error("This value must be an exact https origin such as https://app.example.com.")]
     CorsOriginFormat,
     /// A CORS header name is not an HTTP token.
     #[error("This value must be an HTTP header name.")]

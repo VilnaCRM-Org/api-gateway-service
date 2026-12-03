@@ -23,10 +23,16 @@ const UUID_GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 /// host or address, a cookie pair, a token or a document.
 #[must_use]
 pub fn safe(raw: &str) -> String {
+    word(raw).to_owned()
+}
+
+/// [`safe`] without a copy: `raw` itself when it is a short word, [`REJECTED`] otherwise.
+#[must_use]
+pub fn word(raw: &str) -> &str {
     if is_word(raw) && !is_uuid(raw) {
-        raw.to_owned()
+        raw
     } else {
-        REJECTED.to_owned()
+        REJECTED
     }
 }
 

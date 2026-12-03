@@ -118,18 +118,39 @@ fn a_declared_length_above_the_limit_is_refused_and_one_at_the_limit_is_not() {
     assert!(!declared_above(&headers, 10));
 }
 
+fn authority(address: &str, port: u16) -> Authority {
+    authority_of(&endpoint(address, port)).unwrap()
+}
+
+fn slot(address: &str, port: u16) -> EndpointSlot {
+    EndpointSlot::of(&endpoint(address, port)).1
+}
+
+#[test]
+fn a_slot_holds_the_authority_of_its_endpoint_built_once() {
+    assert_eq!(
+        slot("10.0.0.7", 8080).authority().unwrap().as_str(),
+        "10.0.0.7:8080"
+    );
+    assert_eq!(
+        slot("fd00::7", 8080).authority().unwrap().as_str(),
+        "[fd00::7]:8080"
+    );
+    assert_eq!(slot("bad host", 80).authority(), None);
+}
+
 #[test]
 fn the_absolute_target_holds_the_endpoint_the_path_and_the_query() {
     let uri: Uri = "/api/users?page=2".parse().unwrap();
 
     assert_eq!(
-        absolute(&endpoint("10.0.0.7", 8080), &uri)
+        absolute(&authority("10.0.0.7", 8080), &uri)
             .unwrap()
             .to_string(),
         "http://10.0.0.7:8080/api/users?page=2"
     );
     assert_eq!(
-        absolute(&endpoint("fd00::7", 8080), &uri)
+        absolute(&authority("fd00::7", 8080), &uri)
             .unwrap()
             .to_string(),
         "http://[fd00::7]:8080/api/users?page=2"
@@ -141,7 +162,7 @@ fn a_target_without_a_path_is_the_root() {
     let uri = Uri::from_static("http://gateway.example.test");
 
     assert_eq!(
-        absolute(&endpoint("10.0.0.7", 80), &uri)
+        absolute(&authority("10.0.0.7", 80), &uri)
             .unwrap()
             .to_string(),
         "http://10.0.0.7:80/"
@@ -149,11 +170,21 @@ fn a_target_without_a_path_is_the_root() {
 }
 
 #[test]
-fn an_address_that_is_no_authority_gives_no_target() {
+fn a_target_in_authority_form_has_no_path_and_is_sent_to_the_root() {
+    let uri = Uri::from_static("gateway.example.test:443");
+    assert_eq!(uri.path_and_query(), None);
+
     assert_eq!(
-        absolute(&endpoint("bad host", 80), &Uri::from_static("/x")),
-        None
+        absolute(&authority("10.0.0.7", 80), &uri)
+            .unwrap()
+            .to_string(),
+        "http://10.0.0.7:80/"
     );
+}
+
+#[test]
+fn an_address_that_is_no_authority_gives_no_authority() {
+    assert_eq!(authority_of(&endpoint("bad host", 80)), None);
 }
 
 #[test]
@@ -193,10 +224,17 @@ fn the_request_of_an_attempt_is_absolute_in_the_version_of_the_protocol() {
     let template = template_of(request, &target());
 
     let sent = template
-        .request(&endpoint("10.0.0.7", 8080), Payload::Empty.body())
+        .request(&slot("10.0.0.7", 8080), Payload::Empty.body())
+        .unwrap();
+    let over_ipv6 = template
+        .request(&slot("fd00::7", 8080), Payload::Empty.body())
         .unwrap();
 
     assert_eq!(sent.uri().to_string(), "http://10.0.0.7:8080/api/users?a=1");
+    assert_eq!(
+        over_ipv6.uri().to_string(),
+        "http://[fd00::7]:8080/api/users?a=1"
+    );
     assert_eq!(sent.version(), Version::HTTP_11);
     assert!(sent.headers().get(CONNECTION).is_none());
     assert_eq!(sent.headers().get("x-kept").unwrap(), "yes");
@@ -213,7 +251,7 @@ fn the_template_keeps_the_method_and_serves_every_attempt() {
 
     for address in ["10.0.0.1", "10.0.0.2"] {
         let sent = template
-            .request(&endpoint(address, 80), Payload::Empty.body())
+            .request(&slot(address, 80), Payload::Empty.body())
             .unwrap();
         assert_eq!(sent.method(), Method::PUT);
         assert_eq!(sent.uri().host(), Some(address));
@@ -225,7 +263,7 @@ fn a_target_with_no_valid_address_cannot_be_built() {
     let request = Request::builder().uri("/x").body(Body::empty()).unwrap();
     let template = template_of(request, &target());
 
-    let outcome = template.request(&endpoint("bad host", 80), Payload::Empty.body());
+    let outcome = template.request(&slot("bad host", 80), Payload::Empty.body());
 
     assert_eq!(outcome.unwrap_err(), ForwardError::NoEndpoint);
 }
@@ -292,16 +330,51 @@ async fn work_that_finishes_before_the_deadline_or_has_none_completes() {
 
 #[test]
 fn the_requests_in_flight_are_counted_until_the_guard_drops() {
-    let counts: InFlightCounts = Arc::default();
-    let first = InFlight::enter(&counts, "a:1".to_owned());
-    let second = InFlight::enter(&counts, "a:1".to_owned());
-    let count = |key: &str| counts.lock().unwrap().get(key).copied();
+    let forwarder = forwarder_over(Vec::new());
+    let target = endpoint("10.0.0.1", 1);
+    let first = InFlight::enter(forwarder.slot(&target));
+    let second = InFlight::enter(forwarder.slot(&target));
 
-    assert_eq!(count("a:1"), Some(2));
+    assert_eq!(forwarder.in_flight_to(&target), 2);
+    assert_eq!(first.key(), "10.0.0.1:1");
     drop(first);
-    assert_eq!(count("a:1"), Some(1));
+    assert_eq!(forwarder.in_flight_to(&target), 1);
     drop(second);
-    assert_eq!(count("a:1"), None);
+    assert_eq!(forwarder.in_flight_to(&target), 0);
+    assert_eq!(forwarder.in_flight_to(&endpoint("10.0.0.1", 2)), 0);
+}
+
+#[test]
+fn the_slot_of_an_endpoint_is_made_once_and_keyed_by_address_and_port() {
+    let forwarder = forwarder_over(Vec::new());
+
+    let first = forwarder.slot(&endpoint("10.0.0.1", 80));
+    let again = forwarder.slot(&endpoint("10.0.0.1", 80));
+    let other_port = forwarder.slot(&endpoint("10.0.0.1", 81));
+    let other_address = forwarder.slot(&endpoint("10.0.0.2", 80));
+
+    assert!(Arc::ptr_eq(&first, &again));
+    assert!(!Arc::ptr_eq(&first, &other_port));
+    assert!(!Arc::ptr_eq(&first, &other_address));
+    assert_eq!(forwarder.slots.len(), 3);
+}
+
+#[test]
+fn an_endpoint_key_hashes_and_compares_like_the_endpoint_it_names() {
+    use std::collections::hash_map::DefaultHasher;
+
+    let endpoint = endpoint("10.0.0.7", 8080);
+    let (key, _slot) = EndpointSlot::of(&endpoint);
+    let hash = |value: &dyn EndpointId| {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    };
+    let mut owned = DefaultHasher::new();
+    key.hash(&mut owned);
+
+    assert_eq!(owned.finish(), hash(&endpoint));
+    assert!(*Borrow::<dyn EndpointId>::borrow(&key) == *id_of(&endpoint));
 }
 
 #[test]
@@ -333,7 +406,7 @@ fn only_an_endpoint_that_is_ready_is_chosen() {
 #[test]
 fn the_choice_avoids_the_endpoint_with_more_requests_in_flight() {
     let forwarder = forwarder_over(vec![endpoint("10.0.0.1", 80), endpoint("10.0.0.2", 80)]);
-    let _busy = InFlight::enter(&forwarder.in_flight, "10.0.0.1:80".to_owned());
+    let _busy = InFlight::enter(forwarder.slot(&endpoint("10.0.0.1", 80)));
 
     for _ in 0..20 {
         assert_eq!(
@@ -347,10 +420,11 @@ fn the_choice_avoids_the_endpoint_with_more_requests_in_flight() {
 fn a_client_is_built_once_per_protocol_and_connect_timeout() {
     let forwarder = forwarder_over(Vec::new());
 
-    drop(forwarder.client(&target()));
-    drop(forwarder.client(&target()));
+    let first = forwarder.client(&target());
+    let second = forwarder.client(&target());
 
-    assert_eq!(forwarder.clients.lock().unwrap().len(), 1);
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(forwarder.clients.len(), 1);
 }
 
 type Connected = <HttpConnector as Service<Uri>>::Response;
@@ -481,4 +555,44 @@ async fn a_trickling_body_holds_no_permit_and_ends_with_the_request_timeout() {
     assert_eq!(outcome.unwrap_err(), ForwardError::ResponseTimeout);
     assert!(started.elapsed() >= Duration::from_millis(2_500));
     assert_eq!(forwarder.registry.in_flight("user-service"), 0);
+}
+
+#[test]
+fn an_ejected_endpoint_is_left_out_of_the_choice() {
+    let (first, second) = (endpoint("10.0.0.1", 80), endpoint("10.0.0.2", 80));
+    let forwarder = forwarder_over(vec![first.clone(), second.clone()]);
+    let target = target();
+    let eject = |endpoint: &UpstreamEndpoint| {
+        let slot = forwarder.slot(endpoint);
+        for _ in 0..target.outlier_threshold() {
+            forwarder.record_error(&target, &slot.key);
+        }
+    };
+
+    eject(&first);
+    for _ in 0..20 {
+        assert_eq!(forwarder.choose(&target, None).unwrap(), second);
+    }
+    assert_eq!(
+        forwarder.choose(&target, Some(&second)).unwrap_err(),
+        ForwardError::NoEndpoint
+    );
+}
+
+#[test]
+fn endpoint_ids_are_equal_only_with_the_same_address_and_port() {
+    let one = endpoint("10.0.0.1", 1);
+    let same = endpoint("10.0.0.1", 1);
+    let other_port = endpoint("10.0.0.1", 2);
+    let other_address = endpoint("10.0.0.2", 1);
+    let key = EndpointKey {
+        address: "10.0.0.1".into(),
+        port: 1,
+    };
+
+    assert!(id_of(&one) == id_of(&same));
+    assert!(id_of(&one) == Borrow::<dyn EndpointId>::borrow(&key));
+    assert!(id_of(&one) != id_of(&other_port));
+    assert!(id_of(&one) != id_of(&other_address));
+    assert!(Borrow::<dyn EndpointId>::borrow(&key) != id_of(&other_address));
 }

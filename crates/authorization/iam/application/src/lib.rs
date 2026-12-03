@@ -224,7 +224,9 @@ pub use iam_access_guard::{
     AuthorizationUnavailable, GraphQlOperationRequest, IamAccessGuard, OperationRequest,
 };
 pub use operation_rules::{GraphQlRule, OperationRule, OperationRules, Requirement};
-pub use outbox_relay::{OutboxRelay, OutboxRelayPorts, OutboxRelaySettings};
+pub use outbox_relay::{
+    OutboxRelay, OutboxRelayPorts, OutboxRelaySettings, RelayCleanup, RelayInspection, TopicVerdict,
+};
 pub use peer_readiness::{
     CHECK_INTERVAL, FULL_FLEET_BELOW, OWN_ZONE_SAMPLE, PEER_READ_TIMEOUT, PeerReadinessChecker,
     PeerSet, PeerSetPorts, ReadinessGate, SAMPLE_SIZE, select_peers,

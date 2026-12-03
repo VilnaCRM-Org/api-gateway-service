@@ -81,6 +81,37 @@ fn a_creation_without_the_optional_members_takes_the_defaults() {
     assert!(create_request().validate().is_ok());
 }
 
+#[rstest]
+#[case::graphql(Some(true), 65_536)]
+#[case::not_graphql(Some(false), 1_048_576)]
+#[case::graphql_absent(None, 1_048_576)]
+fn a_creation_without_a_body_limit_takes_the_default_of_its_kind(
+    #[case] graphql: Option<bool>,
+    #[case] expected: i64,
+) {
+    let request = CreateRouteRequest {
+        graphql,
+        ..create_request()
+    };
+
+    let draft = request.into_draft().unwrap();
+
+    assert_eq!(draft.body_limit, expected);
+}
+
+#[test]
+fn a_graphql_creation_keeps_the_body_limit_it_names() {
+    let request = CreateRouteRequest {
+        graphql: Some(true),
+        body_limit_bytes: Some(6_291_456),
+        ..create_request()
+    };
+
+    let draft = request.into_draft().unwrap();
+
+    assert_eq!(draft.body_limit, 6_291_456);
+}
+
 #[test]
 fn a_creation_with_every_member_becomes_a_draft_with_every_member() {
     let request: CreateRouteRequest = serde_json::from_value(json!({

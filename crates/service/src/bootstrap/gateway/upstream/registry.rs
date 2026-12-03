@@ -7,41 +7,47 @@
 //! owns the counters and the clock they are read against. The clock is the one of `tokio`, which
 //! tests pause.
 
-use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iam_domain::{EndpointHealth, ForwardError, OutlierRule, RetryBudget, UpstreamTarget};
 use tokio::time::Instant;
 
-/// The counters of one upstream.
+use super::shared::SharedMap;
+
+/// The counters of one upstream: a request takes the lock of its own upstream only, never one
+/// that other upstreams share.
 #[derive(Debug)]
 struct UpstreamState {
-    in_flight: u32,
-    budget: RetryBudget,
+    in_flight: AtomicU32,
+    budget: Mutex<RetryBudget>,
 }
 
 /// The upstreams and endpoints that the forwarder has served.
 #[derive(Debug)]
 pub(super) struct Registry {
     origin: Instant,
-    upstreams: Mutex<HashMap<String, UpstreamState>>,
-    health: Mutex<HashMap<String, EndpointHealth>>,
+    upstreams: SharedMap<Box<str>, UpstreamState>,
+    health: SharedMap<Box<str>, Mutex<EndpointHealth>>,
+    /// Taken only to record a failure, so that two failures never eject more than the share of
+    /// endpoints the rule allows; a good answer never takes it.
+    ejecting: Mutex<()>,
 }
 
 /// One request that the concurrency limit of its upstream admitted, counted until the permit
 /// drops.
 #[derive(Debug)]
 pub(super) struct Permit {
-    registry: Arc<Registry>,
-    upstream: String,
+    state: Arc<UpstreamState>,
 }
 
 impl Registry {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             origin: Instant::now(),
-            upstreams: Mutex::new(HashMap::new()),
-            health: Mutex::new(HashMap::new()),
+            upstreams: SharedMap::new(),
+            health: SharedMap::new(),
+            ejecting: Mutex::new(()),
         })
     }
 
@@ -52,19 +58,17 @@ impl Registry {
 
     /// Admits one more request to the upstream of `target`, or fails at once with
     /// [`ForwardError::Overloaded`] when its `concurrencyLimit` is reached.
-    pub(super) fn admit(self: &Arc<Self>, target: &UpstreamTarget) -> Result<Permit, ForwardError> {
-        let admitted = self.with_state(target, |state| {
-            let free = state.in_flight < target.concurrency_limit();
-            if free {
-                state.in_flight = state.in_flight.saturating_add(1);
-            }
-            free
-        });
-        if admitted {
-            Ok(Permit {
-                registry: Arc::clone(self),
-                upstream: target.upstream().as_str().to_owned(),
+    pub(super) fn admit(&self, target: &UpstreamTarget) -> Result<Permit, ForwardError> {
+        let state = self.state(target);
+        let limit = target.concurrency_limit();
+        let admitted = state
+            .in_flight
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |in_flight| {
+                (in_flight < limit).then(|| in_flight.saturating_add(1))
             })
+            .is_ok();
+        if admitted {
+            Ok(Permit { state })
         } else {
             Err(ForwardError::Overloaded)
         }
@@ -72,85 +76,98 @@ impl Registry {
 
     /// Counts a request that is sent to the upstream of `target`, a retry included.
     pub(super) fn count_request(&self, target: &UpstreamTarget) {
-        self.with_state(target, |state| state.budget.record_request());
+        self.with_budget(target, RetryBudget::record_request);
     }
 
     /// Spends one retry of the budget of the upstream of `target`; `false` when it is spent.
     pub(super) fn try_retry(&self, target: &UpstreamTarget) -> bool {
-        self.with_state(target, |state| state.budget.try_retry())
+        self.with_budget(target, RetryBudget::try_retry)
     }
 
     /// The requests in flight to the upstream named `name`.
     #[cfg(test)]
     pub(super) fn in_flight(&self, name: &str) -> u32 {
-        lock(&self.upstreams)
+        self.upstreams
             .get(name)
-            .map_or(0, |state| state.in_flight)
+            .map_or(0, |state| state.in_flight.load(Ordering::Acquire))
     }
 
     /// Whether the endpoint `key` is ejected at `now_ms`.
     pub(super) fn is_ejected(&self, key: &str, now_ms: u64) -> bool {
-        lock(&self.health)
+        self.health
             .get(key)
-            .is_some_and(|health| health.is_ejected(now_ms))
+            .is_some_and(|health| lock(&health).is_ejected(now_ms))
     }
 
-    /// Counts a good answer of the endpoint `key`.
+    /// Counts a good answer of the endpoint `key`: the failures of an endpoint that is not ejected
+    /// are forgotten.
     pub(super) fn record_success(&self, key: &str) {
+        let Some(health) = self.health.get(key) else {
+            return;
+        };
         let now_ms = self.now_ms();
-        let mut health = lock(&self.health);
-        if health
-            .get(key)
-            .is_some_and(|recorded| !recorded.is_ejected(now_ms))
-        {
-            health.remove(key);
+        let mut recorded = lock(&health);
+        if !recorded.is_ejected(now_ms) {
+            *recorded = EndpointHealth::default();
         }
     }
 
     /// Counts a failure of the endpoint `key`, which is one of the `offered` endpoints of its
     /// upstream, and ejects it when `rule` says so and fewer than the allowed share is ejected.
     /// Returns whether this call ejected it.
-    pub(super) fn record_error(&self, key: &str, rule: &OutlierRule, offered: &[String]) -> bool {
+    pub(super) fn record_error<O>(&self, key: &str, rule: &OutlierRule, offered: &[O]) -> bool
+    where
+        O: AsRef<str>,
+    {
+        let _ejecting = lock(&self.ejecting);
         let now_ms = self.now_ms();
-        let mut health = lock(&self.health);
         let ejected = offered
             .iter()
-            .filter(|other| {
-                health
-                    .get(other.as_str())
-                    .is_some_and(|recorded| recorded.is_ejected(now_ms))
-            })
+            .filter(|other| self.is_ejected(other.as_ref(), now_ms))
             .count();
         let allowed = rule.may_eject(ejected, offered.len());
-        health
-            .entry(key.to_owned())
-            .or_default()
-            .record_error(rule, now_ms, allowed)
+        let health = self.health.get_or_insert(key, || {
+            (Box::from(key), Mutex::new(EndpointHealth::default()))
+        });
+        let mut recorded = lock(&health);
+        recorded.record_error(rule, now_ms, allowed)
     }
 
-    fn with_state<R, F>(&self, target: &UpstreamTarget, change: F) -> R
-    where
-        F: FnOnce(&mut UpstreamState) -> R,
-    {
-        let mut upstreams = lock(&self.upstreams);
-        let state = upstreams
-            .entry(target.upstream().as_str().to_owned())
-            .or_insert_with(|| UpstreamState {
-                in_flight: 0,
-                budget: RetryBudget::new(target.retry_budget_percent()),
-            });
-        state.budget = state.budget.with_percent(target.retry_budget_percent());
-        let outcome = change(state);
-        drop(upstreams);
+    /// The counters of the upstream of `target`, made on its first request.
+    fn state(&self, target: &UpstreamTarget) -> Arc<UpstreamState> {
+        let name = target.upstream().as_str();
+        self.upstreams.get_or_insert(name, || {
+            let state = UpstreamState {
+                in_flight: AtomicU32::new(0),
+                budget: Mutex::new(RetryBudget::new(target.retry_budget_percent())),
+            };
+            (Box::from(name), state)
+        })
+    }
+
+    /// Runs `change` on the retry budget of the upstream of `target`, at the percentage the
+    /// upstream has now.
+    fn with_budget<R>(
+        &self,
+        target: &UpstreamTarget,
+        change: impl FnOnce(&mut RetryBudget) -> R,
+    ) -> R {
+        let state = self.state(target);
+        let mut budget = lock(&state.budget);
+        *budget = budget.with_percent(target.retry_budget_percent());
+        let outcome = change(&mut budget);
+        drop(budget);
         outcome
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        lock(&self.registry.upstreams)
-            .entry(self.upstream.clone())
-            .and_modify(|state| state.in_flight = state.in_flight.saturating_sub(1));
+        self.state
+            .in_flight
+            .update(Ordering::AcqRel, Ordering::Acquire, |in_flight| {
+                in_flight.saturating_sub(1)
+            });
     }
 }
 

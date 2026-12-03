@@ -63,9 +63,16 @@ FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de0
 LABEL org.opencontainers.image.licenses="CC0-1.0"
 COPY --from=builder /out/service /app/service
 COPY --from=builder /out/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
+# mimalloc, the global allocator of crates/service/src/main.rs, reads its options from the environment when the
+# process starts. Its defaults commit the arenas up front and keep freed pages for 10 ms before they go back to the
+# kernel, which cost the gateway and iam-control about twice the resident memory of the system allocator (measured in
+# Story 2.2 of #23, docs/operations.md). Committing on first touch and giving freed pages back at once removes that,
+# and keeps the CPU gain of the allocator. The pair is asserted by crates/service/src/main/tests.rs.
 ENV APP_ENV=prod \
     APP_HOST=0.0.0.0 \
-    APP_PORT=8081
+    APP_PORT=8081 \
+    MIMALLOC_ARENA_EAGER_COMMIT=0 \
+    MIMALLOC_PURGE_DELAY=0
 USER 65532:65532
 # 8081: `service serve` (iam-control); 8443, 9090 and 9092: the public, internal and probe listeners of `service gateway`.
 EXPOSE 8081 8443 9090 9092

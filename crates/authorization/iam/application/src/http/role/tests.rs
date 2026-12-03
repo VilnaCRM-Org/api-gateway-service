@@ -485,13 +485,13 @@ async fn an_unknown_role_is_the_404_problem() {
 }
 
 #[tokio::test]
-async fn an_identifier_that_is_not_a_uuid_is_a_422_problem_naming_the_id() {
+async fn an_identifier_that_is_not_a_uuid_is_a_400_problem() {
     let (app, _commands, queries, _asked) = app(Answers::default());
 
     let (status, _headers, problem) = answer(app, get("/roles/not-a-uuid")).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(problem["violations"][0]["propertyPath"], json!("id"));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(problem["title"], "Bad Request");
     assert_eq!(queries.asked(), Vec::<&str>::new());
 }
 
@@ -771,7 +771,7 @@ async fn a_malformed_update_body_is_a_client_error_and_dispatches_nothing(#[case
 }
 
 #[tokio::test]
-async fn an_update_with_an_id_that_is_no_uuid_is_a_422_problem() {
+async fn an_update_with_an_id_that_is_no_uuid_is_a_400_problem() {
     let (app, commands, _queries, _asked) = app(updated(2));
     let request = request(
         Method::PATCH,
@@ -782,8 +782,8 @@ async fn an_update_with_an_id_that_is_no_uuid_is_a_422_problem() {
 
     let (status, _headers, problem) = answer(app, request).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(problem["violations"][0]["propertyPath"], json!("id"));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(problem["title"], "Bad Request");
     assert_eq!(commands.dispatched(), Vec::<&str>::new());
 }
 
@@ -1049,7 +1049,7 @@ async fn a_refused_deletion_is_its_problem_and_reads_nothing_back(
 }
 
 #[tokio::test]
-async fn a_deletion_with_an_id_that_is_no_uuid_is_a_422_problem() {
+async fn a_deletion_with_an_id_that_is_no_uuid_is_a_400_problem() {
     let (app, commands, _queries, _asked) = app(deleted(0));
     let request = request(
         Method::DELETE,
@@ -1060,8 +1060,8 @@ async fn a_deletion_with_an_id_that_is_no_uuid_is_a_422_problem() {
 
     let (status, _headers, problem) = answer(app, request).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(problem["violations"][0]["propertyPath"], json!("id"));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(problem["title"], "Bad Request");
     assert_eq!(commands.dispatched(), Vec::<&str>::new());
 }
 

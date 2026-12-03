@@ -116,3 +116,16 @@ fn a_duration_that_overflows_keeps_the_breaker_open() {
 
     assert_eq!(breaker.permit(at(1_000_000)), BreakerPermit::Skip);
 }
+
+#[test]
+fn only_a_closed_breaker_without_a_failure_is_healthy() {
+    let mut breaker = StoreBreaker::new(OPEN);
+    assert!(breaker.is_healthy());
+
+    breaker.record_failure(BreakerPermit::Call, at(1));
+    assert!(!breaker.is_healthy());
+    breaker.record_success(BreakerPermit::Call);
+    assert!(breaker.is_healthy());
+
+    assert!(!opened_at(1).is_healthy());
+}

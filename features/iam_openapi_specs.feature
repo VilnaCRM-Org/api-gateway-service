@@ -303,7 +303,7 @@ Feature: IAM OpenAPI specifications
     When GET request is sent to "/api/openapi-specs/0190f2a8-7b3c-7d4e-8f10-1234567890ad/diff"
     Then the response status code should be 404
     When GET request is sent to "/api/openapi-specs/not-a-uuid"
-    Then the response status code should be 422
+    Then the response status code should be 400
     When the GraphQL operation is sent:
       """
       { openapiSpec(id: "0190f2a8-7b3c-7d4e-8f10-1234567890ad") { id } }
@@ -534,7 +534,7 @@ Feature: IAM OpenAPI specifications
       """
       {}
       """
-    Then the response status code should be 422
+    Then the response status code should be 400
     When POST request is sent to "/api/openapi-specs/0190f2a8-7b3c-7d4e-8f10-1234567890ad/permissions" with body:
       """
       {"renames": [{"from": "nonsense", "to": "rest:billing:GET /invoices"}]}

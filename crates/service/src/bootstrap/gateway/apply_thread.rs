@@ -279,7 +279,7 @@ fn serve(
     mut guard: Guard,
 ) {
     loop {
-        match commands.recv_timeout(RECLAIM_INTERVAL) {
+        match commands.recv_timeout(guard.wait(&builder)) {
             Ok(Command::Install(install)) => answer(&mut builder, &mut guard, *install),
             Ok(Command::Apply(batch)) => answer_batch(&mut builder, &mut guard, batch),
             Ok(Command::Proof(proof)) => guard.proofs.offer(proof),
@@ -311,6 +311,18 @@ struct Guard {
 }
 
 impl Guard {
+    /// How long the thread waits for a command: until the held-back versions are due, so they are
+    /// published at their due time and not on the next tick (story 1.4 of #23), and at most
+    /// [`RECLAIM_INTERVAL`]. A fenced thread publishes nothing and waits the whole interval.
+    fn wait(&self, builder: &PolicySnapshotBuilder) -> Duration {
+        if self.fenced.is_some() {
+            return RECLAIM_INTERVAL;
+        }
+        builder
+            .until_due()
+            .map_or(RECLAIM_INTERVAL, |due| due.min(RECLAIM_INTERVAL))
+    }
+
     /// Publishes what is due, unless the state is known to be wrong.
     fn tick(&self, builder: &mut PolicySnapshotBuilder) {
         if self.fenced.is_none() {

@@ -17,8 +17,8 @@ use super::{expected_version, require_caller, state};
 use crate::command::route_configuration_plan::indexed;
 use crate::error::IamError;
 use crate::http::route::dto::{
-    DEFAULT_BODY_LIMIT_BYTES, DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, EnforcementDto,
-    RetryPolicyDto,
+    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, EnforcementDto, RetryPolicyDto,
+    default_body_limit_bytes,
 };
 use crate::http::route_configuration::dto::{
     ApplyRouteConfigurationRequest, RouteChangeDto, RouteConfigurationDiffResponse,
@@ -48,7 +48,7 @@ pub struct RouteDeclarationInput {
     pub anonymous: Option<bool>,
     /// The enforcement mode: `enforce` (the default) or `audit`, which needs `iam:route:anonymous`.
     pub enforcement: Option<String>,
-    /// The largest request body in bytes; default 1,048,576.
+    /// The largest request body in bytes; default 65,536 on a GraphQL route and 1,048,576 otherwise.
     pub body_limit_bytes: Option<i64>,
     /// The request timeout in milliseconds; default 30,000.
     pub request_timeout_ms: Option<i64>,
@@ -113,18 +113,21 @@ pub struct RouteDeclarationObject {
 
 impl From<RouteDeclarationDto> for RouteDeclarationObject {
     fn from(route: RouteDeclarationDto) -> Self {
+        let graphql = route.graphql.unwrap_or(false);
         Self {
             methods: methods_text(route.methods),
             path_pattern: route.path_pattern,
             service: route.service,
             upstream_id: ID::from(route.upstream_id),
             traffic: RouteTrafficObject {
-                graphql: route.graphql.unwrap_or(false),
+                graphql,
                 streaming: route.streaming.unwrap_or(false),
             },
             anonymous: route.anonymous.unwrap_or(false),
             enforcement: EnforcementMode::from(route.enforcement).as_str().to_owned(),
-            body_limit_bytes: route.body_limit_bytes,
+            body_limit_bytes: route
+                .body_limit_bytes
+                .unwrap_or_else(|| default_body_limit_bytes(graphql)),
             request_timeout_ms: route.request_timeout_ms,
             idle_timeout_ms: route.idle_timeout_ms,
             retry_policy: RetryPolicy::from(route.retry_policy).as_str().to_owned(),
@@ -256,7 +259,7 @@ fn declaration_of(input: RouteDeclarationInput) -> Result<RouteDeclarationDto, I
             .map(enforcement_of)
             .transpose()?
             .unwrap_or(EnforcementDto::Enforce),
-        body_limit_bytes: input.body_limit_bytes.unwrap_or(DEFAULT_BODY_LIMIT_BYTES),
+        body_limit_bytes: input.body_limit_bytes,
         request_timeout_ms: input
             .request_timeout_ms
             .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),
@@ -337,3 +340,6 @@ pub(super) async fn apply_route_configuration_field(
         ..ApplyRouteConfigurationPayload::from(response)
     })
 }
+
+#[cfg(test)]
+mod tests;

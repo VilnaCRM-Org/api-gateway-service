@@ -11,6 +11,7 @@ A service that adds pull-request workflows of its own lists their jobs in a seco
 - [Release identity](#release-identity)
 - [Private vulnerability reporting](#private-vulnerability-reporting)
 - [Review App](#review-app)
+- [Qlty Cloud](#qlty-cloud)
 - [Secrets and variables](#secrets-and-variables)
 - [Labels to create](#labels-to-create)
 - [Code scanning](#code-scanning)
@@ -132,6 +133,10 @@ Without the App and its secrets the release job succeeds with a notice and nothi
 `.coderabbit.yaml` configures the CodeRabbit review bot with the request-changes workflow (`reviews.request_changes_workflow: true`: the bot approves the pull request only once its comments are resolved). The file takes effect only once the CodeRabbit GitHub App is installed on the repository or its organisation; without the App the file is inert: no workflow step acts on its settings. The job `lint-repo` lints it like every YAML file, and the FR97 test below, which runs in the job `bats-group` (group `surface`), pins its content.
 
 The file is the PHP template's `.coderabbit.yaml` unchanged (FR97). The test "FR97: .coderabbit.yaml is the PHP template file with the request-changes workflow" of `make_general.bats` fails when the file is missing, when the line `request_changes_workflow: true` is not under `reviews:`, or when the file's SHA-256 differs from that of the PHP template's file. Change the file only together with the PHP template, and the hash in the test with it.
+
+## Qlty Cloud
+
+`.qlty/qlty.toml` configures the Qlty Cloud checks of the pull request, among them `qlty fmt`. The plugin list is the one Qlty enables by default for the repository except `clippy`, which the required check `Static analysis` already runs with the workspace lints and which cannot build this workspace in Qlty's sandbox; the only addition is `[runtimes.enabled] rust = "1.99.1"`. Without the pin Qlty formats the Rust files with an old default toolchain (1.77.2), which cannot apply the edition 2024 style of `rustfmt.toml`, and reports incorrect formatting on files that `cargo fmt` accepts. Keep the pin equal to the `channel` of `rust-toolchain.toml`. `.qlty/.gitignore` keeps the cache links of the Qlty CLI out of Git.
 
 ## Secrets and variables
 

@@ -36,7 +36,7 @@ pub(crate) async fn find_user_role_permissions(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without the catalogue key of the operation,
-/// 422 for an id or a parameter that is invalid.
+/// 400 for an id that is not a UUID, 422 for a parameter that is invalid.
 #[utoipa::path(
     get,
     path = "/users/{userId}/role-permissions",
@@ -67,10 +67,10 @@ pub(crate) async fn find_user_role_permissions(
 pub async fn list(
     State(state): State<IamState>,
     CallerPrincipal(_caller): CallerPrincipal,
-    ApiPath(user_id): ApiPath<String>,
+    ApiPath(user_id): ApiPath<uuid::Uuid>,
     ValidatedQuery(params): ValidatedQuery<UserRolePermissionsParams>,
 ) -> Result<Json<UserRolePermissionsResponse>, Problem> {
-    let view = find_user_role_permissions(&state, &user_id, params).await?;
+    let view = find_user_role_permissions(&state, &user_id.to_string(), params).await?;
     Ok(Json(UserRolePermissionsResponse::from(&view)))
 }
 

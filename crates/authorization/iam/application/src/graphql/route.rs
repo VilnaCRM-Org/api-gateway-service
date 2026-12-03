@@ -14,10 +14,9 @@ use crate::error::IamError;
 use crate::http::dto::DEFAULT_PAGE_SIZE;
 use crate::http::extract::VersionedWriteHeaders;
 use crate::http::route::dto::{
-    CorsPolicyDto, CorsUpdate, CreateRouteRequest, DEFAULT_BODY_LIMIT_BYTES,
-    DEFAULT_CORS_MAX_AGE_SECONDS, DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS,
-    EnforcementDto, HttpMethodDto, ListRoutesParams, RetryPolicyDto, RoutePageResponse,
-    RouteResponse, UpdateRouteRequest,
+    CorsPolicyDto, CorsUpdate, CreateRouteRequest, DEFAULT_CORS_MAX_AGE_SECONDS,
+    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, EnforcementDto, HttpMethodDto,
+    ListRoutesParams, RetryPolicyDto, RoutePageResponse, RouteResponse, UpdateRouteRequest,
 };
 use crate::http::route::{
     create_route, delete_route, find_route, list_routes, parse_route_id, update_route,
@@ -27,7 +26,7 @@ use crate::http::route::{
 #[derive(Debug, InputObject)]
 #[graphql(name = "RouteCorsPolicyInput")]
 pub struct CorsPolicyInput {
-    /// The allowed origins, each an exact `https` (or `http`) origin.
+    /// The allowed origins, each an exact `https` origin; a new or changed plain `http` origin is refused, and one stored before `https` was required is kept while the route's CORS policy stays unchanged.
     pub origins: Vec<String>,
     /// The allowed methods, such as `GET`.
     pub methods: Option<Vec<String>>,
@@ -61,7 +60,7 @@ pub struct CreateRouteInput {
     pub anonymous: Option<bool>,
     /// The enforcement mode: `enforce` (the default) or `audit`, which needs `iam:route:anonymous`.
     pub enforcement: Option<String>,
-    /// The largest request body in bytes; default 1,048,576.
+    /// The largest request body in bytes; default 65,536 on a GraphQL route and 1,048,576 otherwise.
     pub body_limit_bytes: Option<i64>,
     /// The request timeout in milliseconds; default 30,000.
     pub request_timeout_ms: Option<i64>,
@@ -371,7 +370,7 @@ fn create_request_of(input: CreateRouteInput) -> Result<CreateRouteRequest, IamE
             .map(enforcement_of)
             .transpose()?
             .unwrap_or(EnforcementDto::Enforce),
-        body_limit_bytes: input.body_limit_bytes.unwrap_or(DEFAULT_BODY_LIMIT_BYTES),
+        body_limit_bytes: input.body_limit_bytes,
         request_timeout_ms: input
             .request_timeout_ms
             .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),

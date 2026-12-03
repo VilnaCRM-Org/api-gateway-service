@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use iam_domain::{
-    RateDecision, RateDecisionRule, RateKey, RateKeyKind, RateKeyParts, RateLimitStore as _,
-    RateLimitStoreError, RatePolicyId,
+    RateCheck, RateDecision, RateDecisionRule, RateKey, RateKeyKind, RateKeyParts,
+    RateLimitStore as _, RateLimitStoreError, RatePolicyId,
 };
 use test_support::request_digester::FakeRequestDigester;
 
@@ -65,6 +65,7 @@ fn the_reply_of_the_script_is_a_decision() {
 fn the_script_reads_the_server_clock_and_writes_one_key_with_an_expiry() {
     assert!(GCRA_SCRIPT.contains("redis.call('TIME')"));
     assert_eq!(GCRA_SCRIPT.matches("redis.call('SET'").count(), 1);
+    assert!(GCRA_SCRIPT.contains("for index, key in ipairs(KEYS) do"));
     assert!(GCRA_SCRIPT.contains("'PX'"));
 }
 
@@ -81,13 +82,39 @@ async fn a_server_that_cannot_be_reached_makes_the_store_unavailable() {
 
 #[test]
 fn a_call_clears_only_the_connection_it_used() {
-    let mut slot = ConnectionSlot::empty();
+    let slot = ConnectionSlot::empty();
+    assert_eq!(slot.cached(), None);
     let older = slot.store("first");
     let newer = slot.store("second");
 
     slot.clear(older);
-    assert_eq!(slot.connection, Some("second"));
+    assert_eq!(slot.cached(), Some((newer, "second")));
 
     slot.clear(newer);
-    assert_eq!(slot.connection, None);
+    assert_eq!(slot.cached(), None);
+    slot.clear(newer);
+    assert_eq!(slot.cached(), None);
+}
+
+#[tokio::test]
+async fn a_stage_without_a_check_is_admitted_without_asking_the_server() {
+    let store = ValkeyRateLimitStore::new(ValkeyEndpoint::Direct("redis://127.0.0.1:1".to_owned()));
+
+    assert_eq!(store.check_all(&[]).await.unwrap(), RateDecision::Admit);
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_be_reached_cannot_decide_a_stage() {
+    let store = ValkeyRateLimitStore::new(ValkeyEndpoint::Direct("redis://127.0.0.1:1".to_owned()));
+    let rule = RateDecisionRule::new(10, Duration::from_secs(1), 0);
+    let (policy, key) = (policy(), key());
+    let check = RateCheck {
+        policy_id: &policy,
+        key: &key,
+        rule: &rule,
+    };
+
+    let outcome = store.check_all(&[check, check]).await;
+
+    assert!(matches!(outcome, Err(RateLimitStoreError::Unavailable(_))));
 }
