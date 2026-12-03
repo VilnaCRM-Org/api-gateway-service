@@ -56,6 +56,12 @@ impl<C: Clock> Retirement<C> {
             .is_ok_and(|elapsed| elapsed < self.pause)
     }
 
+    /// Whether a connection retired and the pool has opened no connection since: the next
+    /// connection that the pool opens is its replacement.
+    pub(super) fn awaits_replacement(&self) -> bool {
+        locked(&self.replacing_since).is_some()
+    }
+
     /// The pool opened a connection: the replacement of the last retirement, so the next
     /// connection that reached its lifetime may retire.
     pub(super) fn connected(&self) {

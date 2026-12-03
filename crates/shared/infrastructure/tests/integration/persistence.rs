@@ -480,3 +480,5 @@ async fn a_pool_whose_connections_closed_during_an_outage_serves_callers_once_th
     assert!(waited < acquire_timeout, "{waited:?}");
     assert!(beside.iter().all(Result::is_ok), "{beside:?}");
 }
+
+mod statements;

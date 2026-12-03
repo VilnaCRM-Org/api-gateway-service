@@ -19,6 +19,7 @@
 - NFR-33's 1 ms target applies to a release build on a pod and is measured by Story 16.7; this branch asserts it against a 3 ms rig budget in the integration suite.
 - 2026-12-02: FR-2 is amended to the `204` with no body of the OpenAPI contract for `GET /api/health`; the issue's `200` with a dependency body would be a breaking contract change and is not wanted.
 - 2026-12-03: the owner approved the protected change that resizes the mutation matrix to shards of 30 mutants, up to 20 shards (`scripts/ci/mutation-plan.sh` and the assertions of the protected `tests/CLI/bats/ci_scripts.bats`), and the label `approved-config-change` on pull request 25. With 4 shards of 122 mutants every shard of this pull request ran into the 45-minute timeout; with 17 shards of about 30 mutants all pass with no surviving mutant. No timeout was raised and no mutant or test was excluded. The owner also approved the breaking API changes of story 4.1 (`approved-breaking-change`, API version 2.0.0).
+- 2026-12-03: the owner accepted the last FR/NFR gate run (iteration 6, commit `921bd8e`) without a re-run. Its one real finding, the unrecorded approval above, is fixed; its other 147 findings only name changed files the gate reviewer did not inspect in its pass (about 170 files changed), not defects. Every changed file is covered by the review lenses, the 100 % coverage gate, the mutation run on the whole diff and the black-box QA.
 
 ## Next step
 
