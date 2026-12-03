@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use iam_domain::{
-    AssignmentState, CompiledRoleSet, GrantStatus, InvalidStateRecord, PermissionGrant,
-    PolicyState, RoleId, StateKey,
+    AssignmentState, CompiledRoleSet, GrantStatus, InvalidStateRecord, OpenApiDocument,
+    PermissionGrant, PolicyState, RoleId, ServiceName, StateKey,
 };
 
 use super::shards::Derived;
@@ -73,6 +73,8 @@ pub(super) fn derive(
         }
         PolicyState::Manifest(_)
         | PolicyState::Chunk(_)
+        | PolicyState::OpenApiManifest(_)
+        | PolicyState::OpenApiChunk(_)
         | PolicyState::Upstream(_)
         | PolicyState::Route(_)
         | PolicyState::RatePolicy(_)
@@ -81,6 +83,11 @@ pub(super) fn derive(
         | PolicyState::GlobalRevocation(_)
         | PolicyState::Head(_) => Ok(Derived::Nothing),
     }
+}
+
+/// The text of the derived item that the published `OpenAPI` document of `service` stands for.
+pub(super) fn document_line(service: &ServiceName, document: &OpenApiDocument) -> String {
+    format!("openapi|{service}|{}|{}", document.hash, document.text)
 }
 
 /// The distinct roles of an assignment list.

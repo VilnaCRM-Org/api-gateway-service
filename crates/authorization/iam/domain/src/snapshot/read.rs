@@ -5,8 +5,8 @@ use crate::policy::compiled_role_set::CompiledRoleSet;
 use shared_domain::Uuid;
 
 use crate::state::model::{
-    AssignmentState, CatalogueEntryState, GlobalRevocationState, RatePolicyState, RouteState,
-    UpstreamState, UserRevocationState,
+    AssignmentState, CatalogueEntryState, GlobalRevocationState, OpenApiDocument, RatePolicyState,
+    RouteState, UpstreamState, UserRevocationState,
 };
 use crate::value_object::boot_instant::BootInstant;
 use crate::value_object::http_method::HttpMethod;
@@ -80,6 +80,13 @@ pub trait PolicySnapshot: std::fmt::Debug + Send + Sync {
 
     /// The entries of the catalogue of `service`, once its manifest and every chunk are present.
     fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]>;
+
+    /// The `OpenAPI` document that `service` publishes, once its manifest and every chunk are
+    /// present (ADR 0033).
+    fn openapi_document(&self, service: &ServiceName) -> Option<&OpenApiDocument>;
+
+    /// Every published `OpenAPI` document with its service, in service order.
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)>;
 
     /// Whether `session` has a revocation record in the revocation sets.
     fn session_revoked(&self, session: &SessionId) -> bool;

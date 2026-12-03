@@ -144,6 +144,39 @@ pub struct CatalogueManifest {
     pub chunks: Vec<ChunkId>,
 }
 
+/// The manifest of the `OpenAPI` document a service publishes: the document of its most recently
+/// activated active version (ADR 0033). A service without an active version has no manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApiDocumentManifest {
+    /// The service.
+    pub service: ServiceName,
+    /// The content hash of the whole document.
+    pub document: ChunkId,
+    /// The chunks that hold the text of the document, in order.
+    pub chunks: Vec<ChunkId>,
+}
+
+/// One content-addressed chunk of the text of an `OpenAPI` document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApiDocumentChunk {
+    /// The service.
+    pub service: ServiceName,
+    /// The content hash of the whole document the chunk belongs to.
+    pub document: ChunkId,
+    /// The text of the chunk: a piece of the document that ends on a character boundary.
+    pub text: String,
+}
+
+/// The `OpenAPI` document of a service as a snapshot holds it, once its manifest and every chunk
+/// are present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApiDocument {
+    /// The content hash of the document.
+    pub hash: ChunkId,
+    /// The text of the document.
+    pub text: String,
+}
+
 /// The state of an upstream that is not deleted: a deleted upstream is a tombstone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamState {
@@ -340,6 +373,10 @@ pub enum PolicyState {
     Manifest(CatalogueManifest),
     /// A chunk of a service catalogue.
     Chunk(CatalogueChunk),
+    /// The manifest of the `OpenAPI` document of a service.
+    OpenApiManifest(OpenApiDocumentManifest),
+    /// A chunk of the `OpenAPI` document of a service.
+    OpenApiChunk(OpenApiDocumentChunk),
     /// An upstream.
     Upstream(UpstreamState),
     /// A route.
@@ -369,6 +406,15 @@ impl PolicyState {
             (Self::Chunk(chunk), StateKey::CatalogueChunk { service, .. }) => {
                 chunk.service == *service
             }
+            (Self::OpenApiManifest(manifest), StateKey::OpenApiManifest(service)) => {
+                manifest.service == *service
+            }
+            (
+                Self::OpenApiChunk(chunk),
+                StateKey::OpenApiChunk {
+                    service, document, ..
+                },
+            ) => chunk.service == *service && chunk.document == *document,
             (Self::Upstream(upstream), StateKey::Upstream(name)) => upstream.name == *name,
             (Self::Route(route), StateKey::Route(id)) => route.id == *id,
             (Self::RatePolicy(policy), StateKey::RatePolicy(id)) => policy.id == *id,

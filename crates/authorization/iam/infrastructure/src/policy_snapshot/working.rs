@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use iam_domain::{
     AssignmentState, CatalogueEntryState, CompiledRoleSet, GlobalRevocationState, HttpMethod,
-    LogEpoch, PolicyDigestValue, PolicyState, PolicyVersion, RatePolicyId, RatePolicyState, RoleId,
-    RouteHost, RouteId, RouteMatcher, RouteState, ServiceName, SessionId, StateKey, SubjectRef,
-    UpstreamId, UpstreamName, UpstreamState, UserRevocationState,
+    LogEpoch, OpenApiDocument, PolicyDigestValue, PolicyState, PolicyVersion, RatePolicyId,
+    RatePolicyState, RoleId, RouteHost, RouteId, RouteMatcher, RouteState, ServiceName, SessionId,
+    StateKey, SubjectRef, UpstreamId, UpstreamName, UpstreamState, UserRevocationState,
 };
 use shared_domain::Uuid;
 
@@ -40,6 +40,7 @@ pub(super) struct Working {
     pub(super) upstream_ids: Arc<BTreeMap<UpstreamId, UpstreamName>>,
     pub(super) role_subjects: Arc<BTreeMap<RoleId, Arc<BTreeSet<SubjectRef>>>>,
     pub(super) catalogues: Arc<BTreeMap<ServiceName, Arc<[CatalogueEntryState]>>>,
+    pub(super) openapi_documents: Arc<BTreeMap<ServiceName, Arc<OpenApiDocument>>>,
 }
 
 impl Working {
@@ -55,6 +56,7 @@ impl Working {
             upstream_ids: Arc::default(),
             role_subjects: Arc::default(),
             catalogues: Arc::default(),
+            openapi_documents: Arc::default(),
         }
     }
 
@@ -179,6 +181,48 @@ impl Working {
 
     pub(super) fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]> {
         self.catalogues.get(service).map(AsRef::as_ref)
+    }
+
+    pub(super) fn openapi_document(&self, service: &ServiceName) -> Option<&OpenApiDocument> {
+        self.openapi_documents.get(service).map(AsRef::as_ref)
+    }
+
+    /// The `OpenAPI` document of `service` assembled from the raw records alone, when its manifest
+    /// and every chunk of it are present.
+    pub(super) fn assembled_openapi_document(
+        &self,
+        service: &ServiceName,
+    ) -> Option<OpenApiDocument> {
+        let PolicyState::OpenApiManifest(manifest) = &self
+            .shards
+            .get(&StateKey::OpenApiManifest(service.clone()))?
+            .state
+        else {
+            return None;
+        };
+        let mut text = String::new();
+        for chunk in &manifest.chunks {
+            let key = StateKey::OpenApiChunk {
+                service: service.clone(),
+                document: manifest.document.clone(),
+                chunk: chunk.clone(),
+            };
+            let PolicyState::OpenApiChunk(stored) = &self.shards.get(&key)?.state else {
+                return None;
+            };
+            text.push_str(&stored.text);
+        }
+        Some(OpenApiDocument {
+            hash: manifest.document.clone(),
+            text,
+        })
+    }
+
+    pub(super) fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)> {
+        self.openapi_documents
+            .iter()
+            .map(|(service, document)| (service, document.as_ref()))
+            .collect()
     }
 }
 

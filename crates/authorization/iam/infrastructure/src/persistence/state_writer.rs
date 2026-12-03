@@ -42,6 +42,7 @@ pub const POLICY_TOPIC: &str = "iam.policy.state.v1";
 /// The number of nanoseconds in one microsecond.
 const NANOS_PER_MICRO: i128 = 1_000;
 
+mod openapi_document;
 mod rebuild;
 
 type States = BTreeMap<StateKey, PolicyState>;
@@ -116,12 +117,14 @@ impl Republished {
     }
 }
 
-/// The service whose catalogue holds the record of `key`; none for every other key.
+/// The service whose catalogue or published `OpenAPI` document holds the record of `key`; none for
+/// every other key.
 const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
     match key {
-        StateKey::CatalogueManifest(service) | StateKey::CatalogueChunk { service, .. } => {
-            Some(service)
-        }
+        StateKey::CatalogueManifest(service)
+        | StateKey::CatalogueChunk { service, .. }
+        | StateKey::OpenApiManifest(service)
+        | StateKey::OpenApiChunk { service, .. } => Some(service),
         StateKey::Role(_)
         | StateKey::Subject(_)
         | StateKey::Route(_)
@@ -263,9 +266,9 @@ async fn read_published_role(
         .transpose()
 }
 
-/// Keeps the state that a row of the topic carries for a role or for a catalogue with it, so that a
-/// later transaction takes away exactly what the topic holds; a tombstone clears it. Rows of other
-/// entities store nothing.
+/// Keeps the state that a row of the topic carries for a role, a catalogue or an `OpenAPI` document
+/// with it, so that a later transaction takes away exactly what the topic holds; a tombstone clears
+/// it. Rows of other entities store nothing.
 async fn store_published(
     connection: &mut PgConnection,
     row: &StateRow,
@@ -275,11 +278,15 @@ async fn store_published(
         StateKey::CatalogueManifest(service) => {
             store_published_manifest(connection, service, row.payload()).await
         }
+        StateKey::OpenApiManifest(service) => {
+            openapi_document::store_published_manifest(connection, service, row.payload()).await
+        }
         StateKey::Subject(_)
         | StateKey::Route(_)
         | StateKey::Upstream(_)
         | StateKey::RatePolicy(_)
         | StateKey::CatalogueChunk { .. }
+        | StateKey::OpenApiChunk { .. }
         | StateKey::SessionRevocation(_)
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
@@ -373,7 +380,8 @@ async fn read_all(
     Ok(states)
 }
 
-/// The manifests and chunks of the catalogues of `services`.
+/// The manifests and chunks of the catalogues and of the published `OpenAPI` documents of
+/// `services`.
 async fn read_catalogues(
     connection: &mut PgConnection,
     services: &BTreeSet<ServiceName>,
@@ -400,6 +408,7 @@ async fn read_catalogues(
         )
         .map_err(unusable)?;
         states.extend(layout.states().iter().cloned());
+        states.extend(openapi_document::read_document(connection, service, epochs).await?);
     }
     Ok(states)
 }
@@ -447,7 +456,11 @@ const fn entity(key: &StateKey) -> Option<Entity<'_>> {
         }
         StateKey::UserRevocation(user) => Some(Entity::Revocation(Revocation::User(*user))),
         StateKey::GlobalRevocation => Some(Entity::Revocation(Revocation::Global)),
-        StateKey::CatalogueManifest(_) | StateKey::CatalogueChunk { .. } | StateKey::Head => None,
+        StateKey::CatalogueManifest(_)
+        | StateKey::CatalogueChunk { .. }
+        | StateKey::OpenApiManifest(_)
+        | StateKey::OpenApiChunk { .. }
+        | StateKey::Head => None,
     }
 }
 

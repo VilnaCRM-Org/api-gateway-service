@@ -2,9 +2,10 @@
 //!
 //! For one group of shards it rebuilds, from the raw records alone, the texts of the derived items
 //! that decisions read, and reads the same texts from the incremental structures: the compiled role
-//! sets and the interned assignment lists of the entries, the role-to-subject reverse index and the
-//! route tables of the hosts. Each side is folded into one hash per shard, the same way the derived
-//! hash of the snapshot is, and the two hashes must be equal.
+//! sets and the interned assignment lists of the entries, the role-to-subject reverse index, the
+//! route tables of the hosts and the published `OpenAPI` documents. Each side is folded into one
+//! hash per shard, the same way the derived hash of the snapshot is, and the two hashes must be
+//! equal.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +13,7 @@ use iam_domain::{
     CHECK_GROUPS, DerivedMismatch, PolicyDigestValue, PolicyState, RouteHost, StateKey, in_group,
 };
 
-use super::derived::{Interner, derive, items};
+use super::derived::{Interner, derive, document_line, items};
 use super::fnv::{SHARD_COUNT, shard_of};
 use super::shards::{Derived, Entry};
 use super::working::{Applier, Working};
@@ -33,6 +34,7 @@ pub(super) fn audit_group(
         let mut rebuilt = Vec::new();
         for (key, entry) in working.shards.shard(shard) {
             rebuilt.extend(rebuilt_lines(key, entry));
+            rebuilt.extend(rebuilt_document(working, key));
             held.extend(held_lines(key, entry));
         }
         let (rebuilt, held) = (fold(applier, &rebuilt), fold(applier, &held));
@@ -63,6 +65,17 @@ fn rebuilt_lines(key: &StateKey, entry: &Entry) -> Vec<String> {
     }
 }
 
+/// The text of the `OpenAPI` document that the raw records give when `key` is the manifest of one:
+/// the document assembled again from the manifest and its chunks.
+fn rebuilt_document(working: &Working, key: &StateKey) -> Option<String> {
+    let StateKey::OpenApiManifest(service) = key else {
+        return None;
+    };
+    working
+        .assembled_openapi_document(service)
+        .map(|document| document_line(service, &document))
+}
+
 /// The texts of the structures an entry holds itself: its compiled role set or assignment list.
 /// The reverse index and the route tables are read from their own structures.
 fn held_lines(key: &StateKey, entry: &Entry) -> Vec<String> {
@@ -72,7 +85,8 @@ fn held_lines(key: &StateKey, entry: &Entry) -> Vec<String> {
         .collect()
 }
 
-/// The texts of the reverse index and of the route tables, for the shards of `group`.
+/// The texts of the reverse index, of the route tables and of the published `OpenAPI` documents, for
+/// the shards of `group`.
 fn index_lines(working: &Working, group: usize) -> IndexLines {
     let mut lines = IndexLines::new();
     for (role, subjects) in working.role_subjects.iter() {
@@ -80,6 +94,10 @@ fn index_lines(working: &Working, group: usize) -> IndexLines {
             let key = StateKey::Subject(subject.clone());
             keep(&mut lines, &key, group, format!("reverse|{role}|{key}"));
         }
+    }
+    for (service, document) in working.openapi_documents.iter() {
+        let key = StateKey::OpenApiManifest(service.clone());
+        keep(&mut lines, &key, group, document_line(service, document));
     }
     for (host, routes) in working.hosts.iter() {
         for id in &routes.ids {

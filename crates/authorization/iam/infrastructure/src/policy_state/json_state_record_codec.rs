@@ -6,13 +6,13 @@
 use iam_domain::{
     AssignmentScope, AssignmentState, CatalogueChunk, CatalogueEntryState, CatalogueManifest,
     ChunkId, CorsDraft, CorsPolicy, EnforcementMode, EntityVersion, GlobalRevocationState,
-    GrantState, HttpMethod, InvalidStateRecord, PolicyDigestValue, PolicyHead, PolicyState,
-    PolicyVersion, ProjectId, RateFallback, RateKeyKind, RatePolicyDraft, RatePolicyFields,
-    RatePolicyId, RatePolicyState, RetryPolicy, RoleId, RoleKind, RoleState, RouteDraft,
-    RouteFields, RouteFlag, RouteFlags, RouteId, RouteState, ServiceName, SessionId,
-    SessionRevocationState, StateKey, StateRecordCodec, SubjectKind, SubjectRef, SubjectState,
-    UpstreamFields, UpstreamId, UpstreamProtocol, UpstreamSettingsDraft, UpstreamState,
-    UserRevocationState,
+    GrantState, HttpMethod, InvalidStateRecord, OpenApiDocumentChunk, OpenApiDocumentManifest,
+    PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, ProjectId, RateFallback,
+    RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId, RatePolicyState, RetryPolicy,
+    RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag, RouteFlags, RouteId,
+    RouteState, ServiceName, SessionId, SessionRevocationState, StateKey, StateRecordCodec,
+    SubjectKind, SubjectRef, SubjectState, UpstreamFields, UpstreamId, UpstreamProtocol,
+    UpstreamSettingsDraft, UpstreamState, UserRevocationState,
 };
 use serde_json::{Map, Value};
 use shared_domain::Uuid;
@@ -143,18 +143,36 @@ fn encode_chunk(chunk: &CatalogueChunk) -> Value {
 fn encode_manifest(manifest: &CatalogueManifest) -> Value {
     object([
         ("catalogEpoch", Value::from(manifest.catalog_epoch)),
-        (
-            "chunks",
-            Value::Array(
-                manifest
-                    .chunks
-                    .iter()
-                    .map(|chunk| Value::String(chunk.to_string()))
-                    .collect(),
-            ),
-        ),
+        ("chunks", chunk_list(&manifest.chunks)),
         ("schemaVersion", Value::from(SCHEMA_VERSION)),
         ("service", Value::String(manifest.service.to_string())),
+    ])
+}
+
+fn chunk_list(chunks: &[ChunkId]) -> Value {
+    Value::Array(
+        chunks
+            .iter()
+            .map(|chunk| Value::String(chunk.to_string()))
+            .collect(),
+    )
+}
+
+fn encode_openapi_manifest(manifest: &OpenApiDocumentManifest) -> Value {
+    object([
+        ("chunks", chunk_list(&manifest.chunks)),
+        ("document", Value::String(manifest.document.to_string())),
+        ("schemaVersion", Value::from(SCHEMA_VERSION)),
+        ("service", Value::String(manifest.service.to_string())),
+    ])
+}
+
+fn encode_openapi_chunk(chunk: &OpenApiDocumentChunk) -> Value {
+    object([
+        ("document", Value::String(chunk.document.to_string())),
+        ("schemaVersion", Value::from(SCHEMA_VERSION)),
+        ("service", Value::String(chunk.service.to_string())),
+        ("text", Value::String(chunk.text.clone())),
     ])
 }
 
@@ -469,8 +487,8 @@ fn service(fields: &Fields) -> Result<ServiceName, InvalidStateRecord> {
     ServiceName::new(&text(fields, "service")?).map_err(|_error| field_error("service"))
 }
 
-fn decode_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
-    let chunks = get(fields, "chunks")?
+fn chunk_ids(fields: &Fields) -> Result<Vec<ChunkId>, InvalidStateRecord> {
+    get(fields, "chunks")?
         .as_array()
         .ok_or_else(|| field_error("chunks"))?
         .iter()
@@ -480,11 +498,34 @@ fn decode_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
                 .ok_or_else(|| field_error("chunks"))
                 .and_then(ChunkId::new)
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+fn decode_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
     Ok(PolicyState::Manifest(CatalogueManifest {
         service: service(fields)?,
         catalog_epoch: number(fields, "catalogEpoch")?,
-        chunks,
+        chunks: chunk_ids(fields)?,
+    }))
+}
+
+fn document_hash(fields: &Fields) -> Result<ChunkId, InvalidStateRecord> {
+    ChunkId::new(&text(fields, "document")?).map_err(|_error| field_error("document"))
+}
+
+fn decode_openapi_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::OpenApiManifest(OpenApiDocumentManifest {
+        service: service(fields)?,
+        document: document_hash(fields)?,
+        chunks: chunk_ids(fields)?,
+    }))
+}
+
+fn decode_openapi_chunk(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::OpenApiChunk(OpenApiDocumentChunk {
+        service: service(fields)?,
+        document: document_hash(fields)?,
+        text: text(fields, "text")?,
     }))
 }
 
@@ -700,6 +741,8 @@ impl StateRecordCodec for JsonStateRecordCodec {
             PolicyState::Subject(subject) => encode_subject(subject.clone()),
             PolicyState::Manifest(manifest) => encode_manifest(manifest),
             PolicyState::Chunk(chunk) => encode_chunk(chunk),
+            PolicyState::OpenApiManifest(manifest) => encode_openapi_manifest(manifest),
+            PolicyState::OpenApiChunk(chunk) => encode_openapi_chunk(chunk),
             PolicyState::Upstream(upstream) => encode_upstream(upstream),
             PolicyState::Route(route) => encode_route(route),
             PolicyState::RatePolicy(policy) => encode_rate_policy(policy),
@@ -724,6 +767,8 @@ impl StateRecordCodec for JsonStateRecordCodec {
             StateKey::Subject(_) => decode_subject(fields),
             StateKey::CatalogueManifest(_) => decode_manifest(fields),
             StateKey::CatalogueChunk { .. } => decode_chunk(fields),
+            StateKey::OpenApiManifest(_) => decode_openapi_manifest(fields),
+            StateKey::OpenApiChunk { .. } => decode_openapi_chunk(fields),
             StateKey::Head => decode_head(fields),
             StateKey::Upstream(_) => decode_upstream(fields),
             StateKey::Route(_) => decode_route(fields),

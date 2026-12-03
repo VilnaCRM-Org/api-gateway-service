@@ -132,7 +132,8 @@ impl Republication {
 pub enum InventoryEntry {
     /// A role, a subject, an upstream, a route or a rate policy.
     State(StateKey),
-    /// The manifest and the chunks of the catalogue of a service.
+    /// The manifest and the chunks of the catalogue and of the published `OpenAPI` document of a
+    /// service.
     Catalogue(ServiceName),
 }
 

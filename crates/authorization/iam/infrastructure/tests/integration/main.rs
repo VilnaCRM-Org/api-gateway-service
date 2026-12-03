@@ -28,6 +28,8 @@ mod maintenance_store;
 #[cfg(test)]
 mod migration;
 #[cfg(test)]
+mod openapi_document_state;
+#[cfg(test)]
 mod openapi_spec_repository;
 #[cfg(test)]
 mod outbox_listener;

@@ -12,7 +12,7 @@ use iam_domain::{
 
 use super::{HostRoutes, Working};
 use crate::policy_snapshot::builder::SnapshotBuildError;
-use crate::policy_snapshot::derived::{Interner, derive, items, roles_of};
+use crate::policy_snapshot::derived::{Interner, derive, document_line, items, roles_of};
 use crate::policy_snapshot::shards::{Derived, Entry};
 
 /// One record of a version, decoded and hashed.
@@ -70,6 +70,11 @@ impl Applier {
                 derived: Derived::Nothing,
             });
         };
+        if let StateKey::OpenApiChunk { chunk, .. } = key
+            && self.digest.content_id(payload) != *chunk
+        {
+            return Err(iam_domain::InvalidStateRecord::ChunkDigest.into());
+        }
         let state = self.codec.decode(key, payload)?;
         if !state.belongs_to(key) {
             return Err(iam_domain::InvalidStateRecord::Field { field: "state" }.into());
@@ -186,12 +191,16 @@ impl Applier {
     fn commit(&self, working: &mut Working, changes: Vec<Change>, hosts: StagedHosts) {
         let mut derived_hash = working.derived_hash;
         let mut services = BTreeSet::new();
+        let mut documents = BTreeSet::new();
         for change in changes {
             let old = working.shards.remove(&change.key);
             self.move_items(&mut derived_hash, &change, old.as_ref());
             update_indexes(working, &change, old.as_ref());
             if let Some(service) = catalogue_service(&change.key) {
                 services.insert(service.clone());
+            }
+            if let Some(service) = document_service(&change.key) {
+                documents.insert(service.clone());
             }
             if let Some(state) = change.state {
                 working.shards.insert(
@@ -208,6 +217,9 @@ impl Applier {
         apply_hosts(working, hosts);
         for service in services {
             self.refresh_catalogue(working, &mut derived_hash, service);
+        }
+        for service in documents {
+            self.refresh_document(working, &mut derived_hash, service);
         }
         working.derived_hash = derived_hash;
     }
@@ -250,6 +262,30 @@ impl Applier {
             }
             None => {
                 catalogues.remove(&service);
+            }
+        }
+    }
+
+    /// Assembles the `OpenAPI` document of `service` again from the raw records and moves the
+    /// derived hash from the old document to the new one.
+    fn refresh_document(
+        &self,
+        working: &mut Working,
+        hash: &mut PolicyDigestValue,
+        service: ServiceName,
+    ) {
+        let old = working.openapi_documents.get(&service).cloned();
+        let new = working.assembled_openapi_document(&service).map(Arc::new);
+        for document in old.iter().chain(new.iter()) {
+            *hash = hash.combined(self.item_hash(&document_line(&service, document)));
+        }
+        let documents = Arc::make_mut(&mut working.openapi_documents);
+        match new {
+            Some(document) => {
+                documents.insert(service, document);
+            }
+            None => {
+                documents.remove(&service);
             }
         }
     }
@@ -363,6 +399,27 @@ const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
         }
         StateKey::Role(_)
         | StateKey::Subject(_)
+        | StateKey::OpenApiManifest(_)
+        | StateKey::OpenApiChunk { .. }
+        | StateKey::Route(_)
+        | StateKey::Upstream(_)
+        | StateKey::RatePolicy(_)
+        | StateKey::SessionRevocation(_)
+        | StateKey::UserRevocation(_)
+        | StateKey::GlobalRevocation
+        | StateKey::Head => None,
+    }
+}
+
+const fn document_service(key: &StateKey) -> Option<&ServiceName> {
+    match key {
+        StateKey::OpenApiManifest(service) | StateKey::OpenApiChunk { service, .. } => {
+            Some(service)
+        }
+        StateKey::Role(_)
+        | StateKey::Subject(_)
+        | StateKey::CatalogueManifest(_)
+        | StateKey::CatalogueChunk { .. }
         | StateKey::Route(_)
         | StateKey::Upstream(_)
         | StateKey::RatePolicy(_)

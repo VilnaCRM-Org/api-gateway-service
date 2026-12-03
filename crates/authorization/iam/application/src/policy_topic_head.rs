@@ -100,6 +100,8 @@ impl PolicyTopicHead {
                 | PolicyState::Subject(_)
                 | PolicyState::Manifest(_)
                 | PolicyState::Chunk(_)
+                | PolicyState::OpenApiManifest(_)
+                | PolicyState::OpenApiChunk(_)
                 | PolicyState::Route(_)
                 | PolicyState::Upstream(_)
                 | PolicyState::RatePolicy(_)

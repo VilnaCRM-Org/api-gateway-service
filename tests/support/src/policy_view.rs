@@ -90,6 +90,14 @@ impl PolicySnapshot for EmptySnapshot {
         None
     }
 
+    fn openapi_document(&self, _service: &ServiceName) -> Option<&iam_domain::OpenApiDocument> {
+        None
+    }
+
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &iam_domain::OpenApiDocument)> {
+        Vec::new()
+    }
+
     fn session_revoked(&self, _session: &SessionId) -> bool {
         false
     }
@@ -200,6 +208,14 @@ impl PolicySnapshot for RevocationSnapshot {
 
     fn catalogue(&self, _service: &ServiceName) -> Option<&[CatalogueEntryState]> {
         None
+    }
+
+    fn openapi_document(&self, _service: &ServiceName) -> Option<&iam_domain::OpenApiDocument> {
+        None
+    }
+
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &iam_domain::OpenApiDocument)> {
+        Vec::new()
     }
 
     fn session_revoked(&self, session: &SessionId) -> bool {

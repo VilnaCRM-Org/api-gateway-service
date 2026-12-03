@@ -284,9 +284,11 @@ pub use state::key::{CATALOGUE_CHUNK_VERSION, ChunkId, StateKey};
 pub use state::layout::{CatalogueLayout, MAX_CHUNK_BYTES};
 pub use state::model::{
     AssignmentState, CatalogueChunk, CatalogueEntryState, CatalogueManifest, GlobalRevocationState,
-    GrantState, PolicyHead, PolicyState, RatePolicyState, RoleState, RouteState,
-    SessionRevocationState, StateRecord, SubjectState, UpstreamState, UserRevocationState,
+    GrantState, OpenApiDocument, OpenApiDocumentChunk, OpenApiDocumentManifest, PolicyHead,
+    PolicyState, RatePolicyState, RoleState, RouteState, SessionRevocationState, StateRecord,
+    SubjectState, UpstreamState, UserRevocationState,
 };
+pub use state::openapi_layout::{OpenApiDocumentLayout, OpenApiDocumentSource};
 pub use state::shadow::{ShadowState, ShadowVerdict};
 pub use sync_fence::{ContainerState, FenceOutcome, FencePlan, FenceStatus, GatewayPod};
 pub use upstream::event::{UpstreamCreated, UpstreamDeleted, UpstreamUpdated};

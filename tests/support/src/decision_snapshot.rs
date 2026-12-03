@@ -124,6 +124,14 @@ impl PolicySnapshot for DecisionSnapshot {
         self.catalogues.get(service).map(Vec::as_slice)
     }
 
+    fn openapi_document(&self, _service: &ServiceName) -> Option<&iam_domain::OpenApiDocument> {
+        None
+    }
+
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &iam_domain::OpenApiDocument)> {
+        Vec::new()
+    }
+
     fn session_revoked(&self, _session: &SessionId) -> bool {
         false
     }

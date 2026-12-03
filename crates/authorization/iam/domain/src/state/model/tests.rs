@@ -498,3 +498,35 @@ fn the_test_codec_names_the_revocation_states() {
     );
     assert_eq!(TextCodec.encode(&global).unwrap(), "global cutoff 7");
 }
+
+#[test]
+fn an_openapi_manifest_and_chunk_belong_to_their_service_and_document_only() {
+    let service = ServiceName::new("core").unwrap();
+    let other = ServiceName::new("billing").unwrap();
+    let document = ChunkId::new("0a0b").unwrap();
+    let other_document = ChunkId::new("0c0d").unwrap();
+    let chunk_id = ChunkId::new("00ff").unwrap();
+    let manifest = PolicyState::OpenApiManifest(OpenApiDocumentManifest {
+        service: service.clone(),
+        document: document.clone(),
+        chunks: vec![chunk_id.clone()],
+    });
+    let chunk = PolicyState::OpenApiChunk(OpenApiDocumentChunk {
+        service: service.clone(),
+        document: document.clone(),
+        text: "{}".to_owned(),
+    });
+    let chunk_key = |service: &ServiceName, document: &ChunkId| StateKey::OpenApiChunk {
+        service: service.clone(),
+        document: document.clone(),
+        chunk: chunk_id.clone(),
+    };
+
+    assert!(manifest.belongs_to(&StateKey::OpenApiManifest(service.clone())));
+    assert!(!manifest.belongs_to(&StateKey::OpenApiManifest(other.clone())));
+    assert!(!manifest.belongs_to(&StateKey::CatalogueManifest(service.clone())));
+    assert!(chunk.belongs_to(&chunk_key(&service, &document)));
+    assert!(!chunk.belongs_to(&chunk_key(&other, &document)));
+    assert!(!chunk.belongs_to(&chunk_key(&service, &other_document)));
+    assert!(!chunk.belongs_to(&StateKey::OpenApiManifest(service)));
+}

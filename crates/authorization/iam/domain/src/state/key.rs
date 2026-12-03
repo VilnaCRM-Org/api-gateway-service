@@ -78,6 +78,18 @@ pub enum StateKey {
         /// The content address of the chunk.
         chunk: ChunkId,
     },
+    /// `openapi/<service>/manifest`: the document of the most recently activated active `OpenAPI`
+    /// version of a service and the chunks that hold it (ADR 0033).
+    OpenApiManifest(ServiceName),
+    /// `openapi/<service>/<hash>/<chunk>`: one content-addressed chunk of that document.
+    OpenApiChunk {
+        /// The service.
+        service: ServiceName,
+        /// The content hash of the whole document.
+        document: ChunkId,
+        /// The content address of the chunk.
+        chunk: ChunkId,
+    },
     /// `route/<id>`.
     Route(RouteId),
     /// `upstream/<name>`.
@@ -122,6 +134,7 @@ impl StateKey {
             ["upstream", name] => UpstreamName::new(name).ok().map(Self::Upstream),
             ["ratepolicy", id] => RatePolicyId::parse(id).ok().map(Self::RatePolicy),
             ["catalog", service, rest @ ..] => Self::catalogue(service, rest),
+            ["openapi", service, rest @ ..] => Self::openapi(service, rest),
             ["revocation", "user", user] => Uuid::parse(user).ok().map(Self::UserRevocation),
             ["revocation", "global"] => Some(Self::GlobalRevocation),
             _ => None,
@@ -135,6 +148,19 @@ impl StateKey {
             [version, chunk] => Some(Self::CatalogueChunk {
                 service,
                 version: version.parse().ok()?,
+                chunk: ChunkId::new(chunk).ok()?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn openapi(service: &str, rest: &[&str]) -> Option<Self> {
+        let service = ServiceName::new(service).ok()?;
+        match rest {
+            ["manifest"] => Some(Self::OpenApiManifest(service)),
+            [document, chunk] => Some(Self::OpenApiChunk {
+                service,
+                document: ChunkId::new(document).ok()?,
                 chunk: ChunkId::new(chunk).ok()?,
             }),
             _ => None,
@@ -165,6 +191,12 @@ impl fmt::Display for StateKey {
                 version,
                 chunk,
             } => write!(f, "catalog/{service}/{version}/{chunk}"),
+            Self::OpenApiManifest(service) => write!(f, "openapi/{service}/manifest"),
+            Self::OpenApiChunk {
+                service,
+                document,
+                chunk,
+            } => write!(f, "openapi/{service}/{document}/{chunk}"),
             Self::Route(id) => write!(f, "route/{id}"),
             Self::Upstream(name) => write!(f, "upstream/{name}"),
             Self::RatePolicy(id) => write!(f, "ratepolicy/{id}"),

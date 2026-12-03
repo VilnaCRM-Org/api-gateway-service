@@ -32,6 +32,10 @@ macro_rules! entries {
         SELECT service FROM iam_rest_permissions WHERE active
         UNION
         SELECT service FROM iam_graphql_permissions WHERE active
+        UNION
+        SELECT service FROM iam_openapi_specs WHERE status = 'active'
+        UNION
+        SELECT service FROM iam_openapi_published
     ) AS services"
     };
 }

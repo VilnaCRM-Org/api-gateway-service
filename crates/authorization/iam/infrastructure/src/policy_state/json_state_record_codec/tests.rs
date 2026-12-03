@@ -1,12 +1,13 @@
 use iam_domain::{
     AssignmentScope, AssignmentState, CatalogueChunk, CatalogueEntryState, CatalogueManifest,
     ChunkId, CorsDraft, EnforcementMode, EntityVersion, GlobalRevocationState, GrantState,
-    HttpMethod, InvalidStateRecord, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion,
-    ProjectId, RateFallback, RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId,
-    RatePolicyState, RetryPolicy, RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag,
-    RouteFlags, RouteId, RouteState, ServiceName, SessionId, SessionRevocationState, StateKey,
-    StateRecordCodec as _, SubjectRef, SubjectState, UpstreamFields, UpstreamId, UpstreamProtocol,
-    UpstreamSettingsDraft, UpstreamState, UserRevocationState,
+    HttpMethod, InvalidStateRecord, OpenApiDocumentChunk, OpenApiDocumentManifest,
+    PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, ProjectId, RateFallback,
+    RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId, RatePolicyState, RetryPolicy,
+    RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag, RouteFlags, RouteId,
+    RouteState, ServiceName, SessionId, SessionRevocationState, StateKey, StateRecordCodec as _,
+    SubjectRef, SubjectState, UpstreamFields, UpstreamId, UpstreamProtocol, UpstreamSettingsDraft,
+    UpstreamState, UserRevocationState,
 };
 use rstest::rstest;
 use serde_json::Value as Json;
@@ -93,6 +94,22 @@ fn chunk() -> PolicyState {
             },
             CatalogueEntryState::untyped("gql:user-service:Query.users".to_owned(), [false, true]),
         ],
+    })
+}
+
+fn openapi_manifest() -> PolicyState {
+    PolicyState::OpenApiManifest(OpenApiDocumentManifest {
+        service: service(),
+        document: ChunkId::new("0a0b").unwrap(),
+        chunks: vec![ChunkId::new("00ff").unwrap(), ChunkId::new("a1").unwrap()],
+    })
+}
+
+fn openapi_chunk() -> PolicyState {
+    PolicyState::OpenApiChunk(OpenApiDocumentChunk {
+        service: service(),
+        document: ChunkId::new("0a0b").unwrap(),
+        text: r#"{"openapi":"3.1.0","info":{"title":"é"}}"#.to_owned(),
     })
 }
 
@@ -202,6 +219,14 @@ fn key_of(state: &PolicyState) -> StateKey {
         PolicyState::Chunk(chunk) => {
             StateKey::chunk(chunk.service.clone(), ChunkId::new("00ff").unwrap())
         }
+        PolicyState::OpenApiManifest(manifest) => {
+            StateKey::OpenApiManifest(manifest.service.clone())
+        }
+        PolicyState::OpenApiChunk(chunk) => StateKey::OpenApiChunk {
+            service: chunk.service.clone(),
+            document: chunk.document.clone(),
+            chunk: ChunkId::new("00ff").unwrap(),
+        },
         PolicyState::Upstream(upstream) => StateKey::Upstream(upstream.name.clone()),
         PolicyState::Route(route) => StateKey::Route(route.id),
         PolicyState::RatePolicy(policy) => StateKey::RatePolicy(policy.id),
@@ -217,6 +242,8 @@ fn key_of(state: &PolicyState) -> StateKey {
 #[case::subject(subject())]
 #[case::manifest(manifest())]
 #[case::chunk(chunk())]
+#[case::openapi_manifest(openapi_manifest())]
+#[case::openapi_chunk(openapi_chunk())]
 #[case::upstream(upstream())]
 #[case::route(route())]
 #[case::rate_policy(rate_policy())]
@@ -702,4 +729,48 @@ fn a_route_record_with_an_origin_that_was_never_exact_is_refused(#[case] origin:
         JsonStateRecordCodec.decode(&key, &invalid),
         Err(InvalidStateRecord::Field { field: "route" })
     );
+}
+
+#[test]
+fn an_openapi_manifest_and_chunk_encode_to_canonical_json_with_their_schema_version() {
+    let manifest = JsonStateRecordCodec.encode(&openapi_manifest()).unwrap();
+    let chunk = JsonStateRecordCodec.encode(&openapi_chunk()).unwrap();
+
+    assert_eq!(
+        manifest,
+        r#"{"chunks":["00ff","a1"],"document":"0a0b","schemaVersion":1,"service":"user-service"}"#
+    );
+    assert_eq!(
+        chunk,
+        r#"{"document":"0a0b","schemaVersion":1,"service":"user-service","text":"{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"é\"}}"}"#
+    );
+}
+
+#[rstest]
+#[case::bad_document(r#"{"chunks":[],"document":"XY","schemaVersion":1,"service":"user-service"}"#)]
+#[case::missing_document(r#"{"chunks":[],"schemaVersion":1,"service":"user-service"}"#)]
+#[case::bad_chunk(
+    r#"{"chunks":["XY"],"document":"0a","schemaVersion":1,"service":"user-service"}"#
+)]
+#[case::other_service(r#"{"chunks":[],"document":"0a","schemaVersion":1,"service":"orders"}"#)]
+fn an_openapi_manifest_that_breaks_an_invariant_is_refused(#[case] payload: &str) {
+    let key = StateKey::OpenApiManifest(service());
+
+    assert!(JsonStateRecordCodec.decode(&key, payload).is_err());
+}
+
+#[rstest]
+#[case::missing_text(r#"{"document":"0a0b","schemaVersion":1,"service":"user-service"}"#)]
+#[case::text_not_text(r#"{"document":"0a0b","schemaVersion":1,"service":"user-service","text":1}"#)]
+#[case::other_document(
+    r#"{"document":"0c0d","schemaVersion":1,"service":"user-service","text":"x"}"#
+)]
+fn an_openapi_chunk_that_breaks_an_invariant_is_refused(#[case] payload: &str) {
+    let key = StateKey::OpenApiChunk {
+        service: service(),
+        document: ChunkId::new("0a0b").unwrap(),
+        chunk: ChunkId::new("00ff").unwrap(),
+    };
+
+    assert!(JsonStateRecordCodec.decode(&key, payload).is_err());
 }

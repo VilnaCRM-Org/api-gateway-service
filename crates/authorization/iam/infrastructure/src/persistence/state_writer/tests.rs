@@ -84,6 +84,23 @@ fn only_the_entities_of_the_tables_of_the_change_are_read() {
 }
 
 #[test]
+fn the_records_of_an_openapi_document_belong_to_the_catalogue_of_their_service() {
+    let service = ServiceName::new("core").unwrap();
+    let manifest = StateKey::OpenApiManifest(service.clone());
+    let chunk = StateKey::OpenApiChunk {
+        service: service.clone(),
+        document: iam_domain::ChunkId::new("0a0b").unwrap(),
+        chunk: iam_domain::ChunkId::new("00ff").unwrap(),
+    };
+
+    assert_eq!(entity(&manifest), None);
+    assert_eq!(entity(&chunk), None);
+    assert_eq!(catalogue_service(&manifest), Some(&service));
+    assert_eq!(catalogue_service(&chunk), Some(&service));
+    assert_eq!(catalogue_service(&StateKey::Head), None);
+}
+
+#[test]
 fn an_upstream_a_route_and_a_rate_policy_are_read_from_their_tables() {
     let name = UpstreamName::new("core").unwrap();
     let route = RouteId::from_uuid(Uuid::parse("0192f6a0-0000-7000-8000-0000000000a1").unwrap());

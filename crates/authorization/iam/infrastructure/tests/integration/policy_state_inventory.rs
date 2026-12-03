@@ -127,3 +127,36 @@ async fn a_service_with_active_permissions_is_one_catalogue_entry_after_the_reco
     assert_eq!(inventory.count().await.unwrap(), 4);
     assert_eq!(all, expected);
 }
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_service_with_only_an_active_openapi_document_is_a_catalogue_entry(pool: PgPool) {
+    for (service, status) in [("core", "active"), ("drafts", "draft"), ("old", "retired")] {
+        sqlx::query(
+            "INSERT INTO iam_openapi_specs (id, service, content_hash, document, status,
+                uploaded_by, created_at)
+            VALUES (gen_random_uuid(), $1, sha256(convert_to('{}', 'UTF8')), '{}', $2,
+                'system:test', now())",
+        )
+        .bind(service)
+        .bind(status)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO iam_openapi_published (service, published_state) VALUES ('gone', '{}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let inventory = PgPolicyStateInventory::new(pool);
+
+    let all = inventory.page(0, 100).await.unwrap();
+
+    let expected: Vec<InventoryEntry> = ["core", "gone"]
+        .into_iter()
+        .map(|name| InventoryEntry::Catalogue(ServiceName::new(name).unwrap()))
+        .collect();
+    assert_eq!(inventory.count().await.unwrap(), 2);
+    assert_eq!(all, expected);
+}

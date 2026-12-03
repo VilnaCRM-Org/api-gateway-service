@@ -10,6 +10,7 @@ use super::*;
 
 mod derived_audit;
 mod history;
+mod openapi_document;
 mod revocation_tombstone;
 mod size;
 mod support;

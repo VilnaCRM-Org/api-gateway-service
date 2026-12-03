@@ -2,9 +2,10 @@
 
 use iam_domain::{
     AssignmentState, BootInstant, CatalogueEntryState, CompiledRoleSet, FreshnessProof,
-    GlobalRevocationState, HttpMethod, LogEpoch, PolicyDigestValue, PolicySnapshot, PolicyVersion,
-    RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteState, ServiceName, SessionId,
-    SubjectRef, UpstreamId, UpstreamName, UpstreamState, UserRevocationState,
+    GlobalRevocationState, HttpMethod, LogEpoch, OpenApiDocument, PolicyDigestValue,
+    PolicySnapshot, PolicyVersion, RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteState,
+    ServiceName, SessionId, SubjectRef, UpstreamId, UpstreamName, UpstreamState,
+    UserRevocationState,
 };
 use shared_domain::Uuid;
 
@@ -108,6 +109,14 @@ impl PolicySnapshot for SnapshotData {
 
     fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]> {
         self.working.catalogue(service)
+    }
+
+    fn openapi_document(&self, service: &ServiceName) -> Option<&OpenApiDocument> {
+        self.working.openapi_document(service)
+    }
+
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)> {
+        self.working.openapi_documents()
     }
 
     fn session_revoked(&self, session: &SessionId) -> bool {

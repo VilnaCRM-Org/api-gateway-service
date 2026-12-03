@@ -212,6 +212,14 @@ impl PolicySnapshot for GatewaySnapshot {
         self.catalogues.get(service).map(Vec::as_slice)
     }
 
+    fn openapi_document(&self, _service: &ServiceName) -> Option<&iam_domain::OpenApiDocument> {
+        None
+    }
+
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &iam_domain::OpenApiDocument)> {
+        Vec::new()
+    }
+
     fn session_revoked(&self, session: &SessionId) -> bool {
         self.revoked_sessions.contains(session)
     }

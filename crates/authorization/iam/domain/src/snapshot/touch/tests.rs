@@ -68,6 +68,8 @@ fn an_upstream_a_rate_policy_and_the_head_touch_nothing() {
     let touch = touched(&[
         "upstream/users",
         "ratepolicy/0192f6a0-0000-7000-8000-000000000004",
+        "openapi/core/manifest",
+        "openapi/core/0a0b/00ff",
         "__head",
     ]);
 
