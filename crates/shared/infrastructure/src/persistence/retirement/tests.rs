@@ -102,23 +102,3 @@ fn an_opened_connection_without_a_retirement_changes_nothing() {
     assert!(!retirement.retires(Duration::ZERO));
     assert!(retirement.retires(LIFETIME));
 }
-
-#[test]
-fn no_connection_is_awaited_before_a_retirement() {
-    let (_clock, retirement) = retirement();
-    assert!(!retirement.retires(Duration::ZERO));
-
-    assert!(!retirement.awaits_replacement());
-}
-
-#[test]
-fn a_retirement_awaits_its_replacement_until_a_connection_is_opened() {
-    let (clock, retirement) = retirement();
-    assert!(retirement.retires(LIFETIME));
-    clock.advance(PAUSE.saturating_mul(2));
-    assert!(retirement.awaits_replacement());
-
-    retirement.connected();
-
-    assert!(!retirement.awaits_replacement());
-}

@@ -8,9 +8,6 @@ use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use self::retirement::Retirement;
-use self::statement_memory::{
-    REMEMBERED_STATEMENTS, StatementMemory, prepare_remembered, prepared_on,
-};
 use crate::clock::SystemClock;
 
 /// Every migration of the `migrations/` directory at the workspace root, embedded at compile time.
@@ -87,16 +84,6 @@ pub struct PostgresSettings {
 ///   retire at a later return. sqlx's own lifetime closed every expired connection at its return,
 ///   so connections opened together retired together and left the pool short of idle connections
 ///   until their replacements were open.
-/// - A connection that retires hands the statements it prepared (`pg_prepared_statements`, the
-///   latest 100 of the pool) to its replacement, which prepares them, with the same parameter
-///   types, before the pool hands it out (`StatementMemory`). Without it, every connection after a
-///   quiet period was a server process that had never run the path's statements, and the first
-///   revocation parsed each of them against cold catalog caches and waited for a describe round
-///   trip per statement: its apply transaction took 36 to 74 ms instead of 11 to 18 ms locally
-///   (1 s lifetime, 4 s idle), and its relay stage reached 115 ms on the CI runner. A statement
-///   the replacement cannot prepare is left out; a connection that a caller opens while no
-///   retirement awaits its replacement prepares nothing, so a burst above the floor pays only its
-///   own statements.
 /// - A connection that stayed idle for a whole lifetime is closed by the reaper of sqlx, which
 ///   does not replace a connection above the warm floor and reopens the floor one connection at a
 ///   time: it opens the replacement of a floor connection before it closes the next one. The
@@ -122,45 +109,21 @@ pub fn connect_lazy(settings: &PostgresSettings) -> Result<PgPool, sqlx::Error> 
         replacement_pause(settings.acquire_timeout, lifetime),
     ));
     let on_connect = Arc::clone(&retirement);
-    let memory = Arc::new(StatementMemory::new(REMEMBERED_STATEMENTS));
-    let to_prepare = Arc::clone(&memory);
     Ok(PgPoolOptions::new()
         .max_connections(settings.max_connections)
         .acquire_timeout(settings.acquire_timeout)
         .min_connections(warm_floor(settings.max_connections))
         .max_lifetime(None)
         .idle_timeout(lifetime)
-        .after_connect(move |connection, _metadata| {
-            let retirement = Arc::clone(&on_connect);
-            let memory = Arc::clone(&to_prepare);
-            Box::pin(async move {
-                if retirement.awaits_replacement() {
-                    prepare_remembered(connection, &memory).await?;
-                }
-                retirement.connected();
-                Ok(())
-            })
+        .after_connect(move |_connection, _metadata| {
+            on_connect.connected();
+            Box::pin(std::future::ready(Ok(())))
         })
-        .after_release(move |connection, metadata| {
-            let retires = retirement.retires(metadata.age);
-            let memory = Arc::clone(&memory);
-            Box::pin(async move {
-                if retires {
-                    hand_over(connection, &memory).await;
-                }
-                Ok(!retires)
-            })
+        .after_release(move |_connection, metadata| {
+            let kept = !retirement.retires(metadata.age);
+            Box::pin(std::future::ready(Ok(kept)))
         })
         .connect_lazy_with(options))
-}
-
-/// Remembers the statements of a connection that retires, for its replacement. A connection whose
-/// statements cannot be read retires all the same and hands nothing over: its replacement prepares
-/// those statements at their first use.
-async fn hand_over(connection: &mut sqlx::PgConnection, memory: &StatementMemory) {
-    if let Ok(statements) = prepared_on(connection).await {
-        memory.remember(statements);
-    }
 }
 
 /// The connections the pool keeps open: [`WARM_CONNECTIONS`], and always at least one connection
@@ -194,7 +157,6 @@ fn statement_timeout_millis(timeout: Duration) -> String {
 }
 
 mod retirement;
-mod statement_memory;
 
 #[cfg(test)]
 mod tests;
