@@ -40,6 +40,9 @@ struct Book {
     oldest_unpublished: Option<SystemTime>,
 }
 
+/// The delete statements one fake outbox accepts; a cleanup of a test needs far fewer.
+const MAX_DELETE_STATEMENTS: usize = 1_000;
+
 /// An outbox that answers from memory with the rules of the port and records its calls.
 #[derive(Debug)]
 pub struct FakeOutboxStore {
@@ -228,6 +231,13 @@ impl OutboxStore for FakeOutboxStore {
     ) -> Result<u64, RepositoryError> {
         self.check(Failing::Delete)?;
         let mut book = locked(&self.book);
+        // A cleanup that never sees its end condition would call this forever; refusing past a
+        // bound ends it, so the test that drove it fails on its assertions instead of hanging.
+        if book.deleted_before.len() >= MAX_DELETE_STATEMENTS {
+            return Err(RepositoryError::Unavailable(
+                "in-memory outbox: too many delete statements".into(),
+            ));
+        }
         book.deleted_before.push(before);
         let deleted = book.stale.min(u64::from(limit));
         book.stale = book.stale.saturating_sub(deleted);

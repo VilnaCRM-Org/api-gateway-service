@@ -149,3 +149,19 @@ fn reading_the_oldest_unpublished_row_can_fail() {
 
     assert!(block_on(store.oldest_unpublished_at()).is_err());
 }
+
+#[test]
+fn the_fake_refuses_delete_statements_past_its_bound() {
+    let store = FakeOutboxStore::new();
+    for _ in 0..super::MAX_DELETE_STATEMENTS {
+        assert_eq!(
+            block_on(store.delete_published_before(SystemTime::UNIX_EPOCH, 10)).unwrap(),
+            0
+        );
+    }
+
+    let refused = block_on(store.delete_published_before(SystemTime::UNIX_EPOCH, 10));
+
+    assert!(matches!(refused, Err(RepositoryError::Unavailable(_))));
+    assert_eq!(store.deleted_before().len(), super::MAX_DELETE_STATEMENTS);
+}

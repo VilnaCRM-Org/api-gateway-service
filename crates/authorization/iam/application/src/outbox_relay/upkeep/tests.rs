@@ -182,6 +182,15 @@ async fn the_cleanup_deletes_in_chunks_until_a_chunk_is_not_full() {
 }
 
 #[tokio::test]
+async fn a_cleanup_with_nothing_to_delete_runs_one_statement() {
+    let store = Arc::new(FakeOutboxStore::new());
+
+    cleanup(&store, settings(5)).clean().await;
+
+    assert_eq!(store.deleted_before().len(), 1);
+}
+
+#[tokio::test]
 async fn a_zero_chunk_deletes_one_row_per_statement() {
     let store = Arc::new(FakeOutboxStore::new().with_stale(2));
 
