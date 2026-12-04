@@ -4,8 +4,8 @@ use rstest::rstest;
 
 use super::{CompositionCode, CompositionError, CompositionErrors, SupergraphComposer};
 use crate::federation::subgraph::{
-    RootTypes, SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema, SubgraphType,
-    SubgraphTypeKind,
+    EntityKey, RootTypes, SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema,
+    SubgraphType, SubgraphTypeKind,
 };
 use crate::value_object::service_name::ServiceName;
 
@@ -24,12 +24,14 @@ fn schema(service: &str, types: Vec<(&str, SubgraphType)>) -> SubgraphSchema {
     }
 }
 
+/// A `@shareable` field, so that the definition and type rules are tested apart from the sharing
+/// rules.
 fn field(field_name: &str, type_ref: &str, arguments: Vec<SubgraphInputValue>) -> SubgraphField {
     SubgraphField {
         name: field_name.to_owned(),
         type_ref: type_ref.to_owned(),
         arguments,
-        shareable: false,
+        shareable: true,
         external: false,
     }
 }
@@ -106,6 +108,11 @@ fn first(default_value: Option<&str>) -> SubgraphInputValue {
 #[case::definition_mismatch(CompositionCode::DefinitionMismatch, "DEFINITION_MISMATCH")]
 #[case::field_type_mismatch(CompositionCode::FieldTypeMismatch, "FIELD_TYPE_MISMATCH")]
 #[case::argument_mismatch(CompositionCode::ArgumentMismatch, "ARGUMENT_MISMATCH")]
+#[case::invalid_field_sharing(CompositionCode::InvalidFieldSharing, "INVALID_FIELD_SHARING")]
+#[case::root_field_conflict(CompositionCode::RootFieldConflict, "ROOT_FIELD_CONFLICT")]
+#[case::key_mismatch(CompositionCode::KeyMismatch, "KEY_MISMATCH")]
+#[case::unresolvable_entity(CompositionCode::UnresolvableEntity, "UNRESOLVABLE_ENTITY")]
+#[case::external_not_key(CompositionCode::ExternalNotKey, "EXTERNAL_NOT_KEY")]
 #[case::graph_name_conflict(CompositionCode::GraphNameConflict, "GRAPH_NAME_CONFLICT")]
 fn every_code_prints_as_the_code_of_the_adr(#[case] code: CompositionCode, #[case] text: &str) {
     assert_eq!(code.as_str(), text);
@@ -131,6 +138,31 @@ fn every_code_prints_as_the_code_of_the_adr(#[case] code: CompositionCode, #[cas
     CompositionCode::ArgumentMismatch,
     "Project.tasks(first:)",
     "The argument Project.tasks(first:) differs between the subgraphs billing, stub."
+)]
+#[case::invalid_field_sharing(
+    CompositionCode::InvalidFieldSharing,
+    "Project.name",
+    "The field Project.name is resolved by the subgraphs billing, stub and must be @shareable in each of them."
+)]
+#[case::root_field_conflict(
+    CompositionCode::RootFieldConflict,
+    "Query.projects",
+    "The root field Query.projects is resolved by the subgraphs billing, stub and must be @shareable in each of them."
+)]
+#[case::key_mismatch(
+    CompositionCode::KeyMismatch,
+    "Project",
+    "The entity Project has different key field sets in the subgraphs billing, stub."
+)]
+#[case::unresolvable_entity(
+    CompositionCode::UnresolvableEntity,
+    "Project",
+    "The subgraphs billing, stub add fields to the entity Project without a resolvable key."
+)]
+#[case::external_not_key(
+    CompositionCode::ExternalNotKey,
+    "Project.name",
+    "The field Project.name is @external in the subgraphs billing, stub but is no key field."
 )]
 #[case::graph_name_conflict(
     CompositionCode::GraphNameConflict,
@@ -589,18 +621,26 @@ fn identical_shared_definitions_in_any_order_compose_without_error() {
         )],
     );
 
+    let composed = SupergraphComposer::compose(&[stub.clone(), billing.clone(), iam.clone()])
+        .expect("identical shared definitions compose");
+
     assert_eq!(
-        SupergraphComposer::compose(&[stub.clone(), billing.clone(), iam.clone()]),
-        Ok(())
+        composed.subgraphs(),
+        [billing.clone(), iam.clone(), stub.clone()]
     );
-    assert_eq!(SupergraphComposer::compose(&[iam, billing, stub]), Ok(()));
+    assert_eq!(
+        SupergraphComposer::compose(&[iam, billing, stub]),
+        Ok(composed)
+    );
 }
 
 #[rstest]
 #[case::none(Vec::new())]
 #[case::one(vec![schema("stub", vec![("Project", project("String!", Vec::new()))])])]
 fn fewer_than_two_subgraphs_compose_without_error(#[case] subgraphs: Vec<SubgraphSchema>) {
-    assert_eq!(SupergraphComposer::compose(&subgraphs), Ok(()));
+    let composed = SupergraphComposer::compose(&subgraphs).expect("the subgraphs compose");
+
+    assert_eq!(composed.subgraphs(), subgraphs);
 }
 
 #[test]
@@ -653,4 +693,552 @@ fn the_errors_do_not_depend_on_the_order_of_the_subgraphs() {
         expected
     );
     assert_eq!(errors_of(&[iam, stub, billing]), expected);
+}
+
+fn owned(field_name: &str, type_ref: &str) -> SubgraphField {
+    SubgraphField {
+        shareable: false,
+        ..field(field_name, type_ref, Vec::new())
+    }
+}
+
+fn external(field_name: &str, type_ref: &str) -> SubgraphField {
+    SubgraphField {
+        external: true,
+        ..owned(field_name, type_ref)
+    }
+}
+
+fn key(fields: &str, resolvable: bool) -> EntityKey {
+    EntityKey {
+        fields: fields.to_owned(),
+        resolvable,
+    }
+}
+
+fn entity(keys: Vec<EntityKey>, fields: Vec<SubgraphField>) -> SubgraphType {
+    SubgraphType {
+        keys,
+        ..object(fields)
+    }
+}
+
+fn owners_of(composed: &super::ComposedSupergraph, coordinate: &str) -> Vec<SubgraphName> {
+    composed
+        .owners(coordinate)
+        .map(|owners| owners.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+#[rstest]
+#[case::neither(owned("name", "String"), owned("name", "String"))]
+#[case::one_side(field("name", "String", Vec::new()), owned("name", "String"))]
+fn a_value_type_field_that_two_subgraphs_resolve_without_shareable_is_invalid_sharing(
+    #[case] stub: SubgraphField,
+    #[case] billing: SubgraphField,
+) {
+    let subgraphs = [
+        schema("stub", vec![("Money", object(vec![stub]))]),
+        schema("billing", vec![("Money", object(vec![billing]))]),
+        schema(
+            "iam",
+            vec![("Money", object(vec![owned("currency", "String")]))],
+        ),
+    ];
+
+    assert_eq!(
+        errors_of(&subgraphs),
+        [error(
+            CompositionCode::InvalidFieldSharing,
+            "Money.name",
+            &["billing", "stub"]
+        )]
+    );
+}
+
+#[test]
+fn a_field_that_three_subgraphs_resolve_names_all_of_them_when_one_is_not_shareable() {
+    let shared = || field("amount", "Int", Vec::new());
+    let subgraphs = [
+        schema("stub", vec![("Money", object(vec![shared()]))]),
+        schema("billing", vec![("Money", object(vec![shared()]))]),
+        schema("iam", vec![("Money", object(vec![owned("amount", "Int")]))]),
+    ];
+
+    assert_eq!(
+        errors_of(&subgraphs),
+        [error(
+            CompositionCode::InvalidFieldSharing,
+            "Money.amount",
+            &["billing", "iam", "stub"]
+        )]
+    );
+}
+
+#[test]
+fn interface_fields_need_no_shareable() {
+    let node = || {
+        with_fields(
+            SubgraphTypeKind::Interface,
+            vec![owned("id", "ID!"), owned("name", "String")],
+        )
+    };
+    let subgraphs = [
+        schema("stub", vec![("Node", node())]),
+        schema("billing", vec![("Node", node())]),
+    ];
+
+    let composed = SupergraphComposer::compose(&subgraphs).expect("interfaces compose");
+
+    assert_eq!(
+        owners_of(&composed, "Node.name"),
+        [name("billing"), name("stub")]
+    );
+}
+
+#[rstest]
+#[case::default_roots("Query", RootTypes::default())]
+#[case::renamed_root(
+    "RootQuery",
+    RootTypes { query: "RootQuery".to_owned(), ..RootTypes::default() }
+)]
+fn a_root_field_that_two_subgraphs_resolve_without_shareable_is_a_root_field_conflict(
+    #[case] billing_query: &str,
+    #[case] billing_roots: RootTypes,
+) {
+    let stub = schema(
+        "stub",
+        vec![(
+            "Query",
+            object(vec![
+                owned("projects", "[Project!]!"),
+                owned("health", "String"),
+            ]),
+        )],
+    );
+    let billing = SubgraphSchema {
+        roots: billing_roots,
+        ..schema(
+            "billing",
+            vec![(
+                billing_query,
+                object(vec![
+                    owned("projects", "[Project!]!"),
+                    owned("invoices", "[Invoice!]!"),
+                ]),
+            )],
+        )
+    };
+
+    assert_eq!(
+        errors_of(&[stub, billing]),
+        [error(
+            CompositionCode::RootFieldConflict,
+            "Query.projects",
+            &["billing", "stub"]
+        )]
+    );
+}
+
+#[rstest]
+#[case::mutation("Mutation")]
+#[case::subscription("Subscription")]
+fn a_mutation_or_subscription_field_of_two_subgraphs_is_a_root_field_conflict(#[case] root: &str) {
+    let subgraphs = [
+        schema(
+            "stub",
+            vec![(root, object(vec![owned("touch", "Boolean")]))],
+        ),
+        schema(
+            "billing",
+            vec![(root, object(vec![field("touch", "Boolean", Vec::new())]))],
+        ),
+    ];
+
+    assert_eq!(
+        errors_of(&subgraphs),
+        [error(
+            CompositionCode::RootFieldConflict,
+            &format!("{root}.touch"),
+            &["billing", "stub"]
+        )]
+    );
+}
+
+#[test]
+fn a_root_field_shareable_in_every_subgraph_composes_and_is_owned_by_each() {
+    let query = || schema_query(vec![field("version", "String!", Vec::new())]);
+    let subgraphs = [
+        SubgraphSchema {
+            name: name("stub"),
+            ..query()
+        },
+        SubgraphSchema {
+            name: name("billing"),
+            ..query()
+        },
+    ];
+
+    let composed = SupergraphComposer::compose(&subgraphs).expect("shareable root fields compose");
+
+    assert_eq!(
+        owners_of(&composed, "Query.version"),
+        [name("billing"), name("stub")]
+    );
+}
+
+fn schema_query(fields: Vec<SubgraphField>) -> SubgraphSchema {
+    schema("stub", vec![("Query", object(fields))])
+}
+
+#[test]
+fn the_key_fields_of_an_entity_need_no_shareable_but_its_other_fields_do() {
+    let subgraphs = [
+        schema(
+            "stub",
+            vec![(
+                "Project",
+                entity(
+                    vec![key("id organization { id }", true)],
+                    vec![
+                        owned("id", "ID!"),
+                        owned("organization", "Organization!"),
+                        owned("name", "String"),
+                    ],
+                ),
+            )],
+        ),
+        schema(
+            "billing",
+            vec![(
+                "Project",
+                entity(
+                    vec![key("id organization { id }", true)],
+                    vec![
+                        owned("id", "ID!"),
+                        owned("organization", "Organization!"),
+                        owned("name", "String"),
+                        owned("budget", "Int"),
+                    ],
+                ),
+            )],
+        ),
+    ];
+
+    assert_eq!(
+        errors_of(&subgraphs),
+        [error(
+            CompositionCode::InvalidFieldSharing,
+            "Project.name",
+            &["billing", "stub"]
+        )]
+    );
+}
+
+#[test]
+fn an_entity_with_different_key_field_sets_is_a_key_mismatch_naming_the_keyed_subgraphs() {
+    let subgraphs = [
+        schema(
+            "stub",
+            vec![(
+                "Project",
+                entity(
+                    vec![key("id", true)],
+                    vec![owned("id", "ID!"), owned("name", "String")],
+                ),
+            )],
+        ),
+        schema(
+            "billing",
+            vec![(
+                "Project",
+                entity(
+                    vec![key("sku", false)],
+                    vec![owned("sku", "ID!"), owned("budget", "Int")],
+                ),
+            )],
+        ),
+        schema(
+            "iam",
+            vec![(
+                "Project",
+                object(vec![owned("id", "ID!"), owned("sku", "ID!")]),
+            )],
+        ),
+    ];
+
+    assert_eq!(
+        errors_of(&subgraphs),
+        [error(
+            CompositionCode::KeyMismatch,
+            "Project",
+            &["billing", "stub"]
+        )]
+    );
+}
+
+#[test]
+fn two_key_field_sets_in_one_subgraph_are_a_key_mismatch_and_a_repeated_key_is_not() {
+    let subgraphs = [schema(
+        "stub",
+        vec![
+            (
+                "Project",
+                entity(
+                    vec![key("id", true), key("sku", true)],
+                    vec![owned("id", "ID!"), owned("sku", "ID!")],
+                ),
+            ),
+            (
+                "Task",
+                entity(
+                    vec![key("id", false), key("id", true)],
+                    vec![owned("id", "ID!"), owned("title", "String")],
+                ),
+            ),
+        ],
+    )];
+
+    assert_eq!(
+        errors_of(&subgraphs),
+        [error(CompositionCode::KeyMismatch, "Project", &["stub"])]
+    );
+}
+
+#[test]
+fn a_subgraph_that_adds_fields_to_an_entity_without_a_resolvable_key_makes_it_unresolvable() {
+    let subgraphs = [
+        schema(
+            "iam",
+            vec![(
+                "Role",
+                entity(
+                    vec![key("id", true)],
+                    vec![owned("id", "ID!"), owned("name", "String!")],
+                ),
+            )],
+        ),
+        schema(
+            "stub",
+            vec![(
+                "Role",
+                entity(
+                    vec![key("id", false)],
+                    vec![owned("id", "ID!"), owned("level", "Int")],
+                ),
+            )],
+        ),
+        schema(
+            "billing",
+            vec![(
+                "Role",
+                object(vec![owned("id", "ID!"), owned("cost", "Int")]),
+            )],
+        ),
+        schema(
+            "audit",
+            vec![(
+                "Role",
+                entity(vec![key("id", false)], vec![owned("id", "ID!")]),
+            )],
+        ),
+        schema("search", vec![("Role", object(vec![owned("id", "ID!")]))]),
+    ];
+
+    assert_eq!(
+        errors_of(&subgraphs),
+        [error(
+            CompositionCode::UnresolvableEntity,
+            "Role",
+            &["billing", "stub"]
+        )]
+    );
+}
+
+#[test]
+fn external_on_a_field_outside_the_keys_of_its_subgraph_is_external_not_key() {
+    let subgraphs = [
+        schema(
+            "iam",
+            vec![(
+                "Role",
+                entity(
+                    vec![key("id", true)],
+                    vec![owned("id", "ID!"), owned("name", "String!")],
+                ),
+            )],
+        ),
+        schema(
+            "stub",
+            vec![(
+                "Role",
+                entity(
+                    vec![key("id", true)],
+                    vec![external("id", "ID!"), external("name", "String!")],
+                ),
+            )],
+        ),
+        schema(
+            "billing",
+            vec![(
+                "Invoice",
+                object(vec![owned("number", "ID!"), external("total", "Int")]),
+            )],
+        ),
+    ];
+
+    assert_eq!(
+        errors_of(&subgraphs),
+        [
+            error(
+                CompositionCode::ExternalNotKey,
+                "Invoice.total",
+                &["billing"]
+            ),
+            error(CompositionCode::ExternalNotKey, "Role.name", &["stub"]),
+        ]
+    );
+}
+
+#[test]
+fn a_kind_mismatch_hides_the_sharing_and_key_rules_of_its_type() {
+    let subgraphs = [
+        schema(
+            "stub",
+            vec![(
+                "Node",
+                entity(
+                    vec![key("id", false)],
+                    vec![owned("id", "ID!"), owned("name", "String")],
+                ),
+            )],
+        ),
+        schema(
+            "billing",
+            vec![(
+                "Node",
+                SubgraphType {
+                    keys: vec![key("sku", true)],
+                    ..with_fields(
+                        SubgraphTypeKind::Interface,
+                        vec![owned("sku", "ID!"), owned("name", "String")],
+                    )
+                },
+            )],
+        ),
+    ];
+
+    assert_eq!(
+        errors_of(&subgraphs),
+        [error(
+            CompositionCode::TypeKindMismatch,
+            "Node",
+            &["billing", "stub"]
+        )]
+    );
+}
+
+/// The stub subgraph of `config/federation/stub-subgraph.graphql`.
+fn stub_subgraph() -> SubgraphSchema {
+    schema(
+        "stub",
+        vec![
+            ("Query", object(vec![owned("projects", "[Project!]!")])),
+            (
+                "Project",
+                entity(
+                    vec![key("id", true)],
+                    vec![
+                        owned("id", "ID!"),
+                        owned("name", "String!"),
+                        owned("ownerRole", "Role"),
+                    ],
+                ),
+            ),
+            (
+                "Role",
+                entity(vec![key("id", false)], vec![owned("id", "ID!")]),
+            ),
+        ],
+    )
+}
+
+fn iam_subgraph() -> SubgraphSchema {
+    schema(
+        "iam",
+        vec![
+            ("Query", object(vec![owned("roles", "[Role!]!")])),
+            (
+                "Role",
+                entity(
+                    vec![key("id", true)],
+                    vec![owned("id", "ID!"), owned("name", "String!")],
+                ),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn the_stub_and_iam_subgraphs_compose_with_an_owner_set_per_coordinate() {
+    let composed = SupergraphComposer::compose(&[stub_subgraph(), iam_subgraph()])
+        .expect("the stub and IAM subgraphs compose");
+
+    assert_eq!(owners_of(&composed, "Role.name"), [name("iam")]);
+    assert_eq!(owners_of(&composed, "Role.id"), [name("iam"), name("stub")]);
+    let owners: Vec<(&str, Vec<SubgraphName>)> = composed
+        .owners_by_coordinate()
+        .iter()
+        .map(|(coordinate, owners)| (coordinate.as_str(), owners.iter().cloned().collect()))
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            ("Project.id", vec![name("stub")]),
+            ("Project.name", vec![name("stub")]),
+            ("Project.ownerRole", vec![name("stub")]),
+            ("Query.projects", vec![name("stub")]),
+            ("Query.roles", vec![name("iam")]),
+            ("Role.id", vec![name("iam"), name("stub")]),
+            ("Role.name", vec![name("iam")]),
+        ]
+    );
+    assert_eq!(composed.owners("Role.level"), None);
+    assert_eq!(composed.subgraphs(), [iam_subgraph(), stub_subgraph()]);
+    assert_eq!(
+        SupergraphComposer::compose(&[iam_subgraph(), stub_subgraph()]),
+        Ok(composed)
+    );
+}
+
+#[test]
+fn an_external_key_field_does_not_make_its_subgraph_an_owner() {
+    let reviews = schema(
+        "reviews",
+        vec![(
+            "Role",
+            entity(
+                vec![key("id", true)],
+                vec![external("id", "ID!"), owned("rating", "Int")],
+            ),
+        )],
+    );
+    let renamed = SubgraphSchema {
+        roots: RootTypes {
+            query: "RootQuery".to_owned(),
+            ..RootTypes::default()
+        },
+        ..schema(
+            "audit",
+            vec![("RootQuery", object(vec![owned("audits", "[String!]!")]))],
+        )
+    };
+
+    let composed = SupergraphComposer::compose(&[iam_subgraph(), reviews, renamed])
+        .expect("an external key field composes");
+
+    assert_eq!(owners_of(&composed, "Role.id"), [name("iam")]);
+    assert_eq!(owners_of(&composed, "Role.rating"), [name("reviews")]);
+    assert_eq!(owners_of(&composed, "Query.audits"), [name("audit")]);
+    assert_eq!(composed.owners("RootQuery.audits"), None);
 }

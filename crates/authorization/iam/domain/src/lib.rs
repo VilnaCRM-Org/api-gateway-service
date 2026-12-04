@@ -93,7 +93,7 @@ pub use error::{
 pub use error::{InvalidCatalogueEntry, InvalidStateRecord, RenameRefused};
 pub use error::{InvalidSpec, SpecPosition, SpecTransitionRefused};
 pub use federation::composition::{
-    CompositionCode, CompositionError, CompositionErrors, SupergraphComposer,
+    ComposedSupergraph, CompositionCode, CompositionError, CompositionErrors, SupergraphComposer,
 };
 pub use federation::subgraph::{
     EntityKey, RootTypes, SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema,
