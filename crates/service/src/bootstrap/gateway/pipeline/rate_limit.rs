@@ -108,6 +108,14 @@ pub fn gate_from_config(config: &GatewayConfig, peers: Arc<dyn ReadyPeers>) -> A
     ))
 }
 
+/// The local per-IP flood guard alone, for the answers of the gateway itself that match no route,
+/// such as the merged document of a docs host (ADR 0033).
+pub(super) fn guard(gate: Option<&Arc<RateLimitGate>>, parts: &Parts) -> Result<(), Refusal> {
+    gate.map_or(Ok(()), |gate| {
+        refuse(gate.check_guard(client_ip(parts).as_deref()))
+    })
+}
+
 /// The step before authentication: the flood guard, then the policies of the route that count
 /// by the client address or the route.
 pub(super) async fn before_authentication(

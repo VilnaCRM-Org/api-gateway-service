@@ -39,6 +39,10 @@
 //! the event stream under that registration, and the registry closes the stream when the policy
 //! no longer allows it.
 //!
+//! On a docs host of `GATEWAY_DOCS_HOSTS` (ADR 0033), `GET` and `HEAD` of the merged `OpenAPI`
+//! document are answered by the gateway itself from the prebuilt document, after the freshness check
+//! and the per-IP guard and before the route lookup; only the public listener has docs hosts.
+//!
 //! One snapshot answers the whole request: the freshness check, the route, the revocation check and
 //! the decision read the same version, and the request drops its `Arc` before it awaits the
 //! forwarder (FR-13). The forwarder of production is the `HyperUpstreamForwarder` of Story 10.3:
@@ -76,6 +80,7 @@ use tracing::{Instrument as _, Span};
 
 use self::access::Observed;
 use self::headers::Propagated;
+use super::docs::{DOCUMENT_PATH, DocsCatalog};
 use super::edge::framing::reject_ambiguous;
 use super::graphql_ws::{Handshake, SocketSettings};
 use super::listener::stale_response;
@@ -142,6 +147,20 @@ pub struct Pipeline {
     service_callers: Option<CallerTokenRule>,
     streams: Option<Arc<Streams>>,
     sockets: SocketSettings,
+    docs: Option<Arc<DocsCatalog>>,
+}
+
+/// What the admission of a request leads to: a forward to the upstream, or an answer of the
+/// gateway itself, such as the merged document of a docs host.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the forward is the hot path and moves by value as the bare `Admitted` did; boxing it \
+              would allocate on every forwarded request for the rare answer of the gateway"
+)]
+enum Admission {
+    Forward(Admitted),
+    Answered(Response),
 }
 
 /// Why the pipeline answers a request itself, kept small until the answer is built.
@@ -329,7 +348,17 @@ impl Pipeline {
             service_callers: None,
             streams: None,
             sockets: SocketSettings::DEFAULT,
+            docs: None,
         }
+    }
+
+    /// The same pipeline that answers `GET` and `HEAD` of the merged `OpenAPI` document on the
+    /// docs hosts of `docs` itself, after the freshness check and the per-IP guard and before the
+    /// route lookup (ADR 0033). Only the public listener has one.
+    #[must_use]
+    pub fn with_docs(mut self, docs: Arc<DocsCatalog>) -> Self {
+        self.docs = Some(docs);
+        self
     }
 
     /// The same pipeline behind the read-your-writes barrier of FR-14: a request that names a
@@ -406,11 +435,13 @@ impl Pipeline {
         let admitted = self.admit(&parts, body, &mut seen, &mut cors).await;
         let verdict = verdict_of(admitted.as_ref().err(), &seen);
         record_verdict(verdict);
-        let from_iam = admitted.as_ref().is_ok_and(|admitted| {
-            admitted.target.upstream().as_str() == IamGatewaySeed::UPSTREAM_NAME
+        let from_iam = admitted.as_ref().is_ok_and(|admission| {
+            matches!(admission, Admission::Forward(admitted)
+                if admitted.target.upstream().as_str() == IamGatewaySeed::UPSTREAM_NAME)
         });
         let mut response = match admitted {
-            Ok(admitted) => self.hand_over(parts, admitted).await,
+            Ok(Admission::Forward(admitted)) => self.hand_over(parts, admitted).await,
+            Ok(Admission::Answered(response)) => response,
             Err(refusal) => refusal.into(),
         };
         cors::decorate(&mut response, cors.as_ref());
@@ -471,13 +502,16 @@ impl Pipeline {
         body: Body,
         seen: &mut Observed,
         cors: &mut Option<cors::Applied>,
-    ) -> Result<Admitted, Refusal> {
+    ) -> Result<Admission, Refusal> {
         self.await_version(&parts.headers).await?;
         let snapshot = self.snapshot(seen).ok_or(Refusal::Stale)?;
         seen.snapshot(&snapshot);
         let method = HttpMethod::parse(parts.method.as_str()).ok_or(Refusal::NoRoute)?;
         let path =
             PathNormalizer::normalize(parts.uri.path()).map_err(|_rule| Refusal::MalformedPath)?;
+        if let Some(answer) = self.docs(parts, &path, &snapshot) {
+            return answer.map(Admission::Answered);
+        }
         cors::preflight(&snapshot, parts, &path, seen, cors)?;
         let socket = socket::opens(self, &snapshot, parts, method, &path);
         if !socket {
@@ -490,7 +524,7 @@ impl Pipeline {
         rate_limit::before_authentication(self.rate_limits.as_ref(), parts, &snapshot, route)
             .await?;
         if socket {
-            return socket::admit(&snapshot, parts, route, &path);
+            return socket::admit(&snapshot, parts, route, &path).map(Admission::Forward);
         }
         let request = RouteRequest {
             snapshot: &snapshot,
@@ -507,6 +541,26 @@ impl Pipeline {
         };
         let identified = self.principal_and_body(&matched, body, seen).await?;
         self.assemble(&matched, &path, identified, seen)
+            .map(Admission::Forward)
+    }
+
+    /// Step 3a of the pipeline: on a docs host the merged document is answered by the gateway,
+    /// once the per-IP guard admits the request; `None` for every other request.
+    fn docs(
+        &self,
+        parts: &Parts,
+        path: &NormalizedPath,
+        snapshot: &Arc<dyn PolicySnapshot>,
+    ) -> Option<Result<Response, Refusal>> {
+        let docs = self.docs.as_ref()?;
+        if path.canonical().as_str() != DOCUMENT_PATH {
+            return None;
+        }
+        let host = host_of(parts).filter(|host| docs.serves(host))?;
+        Some(
+            rate_limit::guard(self.rate_limits.as_ref(), parts)
+                .map(|()| docs.answer(snapshot.as_ref(), &host, &parts.method, &parts.headers)),
+        )
     }
 
     /// What the forwarder needs: the target of the route, the URI that was authorized and, on a

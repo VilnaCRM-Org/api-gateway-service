@@ -75,6 +75,10 @@ impl PolicySnapshot for SnapshotData {
         }
     }
 
+    fn route_table_version(&self) -> PolicyVersion {
+        self.working.route_table_version
+    }
+
     fn route(&self, host: &RouteHost, method: HttpMethod, path: &str) -> Option<&RouteState> {
         self.working.route(host, method, path)
     }

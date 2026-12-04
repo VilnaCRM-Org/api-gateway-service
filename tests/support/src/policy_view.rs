@@ -54,6 +54,10 @@ impl PolicySnapshot for EmptySnapshot {
         }
     }
 
+    fn route_table_version(&self) -> PolicyVersion {
+        PolicyVersion::ZERO
+    }
+
     fn route(&self, _host: &RouteHost, _method: HttpMethod, _path: &str) -> Option<&RouteState> {
         None
     }
@@ -172,6 +176,10 @@ impl PolicySnapshot for RevocationSnapshot {
 
     fn freshness_proof(&self) -> FreshnessProof {
         EmptySnapshot::at(PolicyVersion::ZERO).freshness_proof()
+    }
+
+    fn route_table_version(&self) -> PolicyVersion {
+        PolicyVersion::ZERO
     }
 
     fn route(&self, _host: &RouteHost, _method: HttpMethod, _path: &str) -> Option<&RouteState> {

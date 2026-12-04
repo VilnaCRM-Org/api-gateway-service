@@ -33,6 +33,8 @@ mod gateway_bootstrap;
 #[cfg(test)]
 mod gateway_bootstrap_equivalence;
 #[cfg(test)]
+mod gateway_docs;
+#[cfg(test)]
 mod gateway_drain;
 #[cfg(test)]
 mod gateway_graphql_ws;

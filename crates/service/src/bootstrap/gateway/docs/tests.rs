@@ -1,0 +1,516 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::http::header::{
+    ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
+};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::Response;
+use http_body_util::BodyExt as _;
+use iam_application::PolicyVersionBoard;
+use iam_domain::{
+    ChunkId, HttpMethod, OpenApiDocument, PolicySnapshot, PolicyVersion, PolicyView, RouteFlag,
+    RouteFlags, RouteHost, RouteState, ServiceName, UpstreamState,
+};
+use serde_json::{Value as Json, json};
+use sha2::{Digest as _, Sha256};
+use test_support::gateway_snapshot::GatewaySnapshot;
+use test_support::route::{route, route_draft};
+use test_support::seed::TestRng;
+use test_support::upstream::upstream;
+use tokio::sync::watch;
+
+use super::{DocsCatalog, MAX_DOCUMENT_BYTES, PREBUILD_TASK, TYPE_DOCS_UNAVAILABLE};
+use crate::bootstrap::{TaskMode, TaskSupervisor};
+
+const DOCS: &str = "api.example.test";
+const OTHER: &str = "other.example.test";
+
+fn host(value: &str) -> RouteHost {
+    RouteHost::new(value).unwrap()
+}
+
+fn service(name: &str) -> ServiceName {
+    ServiceName::new(name).unwrap()
+}
+
+fn version(value: i64) -> PolicyVersion {
+    PolicyVersion::new(value).unwrap()
+}
+
+fn hash(fill: char) -> ChunkId {
+    ChunkId::new(&fill.to_string().repeat(64)).unwrap()
+}
+
+/// A document of `name` with one `GET` operation on `path`.
+fn openapi(name: &str, path: &str, fill: char) -> (ServiceName, OpenApiDocument) {
+    let text = json!({
+        "openapi": "3.1.0",
+        "info": {"title": name, "version": "1.0.0"},
+        "paths": {path: {"get": {"operationId": format!("{name}-get"), "responses": {"200": {"description": "ok"}}}}}
+    })
+    .to_string();
+    (
+        service(name),
+        OpenApiDocument {
+            hash: hash(fill),
+            text,
+        },
+    )
+}
+
+/// A route of `service` on `host` for `GET path`, anonymous when `anonymous`.
+fn route_of(rng: &mut TestRng, host: &str, path: &str, name: &str, anonymous: bool) -> RouteState {
+    let target = UpstreamState::of(upstream(rng, name, name).parts());
+    let mut draft = route_draft(host, path, &[HttpMethod::Get], name, target.id);
+    draft.flags = RouteFlags::default().with(RouteFlag::Anonymous, anonymous);
+    RouteState::of(route(rng, &draft).parts())
+}
+
+/// Two services on the docs host: `core` behind a token, `user` anonymous.
+fn two_services(at: i64) -> GatewaySnapshot {
+    let mut rng = TestRng::from_env();
+    let (core, core_document) = openapi("core", "/api/projects", 'a');
+    let (user, user_document) = openapi("user", "/api/users", 'b');
+    GatewaySnapshot::at(version(at))
+        .with_route_table_version(version(1))
+        .with_route(route_of(&mut rng, DOCS, "/api/projects", "core", false))
+        .with_route(route_of(&mut rng, DOCS, "/api/users", "user", true))
+        .with_openapi_document(core, core_document)
+        .with_openapi_document(user, user_document)
+}
+
+fn catalog() -> DocsCatalog {
+    DocsCatalog::new(vec![host(DOCS)])
+}
+
+fn get(catalog: &DocsCatalog, snapshot: &dyn PolicySnapshot, headers: &HeaderMap) -> Response {
+    catalog.answer(snapshot, DOCS, &Method::GET, headers)
+}
+
+async fn body_of(response: Response) -> Vec<u8> {
+    response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec()
+}
+
+async fn json_of(response: Response) -> Json {
+    serde_json::from_slice(&body_of(response).await).unwrap()
+}
+
+fn header(response: &Response, name: axum::http::HeaderName) -> Option<&str> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+}
+
+fn quoted_sha256(bytes: &[u8]) -> String {
+    let hex: String = Sha256::digest(bytes)
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect();
+    format!("\"{hex}\"")
+}
+
+fn if_none_match(value: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(IF_NONE_MATCH, HeaderValue::from_str(value).unwrap());
+    headers
+}
+
+#[tokio::test]
+async fn serves_the_prebuilt_document_with_a_strong_etag_and_no_cache() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    assert!(catalog.refresh(&snapshot));
+
+    let response = get(&catalog, &snapshot, &HeaderMap::new());
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, CONTENT_TYPE), Some("application/json"));
+    assert_eq!(header(&response, CACHE_CONTROL), Some("no-cache"));
+    let etag = header(&response, ETAG).unwrap().to_owned();
+    let length = header(&response, CONTENT_LENGTH).unwrap().to_owned();
+    let body = body_of(response).await;
+    assert_eq!(etag, quoted_sha256(&body));
+    assert_eq!(length, body.len().to_string());
+    let document: Json = serde_json::from_slice(&body).unwrap();
+    assert_eq!(document["openapi"], json!("3.1.0"));
+    assert_eq!(
+        document["servers"],
+        json!([{"url": format!("https://{DOCS}")}])
+    );
+    assert_eq!(
+        document["tags"],
+        json!([{"name": "core"}, {"name": "user"}])
+    );
+    assert_eq!(
+        document["paths"]["/api/projects"]["get"]["security"],
+        json!([{"bearerAuth": []}])
+    );
+    assert_eq!(
+        document["paths"]["/api/users"]["get"]["security"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn an_operation_routed_to_another_service_or_not_routed_is_left_out() {
+    let mut rng = TestRng::from_env();
+    let (core, core_document) = openapi("core", "/api/projects", 'a');
+    let (user, user_document) = openapi("user", "/api/users", 'b');
+    let snapshot = GatewaySnapshot::at(version(3))
+        .with_route(route_of(&mut rng, DOCS, "/api/projects", "user", false))
+        .with_route(route_of(&mut rng, OTHER, "/api/users", "user", false))
+        .with_openapi_document(core, core_document)
+        .with_openapi_document(user, user_document);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+
+    let document = json_of(get(&catalog, &snapshot, &HeaderMap::new())).await;
+
+    assert_eq!(document["paths"], json!({}));
+    assert_eq!(document["tags"], json!([]));
+}
+
+#[tokio::test]
+async fn a_head_request_gets_the_headers_of_the_document_without_its_bytes() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+    let full = get(&catalog, &snapshot, &HeaderMap::new());
+    let (etag, length) = (
+        header(&full, ETAG).unwrap().to_owned(),
+        header(&full, CONTENT_LENGTH).unwrap().to_owned(),
+    );
+
+    let response = catalog.answer(&snapshot, DOCS, &Method::HEAD, &HeaderMap::new());
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, ETAG), Some(etag.as_str()));
+    assert_eq!(header(&response, CONTENT_LENGTH), Some(length.as_str()));
+    assert_eq!(header(&response, CONTENT_TYPE), Some("application/json"));
+    assert_eq!(body_of(response).await, Vec::<u8>::new());
+}
+
+#[tokio::test]
+async fn if_none_match_naming_the_etag_is_answered_304_without_a_body() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+    let etag = header(&get(&catalog, &snapshot, &HeaderMap::new()), ETAG)
+        .unwrap()
+        .to_owned();
+
+    for value in [
+        etag.clone(),
+        format!("W/{etag}"),
+        format!("\"other\", {etag}"),
+        "*".to_owned(),
+    ] {
+        let response = get(&catalog, &snapshot, &if_none_match(&value));
+
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{value}");
+        assert_eq!(header(&response, ETAG), Some(etag.as_str()));
+        assert_eq!(header(&response, CACHE_CONTROL), Some("no-cache"));
+        assert_eq!(header(&response, CONTENT_TYPE), None);
+        assert_eq!(body_of(response).await, Vec::<u8>::new());
+    }
+}
+
+#[tokio::test]
+async fn if_none_match_naming_another_etag_gets_the_document() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+
+    let response = get(
+        &catalog,
+        &snapshot,
+        &if_none_match("\"stale\", W/\"older\""),
+    );
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_ne!(body_of(response).await, Vec::<u8>::new());
+}
+
+#[tokio::test]
+async fn another_method_is_refused_405_with_the_allowed_methods() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+
+    let response = catalog.answer(&snapshot, DOCS, &Method::POST, &HeaderMap::new());
+
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(header(&response, ALLOW), Some("GET, HEAD"));
+}
+
+#[tokio::test]
+async fn nothing_built_for_the_snapshot_of_the_request_is_503_docs_unavailable_with_retry_after() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+
+    let before = get(&catalog, &snapshot, &HeaderMap::new());
+    catalog.refresh(&snapshot);
+    let newer = two_services(8).with_route_table_version(version(8));
+    let after = get(&catalog, &newer, &HeaderMap::new());
+
+    for response in [before, after] {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(header(&response, RETRY_AFTER), Some("1"));
+        assert_eq!(
+            json_of(response).await["type"],
+            json!(TYPE_DOCS_UNAVAILABLE)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_document_above_the_cap_is_503_docs_unavailable_and_one_at_the_cap_is_served() {
+    let snapshot = two_services(7);
+    let reference = catalog();
+    reference.refresh(&snapshot);
+    let size = body_of(get(&reference, &snapshot, &HeaderMap::new()))
+        .await
+        .len();
+
+    let at_cap = catalog().capped(size);
+    at_cap.refresh(&snapshot);
+    let above = catalog().capped(size - 1);
+    above.refresh(&snapshot);
+
+    assert_eq!(
+        get(&at_cap, &snapshot, &HeaderMap::new()).status(),
+        StatusCode::OK
+    );
+    let refused = get(&above, &snapshot, &HeaderMap::new());
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&refused, RETRY_AFTER), None);
+    assert_eq!(json_of(refused).await["type"], json!(TYPE_DOCS_UNAVAILABLE));
+}
+
+#[test]
+fn the_cap_is_32_mib() {
+    assert_eq!(MAX_DOCUMENT_BYTES, 33_554_432);
+}
+
+#[test]
+fn rebuilds_only_when_the_documents_or_the_route_table_change() {
+    let catalog = catalog();
+    assert_eq!(catalog.builds(), 0);
+
+    assert!(catalog.refresh(&two_services(7)));
+    assert!(!catalog.refresh(&two_services(9)), "a new version alone");
+    assert_eq!(catalog.builds(), 1);
+
+    assert!(catalog.refresh(&two_services(10).with_route_table_version(version(10))));
+    assert_eq!(catalog.builds(), 2);
+
+    let (core, changed) = openapi("core", "/api/projects", 'c');
+    assert!(
+        catalog.refresh(
+            &two_services(11)
+                .with_route_table_version(version(10))
+                .with_openapi_document(core, changed)
+        )
+    );
+    assert_eq!(catalog.builds(), 3);
+}
+
+#[tokio::test]
+async fn a_document_that_is_not_json_is_left_out() {
+    let mut rng = TestRng::from_env();
+    let (core, core_document) = openapi("core", "/api/projects", 'a');
+    let snapshot = GatewaySnapshot::at(version(3))
+        .with_route(route_of(&mut rng, DOCS, "/api/projects", "core", false))
+        .with_openapi_document(core, core_document)
+        .with_openapi_document(
+            service("broken"),
+            OpenApiDocument {
+                hash: hash('d'),
+                text: "{not json".to_owned(),
+            },
+        );
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+
+    let document = json_of(get(&catalog, &snapshot, &HeaderMap::new())).await;
+
+    assert_eq!(document["tags"], json!([{"name": "core"}]));
+}
+
+#[tokio::test]
+async fn a_document_with_an_unresolved_reference_is_still_served() {
+    let mut rng = TestRng::from_env();
+    let text = json!({"paths": {"/api/projects": {"get": {"responses": {"200": {"$ref": "#/components/responses/Missing"}}}}}})
+        .to_string();
+    let snapshot = GatewaySnapshot::at(version(3))
+        .with_route(route_of(&mut rng, DOCS, "/api/projects", "core", false))
+        .with_openapi_document(
+            service("core"),
+            OpenApiDocument {
+                hash: hash('a'),
+                text,
+            },
+        );
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+
+    let document = json_of(get(&catalog, &snapshot, &HeaderMap::new())).await;
+
+    assert_eq!(
+        document["paths"]["/api/projects"]["get"]["responses"]["200"],
+        json!({"$ref": "#/components/responses/Missing"})
+    );
+}
+
+#[test]
+fn knows_its_docs_hosts() {
+    let catalog = catalog();
+
+    assert!(catalog.serves(DOCS));
+    assert!(!catalog.serves(OTHER));
+    assert!(!catalog.is_empty());
+    assert!(DocsCatalog::new(Vec::new()).is_empty());
+}
+
+#[tokio::test]
+async fn a_host_without_a_document_of_its_own_is_503() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+
+    let response = catalog.answer(&snapshot, OTHER, &Method::GET, &HeaderMap::new());
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&response, RETRY_AFTER), None);
+}
+
+/// A view whose published snapshot the test replaces, counting how often it is read.
+#[derive(Debug, Default)]
+struct SwappedView {
+    snapshot: Mutex<Option<Arc<dyn PolicySnapshot>>>,
+    loads: AtomicUsize,
+}
+
+impl SwappedView {
+    fn publish(&self, snapshot: GatewaySnapshot) {
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(snapshot));
+    }
+
+    fn loads(&self) -> usize {
+        self.loads.load(Ordering::SeqCst)
+    }
+}
+
+impl PolicyView for SwappedView {
+    fn current(&self) -> Option<Arc<dyn PolicySnapshot>> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        self.snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+async fn eventually(catalog: &DocsCatalog, builds: u64) {
+    for _ in 0..500 {
+        if catalog.builds() >= builds {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "the catalogue built {} times, not {builds}",
+        catalog.builds()
+    );
+}
+
+#[tokio::test]
+async fn the_task_builds_at_start_and_after_every_announced_version_until_stopped() {
+    let view = Arc::new(SwappedView::default());
+    let versions = Arc::new(PolicyVersionBoard::new());
+    let catalog = Arc::new(catalog());
+    let (stop, stopping) = watch::channel(false);
+    let published: Arc<dyn PolicyView> = Arc::<SwappedView>::clone(&view);
+    let task = tokio::spawn(super::prebuild(
+        Arc::clone(&catalog),
+        published,
+        Arc::clone(&versions),
+        stopping,
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(catalog.builds(), 0, "nothing is published yet");
+
+    view.publish(two_services(7));
+    versions.note_published(Some(version(7)));
+    eventually(&catalog, 1).await;
+
+    view.publish(two_services(8).with_route_table_version(version(8)));
+    versions.note_published(Some(version(8)));
+    eventually(&catalog, 2).await;
+    let loads = view.loads();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        view.loads() <= loads + 1,
+        "the task waits for the next version instead of reading the view again and again"
+    );
+
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(catalog.builds(), 2);
+}
+
+#[tokio::test]
+async fn the_task_rechecks_the_published_snapshot_without_an_announcement() {
+    let view = Arc::new(SwappedView::default());
+    let catalog = Arc::new(catalog());
+    let (stop, stopping) = watch::channel(false);
+    let published: Arc<dyn PolicyView> = Arc::<SwappedView>::clone(&view);
+    let task = tokio::spawn(super::prebuild(
+        Arc::clone(&catalog),
+        published,
+        Arc::new(PolicyVersionBoard::new()),
+        stopping,
+    ));
+
+    view.publish(two_services(7));
+    eventually(&catalog, 1).await;
+
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_task_is_started_only_for_a_catalogue_with_a_docs_host() {
+    let (_stop, stopping) = watch::channel(false);
+    let mut tasks = TaskSupervisor::new(TaskMode::Test, stopping);
+    let view: Arc<dyn PolicyView> = Arc::new(SwappedView::default());
+    let versions = Arc::new(PolicyVersionBoard::new());
+
+    super::spawn_prebuild(
+        &mut tasks,
+        &Arc::new(DocsCatalog::new(Vec::new())),
+        Arc::clone(&view),
+        Arc::clone(&versions),
+    );
+    assert!(tasks.is_empty());
+
+    super::spawn_prebuild(&mut tasks, &Arc::new(catalog()), view, versions);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(PREBUILD_TASK, "gateway-docs-prebuild");
+}

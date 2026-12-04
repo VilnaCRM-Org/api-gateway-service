@@ -88,6 +88,10 @@ impl PolicySnapshot for DecisionSnapshot {
         }
     }
 
+    fn route_table_version(&self) -> PolicyVersion {
+        PolicyVersion::ZERO
+    }
+
     fn route(&self, _host: &RouteHost, _method: HttpMethod, _path: &str) -> Option<&RouteState> {
         None
     }

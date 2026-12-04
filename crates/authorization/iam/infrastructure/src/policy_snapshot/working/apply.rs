@@ -132,6 +132,12 @@ impl Applier {
             });
         }
         let hosts = self.stage_hosts(working, &changes);
+        if changes
+            .iter()
+            .any(|change| matches!(change.key, StateKey::Route(_)))
+        {
+            working.route_table_version = target.0;
+        }
         self.commit(working, changes, hosts);
         working.digest = digest;
         working.version = target.0;

@@ -24,6 +24,7 @@ use crate::config::GatewayConfig;
 pub mod access_log;
 pub mod apply_thread;
 pub mod decision;
+pub mod docs;
 pub mod drain;
 pub mod edge;
 pub mod endpoints;

@@ -54,6 +54,11 @@ pub trait PolicySnapshot: std::fmt::Debug + Send + Sync {
     /// The proof of freshness.
     fn freshness_proof(&self) -> FreshnessProof;
 
+    /// The policy version that last changed the route table: the version of the last applied
+    /// version that wrote or deleted a route, or the version of the last full rebuild. Two
+    /// snapshots with the same route-table version route every request alike (ADR 0033).
+    fn route_table_version(&self) -> PolicyVersion;
+
     /// The route that serves `method` and `path` on `host`.
     fn route(&self, host: &RouteHost, method: HttpMethod, path: &str) -> Option<&RouteState>;
 

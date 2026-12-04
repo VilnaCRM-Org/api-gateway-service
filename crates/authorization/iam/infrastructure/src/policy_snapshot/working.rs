@@ -33,6 +33,8 @@ pub(super) struct HostRoutes {
 pub(super) struct Working {
     pub(super) shards: Shards,
     pub(super) version: PolicyVersion,
+    /// The version that last changed the route table (ADR 0033).
+    pub(super) route_table_version: PolicyVersion,
     pub(super) digest: PolicyDigestValue,
     pub(super) derived_hash: PolicyDigestValue,
     pub(super) log_epoch: LogEpoch,
@@ -49,6 +51,7 @@ impl Working {
         Self {
             shards: Shards::new(),
             version: PolicyVersion::ZERO,
+            route_table_version: PolicyVersion::ZERO,
             digest: PolicyDigestValue::ZERO,
             derived_hash: PolicyDigestValue::ZERO,
             log_epoch,

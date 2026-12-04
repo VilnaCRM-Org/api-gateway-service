@@ -32,6 +32,7 @@ use super::serve::{
     FORCED_EXIT_LIMIT, Shutdown, Signals, log_forced, log_signal, log_stopped, mode, stopped,
 };
 use crate::bootstrap::gateway::decision::{self, DecisionPorts};
+use crate::bootstrap::gateway::docs::{self, DocsCatalog};
 use crate::bootstrap::gateway::drain::{Drain, retire_spread, with_drain};
 use crate::bootstrap::gateway::edge::{Edge, EdgeLimits};
 use crate::bootstrap::gateway::endpoints;
@@ -215,6 +216,7 @@ struct PublicPorts {
     access_log: Arc<pipeline::PipelineAccessLog>,
     peers: Arc<dyn ReadyPeers>,
     streams: Arc<Streams>,
+    docs: Arc<DocsCatalog>,
 }
 
 /// The routers of the two proxy listeners: with a freshness state they are the request pipeline
@@ -253,10 +255,25 @@ fn proxy_routers(
     let mesh = pipeline
         .clone()
         .with_service_callers(config.tokens.callers.clone());
+    let pipeline = pipeline.with_docs(ports.docs);
     Ok(ProxyRouters {
         public: pipeline::router(pipeline),
         mesh: pipeline::router(mesh),
     })
+}
+
+/// The prebuilt merged documents of `GATEWAY_DOCS_HOSTS`, with the task that rebuilds them after
+/// every published version (ADR 0033).
+fn docs_catalog(
+    config: &GatewayConfig,
+    policy: &policy::PolicyAdapters,
+    tasks: &mut TaskSupervisor,
+) -> Arc<DocsCatalog> {
+    let catalog = Arc::new(DocsCatalog::new(config.docs_hosts.clone()));
+    let view: Arc<dyn PolicyView> =
+        Arc::<iam_infrastructure::ArcSwapPolicySnapshot>::clone(&policy.cell);
+    docs::spawn_prebuild(tasks, &catalog, view, Arc::clone(&policy.versions));
+    catalog
 }
 
 /// The router of each proxy listener.
@@ -464,6 +481,7 @@ fn start_servers(
         access_log,
         peers,
         streams: Arc::clone(&streams),
+        docs: docs_catalog(config, policy, tasks),
     };
     let ProxyRouters {
         public: public_router,

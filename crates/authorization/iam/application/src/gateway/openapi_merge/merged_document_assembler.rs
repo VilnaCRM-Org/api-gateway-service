@@ -100,7 +100,8 @@ pub struct MergedDocument {
 /// service's tag and the security of its route, and inherits the parameters of its path item; the
 /// services' own `info`, `servers`, `tags`, `security` and security schemes are dropped for the
 /// host's own. Operations of different services on the same path share one path item; when two
-/// services document the same method on the same path, the first service keeps it. A service
+/// services document the same method on the same path, the first service keeps it. An included
+/// operation loses its own `servers` and `callbacks`. A service
 /// contributes only the components its included operations reach, transitively, of the kinds
 /// `schemas`, `responses`, `parameters`, `examples`, `requestBodies`, `headers` and `links`; its
 /// `callbacks`, `pathItems` and unknown kinds, which could describe operations no route exposes, are
@@ -294,7 +295,8 @@ fn operation_method(key: &str) -> Option<HttpMethod> {
 }
 
 /// The operation with the shared parameters, its service's tag and its route's security, and
-/// without its own servers.
+/// without its own servers and callbacks: a callback describes operations no route of the host
+/// exposes, and may reference the dropped `components.callbacks`.
 fn complete_operation(
     service: &ServiceName,
     mut operation: Object,
@@ -302,6 +304,7 @@ fn complete_operation(
     access: OperationAccess,
 ) -> Object {
     operation.shift_remove("servers");
+    operation.shift_remove("callbacks");
     match operation.get_mut("parameters") {
         Some(Value::List(own)) => *own = with_shared_parameters(shared, std::mem::take(own)),
         _ if !shared.is_empty() => {

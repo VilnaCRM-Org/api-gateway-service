@@ -529,6 +529,14 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_proxy_protocol: Option<String>,
+    /// The comma-separated hosts on which the public listener serves the merged `OpenAPI`
+    /// document itself (default none).
+    #[arg(
+        long = "gateway-docs-hosts",
+        env = "GATEWAY_DOCS_HOSTS",
+        hide_env_values = true
+    )]
+    pub gateway_docs_hosts: Option<String>,
     /// Whether requests prefer the endpoints of the gateway's own zone (default `true`).
     #[arg(
         long = "upstream-zone-aware",

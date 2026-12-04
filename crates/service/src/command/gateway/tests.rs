@@ -182,6 +182,7 @@ async fn a_gateway_without_a_freshness_state_wires_the_stale_router_and_the_bare
             access_log: access_log_step(&clock),
             peers: Arc::new(test_support::ready_peers::FakeReadyPeers::new(1)),
             streams: streams_over(&clock),
+            docs: Arc::new(DocsCatalog::new(Vec::new())),
         },
     )
     .unwrap();
@@ -270,6 +271,7 @@ async fn a_gateway_with_a_freshness_state_serves_the_freshness_endpoint_and_the_
             access_log: access_log_step(&clock),
             peers: Arc::new(test_support::ready_peers::FakeReadyPeers::new(1)),
             streams: streams_over(&clock),
+            docs: Arc::new(DocsCatalog::new(Vec::new())),
         },
     )
     .unwrap();

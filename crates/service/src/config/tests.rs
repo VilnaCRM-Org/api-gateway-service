@@ -9,6 +9,7 @@ use crate::cli::{AccessLogQueryArgs, RouteConfigurationArgs, SyncFenceArgs};
 mod access_log;
 mod access_log_query;
 mod audit_lane;
+mod docs_hosts;
 mod endpoints;
 mod proxy_protocol;
 mod rate_limit;

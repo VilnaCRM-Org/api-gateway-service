@@ -17,7 +17,7 @@ use iam_application::{AntiEntropySettings, MaintenanceSettings, ParseBudgetSetti
 use iam_domain::{BulkChunker, BulkPacing};
 use iam_domain::{
     CallerTokenRule, ClassBudgets, ConfigGates, DEFAULT_CHANNEL_CAPACITY, InvalidAccessLogSetting,
-    SampleRate, TokenLifetimeRule, Zone, parse_channel_capacity,
+    RouteHost, SampleRate, TokenLifetimeRule, Zone, parse_channel_capacity,
 };
 use iam_infrastructure::{
     JwtKeySet, JwtSettings, KafkaSecret, KafkaSecurity, KafkaSettings, ProbeCredentials,
@@ -415,6 +415,9 @@ pub struct GatewayConfig {
     /// `GATEWAY_PROXY_PROTOCOL`: every connection of the public listener starts with a Proxy
     /// Protocol v2 header (Story 10.9).
     pub proxy_protocol: bool,
+    /// `GATEWAY_DOCS_HOSTS`: the hosts on which the public listener serves the merged `OpenAPI`
+    /// document itself, in the order given and without repeats (ADR 0033).
+    pub docs_hosts: Vec<RouteHost>,
 }
 
 /// How the gateway discovers the endpoints of its upstreams (`UPSTREAM_DISCOVERY`).
@@ -449,11 +452,9 @@ impl GatewayConfig {
         let (bindings, (pod_name, pod_namespace)) = bindings(&mut collector, args, app_env);
         let tail = tail_settings(&mut collector, args);
         let (access_log, rate_limit, audit_lane) = lane_bounds(&mut collector, args, app_env);
-        match (
-            (app_env, log_level, grace, tokens),
-            bindings,
-            (tail, rate_limit, audit_lane),
-        ) {
+        let basics = (app_env, log_level, grace, tokens);
+        let lanes = (tail, rate_limit, audit_lane);
+        match (basics, bindings, lanes) {
             (
                 (Some(app_env), Some(log_level), Some(shutdown_grace_period), Some(tokens)),
                 (Some(listeners), Some(tls), Some(endpoints), Some(kafka)),
@@ -488,6 +489,7 @@ impl GatewayConfig {
                 graphql_ws_init_timeout: tail.waits.graphql_ws_init_timeout,
                 applied_poll_max_concurrent: tail.waits.applied_poll_max_concurrent,
                 proxy_protocol: listeners.proxy_protocol,
+                docs_hosts: listeners.docs_hosts,
                 pod_name,
                 pod_namespace,
                 endpoints,
@@ -1233,6 +1235,7 @@ struct Listeners {
     decision: SocketAddr,
     mesh: SocketAddr,
     proxy_protocol: bool,
+    docs_hosts: Vec<RouteHost>,
 }
 
 /// `GATEWAY_LISTEN`, `GATEWAY_INTERNAL_LISTEN`, `GATEWAY_PROBE_LISTEN`, `GATEWAY_DECISION_LISTEN`
@@ -1277,7 +1280,7 @@ fn listeners(collector: &mut Collector, args: &GatewayArgs) -> Option<Listeners>
         ("GATEWAY_PROBE_LISTEN", probe),
     );
     let mesh = mesh_listener(collector, args, [public, internal, probe, decision]);
-    let proxy_protocol = proxy_protocol(collector, args);
+    let (proxy_protocol, docs_hosts) = public_options(collector, args);
     Some(Listeners {
         public: public?,
         internal: internal?,
@@ -1285,7 +1288,39 @@ fn listeners(collector: &mut Collector, args: &GatewayArgs) -> Option<Listeners>
         decision: decision?,
         mesh: mesh?,
         proxy_protocol: proxy_protocol?,
+        docs_hosts: docs_hosts?,
     })
+}
+
+/// `GATEWAY_PROXY_PROTOCOL` and `GATEWAY_DOCS_HOSTS`: the options of the public listener.
+fn public_options(
+    collector: &mut Collector,
+    args: &GatewayArgs,
+) -> (Option<bool>, Option<Vec<RouteHost>>) {
+    let proxy_protocol = proxy_protocol(collector, args);
+    let docs_hosts = collector.collect(
+        "GATEWAY_DOCS_HOSTS",
+        docs_hosts(args.gateway_docs_hosts.as_deref()),
+    );
+    (proxy_protocol, docs_hosts)
+}
+
+/// `GATEWAY_DOCS_HOSTS`: comma-separated route hosts, trimmed, empty entries and repeats left out
+/// (default none).
+fn docs_hosts(raw: Option<&str>) -> Parsed<Vec<RouteHost>> {
+    let mut hosts: Vec<RouteHost> = Vec::new();
+    for entry in raw.unwrap_or_default().split(',').map(str::trim) {
+        if entry.is_empty() {
+            continue;
+        }
+        let host = RouteHost::new(entry).map_err(|_invalid| {
+            "must be a comma-separated list of lower-case host names without a port".to_owned()
+        })?;
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
 }
 
 /// `GATEWAY_PROXY_PROTOCOL`: whether the public listener expects a Proxy Protocol v2 header

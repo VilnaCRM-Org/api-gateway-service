@@ -406,6 +406,34 @@ fn drops_the_servers_of_an_operation() {
 }
 
 #[test]
+fn drops_the_callbacks_of_an_operation_and_the_components_only_they_reach() {
+    let assembled = only_core_get_a(json!({
+        "paths": {"/a": {"get": {
+            "callbacks": {
+                "done": {"$ref": "#/components/callbacks/Done"},
+                "inline": {"{$request.body#/url}": {"post": {"requestBody": {
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Event"}}}
+                }}}}
+            },
+            "responses": {"200": {"description": "ok"}}
+        }}},
+        "components": {
+            "callbacks": {"Done": {"{$request.body#/url}": {"post": {}}}},
+            "schemas": {"Event": {"type": "object"}}
+        }
+    }));
+
+    assert_eq!(
+        assembled["paths"]["/a"]["get"],
+        json!({"responses": {"200": {"description": "ok"}}, "tags": ["core"], "security": bearer()})
+    );
+    assert_eq!(
+        assembled["components"],
+        json!({"securitySchemes": security_schemes()})
+    );
+}
+
+#[test]
 fn moves_the_parameters_of_a_path_item_into_its_operations() {
     let assembled = assembled_json(
         vec![document(

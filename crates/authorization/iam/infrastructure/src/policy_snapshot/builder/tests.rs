@@ -12,6 +12,7 @@ mod derived_audit;
 mod history;
 mod openapi_document;
 mod revocation_tombstone;
+mod route_table_version;
 mod size;
 mod support;
 mod touch;
