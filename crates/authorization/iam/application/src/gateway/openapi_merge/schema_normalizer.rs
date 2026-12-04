@@ -138,18 +138,15 @@ fn rewrite_nullable(members: &mut Members) {
         return;
     };
     members.shift_remove("nullable");
-    if nullable && members.contains_key("type") {
-        add_null_type(members);
+    if nullable && let Some(kind) = members.get_mut("type") {
+        add_null_type(kind);
         add_null_enum(members);
     }
 }
 
-/// Adds `"null"` to the `type` of the schema: a single type becomes a list of two, a list gains it
+/// Adds `"null"` to the `type` of a schema: a single type becomes a list of two, a list gains it
 /// once. A type of any other shape is kept.
-fn add_null_type(members: &mut Members) {
-    let Some(kind) = members.get_mut("type") else {
-        return;
-    };
+fn add_null_type(kind: &mut ConstValue) {
     if let ConstValue::String(name) = kind {
         *kind = ConstValue::List(vec![
             ConstValue::String(std::mem::take(name)),

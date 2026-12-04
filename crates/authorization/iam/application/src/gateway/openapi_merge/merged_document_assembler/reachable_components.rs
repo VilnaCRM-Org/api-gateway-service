@@ -55,8 +55,7 @@ where
 
 /// The reached entries of the component map `entries` of `kind`, or `None` when none is reached.
 fn reached_entries(reached: &Reached, kind: Name, entries: Value) -> Option<(Name, Value)> {
-    let names = reached.get(kind.as_str())?;
-    let Value::Object(entries) = entries else {
+    let (Some(names), Value::Object(entries)) = (reached.get(kind.as_str()), entries) else {
         return None;
     };
     let kept: Object = entries

@@ -530,3 +530,20 @@ fn an_openapi_manifest_and_chunk_belong_to_their_service_and_document_only() {
     assert!(!chunk.belongs_to(&chunk_key(&service, &other_document)));
     assert!(!chunk.belongs_to(&StateKey::OpenApiManifest(service)));
 }
+
+#[test]
+fn the_test_codec_names_an_openapi_manifest_by_its_document() {
+    use crate::port::state_record_codec::StateRecordCodec as _;
+    use crate::state::fakes::TextCodec;
+
+    let manifest = PolicyState::OpenApiManifest(OpenApiDocumentManifest {
+        service: ServiceName::new("core").unwrap(),
+        document: ChunkId::new("0a0b").unwrap(),
+        chunks: vec![ChunkId::new("00ff").unwrap()],
+    });
+
+    let text = TextCodec.encode(&manifest).unwrap();
+
+    assert!(text.starts_with("openapi manifest 0a0b "), "{text}");
+    assert!(text.contains("00ff"), "{text}");
+}

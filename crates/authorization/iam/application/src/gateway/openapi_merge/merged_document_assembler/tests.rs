@@ -541,6 +541,30 @@ fn a_parameter_overrides_a_shared_one_only_with_the_same_name_and_location() {
 }
 
 #[test]
+fn keeps_a_parameter_that_is_not_an_object_without_overriding_or_being_overridden() {
+    let assembled = assembled_json(
+        vec![document(
+            "core",
+            json!({"paths": {"/a": {
+                "parameters": ["shared", 1, {"name": "x", "in": "query"}],
+                "get": {"parameters": ["own", {"name": "x", "in": "query", "required": true}]}
+            }}}),
+        )],
+        &[("core", HttpMethod::Get, "/a", AUTHENTICATED)],
+    );
+
+    assert_eq!(
+        assembled["paths"]["/a"]["get"]["parameters"],
+        json!([
+            "shared",
+            1,
+            "own",
+            {"name": "x", "in": "query", "required": true}
+        ])
+    );
+}
+
+#[test]
 fn merges_the_reached_components_of_the_services_and_reports_unresolved_references() {
     let merged = assemble(
         vec![
@@ -863,6 +887,27 @@ fn a_discriminator_without_a_mapping_map_reaches_nothing() {
             "schema": {"discriminator": {"propertyName": "kind", "mapping": "Cat"}}
         }}}}}}},
         "components": {"schemas": {"Cat": {}}}
+    }));
+
+    assert_eq!(
+        assembled["components"],
+        json!({"securitySchemes": security_schemes()})
+    );
+}
+
+#[test]
+fn a_reference_into_a_missing_or_non_map_component_kind_reaches_nothing() {
+    let assembled = only_core_get_a(json!({
+        "paths": {"/a": {"get": {
+            "requestBody": {"$ref": "#/components/requestBodies/Body"},
+            "responses": {
+                "200": {"$ref": "#/components/responses/Ok"},
+                "400": {"content": {"application/json": {
+                    "examples": {"e": {"$ref": "#/components/examples/E"}}
+                }}}
+            }
+        }}},
+        "components": {"responses": "not a map", "requestBodies": ["Body"], "schemas": {"S": {}}}
     }));
 
     assert_eq!(
