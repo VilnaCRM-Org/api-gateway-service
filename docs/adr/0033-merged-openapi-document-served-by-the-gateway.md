@@ -34,7 +34,7 @@ IAM publishes the documents and the gateway composes one merged document per doc
 
 ### Conflict rules
 
-- Components: every component of every kind (schemas, responses, parameters, examples, requestBodies, headers, links, callbacks, pathItems) is renamed `{service}.{Name}`, which the OpenAPI component-name pattern allows, and every internal `$ref` to it is rewritten at any depth, for example `#/components/schemas/Project` of `core` becomes `#/components/schemas/core.Project`. Prefixing every name removes every clash without conditional logic. A `$ref` that is not internal or names a missing component is left unchanged and logged.
+- Components: every component of every kind (schemas, responses, parameters, examples, requestBodies, headers, links, callbacks, pathItems) is renamed `{service}.{Name}`, which the OpenAPI component-name pattern allows, and every internal `$ref` to it is rewritten at any depth, for example `#/components/schemas/Project` of `core` becomes `#/components/schemas/core.Project`. Prefixing every name removes every clash without conditional logic. A `$ref` that is not internal or names a missing component is left unchanged and logged. A service contributes only the components its included operations reach through `$ref` members and discriminator mappings, followed transitively, so the anonymously served document discloses no component of an operation no route exposes; `callbacks`, `pathItems` and unknown component kinds, which can describe whole operations, are dropped, as is a root `webhooks`.
 - Tags: one tag per service, named after the service; each operation carries only its service's tag.
 - Servers: `servers` is `[{url: "https://{host}"}]` for the docs host; the services' own `servers` are dropped.
 - Security: the services' own `securitySchemes` are dropped and the document declares one scheme, `bearerAuth` (`http`, `bearer`, bearer format `JWT`). An operation behind an anonymous route carries `security: []`; every other operation carries `[{bearerAuth: []}]`.
@@ -54,7 +54,7 @@ IAM publishes the documents and the gateway composes one merged document per doc
 - Component names in the merged document differ from the names in each service's own document (`core.Project`, not `Project`); generated clients see the prefixed names.
 - A host must be listed in `GATEWAY_DOCS_HOSTS` to serve the document; on a docs host the upstreams' own `/api/docs` paths are no longer reachable through the gateway, so a host whose upstream serves its own viewer (the iam host) should not be listed.
 - 3.0 constructs other than `nullable` and the boolean exclusive bounds stay as written and may not be valid 3.1; service teams are told to publish 3.1.
-- Evidence: unit tests of the prefixer, the normaliser and the assembler, integration tests of the state rows, the snapshot decoding and the docs endpoints (200, 304, `HEAD`, 503 `iam_stale`, 503 `docs_unavailable`, a non-docs host routed as before), and the e2e scenarios of `features/iam_gateway_docs.feature`.
+- Evidence: unit tests of the prefixer, the normaliser and the assembler, integration tests of the state rows, the snapshot decoding and the docs endpoints (200, 304, `HEAD`, 503 `iam_stale`, 503 `docs_unavailable`, a non-docs host routed as before), and the end-to-end scenarios of the gateway docs feature that Story 2.7 of issue #27 adds.
 
 ## Alternatives considered
 

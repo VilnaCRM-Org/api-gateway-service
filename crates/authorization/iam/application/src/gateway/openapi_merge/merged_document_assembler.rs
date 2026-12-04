@@ -7,8 +7,11 @@ use async_graphql::indexmap::IndexMap;
 use async_graphql::{Name, Value};
 use iam_domain::{HttpMethod, RouteHost, ServiceName};
 
+use self::reachable_components::reachable_components;
 use super::component_prefixer::ComponentPrefixer;
 use super::schema_normalizer::SchemaNormalizer;
+
+mod reachable_components;
 
 /// The `OpenAPI` version the merged document declares.
 const OPENAPI_VERSION: &str = "3.1.0";
@@ -97,8 +100,12 @@ pub struct MergedDocument {
 /// service's tag and the security of its route, and inherits the parameters of its path item; the
 /// services' own `info`, `servers`, `tags`, `security` and security schemes are dropped for the
 /// host's own. Operations of different services on the same path share one path item; when two
-/// services document the same method on the same path, the first service keeps it. The services are
-/// taken in the order given, so the document is deterministic for a deterministic input.
+/// services document the same method on the same path, the first service keeps it. A service
+/// contributes only the components its included operations reach, transitively, of the kinds
+/// `schemas`, `responses`, `parameters`, `examples`, `requestBodies`, `headers` and `links`; its
+/// `callbacks`, `pathItems` and unknown kinds, which could describe operations no route exposes, are
+/// dropped, as is a root `webhooks`. The services are taken in the order given, so the document is
+/// deterministic for a deterministic input.
 #[derive(Debug, Clone)]
 pub struct MergedDocumentAssembler {
     host: RouteHost,
@@ -161,21 +168,34 @@ impl Parts {
         if operations.is_empty() {
             return;
         }
-        for (path, method, operation) in operations {
+        let included: Vec<(Name, Name, Value)> = operations
+            .into_iter()
+            .filter(|(path, method, _)| !self.has_operation(path, method))
+            .collect();
+        if let Some(Value::Object(components)) = root.shift_remove("components") {
+            self.add_components(reachable_components(
+                components,
+                included.iter().map(|(_, _, operation)| operation),
+            ));
+        }
+        for (path, method, operation) in included {
             self.paths
                 .entry(path)
                 .or_default()
-                .entry(method)
-                .or_insert(operation);
-        }
-        if let Some(Value::Object(components)) = root.shift_remove("components") {
-            self.add_components(components);
+                .insert(method, operation);
         }
         self.tags.push(object([("name", text(service.as_str()))]));
         if !prefixed.unresolved_references.is_empty() {
             self.unresolved_references
                 .insert(service, prefixed.unresolved_references);
         }
+    }
+
+    /// Whether an earlier service already documents `method` on `path`.
+    fn has_operation(&self, path: &Name, method: &Name) -> bool {
+        self.paths
+            .get(path)
+            .is_some_and(|item| item.contains_key(method))
     }
 
     /// Adds the entries of each component map; a member that is not a map is dropped.
