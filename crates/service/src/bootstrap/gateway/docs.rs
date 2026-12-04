@@ -10,7 +10,14 @@
 //! A document above [`MAX_DOCUMENT_BYTES`] is never served: it is logged and answered 503
 //! `docs_unavailable`. The viewer of the document, at `/api/docs` and `/api/docs/{*file}`, is
 //! answered by [`viewer`] (Story 2.6).
+//!
+//! Every document is stored with its gzip and br encodings as well, built with it off the request
+//! path; each representation has its own strong `ETag`, and a request receives the one that
+//! [`encoding::negotiate`] picks from its `Accept-Encoding`, with `Vary: Accept-Encoding`
+//! (Story 2.8). Every compression is counted by [`DocsCatalog::compressions`] and the metric
+//! [`COMPRESSIONS_METRIC`], so that a request is seen to compress nothing.
 
+pub mod encoding;
 pub mod viewer;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +28,8 @@ use std::time::Duration;
 use arc_swap::ArcSwapOption;
 use axum::body::{Body, Bytes};
 use axum::http::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
+    ACCEPT_ENCODING, ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
+    IF_NONE_MATCH, RETRY_AFTER, VARY,
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -38,6 +46,7 @@ use sha2::{Digest as _, Sha256};
 use shared_application::http::Problem;
 use tokio::sync::watch;
 
+use self::encoding::Encoding;
 use self::viewer::DocsPath;
 use crate::bootstrap::TaskSupervisor;
 
@@ -49,6 +58,9 @@ pub const MAX_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
 
 /// The `type` of the 503 problem of a docs host whose document cannot be served.
 pub const TYPE_DOCS_UNAVAILABLE: &str = "/problems/docs_unavailable";
+
+/// The counter of the encodings the prebuild compressed: one per stored gzip or br encoding.
+pub const COMPRESSIONS_METRIC: &str = "gateway_docs_compressions_total";
 
 /// The name of the task that prebuilds the documents.
 pub const PREBUILD_TASK: &str = "gateway-docs-prebuild";
@@ -78,16 +90,17 @@ impl BuildKey {
     }
 }
 
-/// A document that can be served: its body and its strong `ETag`, as text and as a header value.
+/// One representation of a document: its bytes and its strong `ETag`, as text and as a header
+/// value.
 #[derive(Debug)]
-struct Ready {
+struct Representation {
     body: Bytes,
     tag: String,
     etag: HeaderValue,
 }
 
-impl Ready {
-    /// The document of `body`, with the sha256 of the bytes as its strong `ETag`.
+impl Representation {
+    /// The representation of `body`, with the sha256 of the bytes as its strong `ETag`.
     fn of(body: Vec<u8>) -> Option<Self> {
         let tag = etag_of(&body);
         let etag = HeaderValue::from_str(&tag).ok()?;
@@ -99,11 +112,34 @@ impl Ready {
     }
 }
 
+/// A document that can be served: the document as built and its stored encodings.
+#[derive(Debug)]
+struct Ready {
+    identity: Representation,
+    gzip: Option<Representation>,
+    br: Option<Representation>,
+}
+
+impl Ready {
+    /// The stored representation of `encoding` and its encoding; the document as built when that
+    /// encoding is not stored.
+    fn representation(&self, encoding: Encoding) -> (&Representation, Encoding) {
+        let stored = match encoding {
+            Encoding::Identity => None,
+            Encoding::Gzip => self.gzip.as_ref(),
+            Encoding::Br => self.br.as_ref(),
+        };
+        stored.map_or((&self.identity, Encoding::Identity), |stored| {
+            (stored, encoding)
+        })
+    }
+}
+
 /// The prebuilt document of one docs host.
 #[derive(Debug)]
 enum Prebuilt {
     /// The document can be served.
-    Ready(Ready),
+    Ready(Box<Ready>),
     /// The document is above the size cap.
     Unavailable,
 }
@@ -122,6 +158,7 @@ pub struct DocsCatalog {
     max_bytes: usize,
     built: ArcSwapOption<Built>,
     builds: AtomicU64,
+    compressions: AtomicU64,
 }
 
 impl DocsCatalog {
@@ -133,6 +170,7 @@ impl DocsCatalog {
             max_bytes: MAX_DOCUMENT_BYTES,
             built: ArcSwapOption::const_empty(),
             builds: AtomicU64::new(0),
+            compressions: AtomicU64::new(0),
         }
     }
 
@@ -159,6 +197,13 @@ impl DocsCatalog {
     #[must_use]
     pub fn builds(&self) -> u64 {
         self.builds.load(Ordering::Acquire)
+    }
+
+    /// How many encodings of documents were compressed: two per document built, and none per
+    /// request.
+    #[must_use]
+    pub fn compressions(&self) -> u64 {
+        self.compressions.load(Ordering::Acquire)
     }
 
     /// Builds the documents of every docs host from `snapshot` and swaps them in, unless the
@@ -201,10 +246,11 @@ impl DocsCatalog {
         let merged = MergedDocumentAssembler::new(host.clone())
             .assemble(documents.iter().cloned(), &coverage);
         log_unresolved(host, &merged.unresolved_references);
-        let body = serde_json::to_vec(&merged.document)
+        let ready = serde_json::to_vec(&merged.document)
             .ok()
-            .filter(|body| body.len() <= self.max_bytes);
-        body.and_then(Ready::of).map_or_else(
+            .filter(|body| body.len() <= self.max_bytes)
+            .and_then(|body| self.ready(body));
+        ready.map_or_else(
             || {
                 tracing::error!(
                     metric = "gateway_docs_unavailable",
@@ -214,8 +260,33 @@ impl DocsCatalog {
                 );
                 Prebuilt::Unavailable
             },
-            Prebuilt::Ready,
+            |ready| Prebuilt::Ready(Box::new(ready)),
         )
+    }
+
+    /// The document of `body` with its gzip and br encodings.
+    fn ready(&self, body: Vec<u8>) -> Option<Ready> {
+        let gzip = self.compress(encoding::gzip, &body);
+        let br = self.compress(encoding::br, &body);
+        Some(Ready {
+            identity: Representation::of(body)?,
+            gzip,
+            br,
+        })
+    }
+
+    /// The representation `compress` makes of `body`, counted as one compression.
+    fn compress(
+        &self,
+        compress: fn(&[u8]) -> Option<Vec<u8>>,
+        body: &[u8],
+    ) -> Option<Representation> {
+        self.compressions.fetch_add(1, Ordering::AcqRel);
+        tracing::debug!(
+            metric = COMPRESSIONS_METRIC,
+            "an encoding of the merged OpenAPI document was compressed"
+        );
+        compress(body).and_then(Representation::of)
     }
 
     /// The answer of `host` to the request `parts` for `target` decided on `snapshot`: the merged
@@ -241,7 +312,7 @@ impl DocsCatalog {
     }
 
     /// The answer of `host` to a request for [`DOCUMENT_PATH`] decided on `snapshot`: the prebuilt
-    /// document, 304 when `If-None-Match` names its `ETag`, 405 for a method other than `GET` and
+    /// representation that `Accept-Encoding` picks, 304 when `If-None-Match` names its `ETag`, 405 for a method other than `GET` and
     /// `HEAD`, and 503 `docs_unavailable` when no document of the snapshot can be served.
     #[must_use]
     pub fn answer(
@@ -339,26 +410,37 @@ fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
         .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
 }
 
-/// The document: 304 without a body when `If-None-Match` names its `ETag`, otherwise 200 with the
-/// body, which a `HEAD` request receives without the bytes.
+/// The representation of the document that `Accept-Encoding` picks: 304 without a body when
+/// `If-None-Match` names its `ETag`, otherwise 200 with its bytes, which a `HEAD` request receives
+/// without the bytes. Either answer varies by `Accept-Encoding`.
 fn document(ready: &Ready, head: bool, headers: &HeaderMap) -> Response {
-    let Ready { body, tag, etag } = ready;
-    let mut response = if not_modified(headers, tag) {
+    let (representation, encoding) = ready.representation(encoding::negotiate(headers));
+    let mut response = if not_modified(headers, &representation.tag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let mut response = if head {
-            Response::new(Body::empty())
-        } else {
-            Response::new(Body::from(body.clone()))
-        };
-        let answer = response.headers_mut();
-        answer.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        answer.insert(CONTENT_LENGTH, HeaderValue::from(body.len()));
-        response
+        content(representation, encoding, head)
     };
     let answer = response.headers_mut();
-    answer.insert(ETAG, etag.clone());
+    answer.insert(ETAG, representation.etag.clone());
     answer.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    answer.insert(VARY, HeaderValue::from_name(ACCEPT_ENCODING));
+    response
+}
+
+/// 200 with `representation`, encoded with `encoding`, without its bytes for a `HEAD` request.
+fn content(representation: &Representation, encoding: Encoding, head: bool) -> Response {
+    let body = &representation.body;
+    let mut response = if head {
+        Response::new(Body::empty())
+    } else {
+        Response::new(Body::from(body.clone()))
+    };
+    let answer = response.headers_mut();
+    answer.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    answer.insert(CONTENT_LENGTH, HeaderValue::from(body.len()));
+    if let Some(coding) = encoding.content_encoding() {
+        answer.insert(CONTENT_ENCODING, HeaderValue::from_static(coding));
+    }
     response
 }
 

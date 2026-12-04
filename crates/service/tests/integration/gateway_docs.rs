@@ -1,8 +1,9 @@
-//! The merged `OpenAPI` document and its viewer on the docs hosts of the public listener (Stories 2.5
-//! and 2.6 of issue #27, ADR 0033) in process: a real [`Pipeline`] with a [`DocsCatalog`] over a snapshot double that the
+//! The merged `OpenAPI` document, its stored encodings and its viewer on the docs hosts of the
+//! public listener (Stories 2.5, 2.6 and 2.8 of issue #27, ADR 0033) in process: a real [`Pipeline`] with a [`DocsCatalog`] over a snapshot double that the
 //! tests replace, the prebuild task of production, and a forwarder that counts what reaches the
 //! upstreams.
 
+use std::io::Read as _;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,9 +11,10 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::header::{ETAG, IF_NONE_MATCH};
+use axum::http::header::{ACCEPT_ENCODING, ETAG, IF_NONE_MATCH};
 use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use flate2::read::GzDecoder;
 use http_body_util::BodyExt as _;
 use iam_application::{
     FreshnessState, PolicyVersionBoard, RateLimitGate, RateLimitPorts, RateStoreBounds,
@@ -29,7 +31,10 @@ use iam_infrastructure::{
     CachingTokenRepository, MokaTokenMemo, SnapshotRevocationView, TokenMemoSettings,
 };
 use serde_json::{Value as Json, json};
-use service::bootstrap::gateway::docs::{DocsCatalog, TYPE_DOCS_UNAVAILABLE, prebuild};
+use service::bootstrap::gateway::docs::{
+    COMPRESSIONS_METRIC, DocsCatalog, TYPE_DOCS_UNAVAILABLE, prebuild,
+};
+use service::bootstrap::gateway::metrics::{Metrics, Plane};
 use service::bootstrap::gateway::pipeline::{
     ClientAddress, Pipeline, TYPE_RATE_LIMITED, UnauditedCommands, router,
 };
@@ -50,6 +55,8 @@ use test_support::seed::TestRng;
 use test_support::upstream::upstream;
 use tokio::sync::watch;
 use tower::ServiceExt as _;
+use tracing_subscriber::Registry;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 const DOCS: &str = "docs.example.test";
 const OTHER: &str = "api.example.test";
@@ -740,4 +747,165 @@ async fn a_stale_snapshot_is_a_503_iam_stale_for_the_viewer() {
 
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(problem_type(response).await, "/problems/iam_stale");
+}
+
+/// A request for the document on the docs host with `Accept-Encoding: accept` and, when given,
+/// `If-None-Match: tag`.
+fn encoded_request(method: Method, accept: &str, tag: Option<&str>) -> Request<Body> {
+    let mut request = docs_request(method, DOCS);
+    let headers = request.headers_mut();
+    headers.insert(ACCEPT_ENCODING, accept.parse().unwrap());
+    if let Some(tag) = tag {
+        headers.insert(IF_NONE_MATCH, tag.parse().unwrap());
+    }
+    request
+}
+
+fn decoded(encoding: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::new();
+    match encoding {
+        "gzip" => GzDecoder::new(bytes).read_to_end(&mut decoded),
+        _ => brotli::Decompressor::new(bytes, 4096).read_to_end(&mut decoded),
+    }
+    .unwrap();
+    decoded
+}
+
+#[tokio::test]
+async fn accept_encoding_br_and_gzip_gets_the_br_bytes_of_the_identity_body() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+    let identity = bytes_of(gateway.send(docs_request(Method::GET, DOCS)).await).await;
+
+    let response = gateway
+        .send(encoded_request(Method::GET, "br, gzip", None))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "content-encoding").as_deref(), Some("br"));
+    assert_eq!(
+        header(&response, "vary").as_deref(),
+        Some("accept-encoding")
+    );
+    assert_eq!(
+        header(&response, "content-type").as_deref(),
+        Some("application/json")
+    );
+    let length = header(&response, "content-length").unwrap();
+    let body = bytes_of(response).await;
+    assert_eq!(length, body.len().to_string());
+    assert_eq!(decoded("br", &body), identity);
+    let document: Json = serde_json::from_slice(&identity).unwrap();
+    assert_eq!(document, expected(true));
+    assert_eq!(gateway.forwarded(), 0);
+}
+
+#[tokio::test]
+async fn br_refused_with_q_zero_gets_gzip_and_no_stored_coding_gets_the_identity_body() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+    let identity = bytes_of(gateway.send(docs_request(Method::GET, DOCS)).await).await;
+
+    let gzip = gateway
+        .send(encoded_request(Method::GET, "gzip;q=1, br;q=0", None))
+        .await;
+    assert_eq!(gzip.status(), StatusCode::OK);
+    assert_eq!(header(&gzip, "content-encoding").as_deref(), Some("gzip"));
+    assert_eq!(decoded("gzip", &bytes_of(gzip).await), identity);
+
+    let unsupported = gateway
+        .send(encoded_request(Method::GET, "deflate, zstd", None))
+        .await;
+    assert_eq!(unsupported.status(), StatusCode::OK);
+    assert_eq!(header(&unsupported, "content-encoding"), None);
+    assert_eq!(
+        header(&unsupported, "vary").as_deref(),
+        Some("accept-encoding")
+    );
+    assert_eq!(bytes_of(unsupported).await, identity);
+
+    let none = gateway.send(docs_request(Method::GET, DOCS)).await;
+    assert_eq!(header(&none, "content-encoding"), None);
+    assert_eq!(header(&none, "vary").as_deref(), Some("accept-encoding"));
+}
+
+#[tokio::test]
+async fn if_none_match_gets_304_only_for_the_etag_of_the_chosen_representation() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+    let identity_tag =
+        header(&gateway.send(docs_request(Method::GET, DOCS)).await, "etag").unwrap();
+    let br_tag = header(
+        &gateway.send(encoded_request(Method::GET, "br", None)).await,
+        "etag",
+    )
+    .unwrap();
+    assert_ne!(br_tag, identity_tag);
+
+    let same = gateway
+        .send(encoded_request(Method::GET, "br", Some(&br_tag)))
+        .await;
+    assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(header(&same, "etag"), Some(br_tag.clone()));
+    assert_eq!(header(&same, "vary").as_deref(), Some("accept-encoding"));
+    assert_eq!(bytes_of(same).await, Vec::<u8>::new());
+
+    let other = gateway
+        .send(encoded_request(Method::GET, "br", Some(&identity_tag)))
+        .await;
+    assert_eq!(other.status(), StatusCode::OK);
+    assert_eq!(header(&other, "content-encoding").as_deref(), Some("br"));
+    assert_eq!(header(&other, "etag"), Some(br_tag));
+
+    let head = gateway
+        .send(encoded_request(Method::HEAD, "gzip", None))
+        .await;
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(header(&head, "content-encoding").as_deref(), Some("gzip"));
+    assert_eq!(bytes_of(head).await, Vec::<u8>::new());
+}
+
+#[tokio::test]
+async fn many_requests_for_the_same_document_compress_nothing() {
+    let metrics = Arc::new(Metrics::new());
+    let _subscriber = tracing::subscriber::set_default(Registry::default().with(metrics.layer()));
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+    let built = format!("{COMPRESSIONS_METRIC} 2");
+    assert_eq!(gateway.catalog.compressions(), 2, "gzip and br, once");
+    assert!(
+        metrics
+            .render(Plane::Gateway)
+            .lines()
+            .any(|line| line == built),
+        "{}",
+        metrics.render(Plane::Gateway)
+    );
+
+    for accept in [
+        "br",
+        "gzip",
+        "br, gzip",
+        "identity",
+        "gzip;q=1, br;q=0",
+        "*",
+    ] {
+        for _ in 0..16 {
+            let response = gateway
+                .send(encoded_request(Method::GET, accept, None))
+                .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            bytes_of(response).await;
+        }
+    }
+
+    assert_eq!(gateway.catalog.compressions(), 2, "no request compressed");
+    assert!(
+        metrics
+            .render(Plane::Gateway)
+            .lines()
+            .any(|line| line == built),
+        "{}",
+        metrics.render(Plane::Gateway)
+    );
 }

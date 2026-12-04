@@ -1,13 +1,16 @@
+use std::io::Read as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::http::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
+    ACCEPT_ENCODING, ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
+    IF_NONE_MATCH, RETRY_AFTER, VARY,
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
+use flate2::read::GzDecoder;
 use http_body_util::BodyExt as _;
 use iam_application::PolicyVersionBoard;
 use iam_domain::{
@@ -573,4 +576,177 @@ async fn the_task_is_started_only_for_a_catalogue_with_a_docs_host() {
     super::spawn_prebuild(&mut tasks, &Arc::new(catalog()), view, versions);
     assert_eq!(tasks.len(), 1);
     assert_eq!(PREBUILD_TASK, "gateway-docs-prebuild");
+}
+
+fn accepting(encodings: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_str(encodings).unwrap());
+    headers
+}
+
+fn decoded(encoding: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::new();
+    match encoding {
+        "gzip" => GzDecoder::new(bytes).read_to_end(&mut decoded),
+        _ => brotli::Decompressor::new(bytes, 4096).read_to_end(&mut decoded),
+    }
+    .unwrap();
+    decoded
+}
+
+/// The identity body of the document of `two_services(7)`, built by `catalog`.
+async fn identity_body(catalog: &DocsCatalog, snapshot: &dyn PolicySnapshot) -> Vec<u8> {
+    body_of(get(catalog, snapshot, &HeaderMap::new())).await
+}
+
+#[tokio::test]
+async fn br_is_served_to_a_request_that_accepts_br_and_gzip() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+    let identity = identity_body(&catalog, &snapshot).await;
+
+    let response = get(&catalog, &snapshot, &accepting("br, gzip"));
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, CONTENT_ENCODING), Some("br"));
+    assert_eq!(header(&response, VARY), Some("accept-encoding"));
+    assert_eq!(header(&response, CONTENT_TYPE), Some("application/json"));
+    assert_eq!(header(&response, CACHE_CONTROL), Some("no-cache"));
+    let etag = header(&response, ETAG).unwrap().to_owned();
+    let length = header(&response, CONTENT_LENGTH).unwrap().to_owned();
+    let body = body_of(response).await;
+    assert_eq!(etag, quoted_sha256(&body));
+    assert_ne!(etag, quoted_sha256(&identity));
+    assert_eq!(length, body.len().to_string());
+    assert_eq!(decoded("br", &body), identity);
+}
+
+#[tokio::test]
+async fn gzip_is_served_when_br_is_refused_with_q_zero() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+    let identity = identity_body(&catalog, &snapshot).await;
+
+    let response = get(&catalog, &snapshot, &accepting("gzip;q=1, br;q=0"));
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, CONTENT_ENCODING), Some("gzip"));
+    assert_eq!(header(&response, VARY), Some("accept-encoding"));
+    let etag = header(&response, ETAG).unwrap().to_owned();
+    let body = body_of(response).await;
+    assert_eq!(etag, quoted_sha256(&body));
+    assert_eq!(decoded("gzip", &body), identity);
+}
+
+#[tokio::test]
+async fn the_identity_body_is_served_without_content_encoding_when_nothing_stored_is_accepted() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+    let identity = identity_body(&catalog, &snapshot).await;
+
+    for headers in [
+        HeaderMap::new(),
+        accepting("deflate, zstd"),
+        accepting("*;q=0"),
+    ] {
+        let response = get(&catalog, &snapshot, &headers);
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(header(&response, CONTENT_ENCODING), None);
+        assert_eq!(header(&response, VARY), Some("accept-encoding"));
+        assert_eq!(
+            header(&response, ETAG).map(str::to_owned),
+            Some(quoted_sha256(&identity))
+        );
+        assert_eq!(body_of(response).await, identity);
+    }
+}
+
+#[tokio::test]
+async fn a_representation_etag_is_304_only_for_the_same_representation() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+    let br_etag = header(&get(&catalog, &snapshot, &accepting("br")), ETAG)
+        .unwrap()
+        .to_owned();
+    let identity_etag = quoted_sha256(&identity_body(&catalog, &snapshot).await);
+
+    let mut same = accepting("br");
+    same.insert(IF_NONE_MATCH, HeaderValue::from_str(&br_etag).unwrap());
+    let response = get(&catalog, &snapshot, &same);
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(header(&response, ETAG), Some(br_etag.as_str()));
+    assert_eq!(header(&response, VARY), Some("accept-encoding"));
+    assert_eq!(header(&response, CONTENT_ENCODING), None);
+    assert_eq!(body_of(response).await, Vec::<u8>::new());
+
+    let mut other = accepting("br");
+    other.insert(
+        IF_NONE_MATCH,
+        HeaderValue::from_str(&identity_etag).unwrap(),
+    );
+    let response = get(&catalog, &snapshot, &other);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, CONTENT_ENCODING), Some("br"));
+    assert_eq!(header(&response, ETAG), Some(br_etag.as_str()));
+
+    let mut identity = HeaderMap::new();
+    identity.insert(IF_NONE_MATCH, HeaderValue::from_str(&br_etag).unwrap());
+    assert_eq!(get(&catalog, &snapshot, &identity).status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_head_request_gets_the_headers_of_the_chosen_representation() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+    let full = get(&catalog, &snapshot, &accepting("gzip"));
+    let (etag, length) = (
+        header(&full, ETAG).unwrap().to_owned(),
+        header(&full, CONTENT_LENGTH).unwrap().to_owned(),
+    );
+
+    let response = catalog.answer(&snapshot, DOCS, &Method::HEAD, &accepting("gzip"));
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, CONTENT_ENCODING), Some("gzip"));
+    assert_eq!(header(&response, ETAG), Some(etag.as_str()));
+    assert_eq!(header(&response, CONTENT_LENGTH), Some(length.as_str()));
+    assert_eq!(body_of(response).await, Vec::<u8>::new());
+}
+
+#[tokio::test]
+async fn the_encodings_are_compressed_once_per_build_and_never_per_request() {
+    let snapshot = two_services(7);
+    let catalog = DocsCatalog::new(vec![host(DOCS), host(OTHER)]);
+    assert_eq!(catalog.compressions(), 0);
+
+    catalog.refresh(&snapshot);
+    assert_eq!(catalog.compressions(), 4, "gzip and br of each docs host");
+
+    for encodings in ["br", "gzip", "identity", "br;q=0, gzip;q=0", "*"] {
+        for _ in 0..8 {
+            let response = get(&catalog, &snapshot, &accepting(encodings));
+            assert_eq!(response.status(), StatusCode::OK);
+            body_of(response).await;
+        }
+    }
+    assert_eq!(catalog.compressions(), 4, "no request compressed");
+
+    assert!(!catalog.refresh(&two_services(8)));
+    assert_eq!(catalog.compressions(), 4, "nothing rebuilt");
+}
+
+#[test]
+fn a_document_above_the_cap_is_not_compressed() {
+    let catalog = catalog().capped(1);
+
+    catalog.refresh(&two_services(7));
+
+    assert_eq!(catalog.builds(), 1);
+    assert_eq!(catalog.compressions(), 0);
 }

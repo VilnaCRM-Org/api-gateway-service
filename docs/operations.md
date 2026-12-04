@@ -813,6 +813,7 @@ A label value is a word of 1 to 64 ASCII letters, digits, `_` or `-` that is not
 | `access_log_dropped_total` | counter | `lane`, `class` | Access records that were dropped. | page on any growth of the audit lane, warn on sustained growth of the ordinary lane |
 | `upstream_rtt_seconds` | histogram | `zone` | Time from the upstream write to the response headers, by the zone of the endpoint (`unknown` when it reports none). | trend; compare the zones |
 | `upstream_cross_zone_ratio` | gauge | none | Share of the upstream attempts that went to another zone than the pod's, over the attempts whose zones are both known. | warn above 0.1 for 15 minutes |
+| `gateway_docs_compressions_total` | counter | none | Encodings of the merged `OpenAPI` documents of the docs hosts compressed by the prebuild: one gzip and one br per document built, never one per request (Story 2.8 of issue #27, FR-27). | none; it grows only with the document rebuilds, so growth without a published snapshot change means a request compresses |
 | `outbox_oldest_unpublished_seconds` | gauge | none | Age of the oldest outbox row that the relay has not published, sampled by the leading relay once per second; 0 when nothing waits. | warn above 5 seconds, page above 30 seconds |
 | `relay_published_offset` | gauge | none | The highest offset of the last batch that the relay published. | no advance for 60 seconds while `outbox_oldest_unpublished_seconds` is above zero |
 | `user_events_consumer_lag_seconds` | histogram | none | How long ago the User service says an applied event happened. | above 2 seconds, page above 10 seconds (NFR-19) |
@@ -823,7 +824,7 @@ A label value is a word of 1 to 64 ASCII letters, digits, `_` or `-` that is not
 | `sync_fence_outcomes_total` | counter | `status` | Outcomes of the synchronous propagation fence. | warn when the share of statuses other than the complete one is above 1% for 15 minutes |
 | `access_log_query_seconds` | histogram | `kind`, `outcome` | Duration of the queries of the access log store. | p99 above 2 seconds for 10 minutes |
 
-Duration histograms share the buckets 0.5 ms, 1 ms, 2.5 ms, 5 ms, 10 ms, 25 ms, 50 ms, 0.1 s, 0.25 s, 0.5 s, 1 s, 2.5 s, 5 s, 10 s, 30 s, 60 s and 300 s. The gateway metrics are in the first 18 rows and the control plane metrics in the last 8. To read them locally: `curl -s http://localhost:8081/metrics` on the control plane, and the same path on the probe port of a gateway.
+Duration histograms share the buckets 0.5 ms, 1 ms, 2.5 ms, 5 ms, 10 ms, 25 ms, 50 ms, 0.1 s, 0.25 s, 0.5 s, 1 s, 2.5 s, 5 s, 10 s, 30 s, 60 s and 300 s. The gateway metrics are in the first 19 rows and the control plane metrics in the last 9. To read them locally: `curl -s http://localhost:8081/metrics` on the control plane, and the same path on the probe port of a gateway.
 
 ## Shutdown sequence
 

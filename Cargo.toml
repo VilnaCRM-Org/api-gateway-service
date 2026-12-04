@@ -60,9 +60,13 @@ aws-sdk-sqs = { version = "1.120.0", default-features = false, features = [
     "default-https-client",
 ] }
 axum = { version = "0.8.9", features = ["macros", "http2"] }
+# The br encoding of the merged OpenAPI document, built once per document off the request path (Story 2.8 of #27).
+brotli = "9.1.3"
 bytes = "1.12.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 dotenvy = "0.15.7"
+# The gzip encoding of the merged OpenAPI document, built once per document off the request path (Story 2.8 of #27).
+flate2 = "1.1.11"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink", "std"] }
 http = "1.5.0"
 http-body-util = "0.1.5"
