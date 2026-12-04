@@ -1,5 +1,5 @@
-//! The merged `OpenAPI` document on the docs hosts of the public listener (Story 2.5 of issue #27,
-//! ADR 0033) in process: a real [`Pipeline`] with a [`DocsCatalog`] over a snapshot double that the
+//! The merged `OpenAPI` document and its viewer on the docs hosts of the public listener (Stories 2.5
+//! and 2.6 of issue #27, ADR 0033) in process: a real [`Pipeline`] with a [`DocsCatalog`] over a snapshot double that the
 //! tests replace, the prebuild task of production, and a forwarder that counts what reaches the
 //! upstreams.
 
@@ -33,6 +33,7 @@ use service::bootstrap::gateway::docs::{DocsCatalog, TYPE_DOCS_UNAVAILABLE, preb
 use service::bootstrap::gateway::pipeline::{
     ClientAddress, Pipeline, TYPE_RATE_LIMITED, UnauditedCommands, router,
 };
+use service::http::docs::DOCS_CONTENT_SECURITY_POLICY;
 use sha2::{Digest as _, Sha256};
 use shared_domain::{Clock, CommandBus};
 use test_support::access_token::FakeAccessTokenVerifier;
@@ -316,9 +317,13 @@ impl Gateway {
 }
 
 fn docs_request(method: Method, host: &str) -> Request<Body> {
+    request_to(method, host, PATH)
+}
+
+fn request_to(method: Method, host: &str, path: &str) -> Request<Body> {
     Request::builder()
         .method(method)
-        .uri(PATH)
+        .uri(path)
         .header("host", host)
         .extension(ClientAddress::from(SocketAddr::from((
             [203, 0, 113, 9],
@@ -566,7 +571,7 @@ async fn the_per_ip_guard_admits_the_docs_path_under_its_limit() {
 async fn another_path_of_a_docs_host_is_routed_as_before() {
     let gateway = gateway(snapshot(7, true));
     gateway.prebuild_now();
-    let request = Request::get("/api/docs")
+    let request = Request::get("/api/docsets")
         .header("host", DOCS)
         .body(Body::empty())
         .unwrap();
@@ -575,4 +580,164 @@ async fn another_path_of_a_docs_host_is_routed_as_before() {
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(gateway.forwarded(), 1);
+}
+
+/// The values of every `href` and `src` attribute of `page`.
+fn references(page: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    for attribute in ["href=\"", "src=\""] {
+        for part in page.split(attribute).skip(1) {
+            values.push(part.split('"').next().unwrap().to_owned());
+        }
+    }
+    values
+}
+
+#[tokio::test]
+async fn a_docs_host_serves_the_viewer_page_with_a_content_security_policy() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+
+    let response = gateway
+        .send(request_to(Method::GET, DOCS, "/api/docs"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        header(&response, "content-type")
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert_eq!(
+        header(&response, "content-security-policy").as_deref(),
+        Some(DOCS_CONTENT_SECURITY_POLICY)
+    );
+    let page = String::from_utf8(bytes_of(response).await).unwrap();
+    assert!(page.contains("swagger-ui"), "{page}");
+    assert!(!page.contains("://"), "the page names a host: {page}");
+    assert_eq!(
+        gateway.forwarded(),
+        0,
+        "the gateway answers the viewer itself"
+    );
+}
+
+#[tokio::test]
+async fn the_viewer_configuration_loads_the_merged_document() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+
+    let response = gateway
+        .send(request_to(
+            Method::GET,
+            DOCS,
+            "/api/docs/swagger-initializer.js",
+        ))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let script = String::from_utf8(bytes_of(response).await).unwrap();
+    assert!(script.contains("\"/api/docs/openapi.json\""), "{script}");
+    assert!(!script.contains("{{config}}"), "{script}");
+    assert_eq!(gateway.forwarded(), 0);
+}
+
+#[tokio::test]
+async fn every_asset_the_viewer_page_references_is_served_with_its_content_type() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+    let page = gateway
+        .send(request_to(Method::GET, DOCS, "/api/docs"))
+        .await;
+    let assets = references(&String::from_utf8(bytes_of(page).await).unwrap());
+    assert_eq!(assets.len(), 5, "{assets:?}");
+
+    for asset in assets {
+        let response = gateway.send(request_to(Method::GET, DOCS, &asset)).await;
+
+        assert_eq!(response.status(), StatusCode::OK, "{asset}");
+        let is_style = std::path::Path::new(&asset)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("css"));
+        let kind = if is_style {
+            "text/css"
+        } else {
+            "text/javascript"
+        };
+        assert!(
+            header(&response, "content-type").unwrap().starts_with(kind),
+            "{asset}"
+        );
+        assert!(!bytes_of(response).await.is_empty(), "{asset}");
+    }
+    assert_eq!(gateway.forwarded(), 0);
+}
+
+#[tokio::test]
+async fn an_unknown_viewer_asset_is_a_404_problem() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+
+    let response = gateway
+        .send(request_to(Method::GET, DOCS, "/api/docs/nested/nope.js"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        header(&response, "content-type").as_deref(),
+        Some("application/problem+json")
+    );
+    assert_eq!(problem_type(response).await, "about:blank");
+    assert_eq!(gateway.forwarded(), 0);
+}
+
+#[tokio::test]
+async fn head_of_the_viewer_page_answers_its_headers_without_its_bytes() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+    let full = gateway
+        .send(request_to(Method::GET, DOCS, "/api/docs"))
+        .await;
+    let length = bytes_of(full).await.len();
+
+    let response = gateway
+        .send(request_to(Method::HEAD, DOCS, "/api/docs"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header(&response, "content-length"),
+        Some(length.to_string())
+    );
+    assert!(header(&response, "content-security-policy").is_some());
+    assert_eq!(bytes_of(response).await, Vec::<u8>::new());
+    assert_eq!(gateway.forwarded(), 0);
+}
+
+#[tokio::test]
+async fn a_host_not_listed_routes_the_viewer_paths_through_the_route_table() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+
+    for path in ["/api/docs", "/api/docs/swagger-ui.css", "/api/docs/nope.js"] {
+        let response = gateway.send(request_to(Method::GET, OTHER, path)).await;
+
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(bytes_of(response).await, b"upstream", "{path}");
+    }
+    assert_eq!(gateway.forwarded(), 3);
+}
+
+#[tokio::test]
+async fn a_stale_snapshot_is_a_503_iam_stale_for_the_viewer() {
+    let gateway = gateway(snapshot(7, true));
+    gateway.prebuild_now();
+    gateway.clock.advance(HARD_BOUND + Duration::from_millis(1));
+
+    let response = gateway
+        .send(request_to(Method::GET, DOCS, "/api/docs"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(problem_type(response).await, "/problems/iam_stale");
 }

@@ -40,8 +40,9 @@
 //! no longer allows it.
 //!
 //! On a docs host of `GATEWAY_DOCS_HOSTS` (ADR 0033), `GET` and `HEAD` of the merged `OpenAPI`
-//! document are answered by the gateway itself from the prebuilt document, after the freshness check
-//! and the per-IP guard and before the route lookup; only the public listener has docs hosts.
+//! document are answered by the gateway itself from the prebuilt document, and those of its viewer
+//! at `/api/docs` and `/api/docs/{*file}` from the vendored Swagger UI, after the freshness check and
+//! the per-IP guard and before the route lookup; only the public listener has docs hosts.
 //!
 //! One snapshot answers the whole request: the freshness check, the route, the revocation check and
 //! the decision read the same version, and the request drops its `Arc` before it awaits the
@@ -80,7 +81,8 @@ use tracing::{Instrument as _, Span};
 
 use self::access::Observed;
 use self::headers::Propagated;
-use super::docs::{DOCUMENT_PATH, DocsCatalog};
+use super::docs::DocsCatalog;
+use super::docs::viewer::DocsPath;
 use super::edge::framing::reject_ambiguous;
 use super::graphql_ws::{Handshake, SocketSettings};
 use super::listener::stale_response;
@@ -544,8 +546,9 @@ impl Pipeline {
             .map(Admission::Forward)
     }
 
-    /// Step 3a of the pipeline: on a docs host the merged document is answered by the gateway,
-    /// once the per-IP guard admits the request; `None` for every other request.
+    /// Step 3a of the pipeline: on a docs host the merged document and its viewer, every path
+    /// below `/api/docs`, are answered by the gateway once the per-IP guard admits the request;
+    /// `None` for every other request.
     fn docs(
         &self,
         parts: &Parts,
@@ -553,13 +556,11 @@ impl Pipeline {
         snapshot: &Arc<dyn PolicySnapshot>,
     ) -> Option<Result<Response, Refusal>> {
         let docs = self.docs.as_ref()?;
-        if path.canonical().as_str() != DOCUMENT_PATH {
-            return None;
-        }
+        let target = DocsPath::of(path)?;
         let host = host_of(parts).filter(|host| docs.serves(host))?;
         Some(
             rate_limit::guard(self.rate_limits.as_ref(), parts)
-                .map(|()| docs.answer(snapshot.as_ref(), &host, &parts.method, &parts.headers)),
+                .map(|()| docs.respond(snapshot.as_ref(), &host, &target, parts)),
         )
     }
 

@@ -5,7 +5,8 @@ use std::time::Duration;
 use axum::http::header::{
     ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
 };
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt as _;
 use iam_application::PolicyVersionBoard;
@@ -21,6 +22,7 @@ use test_support::seed::TestRng;
 use test_support::upstream::upstream;
 use tokio::sync::watch;
 
+use super::viewer::DocsPath;
 use super::{DocsCatalog, MAX_DOCUMENT_BYTES, PREBUILD_TASK, TYPE_DOCS_UNAVAILABLE};
 use crate::bootstrap::{TaskMode, TaskSupervisor};
 
@@ -83,6 +85,16 @@ fn two_services(at: i64) -> GatewaySnapshot {
 
 fn catalog() -> DocsCatalog {
     DocsCatalog::new(vec![host(DOCS)])
+}
+
+/// The parts of a request with `method` and no header.
+fn parts(method: Method) -> Parts {
+    Request::builder()
+        .method(method)
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0
 }
 
 fn get(catalog: &DocsCatalog, snapshot: &dyn PolicySnapshot, headers: &HeaderMap) -> Response {
@@ -251,6 +263,54 @@ async fn another_method_is_refused_405_with_the_allowed_methods() {
 
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(header(&response, ALLOW), Some("GET, HEAD"));
+}
+
+#[tokio::test]
+async fn respond_answers_the_document_the_page_and_the_assets() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+    let respond = |target: &DocsPath, method: &Method| {
+        catalog.respond(&snapshot, DOCS, target, &parts(method.clone()))
+    };
+
+    let document = respond(&DocsPath::Document, &Method::GET);
+    assert_eq!(document.status(), StatusCode::OK);
+    assert_eq!(header(&document, CONTENT_TYPE), Some("application/json"));
+    assert!(header(&document, ETAG).is_some());
+    let page = respond(&DocsPath::Page, &Method::GET);
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(
+        header(&page, CONTENT_TYPE),
+        Some("text/html; charset=utf-8")
+    );
+    let style = respond(&DocsPath::Asset("swagger-ui.css".to_owned()), &Method::HEAD);
+    assert_eq!(style.status(), StatusCode::OK);
+    assert_eq!(body_of(style).await, Vec::<u8>::new());
+    let unknown = respond(&DocsPath::Asset("nope.js".to_owned()), &Method::GET);
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn respond_refuses_another_method_405_on_every_docs_path() {
+    let snapshot = two_services(7);
+    let catalog = catalog();
+    catalog.refresh(&snapshot);
+
+    for target in [
+        DocsPath::Document,
+        DocsPath::Page,
+        DocsPath::Asset("swagger-ui.css".to_owned()),
+    ] {
+        let response = catalog.respond(&snapshot, DOCS, &target, &parts(Method::POST));
+
+        assert_eq!(
+            response.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{target:?}"
+        );
+        assert_eq!(header(&response, ALLOW), Some("GET, HEAD"), "{target:?}");
+    }
 }
 
 #[tokio::test]

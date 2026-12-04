@@ -21,6 +21,12 @@ const DOCS_PAGE: &str = include_str!("docs.html");
 
 /// `GET /api/docs`: the page, answered directly with no redirect.
 pub async fn docs_page() -> Response {
+    page()
+}
+
+/// The page with its own policy; the gateway answers it on its docs hosts as well (ADR 0033).
+#[must_use]
+pub fn page() -> Response {
     (
         [(CONTENT_SECURITY_POLICY, DOCS_CONTENT_SECURITY_POLICY)],
         Html(DOCS_PAGE),
@@ -37,8 +43,15 @@ pub async fn openapi_json() -> Json<OpenApi> {
 ///
 /// A sub-path that cannot be decoded is the 400 problem of the extractor.
 pub async fn docs_asset(ApiPath(file): ApiPath<String>) -> Response {
+    asset(&file)
+}
+
+/// The embedded Swagger UI file `file`, a path below `/api/docs/`, with its content type, or the
+/// 404 problem; the gateway answers it on its docs hosts as well (ADR 0033).
+#[must_use]
+pub fn asset(file: &str) -> Response {
     let config = Arc::new(utoipa_swagger_ui::Config::from(DOCUMENT_URL));
-    match utoipa_swagger_ui::serve(&file, config) {
+    match utoipa_swagger_ui::serve(file, config) {
         Ok(Some(asset)) => (
             [(CONTENT_TYPE, asset.content_type)],
             asset.bytes.into_owned(),

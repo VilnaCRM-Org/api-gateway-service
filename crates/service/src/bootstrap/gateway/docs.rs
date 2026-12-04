@@ -8,7 +8,10 @@
 //! set was built from the same documents and route table as the snapshot of the request, and with
 //! 503 `docs_unavailable` and `Retry-After: 1` while the set of that snapshot is still being built.
 //! A document above [`MAX_DOCUMENT_BYTES`] is never served: it is logged and answered 503
-//! `docs_unavailable`.
+//! `docs_unavailable`. The viewer of the document, at `/api/docs` and `/api/docs/{*file}`, is
+//! answered by [`viewer`] (Story 2.6).
+
+pub mod viewer;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -20,6 +23,7 @@ use axum::body::{Body, Bytes};
 use axum::http::header::{
     ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
 };
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use iam_application::PolicyVersionBoard;
@@ -34,6 +38,7 @@ use sha2::{Digest as _, Sha256};
 use shared_application::http::Problem;
 use tokio::sync::watch;
 
+use self::viewer::DocsPath;
 use crate::bootstrap::TaskSupervisor;
 
 /// The path of the merged document on a docs host.
@@ -213,6 +218,28 @@ impl DocsCatalog {
         )
     }
 
+    /// The answer of `host` to the request `parts` for `target` decided on `snapshot`: the merged
+    /// document as [`Self::answer`] gives it, or the viewer page or file; 405 for a method other
+    /// than `GET` and `HEAD`.
+    #[must_use]
+    pub fn respond(
+        &self,
+        snapshot: &dyn PolicySnapshot,
+        host: &str,
+        target: &DocsPath,
+        parts: &Parts,
+    ) -> Response {
+        let method = &parts.method;
+        if method != Method::GET && method != Method::HEAD {
+            return method_not_allowed();
+        }
+        match target {
+            DocsPath::Document => self.answer(snapshot, host, method, &parts.headers),
+            DocsPath::Page => viewer::page(method),
+            DocsPath::Asset(file) => viewer::asset(file, method),
+        }
+    }
+
     /// The answer of `host` to a request for [`DOCUMENT_PATH`] decided on `snapshot`: the prebuilt
     /// document, 304 when `If-None-Match` names its `ETag`, 405 for a method other than `GET` and
     /// `HEAD`, and 503 `docs_unavailable` when no document of the snapshot can be served.
@@ -354,7 +381,7 @@ fn unavailable(building: Option<&'static str>) -> Response {
 /// 405 with `Allow: GET, HEAD`.
 fn method_not_allowed() -> Response {
     let mut response = Problem::new(StatusCode::METHOD_NOT_ALLOWED)
-        .with_detail("The document is read with GET or HEAD.")
+        .with_detail("The documentation is read with GET or HEAD.")
         .into_response();
     response
         .headers_mut()
