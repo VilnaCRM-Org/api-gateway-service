@@ -145,7 +145,7 @@ impl CompositionError {
                 "The field {coordinate} is resolved by the subgraphs {subgraphs} and must be @shareable in each of them."
             ),
             CompositionCode::RootFieldConflict => format!(
-                "The root field {coordinate} is resolved by the subgraphs {subgraphs} and must be @shareable in each of them."
+                "The root field {coordinate} is resolved by the subgraphs {subgraphs}; a root field is resolved by one subgraph only."
             ),
             CompositionCode::KeyMismatch => format!(
                 "The entity {coordinate} has different key field sets in the subgraphs {subgraphs}."

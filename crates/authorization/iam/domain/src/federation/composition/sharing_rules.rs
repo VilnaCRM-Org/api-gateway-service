@@ -1,6 +1,6 @@
 //! The sharing rules: a field of an object that several subgraphs resolve is `@shareable` in each
-//! of them unless it is a key field of the entity, and a root field that several subgraphs
-//! resolve is `@shareable` in each of them.
+//! of them unless it is a key field of the entity, and a root field is resolved by one subgraph
+//! only, `@shareable` or not, so that it has one owner.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,9 +26,10 @@ fn is_object(definitions: &[Contribution<'_>]) -> bool {
 }
 
 /// The fields of the type that several subgraphs resolve without `@shareable` in each of them,
-/// except the key fields of an entity.
+/// except the key fields of an entity; of a root type, every field that several subgraphs resolve.
 fn type_violations(type_name: &str, definitions: &[Contribution<'_>]) -> Vec<CompositionError> {
-    let code = if ROOT_TYPES.contains(&type_name) {
+    let root = ROOT_TYPES.contains(&type_name);
+    let code = if root {
         CompositionCode::RootFieldConflict
     } else {
         CompositionCode::InvalidFieldSharing
@@ -39,7 +40,7 @@ fn type_violations(type_name: &str, definitions: &[Contribution<'_>]) -> Vec<Com
         .collect();
     resolved_fields(definitions)
         .into_iter()
-        .filter(|(field_name, fields)| !keys.contains(field_name) && !shareable(fields))
+        .filter(|(field_name, fields)| !keys.contains(field_name) && !allowed(root, fields))
         .map(|(field_name, fields)| {
             CompositionError::new(
                 code,
@@ -67,6 +68,16 @@ fn resolved_fields<'a>(
         }
     }
     fields
+}
+
+/// Whether the field may be resolved as it is: a root field by one subgraph, another field by one
+/// subgraph or `@shareable` in every subgraph that resolves it.
+fn allowed(root: bool, fields: &[(&SubgraphName, &SubgraphField)]) -> bool {
+    if root {
+        fields.len() < 2
+    } else {
+        shareable(fields)
+    }
 }
 
 /// Whether one subgraph resolves the field, or every subgraph marks it `@shareable`.

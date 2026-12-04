@@ -147,7 +147,7 @@ fn every_code_prints_as_the_code_of_the_adr(#[case] code: CompositionCode, #[cas
 #[case::root_field_conflict(
     CompositionCode::RootFieldConflict,
     "Query.projects",
-    "The root field Query.projects is resolved by the subgraphs billing, stub and must be @shareable in each of them."
+    "The root field Query.projects is resolved by the subgraphs billing, stub; a root field is resolved by one subgraph only."
 )]
 #[case::key_mismatch(
     CompositionCode::KeyMismatch,
@@ -377,7 +377,7 @@ fn every_differing_argument_is_reported_at_its_own_coordinate() {
         schema(
             "stub",
             vec![(
-                "Query",
+                "Catalog",
                 object(vec![field(
                     "projects",
                     "[Project!]!",
@@ -388,7 +388,7 @@ fn every_differing_argument_is_reported_at_its_own_coordinate() {
         schema(
             "billing",
             vec![(
-                "Query",
+                "Catalog",
                 object(vec![field(
                     "projects",
                     "[Project!]!",
@@ -403,12 +403,12 @@ fn every_differing_argument_is_reported_at_its_own_coordinate() {
         [
             error(
                 CompositionCode::ArgumentMismatch,
-                "Query.projects(after:)",
+                "Catalog.projects(after:)",
                 &["billing", "stub"]
             ),
             error(
                 CompositionCode::ArgumentMismatch,
-                "Query.projects(first:)",
+                "Catalog.projects(first:)",
                 &["billing", "stub"]
             ),
         ]
@@ -866,7 +866,7 @@ fn a_mutation_or_subscription_field_of_two_subgraphs_is_a_root_field_conflict(#[
 }
 
 #[test]
-fn a_root_field_shareable_in_every_subgraph_composes_and_is_owned_by_each() {
+fn a_root_field_shareable_in_every_subgraph_is_still_a_root_field_conflict() {
     let query = || schema_query(vec![field("version", "String!", Vec::new())]);
     let subgraphs = [
         SubgraphSchema {
@@ -879,11 +879,13 @@ fn a_root_field_shareable_in_every_subgraph_composes_and_is_owned_by_each() {
         },
     ];
 
-    let composed = SupergraphComposer::compose(&subgraphs).expect("shareable root fields compose");
-
     assert_eq!(
-        owners_of(&composed, "Query.version"),
-        [name("billing"), name("stub")]
+        errors_of(&subgraphs),
+        [error(
+            CompositionCode::RootFieldConflict,
+            "Query.version",
+            &["billing", "stub"]
+        )]
     );
 }
 
