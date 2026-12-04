@@ -145,6 +145,29 @@ services:
     restart: unless-stopped
     stop_grace_period: 5s
 
+  # The stub service subgraph of the federated GraphQL proof (issue #27, Story 4.2, scripts/ci/federation-stub.py): a
+  # Federation v2 subgraph with the SDL config/federation/stub-subgraph.graphql (entity `Project`, whose `ownerRole`
+  # references IAM's entity `Role` by `id`), `_service`, `_entities`, `Query.projects` and the call counter
+  # `GET /calls`. Only the `gateway` profile starts it, it publishes no port, and docker-compose.prod.yml does not
+  # know it. The federation router reaches it as `http://federation-stub:8080/graphql`.
+  federation-stub:
+    <<: *hardening
+    image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+    command: ['python', '-u', '/stub/federation-stub.py', '8080', '/stub/stub-subgraph.graphql']
+    profiles: [gateway]
+    volumes:
+      - ./scripts/ci/federation-stub.py:/stub/federation-stub.py:ro
+      - ./config/federation/stub-subgraph.graphql:/stub/stub-subgraph.graphql:ro
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/health']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 2s
+      start_interval: 1s
+    restart: unless-stopped
+    stop_grace_period: 5s
+
   migrate:
     <<: *hardening
     image: ${APP_IMAGE:-service:prod}
