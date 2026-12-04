@@ -10,8 +10,8 @@ use validator::Validate as _;
 
 use super::propagation::{PropagationObject, WriteOutcomeMapper, write_mode};
 use super::route::{
-    CorsPolicyInput, CorsPolicyObject, RouteTrafficObject, cors_of, enforcement_of, methods_of,
-    methods_text, retry_of, texts_of,
+    CorsPolicyInput, CorsPolicyObject, RouteFederationObject, RouteTrafficObject, cors_of,
+    enforcement_of, methods_of, methods_text, retry_of, texts_of,
 };
 use super::{expected_version, require_caller, state};
 use crate::command::route_configuration_plan::indexed;
@@ -46,6 +46,8 @@ pub struct RouteDeclarationInput {
     pub streaming: Option<bool>,
     /// Whether the route is served without authentication; needs `iam:route:anonymous`; default `false`.
     pub anonymous: Option<bool>,
+    /// Whether the route is the federated GraphQL endpoint; needs `graphql` and the reserved service `federation`; default `false`.
+    pub federated: Option<bool>,
     /// The enforcement mode: `enforce` (the default) or `audit`, which needs `iam:route:anonymous`.
     pub enforcement: Option<String>,
     /// The largest request body in bytes; default 65,536 on a GraphQL route and 1,048,576 otherwise.
@@ -93,6 +95,9 @@ pub struct RouteDeclarationObject {
     /// Whether the route serves GraphQL and whether it streams its response.
     #[graphql(flatten)]
     pub traffic: RouteTrafficObject,
+    /// Whether the route is the federated GraphQL endpoint.
+    #[graphql(flatten)]
+    pub federation: RouteFederationObject,
     /// Whether the route is served without authentication.
     pub anonymous: bool,
     /// The enforcement mode: `enforce` or `audit`.
@@ -122,6 +127,9 @@ impl From<RouteDeclarationDto> for RouteDeclarationObject {
             traffic: RouteTrafficObject {
                 graphql,
                 streaming: route.streaming.unwrap_or(false),
+            },
+            federation: RouteFederationObject {
+                federated: route.federated.unwrap_or(false),
             },
             anonymous: route.anonymous.unwrap_or(false),
             enforcement: EnforcementMode::from(route.enforcement).as_str().to_owned(),
@@ -253,6 +261,7 @@ fn declaration_of(input: RouteDeclarationInput) -> Result<RouteDeclarationDto, I
         graphql: input.graphql,
         streaming: input.streaming,
         anonymous: input.anonymous,
+        federated: input.federated,
         enforcement: input
             .enforcement
             .as_deref()

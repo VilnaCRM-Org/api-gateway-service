@@ -26,7 +26,7 @@ macro_rules! select {
     ($filter:literal) => {
         concat!(
             "SELECT id, host, methods, path_pattern, service, upstream_id,
-                ARRAY[graphql, streaming, anonymous] AS flags, enforcement, body_limit,
+                ARRAY[graphql, streaming, anonymous, federated] AS flags, enforcement, body_limit,
                 request_timeout_ms, idle_timeout_ms, retry, cors::text AS cors, system, version,
                 created_at, updated_at,
                 ARRAY(SELECT rate_policy_id FROM iam_route_rate_policies
@@ -47,7 +47,7 @@ struct RouteRow {
     path_pattern: String,
     service: String,
     upstream_id: SqlUuid,
-    /// Whether the route is `graphql`, `streaming` and `anonymous`, in this order.
+    /// Whether the route is `graphql`, `streaming`, `anonymous` and `federated`, in this order.
     flags: Vec<bool>,
     enforcement: String,
     body_limit: i64,
@@ -209,9 +209,9 @@ async fn insert(connection: &mut PgConnection, route: &RouteParts) -> Result<(),
     sqlx::query(
         "INSERT INTO iam_routes (id, host, methods, path_pattern, service, upstream_id, graphql,
             streaming, anonymous, enforcement, body_limit, request_timeout_ms, idle_timeout_ms,
-            retry, cors, system, version, created_at, updated_at, deleted_at)
+            retry, cors, system, version, created_at, updated_at, deleted_at, federated)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text::jsonb,
-            $16, $17, $18, $19, $20)",
+            $16, $17, $18, $19, $20, $21)",
     )
     .bind(route.id.as_uuid().as_uuid())
     .bind(fields.host().as_str())
@@ -233,6 +233,7 @@ async fn insert(connection: &mut PgConnection, route: &RouteParts) -> Result<(),
     .bind(OffsetDateTime::from(route.created_at))
     .bind(OffsetDateTime::from(route.updated_at))
     .bind(route.deleted_at.map(OffsetDateTime::from))
+    .bind(flags.federated())
     .execute(&mut *connection)
     .await
     .map(|_done| ())
@@ -254,7 +255,7 @@ async fn update(
             upstream_id = $6, graphql = $7, streaming = $8, anonymous = $9, enforcement = $10,
             body_limit = $11, request_timeout_ms = $12, idle_timeout_ms = $13, retry = $14,
             cors = $15::text::jsonb, version = $16, updated_at = $17, deleted_at = $18,
-            system = $20
+            system = $20, federated = $21
         WHERE id = $1 AND version = $19 AND deleted_at IS NULL",
     )
     .bind(route.id.as_uuid().as_uuid())
@@ -277,6 +278,7 @@ async fn update(
     .bind(route.deleted_at.map(OffsetDateTime::from))
     .bind(expected.value())
     .bind(route.system)
+    .bind(flags.federated())
     .execute(&mut *connection)
     .await
     .map_err(translate_reference)?;
@@ -329,15 +331,17 @@ fn methods_of(texts: &[String]) -> Result<Vec<HttpMethod>, RepositoryError> {
         .collect()
 }
 
-/// The flags of the stored values `graphql`, `streaming` and `anonymous`, in this order.
+/// The flags of the stored values `graphql`, `streaming`, `anonymous` and `federated`, in this
+/// order.
 fn flags_of(values: &[bool]) -> Result<RouteFlags, RepositoryError> {
-    let [graphql, streaming, anonymous] = *values else {
+    let [graphql, streaming, anonymous, federated] = *values else {
         return Err(unusable_field("flags"));
     };
     Ok(RouteFlags::default()
         .with(RouteFlag::Graphql, graphql)
         .with(RouteFlag::Streaming, streaming)
-        .with(RouteFlag::Anonymous, anonymous))
+        .with(RouteFlag::Anonymous, anonymous)
+        .with(RouteFlag::Federated, federated))
 }
 
 /// Rebuilds one stored route through the value objects.

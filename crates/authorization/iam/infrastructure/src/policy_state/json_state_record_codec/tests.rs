@@ -188,6 +188,16 @@ fn route() -> PolicyState {
     route_with(&route_draft())
 }
 
+fn federated_route() -> PolicyState {
+    route_with(&RouteDraft {
+        service: "federation".to_owned(),
+        flags: RouteFlags::default()
+            .with(RouteFlag::Graphql, true)
+            .with(RouteFlag::Federated, true),
+        ..route_draft()
+    })
+}
+
 fn rate_policy() -> PolicyState {
     PolicyState::RatePolicy(RatePolicyState {
         id: RatePolicyId::parse(POLICY_ONE).unwrap(),
@@ -304,6 +314,48 @@ fn a_route_encodes_to_canonical_json_with_its_methods_in_order_and_its_rate_poli
             r#""upstreamId":"5b2e9c1a-7d3f-4a6b-8c0d-1e2f3a4b5c6d","version":5}"#
         )
     );
+}
+
+#[test]
+fn a_federated_route_writes_the_flag_and_decodes_federated() {
+    let key = StateKey::Route(RouteId::parse(ROUTE).unwrap());
+    let encoded = JsonStateRecordCodec.encode(&federated_route()).unwrap();
+
+    assert!(encoded.contains(
+        r#""flags":{"anonymous":false,"federated":true,"graphql":true,"streaming":false}"#
+    ));
+    let decoded = JsonStateRecordCodec.decode(&key, &encoded).unwrap();
+    assert_eq!(decoded, federated_route());
+}
+
+#[test]
+fn a_route_that_is_not_federated_writes_no_federated_member() {
+    let encoded = JsonStateRecordCodec.encode(&route()).unwrap();
+
+    assert!(!encoded.contains("federated"));
+}
+
+#[test]
+fn a_route_record_written_before_the_federated_flag_decodes_not_federated() {
+    let key = StateKey::Route(RouteId::parse(ROUTE).unwrap());
+    let legacy = concat!(
+        r#"{"bodyLimit":1048576,"cors":null,"enforcement":"enforce","#,
+        r#""flags":{"anonymous":false,"graphql":true,"streaming":false},"#,
+        r#""host":"api.example.com","id":"0192f6a0-0000-7000-8000-0000000000a1","#,
+        r#""idleTimeoutMs":60000,"methods":["POST"],"pathPattern":"/graphql","#,
+        r#""ratePolicies":[],"requestTimeoutMs":30000,"retry":"none","schemaVersion":1,"#,
+        r#""service":"federation","system":false,"#,
+        r#""upstreamId":"5b2e9c1a-7d3f-4a6b-8c0d-1e2f3a4b5c6d","version":1}"#
+    );
+
+    let decoded = JsonStateRecordCodec.decode(&key, legacy).unwrap();
+
+    let PolicyState::Route(state) = &decoded else {
+        panic!("a route record decodes to a route: {decoded:?}");
+    };
+    assert!(!state.fields.flags().federated());
+    assert!(state.fields.flags().graphql());
+    assert_eq!(JsonStateRecordCodec.encode(&decoded).unwrap(), legacy);
 }
 
 #[test]
@@ -679,6 +731,9 @@ fn edited(state: &PolicyState, edit: fn(&mut Json)) -> String {
 #[case::route_rate_policy_not_an_id(route(), |v: &mut Json| v["ratePolicies"][0] = "nope".into(), "ratePolicies")]
 #[case::route_flag_not_boolean(route(), |v: &mut Json| v["flags"]["graphql"] = 1.into(), "graphql")]
 #[case::route_flags_not_an_object(route(), |v: &mut Json| v["flags"] = 1.into(), "flags")]
+#[case::route_federated_not_boolean(federated_route(), |v: &mut Json| v["flags"]["federated"] = "yes".into(), "federated")]
+#[case::route_federated_of_another_service(federated_route(), |v: &mut Json| v["service"] = "core".into(), "route")]
+#[case::route_federated_without_graphql(federated_route(), |v: &mut Json| v["flags"]["graphql"] = false.into(), "route")]
 #[case::route_cors_not_an_object(route(), |v: &mut Json| v["cors"] = 1.into(), "cors")]
 #[case::route_cors_origins_not_a_list(route(), |v: &mut Json| v["cors"]["origins"] = 1.into(), "origins")]
 #[case::route_configuration_invalid(route(), |v: &mut Json| v["bodyLimit"] = 0.into(), "route")]

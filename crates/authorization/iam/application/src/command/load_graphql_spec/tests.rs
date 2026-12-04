@@ -176,6 +176,27 @@ async fn the_reserved_service_is_refused_to_every_actor_but_the_startup_registra
 }
 
 #[tokio::test]
+async fn the_reserved_service_federation_is_refused_to_every_actor() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let service = ActorRef::Service(ServiceName::new("billing").unwrap());
+
+    for actor in [
+        user(),
+        service,
+        ActorRef::System(SystemComponent::Bootstrap),
+        ActorRef::System(SystemComponent::Startup),
+    ] {
+        let error = handler(&unit_of_work)
+            .handle(command("federation", SDL_FIXTURE, actor))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, IamError::Forbidden));
+    }
+
+    assert_eq!(unit_of_work.committed().len(), 0);
+}
+
+#[tokio::test]
 async fn the_startup_registration_may_load_the_reserved_service() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
     let startup = ActorRef::System(SystemComponent::Startup);
@@ -222,5 +243,40 @@ async fn a_load_asks_for_the_specification_scope_check_of_its_service() {
             service: ServiceName::new("billing").unwrap(),
             flag_downgrade: false,
         })
+    );
+}
+
+#[tokio::test]
+async fn a_federation_v2_subgraph_sdl_is_loaded_with_the_coordinates_of_its_entities() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let sdl = "extend schema @link(url: \"https://specs.apollo.dev/federation/v2.3\", \
+               import: [\"@key\", \"@shareable\", \"@external\"])\n\
+               type Query { projects: [Project!]! }\n\
+               type Project @key(fields: \"id\") { id: ID! name: String! }\n";
+
+    handler(&unit_of_work)
+        .handle(command("stub", sdl, user()))
+        .await
+        .unwrap();
+
+    let committed = unit_of_work.committed();
+    let [ChangeStatement::SaveGraphQlSpec(statement)] = committed[0].parts().statements.as_slice()
+    else {
+        panic!("one specification insert expected");
+    };
+    let coordinates: Vec<String> = statement
+        .spec()
+        .content
+        .type_graph
+        .fields()
+        .map(|(coordinate, _)| coordinate.to_string())
+        .collect();
+    assert_eq!(
+        coordinates,
+        ["Project.id", "Project.name", "Query.projects"]
+    );
+    assert_eq!(
+        statement.spec().content.service,
+        ServiceName::new("stub").unwrap()
     );
 }

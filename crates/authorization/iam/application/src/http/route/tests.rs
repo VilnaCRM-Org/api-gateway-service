@@ -111,6 +111,7 @@ fn route_json(version: i64) -> Value {
         "upstreamId": UPSTREAM,
         "graphql": false,
         "streaming": false,
+        "federated": false,
         "anonymous": false,
         "enforcement": "enforce",
         "bodyLimitBytes": 1_048_576,

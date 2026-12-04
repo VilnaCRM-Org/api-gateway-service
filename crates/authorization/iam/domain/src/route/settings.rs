@@ -12,6 +12,8 @@ pub enum RouteFlag {
     Streaming,
     /// The route is served without authentication.
     Anonymous,
+    /// The route is the federated GraphQL endpoint, authorized against the supergraph (ADR 0034).
+    Federated,
 }
 
 impl RouteFlag {
@@ -22,19 +24,21 @@ impl RouteFlag {
             Self::Graphql => "graphql",
             Self::Streaming => "streaming",
             Self::Anonymous => "anonymous",
+            Self::Federated => "federated",
         }
     }
 
     const fn bit(self) -> u8 {
         match self {
-            Self::Graphql => 0b001,
-            Self::Streaming => 0b010,
-            Self::Anonymous => 0b100,
+            Self::Graphql => 0b0001,
+            Self::Streaming => 0b0010,
+            Self::Anonymous => 0b0100,
+            Self::Federated => 0b1000,
         }
     }
 }
 
-/// The flags `graphql`, `streaming` and `anonymous` of a route, all off by default.
+/// The flags `graphql`, `streaming`, `anonymous` and `federated` of a route, all off by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RouteFlags(u8);
 
@@ -74,6 +78,12 @@ impl RouteFlags {
     #[must_use]
     pub const fn anonymous(self) -> bool {
         self.has(RouteFlag::Anonymous)
+    }
+
+    /// Whether the route is the federated GraphQL endpoint.
+    #[must_use]
+    pub const fn federated(self) -> bool {
+        self.has(RouteFlag::Federated)
     }
 }
 

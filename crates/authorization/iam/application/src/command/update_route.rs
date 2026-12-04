@@ -51,6 +51,8 @@ pub struct RoutePatch {
     pub streaming: Option<bool>,
     /// Whether the route is served without authentication.
     pub anonymous: Option<bool>,
+    /// Whether the route is the federated GraphQL endpoint.
+    pub federated: Option<bool>,
     /// The enforcement mode.
     pub enforcement: Option<EnforcementMode>,
     /// The largest request body, in bytes.
@@ -76,6 +78,7 @@ impl RoutePatch {
             (RouteFlag::Graphql, self.graphql),
             (RouteFlag::Streaming, self.streaming),
             (RouteFlag::Anonymous, self.anonymous),
+            (RouteFlag::Federated, self.federated),
         ]
         .into_iter()
         .fold(flags, |flags, (flag, value)| {

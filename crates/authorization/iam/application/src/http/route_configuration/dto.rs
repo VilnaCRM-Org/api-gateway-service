@@ -50,6 +50,11 @@ pub struct RouteDeclarationDto {
     #[serde(default)]
     #[schema(default = false)]
     pub anonymous: Option<bool>,
+    /// Whether the route is the federated GraphQL endpoint; it needs `graphql` and the reserved
+    /// service `federation`; `false` when absent.
+    #[serde(default)]
+    #[schema(default = false)]
+    pub federated: Option<bool>,
     /// The enforcement mode; `audit` needs `iam:route:anonymous`.
     #[serde(default = "default_enforcement")]
     pub enforcement: EnforcementDto,
@@ -96,6 +101,7 @@ impl RouteDeclarationDto {
             graphql: self.graphql,
             streaming: self.streaming,
             anonymous: self.anonymous,
+            federated: self.federated,
             enforcement: self.enforcement,
             body_limit_bytes: self.body_limit_bytes,
             request_timeout_ms: self.request_timeout_ms,
@@ -119,6 +125,7 @@ impl From<RouteParts> for RouteDeclarationDto {
             graphql: Some(response.traffic.graphql),
             streaming: Some(response.traffic.streaming),
             anonymous: Some(response.anonymous),
+            federated: Some(response.federation.federated),
             enforcement: response.enforcement,
             body_limit_bytes: Some(i64::try_from(response.body_limit_bytes).unwrap_or(i64::MAX)),
             request_timeout_ms: i64::from(response.request_timeout_ms),

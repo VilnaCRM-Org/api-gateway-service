@@ -1249,7 +1249,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: The service `iam` is reserved for IAM's own schema.
+          description: The service `iam` is reserved for IAM's own schema, and the service `federation` of the federated routes holds no schema.
           content:
             application/problem+json:
               schema:
@@ -1862,7 +1862,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: The service `iam` is reserved for IAM's own document.
+          description: The service `iam` is reserved for IAM's own document, and the service `federation` of the federated routes holds no document.
           content:
             application/problem+json:
               schema:
@@ -7836,6 +7836,14 @@ components:
         enforcement:
           $ref: '#/components/schemas/RouteEnforcement'
           description: The enforcement mode; `audit` needs `iam:route:anonymous`.
+        federated:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the route is the federated GraphQL endpoint, authorized against the supergraph; it
+            needs `graphql` and the reserved service `federation`; `false` when absent.
+          default: false
         graphql:
           type:
           - boolean
@@ -9268,6 +9276,8 @@ components:
       allOf:
       - $ref: '#/components/schemas/RouteTraffic'
         description: Whether the route serves GraphQL and whether it streams its response.
+      - $ref: '#/components/schemas/RouteFederation'
+        description: Whether the route is the federated GraphQL endpoint.
       - type: object
         required:
         - id
@@ -9530,6 +9540,14 @@ components:
         enforcement:
           $ref: '#/components/schemas/RouteEnforcement'
           description: The enforcement mode; `audit` needs `iam:route:anonymous`.
+        federated:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the route is the federated GraphQL endpoint; it needs `graphql` and the reserved
+            service `federation`; `false` when absent.
+          default: false
         graphql:
           type:
           - boolean
@@ -9594,6 +9612,15 @@ components:
       enum:
       - enforce
       - audit
+    RouteFederation:
+      type: object
+      description: Whether a route is the federated GraphQL endpoint (ADR 0034).
+      required:
+      - federated
+      properties:
+        federated:
+          type: boolean
+          description: Whether the route is the federated GraphQL endpoint, authorized against the supergraph.
     RouteMethod:
       type: string
       description: An HTTP method that a route serves.
@@ -10066,6 +10093,13 @@ components:
           - $ref: '#/components/schemas/RouteEnforcement'
             description: The enforcement mode; changing it needs `iam:route:anonymous`.
           - type: 'null'
+        federated:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the route is the federated GraphQL endpoint; it needs `graphql` and the reserved
+            service `federation`.
         graphql:
           type:
           - boolean

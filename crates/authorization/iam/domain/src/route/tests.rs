@@ -96,6 +96,66 @@ fn invalid_drafts_report_each_violation(
     assert_eq!(RouteFields::new(&draft).unwrap_err(), expected);
 }
 
+/// A GraphQL draft of the reserved service `federation` with the flag `federated`.
+fn federated_draft() -> RouteDraft {
+    RouteDraft {
+        service: "federation".to_owned(),
+        flags: RouteFlags::default()
+            .with(RouteFlag::Graphql, true)
+            .with(RouteFlag::Federated, true),
+        ..draft(HOST, "/graphql", &[HttpMethod::Post])
+    }
+}
+
+#[test]
+fn a_federated_graphql_route_of_the_service_federation_is_valid() {
+    let fields = RouteFields::new(&federated_draft()).unwrap();
+
+    assert!(fields.flags().federated());
+    assert!(fields.service().is_federation());
+    assert_eq!(RouteFields::restored(&federated_draft()).unwrap(), fields);
+}
+
+#[rstest]
+#[case::not_graphql(
+    RouteDraft { flags: RouteFlags::default().with(RouteFlag::Federated, true), ..federated_draft() },
+    vec![InvalidRoute::FederatedNeedsGraphql]
+)]
+#[case::other_service(
+    RouteDraft { service: "core".to_owned(), ..federated_draft() },
+    vec![InvalidRoute::FederatedService]
+)]
+#[case::neither(
+    RouteDraft { service: "core".to_owned(), flags: RouteFlags::default().with(RouteFlag::Federated, true), ..federated_draft() },
+    vec![InvalidRoute::FederatedNeedsGraphql, InvalidRoute::FederatedService]
+)]
+#[case::invalid_service(
+    RouteDraft { service: "Federation".to_owned(), ..federated_draft() },
+    vec![InvalidRoute::ServicePattern]
+)]
+#[case::with_other_violations(
+    RouteDraft { service: "core".to_owned(), body_limit: 0, ..federated_draft() },
+    vec![InvalidRoute::BodyLimitRange, InvalidRoute::FederatedService]
+)]
+fn a_federated_route_needs_graphql_and_the_service_federation(
+    #[case] draft: RouteDraft,
+    #[case] expected: Vec<InvalidRoute>,
+) {
+    assert_eq!(RouteFields::new(&draft).unwrap_err(), expected);
+    assert_eq!(RouteFields::restored(&draft).unwrap_err(), expected);
+    assert_eq!(RouteFields::revised(&draft, None).unwrap_err(), expected);
+}
+
+#[test]
+fn a_route_of_the_service_federation_need_not_be_federated() {
+    let draft = RouteDraft {
+        flags: RouteFlags::default().with(RouteFlag::Graphql, true),
+        ..federated_draft()
+    };
+
+    assert!(!RouteFields::new(&draft).unwrap().flags().federated());
+}
+
 #[test]
 fn an_invalid_cors_policy_is_reported_with_its_violations() {
     let mut invalid = draft(HOST, PATH, &[HttpMethod::Get]);
@@ -290,6 +350,30 @@ fn an_update_replaces_the_fields_and_names_what_changed() {
     assert_eq!(updated.version, version(4));
     assert_eq!(updated.changed_fields, vec!["pathPattern", "timeouts"]);
     assert!(!updated.revocation);
+}
+
+#[test]
+fn clearing_federated_is_named_and_takes_no_access_away() {
+    let mut route = Route::restore(RouteParts {
+        version: version(1),
+        ..parts(1, RouteFields::new(&federated_draft()).unwrap())
+    });
+    let cleared = RouteDraft {
+        flags: RouteFlags::default().with(RouteFlag::Graphql, true),
+        ..federated_draft()
+    };
+
+    let class = route
+        .update(
+            Some(version(1)),
+            RouteFields::new(&cleared).unwrap(),
+            stamp(200),
+        )
+        .unwrap();
+
+    assert_eq!(class, RouteChangeClass::Standard);
+    let updated: RouteUpdated = single_event(&mut route);
+    assert_eq!(updated.changed_fields, vec!["federated"]);
 }
 
 #[test]

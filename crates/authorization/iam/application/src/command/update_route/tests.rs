@@ -97,6 +97,7 @@ async fn a_patch_changes_only_the_members_it_names() {
     assert_eq!(after.fields.timeouts().idle_ms(), 60_000);
     assert!(after.fields.flags().streaming());
     assert!(!after.fields.flags().anonymous());
+    assert!(!after.fields.flags().federated());
     assert_eq!(after.fields.path_pattern().as_str(), "/api/orders/{id}");
     let types: Vec<&str> = change
         .parts()
@@ -310,6 +311,27 @@ async fn a_service_that_differs_from_the_catalogue_service_of_the_upstream_is_a_
         panic!("violations expected: {error:?}");
     };
     assert_eq!(violations[0].property_path, "service");
+}
+
+#[tokio::test]
+async fn federating_a_rest_route_of_another_service_names_both_rules() {
+    let world = route_world(stored());
+    let patch = RoutePatch {
+        federated: Some(true),
+        ..RoutePatch::default()
+    };
+
+    let error = handler(&world).handle(command(3, patch)).await.unwrap_err();
+
+    let IamError::Invalid(violations) = error else {
+        panic!("violations expected: {error:?}");
+    };
+    let paths: Vec<&str> = violations
+        .iter()
+        .map(|violation| violation.property_path.as_str())
+        .collect();
+    assert_eq!(paths, ["federated", "service"]);
+    assert_eq!(world.unit_of_work.committed(), Vec::new());
 }
 
 #[tokio::test]

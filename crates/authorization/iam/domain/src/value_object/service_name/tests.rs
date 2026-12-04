@@ -56,6 +56,16 @@ fn knows_the_iam_service() {
 }
 
 #[test]
+fn knows_the_federation_service() {
+    assert_eq!(ServiceName::federation().as_str(), "federation");
+    assert!(ServiceName::federation().is_federation());
+    assert!(ServiceName::new("federation").unwrap().is_federation());
+    assert!(!ServiceName::new("federation-a").unwrap().is_federation());
+    assert!(!ServiceName::iam().is_federation());
+    assert!(!ServiceName::federation().is_iam());
+}
+
+#[test]
 fn names_are_ordered_by_their_text() {
     assert!(ServiceName::new("alpha").unwrap() < ServiceName::new("beta").unwrap());
 }

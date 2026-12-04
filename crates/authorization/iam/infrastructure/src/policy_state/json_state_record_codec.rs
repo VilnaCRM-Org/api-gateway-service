@@ -248,6 +248,19 @@ fn encode_cors(cors: &CorsPolicy) -> Value {
     ])
 }
 
+/// The flags of a route; `federated` is written only when it is on, so that the record of every
+/// other route keeps the encoding it had before the flag existed (ADR 0034).
+fn encode_flags(flags: RouteFlags) -> Value {
+    let mut members = Map::new();
+    members.insert("anonymous".to_owned(), Value::Bool(flags.anonymous()));
+    if flags.federated() {
+        members.insert("federated".to_owned(), Value::Bool(true));
+    }
+    members.insert("graphql".to_owned(), Value::Bool(flags.graphql()));
+    members.insert("streaming".to_owned(), Value::Bool(flags.streaming()));
+    Value::Object(members)
+}
+
 fn encode_route(route: &RouteState) -> Value {
     let fields = &route.fields;
     let flags = fields.flags();
@@ -258,14 +271,7 @@ fn encode_route(route: &RouteState) -> Value {
             "enforcement",
             Value::String(fields.enforcement().as_str().to_owned()),
         ),
-        (
-            "flags",
-            object([
-                ("anonymous", Value::Bool(flags.anonymous())),
-                ("graphql", Value::Bool(flags.graphql())),
-                ("streaming", Value::Bool(flags.streaming())),
-            ]),
-        ),
+        ("flags", encode_flags(flags)),
         ("host", Value::String(fields.host().as_str().to_owned())),
         ("id", Value::String(route.id.to_string())),
         ("idleTimeoutMs", Value::from(fields.timeouts().idle_ms())),
@@ -393,6 +399,13 @@ fn flag(fields: &Fields, name: &'static str) -> Result<bool, InvalidStateRecord>
     get(fields, name)?
         .as_bool()
         .ok_or_else(|| field_error(name))
+}
+
+/// A flag that a record written before it existed leaves out: absent is `false`.
+fn optional_flag(fields: &Fields, name: &'static str) -> Result<bool, InvalidStateRecord> {
+    fields.get(name).map_or(Ok(false), |value| {
+        value.as_bool().ok_or_else(|| field_error(name))
+    })
 }
 
 fn number(fields: &Fields, name: &'static str) -> Result<i64, InvalidStateRecord> {
@@ -651,7 +664,8 @@ fn decode_flags(fields: &Fields) -> Result<RouteFlags, InvalidStateRecord> {
     Ok(RouteFlags::default()
         .with(RouteFlag::Graphql, flag(flags, "graphql")?)
         .with(RouteFlag::Streaming, flag(flags, "streaming")?)
-        .with(RouteFlag::Anonymous, flag(flags, "anonymous")?))
+        .with(RouteFlag::Anonymous, flag(flags, "anonymous")?)
+        .with(RouteFlag::Federated, optional_flag(flags, "federated")?))
 }
 
 fn decode_route(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {

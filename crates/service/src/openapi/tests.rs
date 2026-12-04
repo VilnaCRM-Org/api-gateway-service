@@ -1469,6 +1469,7 @@ fn defines_exactly_the_documented_schemas() {
             "RouteCorsPolicy",
             "RouteDeclaration",
             "RouteEnforcement",
+            "RouteFederation",
             "RouteMethod",
             "RoutePage",
             "RouteRetryPolicy",
@@ -2279,6 +2280,16 @@ fn the_route_schemas_name_the_members_of_fr_57() {
     for member in ["graphql", "streaming"] {
         assert!(traffic[member].is_object(), "{member}");
     }
+    assert!(
+        parts
+            .iter()
+            .any(|part| part["$ref"] == "#/components/schemas/RouteFederation")
+    );
+    assert_eq!(
+        schemas["RouteFederation"]["properties"]["federated"]["type"],
+        json!("boolean")
+    );
+    assert_eq!(schemas["RouteFederation"]["required"], json!(["federated"]));
     assert_eq!(
         json["paths"]["/api/routes/{id}"]["get"]["responses"]["200"]["content"]["application/json"]
             ["schema"]["$ref"],

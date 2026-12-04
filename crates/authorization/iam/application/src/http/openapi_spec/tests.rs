@@ -130,15 +130,17 @@ async fn a_document_that_the_service_holds_is_200_with_that_version_and_no_comma
 }
 
 #[tokio::test]
-async fn the_reserved_service_is_the_403_problem_and_nothing_is_looked_up() {
-    let (app, asked) = app(Answers::default());
+async fn the_reserved_services_are_the_403_problem_and_nothing_is_looked_up() {
+    for service in ["iam", "federation"] {
+        let (app, asked) = app(Answers::default());
 
-    let (status, _headers, body) = answer(app, upload("iam", DOCUMENT)).await;
+        let (status, _headers, body) = answer(app, upload(service, DOCUMENT)).await;
 
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body["status"], json!(403));
-    assert!(recorded(&asked.finds).is_empty());
-    assert!(recorded(&asked.commands).is_empty());
+        assert_eq!(status, StatusCode::FORBIDDEN, "{service}");
+        assert_eq!(body["status"], json!(403));
+        assert!(recorded(&asked.finds).is_empty());
+        assert!(recorded(&asked.commands).is_empty());
+    }
 }
 
 #[tokio::test]

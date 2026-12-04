@@ -20,7 +20,7 @@ const APPLY: &str = "mutation($input: ApplyRouteConfigurationInput!) \
     added { methods pathPattern changedFields } changed { methods pathPattern changedFields } \
     removed { methods pathPattern changedFields } policyVersion propagation { status policyVersion } } }";
 const READ: &str = "query($host: String!) { routeConfiguration(host: $host) { host version \
-    routes { methods pathPattern service upstreamId graphql streaming anonymous enforcement \
+    routes { methods pathPattern service upstreamId graphql streaming federated anonymous enforcement \
     bodyLimitBytes requestTimeoutMs idleTimeoutMs retryPolicy ratePolicyIds \
     cors { origins methods headers allowCredentials maxAgeSeconds } } } }";
 
@@ -135,6 +135,7 @@ async fn the_configuration_of_a_host_lists_its_routes_and_its_version() {
     assert_eq!(read["routes"][0]["enforcement"], json!("enforce"));
     assert_eq!(read["routes"][0]["retryPolicy"], json!("none"));
     assert_eq!(read["routes"][0]["cors"], json!(null));
+    assert_eq!(read["routes"][0]["federated"], json!(false));
     assert_eq!(read["routes"][1]["pathPattern"], json!("/b"));
     assert_eq!(queries.asked(), ["GetRouteConfigurationQuery"]);
     assert_eq!(recorded(&asked.configurations)[0].host, HOST);
@@ -256,6 +257,7 @@ async fn a_declaration_with_every_member_is_read() {
         "graphql": true,
         "streaming": true,
         "anonymous": true,
+        "federated": true,
         "enforcement": "audit",
         "bodyLimitBytes": 2048,
         "requestTimeoutMs": 5000,
@@ -282,6 +284,7 @@ async fn a_declaration_with_every_member_is_read() {
     let sent = recorded(&asked.previews);
     let draft = &sent[0].routes[0];
     assert!(draft.flags.graphql() && draft.flags.streaming() && draft.flags.anonymous());
+    assert!(draft.flags.federated());
     assert_eq!(draft.body_limit, 2048);
     assert_eq!(draft.request_timeout_ms, 5000);
     assert_eq!(draft.idle_timeout_ms, 6000);
@@ -441,4 +444,25 @@ fn the_inputs_are_read_from_graphql_objects_and_reject_other_values() {
             ApplyRouteConfigurationInput::parse(Some(Value::from_json(wrong_set).unwrap()));
         assert!(parsed.is_err(), "{field}");
     }
+}
+
+#[test]
+fn a_federated_declaration_is_shown_federated() {
+    use crate::graphql::route_configuration::RouteDeclarationObject;
+    use crate::http::route_configuration::dto::RouteDeclarationDto;
+
+    let declaration: RouteDeclarationDto = serde_json::from_value(json!({
+        "methods": ["POST"],
+        "pathPattern": "/graphql",
+        "service": "federation",
+        "upstreamId": UPSTREAM,
+        "graphql": true,
+        "federated": true,
+    }))
+    .unwrap();
+
+    let object = RouteDeclarationObject::from(declaration);
+
+    assert!(object.federation.federated);
+    assert!(object.traffic.graphql);
 }

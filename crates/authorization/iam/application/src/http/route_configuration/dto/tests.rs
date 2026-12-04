@@ -33,6 +33,7 @@ fn a_declaration_has_the_defaults_of_a_created_route() {
     assert_eq!(declaration.graphql, None);
     assert_eq!(declaration.streaming, None);
     assert_eq!(declaration.anonymous, None);
+    assert_eq!(declaration.federated, None);
     assert_eq!(declaration.enforcement, EnforcementDto::Enforce);
     assert_eq!(declaration.body_limit_bytes, None);
     assert_eq!(declaration.request_timeout_ms, 30_000);
@@ -63,6 +64,7 @@ fn a_declaration_becomes_a_draft_with_every_member() {
         "graphql": true,
         "streaming": true,
         "anonymous": true,
+        "federated": true,
         "enforcement": "audit",
         "bodyLimitBytes": 2048,
         "requestTimeoutMs": 5000,
@@ -82,6 +84,7 @@ fn a_declaration_becomes_a_draft_with_every_member() {
     assert!(draft.flags.graphql());
     assert!(draft.flags.streaming());
     assert!(draft.flags.anonymous());
+    assert!(draft.flags.federated());
     assert_eq!(draft.enforcement, EnforcementMode::Audit);
     assert_eq!(draft.body_limit, 2048);
     assert_eq!(draft.request_timeout_ms, 5000);
@@ -89,6 +92,27 @@ fn a_declaration_becomes_a_draft_with_every_member() {
     assert_eq!(draft.retry, RetryPolicy::Idempotent);
     assert_eq!(draft.rate_policies, [RatePolicyId::parse(POLICY).unwrap()]);
     assert_eq!(draft.cors.unwrap().origins, ["https://app.example.test"]);
+}
+
+#[test]
+fn a_stored_federated_route_is_declared_federated() {
+    let mut draft = route_draft(
+        HOST,
+        "/graphql",
+        &[HttpMethod::Post],
+        "federation",
+        upstream_id(),
+    );
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
+    let mut stored = route_at(numbered_id(1), "/graphql", &[HttpMethod::Post], 3);
+    stored.fields = RouteFields::new(&draft).unwrap();
+
+    let declaration = RouteDeclarationDto::from(stored);
+
+    assert_eq!(declaration.federated, Some(true));
+    assert!(declaration.into_draft().unwrap().flags.federated());
 }
 
 #[test]
@@ -107,6 +131,7 @@ fn a_stored_route_becomes_the_declaration_that_the_operation_accepts() {
     assert_eq!(declaration.streaming, Some(true));
     assert_eq!(declaration.graphql, Some(false));
     assert_eq!(declaration.anonymous, Some(false));
+    assert_eq!(declaration.federated, Some(false));
     assert_eq!(declaration.rate_policy_ids, [POLICY]);
     assert_eq!(declaration.body_limit_bytes, Some(1_048_576));
     let round_trip = declaration.clone().into_draft().unwrap();

@@ -5,7 +5,9 @@
 //! GraphQL and 1 MiB otherwise (FR-60); and an upstream in IAM's own seeded namespace is refused
 //! (FR-56). A route stored with a plain `http` origin before that rule is still read, and an update
 //! or a re-applied route configuration keeps it while the CORS policy is unchanged; a new or
-//! changed origin needs `https`. The writes do not wait for the relay, which does not run.
+//! changed origin needs `https`. A federated route needs `graphql` and the reserved service
+//! `federation`, under which no specification is uploaded (FR-16, ADR 0034). The writes do not
+//! wait for the relay, which does not run.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -106,16 +108,21 @@ async fn send_at(
 
 /// Creates the upstream `core` of the catalogue service `core` and returns its id.
 async fn upstream(app: &Router, token: &str) -> String {
+    upstream_of(app, token, "core").await
+}
+
+/// Creates the upstream `name` of the catalogue service `name` and returns its id.
+async fn upstream_of(app: &Router, token: &str, name: &str) -> String {
     let created = send(
         app,
         Method::POST,
         "/api/upstreams",
         token,
         Some(json!({
-            "name": "core",
+            "name": name,
             "namespace": "platform",
-            "service": "core-service",
-            "catalogService": "core",
+            "service": format!("{name}-service"),
+            "catalogService": name,
             "port": 8080,
             "protocol": "h2c",
         })),
@@ -425,4 +432,169 @@ async fn an_upstream_in_the_seeded_iam_namespace_is_refused(pool: PgPool) {
         json!("namespace")
     );
     assert_eq!(refused.body["violations"][0]["code"], json!("reserved"));
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_federated_route_needs_graphql_and_the_service_federation(pool: PgPool) {
+    let (app, token) = app(&pool, "iam-request-validation-federated-refused").await;
+    let core = upstream(&app, &token).await;
+    let router = upstream_of(&app, &token, "federation").await;
+    let federation = json!({"service": "federation", "federated": true});
+
+    let without_graphql = send(
+        &app,
+        Method::POST,
+        "/api/routes",
+        &token,
+        Some(route(&router, "/graphql", &federation)),
+    )
+    .await;
+    let of_core = send(
+        &app,
+        Method::POST,
+        "/api/routes",
+        &token,
+        Some(route(
+            &core,
+            "/graphql",
+            &json!({"graphql": true, "federated": true}),
+        )),
+    )
+    .await;
+    let over_graphql = send(
+        &app,
+        Method::POST,
+        "/api/graphql",
+        &token,
+        Some(json!({
+            "query": format!(
+                "mutation {{ createRoute(input: {{host: \"app.example.test\", methods: [\"POST\"], \
+                 pathPattern: \"/graphql\", service: \"core\", upstreamId: \"{core}\", \
+                 graphql: true, federated: true}}) {{ federated }} }}"
+            ),
+        })),
+    )
+    .await;
+
+    assert_refused_origin(&without_graphql, "federated");
+    assert_eq!(
+        without_graphql.content_type.as_deref(),
+        Some("application/problem+json")
+    );
+    assert_refused_origin(&of_core, "service");
+    assert_eq!(
+        over_graphql.body["errors"][0]["extensions"]["code"],
+        json!("VALIDATION_FAILED"),
+        "{:?}",
+        over_graphql.body
+    );
+}
+
+/// The newest payload of the state record `route/<id>` in the outbox.
+async fn route_state(pool: &PgPool, id: &str) -> Value {
+    let payload: String = sqlx::query_scalar(
+        "SELECT payload FROM iam_outbox WHERE kind = 'state' AND record_key = $1
+        ORDER BY position DESC LIMIT 1",
+    )
+    .bind(format!("route/{id}"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    serde_json::from_str(&payload).unwrap()
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_federated_route_reads_back_federated_over_rest_and_graphql_and_in_its_state_record(
+    pool: PgPool,
+) {
+    let (app, token) = app(&pool, "iam-request-validation-federated").await;
+    let router = upstream_of(&app, &token, "federation").await;
+
+    let created = send(
+        &app,
+        Method::POST,
+        "/api/routes",
+        &token,
+        Some(route(
+            &router,
+            "/graphql",
+            &json!({"service": "federation", "graphql": true, "federated": true}),
+        )),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let id = created.body["id"].as_str().unwrap().to_owned();
+    let read = send(
+        &app,
+        Method::GET,
+        &format!("/api/routes/{id}"),
+        &token,
+        None,
+    )
+    .await;
+    let over_graphql = send(
+        &app,
+        Method::POST,
+        "/api/graphql",
+        &token,
+        Some(json!({
+            "query": format!("{{ route(id: \"{id}\") {{ id graphql federated service }} }}"),
+        })),
+    )
+    .await;
+    let configuration = send(
+        &app,
+        Method::GET,
+        "/api/route-configurations/app.example.test",
+        &token,
+        None,
+    )
+    .await;
+
+    assert_eq!(created.body["federated"], json!(true));
+    assert_eq!(read.body["federated"], json!(true), "{:?}", read.body);
+    assert_eq!(read.body["graphql"], json!(true));
+    assert_eq!(
+        over_graphql.body["data"]["route"],
+        json!({"id": id, "graphql": true, "federated": true, "service": "federation"}),
+        "{:?}",
+        over_graphql.body
+    );
+    assert_eq!(
+        configuration.body["routes"][0]["federated"],
+        json!(true),
+        "{:?}",
+        configuration.body
+    );
+    assert_eq!(
+        route_state(&pool, &id).await["flags"]["federated"],
+        json!(true)
+    );
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_specification_of_the_reserved_service_federation_is_refused(pool: PgPool) {
+    let (app, token) = app(&pool, "iam-request-validation-federation-specs").await;
+
+    let openapi = send(
+        &app,
+        Method::POST,
+        "/api/openapi-specs",
+        &token,
+        Some(json!({"service": "federation", "document": "{}"})),
+    )
+    .await;
+    let graphql = send(
+        &app,
+        Method::POST,
+        "/api/graphql-specs",
+        &token,
+        Some(json!({"service": "federation", "sdl": "type Query { a: Int }"})),
+    )
+    .await;
+
+    assert_eq!(openapi.status, StatusCode::FORBIDDEN, "{:?}", openapi.body);
+    assert_eq!(graphql.status, StatusCode::FORBIDDEN, "{:?}", graphql.body);
+    assert_eq!(openapi.body["status"], json!(403));
+    assert_eq!(graphql.body["status"], json!(403));
 }

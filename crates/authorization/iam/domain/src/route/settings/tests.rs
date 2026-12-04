@@ -21,10 +21,30 @@ fn flags_are_off_by_default_and_switch_independently() {
     assert!(flags.has(RouteFlag::Streaming));
 }
 
+#[test]
+fn the_federated_flag_switches_on_its_own() {
+    let flags = RouteFlags::default();
+    assert!(!flags.federated());
+
+    let flags = flags
+        .with(RouteFlag::Federated, true)
+        .with(RouteFlag::Graphql, true);
+    assert!(flags.federated() && flags.graphql());
+    assert!(!flags.streaming() && !flags.anonymous());
+
+    let flags = flags.with(RouteFlag::Federated, false);
+    assert!(!flags.federated() && flags.graphql());
+
+    let only = RouteFlags::NONE.with(RouteFlag::Federated, true);
+    assert!(only.federated());
+    assert!(!only.graphql() && !only.streaming() && !only.anonymous());
+}
+
 #[rstest]
 #[case(RouteFlag::Graphql, "graphql")]
 #[case(RouteFlag::Streaming, "streaming")]
 #[case(RouteFlag::Anonymous, "anonymous")]
+#[case(RouteFlag::Federated, "federated")]
 fn flags_have_names(#[case] flag: RouteFlag, #[case] name: &str) {
     assert_eq!(flag.as_str(), name);
 }

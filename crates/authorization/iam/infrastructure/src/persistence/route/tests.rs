@@ -29,7 +29,7 @@ fn row() -> RouteRow {
         path_pattern: "/users/{id}".to_owned(),
         service: "core".to_owned(),
         upstream_id: SqlUuid::parse_str(UPSTREAM).unwrap(),
-        flags: vec![true, false, true],
+        flags: vec![true, false, true, false],
         enforcement: "audit".to_owned(),
         body_limit: 1_048_576,
         request_timeout_ms: 30_000,
@@ -59,6 +59,7 @@ fn a_valid_row_is_restored_with_every_column_and_its_rate_policies_in_order() {
     assert_eq!(fields.service().as_str(), "core");
     assert_eq!(fields.upstream_id(), UpstreamId::parse(UPSTREAM).unwrap());
     assert!(fields.flags().graphql() && fields.flags().anonymous() && !fields.flags().streaming());
+    assert!(!fields.flags().federated());
     assert_eq!(fields.enforcement(), EnforcementMode::Audit);
     assert_eq!(fields.body_limit().bytes(), 1_048_576);
     assert_eq!(fields.timeouts().request_ms(), 30_000);
@@ -84,6 +85,20 @@ fn a_valid_row_is_restored_with_every_column_and_its_rate_policies_in_order() {
 }
 
 #[test]
+fn a_federated_row_of_the_service_federation_is_restored_federated() {
+    let parts = restore(RouteRow {
+        service: "federation".to_owned(),
+        flags: vec![true, false, false, true],
+        ..row()
+    })
+    .unwrap();
+
+    assert!(parts.fields.flags().federated());
+    assert!(parts.fields.flags().graphql());
+    assert!(!parts.fields.flags().anonymous());
+}
+
+#[test]
 fn a_row_without_cors_is_restored_without_a_cors_policy() {
     let parts = restore(RouteRow {
         cors: None,
@@ -96,6 +111,8 @@ fn a_row_without_cors_is_restored_without_a_cors_policy() {
 
 #[rstest]
 #[case::too_few_flags(RouteRow { flags: vec![true, false], ..row() })]
+#[case::three_flags(RouteRow { flags: vec![true, false, true], ..row() })]
+#[case::federated_rest_route(RouteRow { flags: vec![false, false, false, true], ..row() })]
 #[case::unknown_method(RouteRow { methods: vec!["FETCH".to_owned()], ..row() })]
 #[case::unknown_enforcement(RouteRow { enforcement: "warn".to_owned(), ..row() })]
 #[case::unknown_retry(RouteRow { retry: "always".to_owned(), ..row() })]

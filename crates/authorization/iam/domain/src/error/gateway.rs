@@ -137,6 +137,12 @@ pub enum InvalidRoute {
     /// The CORS max age is negative or above 86,400 seconds.
     #[error("This value must be between 0 and 86400 seconds.")]
     CorsMaxAgeRange,
+    /// The route is federated but does not serve GraphQL.
+    #[error("A federated route must serve GraphQL.")]
+    FederatedNeedsGraphql,
+    /// The route is federated but belongs to a service other than `federation`.
+    #[error("A federated route must belong to the service federation.")]
+    FederatedService,
 }
 
 impl InvalidRoute {
@@ -147,7 +153,7 @@ impl InvalidRoute {
             Self::HostLength | Self::HostFormat => "host",
             Self::MethodsRequired => "methods",
             Self::PathPrefix | Self::PathFormat => "pathPattern",
-            Self::ServiceLength | Self::ServicePattern => "service",
+            Self::ServiceLength | Self::ServicePattern | Self::FederatedService => "service",
             Self::BodyLimitRange => "bodyLimit",
             Self::RequestTimeoutRange => "timeouts.requestMs",
             Self::IdleTimeoutRange => "timeouts.idleMs",
@@ -155,6 +161,7 @@ impl InvalidRoute {
             Self::CorsOriginRequired | Self::CorsOriginFormat => "cors.origins",
             Self::CorsHeaderFormat => "cors.headers",
             Self::CorsMaxAgeRange => "cors.maxAgeSeconds",
+            Self::FederatedNeedsGraphql => "federated",
         }
     }
 
@@ -176,6 +183,8 @@ impl InvalidRoute {
             | Self::CorsMaxAgeRange => "range",
             Self::RatePolicyCount => "count",
             Self::RatePolicyDuplicate => "duplicate",
+            Self::FederatedNeedsGraphql => "graphql_required",
+            Self::FederatedService => "federation_required",
         }
     }
 }

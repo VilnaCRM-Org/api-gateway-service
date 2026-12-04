@@ -355,6 +355,8 @@ input CreateRouteInput {
   cors: RouteCorsPolicyInput
   "The enforcement mode: `enforce` (the default) or `audit`, which needs `iam:route:anonymous`."
   enforcement: String
+  "Whether the route is the federated GraphQL endpoint; needs `graphql` and the reserved service `federation`; default `false`."
+  federated: Boolean
   "Whether the route serves GraphQL; default `false`."
   graphql: Boolean
   "The lower-case DNS name of the host the route serves."
@@ -1345,6 +1347,8 @@ type Route {
   createdAt: String!
   "The enforcement mode: `enforce` or `audit`."
   enforcement: String!
+  "Whether the route is the federated GraphQL endpoint, authorized against the supergraph."
+  federated: Boolean!
   "Whether the route serves GraphQL."
   graphql: Boolean!
   "The host the route serves."
@@ -1437,6 +1441,8 @@ type RouteDeclaration {
   cors: RouteCorsPolicy
   "The enforcement mode: `enforce` or `audit`."
   enforcement: String!
+  "Whether the route is the federated GraphQL endpoint, authorized against the supergraph."
+  federated: Boolean!
   "Whether the route serves GraphQL."
   graphql: Boolean!
   "The idle timeout in milliseconds."
@@ -1469,6 +1475,8 @@ input RouteDeclarationInput {
   cors: RouteCorsPolicyInput
   "The enforcement mode: `enforce` (the default) or `audit`, which needs `iam:route:anonymous`."
   enforcement: String
+  "Whether the route is the federated GraphQL endpoint; needs `graphql` and the reserved service `federation`; default `false`."
+  federated: Boolean
   "Whether the route serves GraphQL; default `false`."
   graphql: Boolean
   "The idle timeout in milliseconds; default 60,000."
@@ -1745,6 +1753,8 @@ input UpdateRouteInput {
   enforcement: String
   "The version the caller read; required, and the update is refused when it is not the current one."
   expectedVersion: Int
+  "Whether the route is the federated GraphQL endpoint; needs `graphql` and the reserved service `federation`."
+  federated: Boolean
   "Whether the route serves GraphQL."
   graphql: Boolean
   "The lower-case DNS name of the host the route serves."
