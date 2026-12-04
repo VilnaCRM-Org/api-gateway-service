@@ -42,7 +42,7 @@ IAM publishes the documents and the gateway composes one merged document per doc
 
 ### Serving
 
-- The setting `GATEWAY_DOCS_HOSTS` (comma-separated hosts, default empty; `localhost` in the compose stack) lists the docs hosts. On those hosts the public listener answers `GET` and `HEAD` for `/api/docs/openapi.json`, `/api/docs` (the viewer from `utoipa-swagger-ui`, which loads `/api/docs/openapi.json`) and `/api/docs/{*file}` (its assets) itself, before route lookup. On every other host these paths keep routing to the upstreams through the route table.
+- The setting `GATEWAY_DOCS_HOSTS` (comma-separated hosts, default empty; the compose stack passes it through from the shell, empty unless set) lists the docs hosts. On those hosts the public listener answers `GET` and `HEAD` for `/api/docs/openapi.json`, `/api/docs` (the viewer from `utoipa-swagger-ui`, which loads `/api/docs/openapi.json`) and `/api/docs/{*file}` (its assets) itself, before route lookup. On every other host these paths keep routing to the upstreams through the route table.
 - The endpoints are anonymous, pass the per-IP guard and the freshness check, and fail closed with 503 `iam_stale` on a stale snapshot like every route.
 - `/api/docs/openapi.json` returns `application/json` with a strong `ETag` (the sha256 of the body) and `Cache-Control: no-cache`; a request whose `If-None-Match` equals the `ETag` gets 304 without a body.
 - A composed document above 32 MiB is not served: the gateway logs it and answers 503 `docs_unavailable`.

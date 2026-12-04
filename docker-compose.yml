@@ -86,6 +86,8 @@ services:
       GATEWAY_DECISION_LISTEN: 0.0.0.0:9091
       GATEWAY_MESH_LISTEN: 0.0.0.0:8444
       GATEWAY_PROXY_PROTOCOL: 'false'
+      # The docs hosts of the merged OpenAPI document (ADR 0033); empty by default, so /api/docs keeps routing.
+      GATEWAY_DOCS_HOSTS: ${GATEWAY_DOCS_HOSTS:-}
       # The gateway smoke load tests (Story 16.6) shorten it so that idle streams end with 1001.
       STREAM_IDLE_TIMEOUT: ${STREAM_IDLE_TIMEOUT:-5m}
       POD_NAME: iam-gateway
