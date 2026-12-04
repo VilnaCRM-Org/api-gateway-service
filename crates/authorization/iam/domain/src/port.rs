@@ -57,6 +57,7 @@ pub mod security_audit_log;
 pub mod singleton_leadership;
 pub mod startup_lock;
 pub mod state_record_codec;
+pub mod subgraph_schema_parser;
 pub mod task_state_repository;
 pub mod token_lifetime_floor;
 pub mod token_memo;

@@ -33,6 +33,7 @@ pub mod schema_parser;
 pub mod security_audit_event;
 pub mod session_revocation;
 pub mod spec_retirement;
+pub mod subgraph_parser;
 pub mod upstream;
 pub mod user_role;
 pub mod user_role_permission;
@@ -150,6 +151,7 @@ use user_role_permission::{UserRolePermissionsObject, user_role_permissions_fiel
 pub use authorization::{GraphQlRequestId, IamAuthorizationExtension};
 pub use document_analyzer::AsyncGraphQlDocumentAnalyzer;
 pub use schema_parser::AsyncGraphQlSchemaParser;
+pub use subgraph_parser::AsyncGraphQlSubgraphParser;
 
 /// Query root of the IAM context.
 #[derive(Debug, Default)]

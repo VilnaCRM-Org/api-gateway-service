@@ -1,8 +1,8 @@
 //! The `async-graphql` adapter of the [`GraphQlSchemaParser`] port.
 
 use async_graphql::parser::types::{
-    BaseType, ConstDirective, FieldDefinition, SchemaDefinition, Type, TypeDefinition, TypeKind,
-    TypeSystemDefinition,
+    BaseType, ConstDirective, FieldDefinition, SchemaDefinition, ServiceDocument, Type,
+    TypeDefinition, TypeKind, TypeSystemDefinition,
 };
 use async_graphql::parser::{Pos, Positioned, parse_schema};
 use iam_domain::{
@@ -26,19 +26,7 @@ pub struct AsyncGraphQlSchemaParser;
 
 impl GraphQlSchemaParser for AsyncGraphQlSchemaParser {
     fn parse(&self, sdl: &str) -> Result<GraphQlTypeGraph, InvalidSpec> {
-        if sdl.len() > GraphQlSpec::MAX_SDL_BYTES {
-            return Err(InvalidSpec::TooLarge {
-                limit: GraphQlSpec::MAX_SDL_BYTES,
-            });
-        }
-        check_nesting(sdl)?;
-        let document = parse_schema(sdl).map_err(|error| {
-            let position = error
-                .positions()
-                .next()
-                .unwrap_or(Pos { line: 1, column: 1 });
-            malformed(error.to_string(), position)
-        })?;
+        let document = parse_document(sdl)?;
         let roots = RootNames::of(&document.definitions);
         let mut collector = Collector::default();
         for definition in &document.definitions {
@@ -48,6 +36,23 @@ impl GraphQlSchemaParser for AsyncGraphQlSchemaParser {
         }
         GraphQlTypeGraph::new(collector.fields, collector.possible_types)
     }
+}
+
+/// Parses SDL after the size and nesting limits: the first step of every SDL parser of the context.
+pub(super) fn parse_document(sdl: &str) -> Result<ServiceDocument, InvalidSpec> {
+    if sdl.len() > GraphQlSpec::MAX_SDL_BYTES {
+        return Err(InvalidSpec::TooLarge {
+            limit: GraphQlSpec::MAX_SDL_BYTES,
+        });
+    }
+    check_nesting(sdl)?;
+    parse_schema(sdl).map_err(|error| {
+        let position = error
+            .positions()
+            .next()
+            .unwrap_or(Pos { line: 1, column: 1 });
+        malformed(error.to_string(), position)
+    })
 }
 
 /// The names of the root types, which a `schema` definition may change.
@@ -325,7 +330,7 @@ fn graph_name(value: &str, pos: Pos) -> Result<GqlName, InvalidSpec> {
     })
 }
 
-fn malformed(message: String, pos: Pos) -> InvalidSpec {
+pub(super) fn malformed(message: String, pos: Pos) -> InvalidSpec {
     InvalidSpec::Malformed {
         message,
         position: SpecPosition::LineColumn {

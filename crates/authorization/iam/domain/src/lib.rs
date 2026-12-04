@@ -15,6 +15,7 @@ pub mod derived_check;
 pub mod endpoint;
 pub mod entity;
 pub mod error;
+pub mod federation;
 pub mod freshness;
 pub mod gateway_seed;
 pub mod gateway_statement;
@@ -80,6 +81,7 @@ pub use entity::idempotency_record::{IdempotencyRecord, IdempotencyRequest};
 pub use entity::security_audit_event::{
     SecurityAuditEvent, SecurityAuditEventParts, StoredSecurityAuditEvent,
 };
+pub use error::InvalidSubgraph;
 pub use error::{
     ConfigChangeRefused, InvalidRatePolicy, InvalidRoute, InvalidUpstream, ReferencedByRoute,
     RouteConflict, UpstreamChangeRefused,
@@ -90,6 +92,10 @@ pub use error::{
 };
 pub use error::{InvalidCatalogueEntry, InvalidStateRecord, RenameRefused};
 pub use error::{InvalidSpec, SpecPosition, SpecTransitionRefused};
+pub use federation::subgraph::{
+    EntityKey, RootTypes, SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema,
+    SubgraphType, SubgraphTypeKind,
+};
 pub use freshness::hysteresis::{
     RESTORE_AFTER, ReadinessHysteresis, ReadinessPressure, ReadinessTransition, SHED_AFTER,
 };
@@ -221,6 +227,7 @@ pub use port::startup_lock::{
     ADMINISTRATORS_LOCK, BOOTSTRAP_LOCK, LockGuard, OWN_SPECIFICATIONS_LOCK, StartupLock,
 };
 pub use port::state_record_codec::StateRecordCodec;
+pub use port::subgraph_schema_parser::SubgraphSchemaParser;
 pub use port::task_state_repository::{TaskState, TaskStateRepository};
 pub use port::token_lifetime_floor::TokenLifetimeFloor;
 pub use port::token_memo::{TokenMemo, Verification};

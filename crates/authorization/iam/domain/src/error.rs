@@ -1,11 +1,13 @@
 //! Domain errors of the IAM context.
 
 mod catalogue;
+mod federation;
 mod gateway;
 mod spec;
 mod state;
 
 pub use catalogue::{InvalidCatalogueEntry, RenameRefused};
+pub use federation::InvalidSubgraph;
 pub use gateway::{
     ConfigChangeRefused, InvalidRatePolicy, InvalidRoute, InvalidUpstream, ReferencedByRoute,
     RouteConflict, UpstreamChangeRefused,
