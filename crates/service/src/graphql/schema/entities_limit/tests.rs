@@ -181,3 +181,47 @@ async fn a_document_that_does_not_parse_keeps_its_parse_error() {
     assert_eq!(response.errors.len(), 1);
     assert_eq!(resolved, 0);
 }
+
+#[tokio::test]
+async fn a_fragment_spread_over_the_cap_is_refused_before_any_resolver() {
+    let query = "query($representations: [_Any!]!) { ...E } \
+        fragment E on Query { _entities(representations: $representations) { __typename } }";
+    let variables = Variables::from_json(json!({
+        "representations": representations(MAX_ENTITY_REPRESENTATIONS + 1),
+    }));
+
+    let (response, resolved) = execute(Request::new(query).variables(variables)).await;
+
+    assert!(is_limit_error(&response), "{:?}", response.errors);
+    assert_eq!(resolved, 0);
+}
+
+#[tokio::test]
+async fn a_fragment_spread_twice_is_counted_once() {
+    let query = "query($representations: [_Any!]!) { ...E ...E } \
+        fragment E on Query { _entities(representations: $representations) { __typename } }";
+    let variables = Variables::from_json(json!({
+        "representations": representations(MAX_ENTITY_REPRESENTATIONS / 2 + 1),
+    }));
+
+    let (response, _resolved) = execute(Request::new(query).variables(variables)).await;
+
+    assert!(!is_limit_error(&response), "{:?}", response.errors);
+}
+
+#[tokio::test]
+async fn a_spread_of_an_unknown_fragment_counts_nothing() {
+    let query = "query($representations: [_Any!]!) { ...Missing \
+        _entities(representations: $representations) { __typename } }";
+    let variables = Variables::from_json(json!({
+        "representations": representations(MAX_ENTITY_REPRESENTATIONS),
+    }));
+
+    let (response, _resolved) = execute(Request::new(query).variables(variables)).await;
+
+    assert!(!is_limit_error(&response), "{:?}", response.errors);
+    assert!(
+        !response.errors.is_empty(),
+        "validation refuses the unknown fragment"
+    );
+}
