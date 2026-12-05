@@ -72,6 +72,8 @@ mod startup_lock;
 #[cfg(test)]
 mod state_rows;
 #[cfg(test)]
+mod subgraph_binding_state;
+#[cfg(test)]
 mod subgraph_federation;
 #[cfg(test)]
 mod supergraph_state;

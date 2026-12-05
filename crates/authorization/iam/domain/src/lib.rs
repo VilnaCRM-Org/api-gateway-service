@@ -83,6 +83,10 @@ pub use entity::security_audit_event::{
     SecurityAuditEvent, SecurityAuditEventParts, StoredSecurityAuditEvent,
 };
 pub use error::{
+    BoundToSubgraph, InvalidRoutingUrl, InvalidSubgraph, InvalidSubgraphPath,
+    InvalidTrustedDocument,
+};
+pub use error::{
     ConfigChangeRefused, InvalidRatePolicy, InvalidRoute, InvalidUpstream, ReferencedByRoute,
     RouteConflict, UpstreamChangeRefused,
 };
@@ -91,7 +95,6 @@ pub use error::{
     InvalidUserRole, RoleChangeRefused, UserRoleChangeRefused, VersionConflict,
 };
 pub use error::{InvalidCatalogueEntry, InvalidStateRecord, RenameRefused};
-pub use error::{InvalidRoutingUrl, InvalidSubgraph, InvalidSubgraphPath, InvalidTrustedDocument};
 pub use error::{InvalidSpec, SpecPosition, SpecTransitionRefused};
 pub use federation::active_supergraph::{ActiveSupergraph, SupergraphActivation};
 pub use federation::composition::{
@@ -312,7 +315,7 @@ pub use state::model::{
 pub use state::openapi_layout::{OpenApiDocumentLayout, OpenApiDocumentSource};
 pub use state::shadow::{ShadowState, ShadowVerdict};
 pub use state::supergraph::{
-    PublishedSupergraph, SupergraphChunk, SupergraphLayout, SupergraphManifest,
+    PublishedSupergraph, SubgraphBindings, SupergraphChunk, SupergraphLayout, SupergraphManifest,
 };
 pub use sync_fence::{ContainerState, FenceOutcome, FencePlan, FenceStatus, GatewayPod};
 pub use trusted_document::{

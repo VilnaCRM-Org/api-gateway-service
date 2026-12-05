@@ -2,6 +2,7 @@
 
 use super::spec::InvalidSpec;
 use crate::federation::subgraph::SubgraphName;
+use crate::value_object::service_name::ServiceName;
 
 /// A subgraph SDL that cannot take part in a composition.
 ///
@@ -114,6 +115,45 @@ impl InvalidSubgraphPath {
             Self::Unbound => "required",
         }
     }
+}
+
+/// An upstream that subgraph registrations are bound to cannot be deleted, so that no binding of
+/// the supergraph manifest names a deleted upstream (Story 8.4); the application answers 409.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "The subgraphs {} are bound to this upstream; register them without it or remove them first.",
+    joined(services)
+)]
+pub struct BoundToSubgraph {
+    /// The services whose registrations are bound to the upstream, in service order.
+    pub services: Vec<ServiceName>,
+}
+
+impl BoundToSubgraph {
+    /// The machine-readable refusal code.
+    pub const CODE: &'static str = "bound_to_subgraph";
+
+    /// Lets a deletion through when no registration is bound to the upstream.
+    ///
+    /// # Errors
+    ///
+    /// [`BoundToSubgraph`] naming `services` when there is one.
+    pub fn check(services: Vec<ServiceName>) -> Result<(), Self> {
+        if services.is_empty() {
+            Ok(())
+        } else {
+            Err(Self { services })
+        }
+    }
+}
+
+/// The services, separated by `, `.
+fn joined(services: &[ServiceName]) -> String {
+    services
+        .iter()
+        .map(ServiceName::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]

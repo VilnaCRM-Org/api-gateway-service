@@ -473,7 +473,7 @@ pub async fn update(
     operation_id = "api_upstreams_id_delete",
     tag = "iam",
     summary = "Deletes an upstream.",
-    description = "Deletes the upstream when `If-Match` holds the current `ETag` and no route references it: it leaves the listings at once, its `upstream/<name>` state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. The caller needs `iam:route:{catalogService}` or `iam:route:*`; a system upstream and one of the `iam` service are refused with 409 `system-entry`, and an upstream that a route references with 409 `referenced-by-route`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.",
+    description = "Deletes the upstream when `If-Match` holds the current `ETag`, no route references it and no subgraph registration is bound to it: it leaves the listings at once, its `upstream/<name>` state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. The caller needs `iam:route:{catalogService}` or `iam:route:*`; a system upstream and one of the `iam` service are refused with 409 `system-entry`, an upstream that a route references with 409 `referenced-by-route`, and an upstream that subgraphs are bound to with 409 `bound-to-subgraph` naming them. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.",
     security(("bearerAuth" = [])),
     params(
         ("id" = String, Path, format = Uuid, description = "Upstream identifier"),
@@ -513,7 +513,7 @@ pub async fn update(
         ),
         (status = 403, description = "The caller lacks the operation key or the route key of the catalogue service.", body = Problem, content_type = "application/problem+json"),
         (status = 404, description = "Upstream not found.", body = Problem, content_type = "application/problem+json"),
-        (status = 409, description = "A route references the upstream, the upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.", body = Problem, content_type = "application/problem+json"),
+        (status = 409, description = "A route references the upstream, subgraphs are bound to it, the upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.", body = Problem, content_type = "application/problem+json"),
         (status = 412, description = "`If-Match` is not the current version.", body = Problem, content_type = "application/problem+json"),
         (status = 422, description = "Validation failed, or the idempotency key was used for another request.", body = Problem, content_type = "application/problem+json"),
         (status = 428, description = "`If-Match` is missing.", body = Problem, content_type = "application/problem+json"),

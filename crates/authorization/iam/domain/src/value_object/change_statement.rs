@@ -114,7 +114,7 @@ impl ChangeStatement {
             | Self::SaveOpenApiSpec(_)
             | Self::SaveBulkProgress(_)
             | Self::StartResync(_) => Vec::new(),
-            Self::SaveFederation(statement) => statement.state_key().into_iter().collect(),
+            Self::SaveFederation(statement) => vec![statement.state_key()],
             Self::RepublishState(republication) => republication.keys().to_vec(),
             Self::SaveRole(statement) => vec![StateKey::Role(statement.role().id)],
             Self::SaveUserRole(statement) => {

@@ -9,8 +9,9 @@
 use std::collections::BTreeSet;
 
 use iam_domain::{
-    EntityVersion, GatewayPrecondition, RatePolicyId, ReferencedByRoute, RepositoryError,
-    RouteConflictGuard, RouteHost, RouteParts, RouteSetVersion, RouteTableCompiler, UpstreamId,
+    BoundToSubgraph, EntityVersion, GatewayPrecondition, RatePolicyId, ReferencedByRoute,
+    RepositoryError, RouteConflictGuard, RouteHost, RouteParts, RouteSetVersion,
+    RouteTableCompiler, ServiceName, UpstreamId,
 };
 use sqlx::PgConnection;
 use sqlx::types::Uuid as SqlUuid;
@@ -25,6 +26,7 @@ use crate::persistence::stored::count_of;
 /// # Errors
 ///
 /// [`RepositoryError::ReferencedByRoute`] when a route references the entry,
+/// [`RepositoryError::BoundToSubgraph`] when subgraph registrations are bound to the upstream,
 /// [`RepositoryError::Conflict`] when the upstream or a rate policy of a route is not stored,
 /// is deleted or does not serve the route, [`RepositoryError::RouteTable`] when the route
 /// table of the host conflicts or cannot be compiled, and [`RepositoryError::Unavailable`] when
@@ -37,6 +39,9 @@ pub async fn check_within(
     match precondition {
         GatewayPrecondition::UpstreamUnreferenced(upstream) => {
             upstream_unreferenced(connection, *upstream).await
+        }
+        GatewayPrecondition::UpstreamUnbound(upstream) => {
+            upstream_unbound(connection, *upstream).await
         }
         GatewayPrecondition::RatePolicyUnreferenced(policy) => {
             rate_policy_unreferenced(connection, *policy).await
@@ -68,6 +73,27 @@ async fn upstream_unreferenced(
     .await
     .map_err(translate)?;
     referenced(count)
+}
+
+/// No subgraph registration is bound to the upstream; a binding refuses the change naming the
+/// bound services in service order.
+async fn upstream_unbound(
+    connection: &mut PgConnection,
+    upstream: UpstreamId,
+) -> Result<(), RepositoryError> {
+    let services: Vec<String> = sqlx::query_scalar(
+        "SELECT service FROM iam_subgraphs WHERE upstream_id = $1 ORDER BY service",
+    )
+    .bind(upstream.as_uuid().as_uuid())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(translate)?;
+    let services = services
+        .iter()
+        .map(|service| ServiceName::new(service))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+    BoundToSubgraph::check(services).map_err(RepositoryError::BoundToSubgraph)
 }
 
 /// No route that is not deleted names the rate policy.

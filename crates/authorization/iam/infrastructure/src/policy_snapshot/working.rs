@@ -8,8 +8,9 @@ use iam_domain::{
     AssignmentState, CatalogueEntryState, CompiledRoleSet, DocumentHash, GlobalRevocationState,
     HttpMethod, LogEpoch, OpenApiDocument, PolicyDigestValue, PolicyState, PolicyVersion,
     PublishedSupergraph, RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteId, RouteMatcher,
-    RouteState, ServiceName, SessionId, StateKey, SubjectRef, SupergraphChunk, SupergraphManifest,
-    UpstreamId, UpstreamName, UpstreamState, UserRevocationState,
+    RouteState, ServiceName, SessionId, StateKey, SubgraphBinding, SubgraphBindings, SubjectRef,
+    SupergraphChunk, SupergraphManifest, UpstreamId, UpstreamName, UpstreamState,
+    UserRevocationState,
 };
 use shared_domain::Uuid;
 
@@ -49,6 +50,9 @@ pub(super) struct Working {
     /// The active supergraph, verified against its hash; a supergraph of one chunk shares the text
     /// of its raw record.
     pub(super) supergraph: Option<PublishedSupergraph>,
+    /// The bindings of the graphs of the active supergraph, from its manifest (Story 8.4); none
+    /// without an active supergraph.
+    pub(super) supergraph_bindings: Arc<SubgraphBindings>,
 }
 
 impl Working {
@@ -68,6 +72,7 @@ impl Working {
             openapi_documents: Arc::default(),
             trusted_documents: Arc::default(),
             supergraph: None,
+            supergraph_bindings: Arc::default(),
         }
     }
 
@@ -247,6 +252,12 @@ impl Working {
 
     pub(super) const fn supergraph(&self) -> Option<&PublishedSupergraph> {
         self.supergraph.as_ref()
+    }
+
+    /// The binding of the graph whose `join__Graph` value is `graph`, while a supergraph is active.
+    pub(super) fn subgraph_binding(&self, graph: &str) -> Option<&SubgraphBinding> {
+        self.supergraph.as_ref()?;
+        self.supergraph_bindings.get(graph)
     }
 
     /// The manifest of the supergraph and its chunks in order, from the raw records alone, when the

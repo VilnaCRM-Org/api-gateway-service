@@ -4,8 +4,8 @@ use iam_domain::{
     AssignmentState, BootInstant, CatalogueEntryState, CompiledRoleSet, DocumentHash,
     FreshnessProof, GlobalRevocationState, HttpMethod, LogEpoch, OpenApiDocument,
     PolicyDigestValue, PolicySnapshot, PolicyVersion, PublishedSupergraph, RatePolicyId,
-    RatePolicyState, RoleId, RouteHost, RouteState, ServiceName, SessionId, SubjectRef, UpstreamId,
-    UpstreamName, UpstreamState, UserRevocationState,
+    RatePolicyState, RoleId, RouteHost, RouteState, ServiceName, SessionId, SubgraphBinding,
+    SubjectRef, UpstreamId, UpstreamName, UpstreamState, UserRevocationState,
 };
 use shared_domain::Uuid;
 
@@ -129,6 +129,10 @@ impl PolicySnapshot for SnapshotData {
 
     fn supergraph(&self) -> Option<&PublishedSupergraph> {
         self.working.supergraph()
+    }
+
+    fn subgraph_binding(&self, graph: &str) -> Option<&SubgraphBinding> {
+        self.working.subgraph_binding(graph)
     }
 
     fn session_revoked(&self, session: &SessionId) -> bool {

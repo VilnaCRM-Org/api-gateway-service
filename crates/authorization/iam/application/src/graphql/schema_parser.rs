@@ -45,6 +45,12 @@ pub(super) fn parse_document(sdl: &str) -> Result<ServiceDocument, InvalidSpec> 
             limit: GraphQlSpec::MAX_SDL_BYTES,
         });
     }
+    parse_within_nesting(sdl)
+}
+
+/// Parses SDL after the nesting limit only: for a document whose size another limit bounds, such
+/// as the supergraph a policy snapshot assembled (ADR 0034).
+pub(crate) fn parse_within_nesting(sdl: &str) -> Result<ServiceDocument, InvalidSpec> {
     check_nesting(sdl)?;
     parse_schema(sdl).map_err(|error| {
         let position = error
@@ -300,7 +306,7 @@ fn position_of(sdl: &str, index: usize) -> Pos {
 }
 
 /// The named type below the list wrappers of a type.
-fn named_type(mut ty: &Type) -> &str {
+pub(crate) fn named_type(mut ty: &Type) -> &str {
     loop {
         match &ty.base {
             BaseType::Named(name) => return name.as_str(),
@@ -321,7 +327,7 @@ fn flags_of(directives: &[Positioned<ConstDirective>]) -> PermissionFlags {
         })
 }
 
-fn graph_name(value: &str, pos: Pos) -> Result<GqlName, InvalidSpec> {
+pub(crate) fn graph_name(value: &str, pos: Pos) -> Result<GqlName, InvalidSpec> {
     GqlName::parse(value).ok_or_else(|| {
         malformed(
             format!("The name {value} is not allowed in a coordinate."),
@@ -330,7 +336,7 @@ fn graph_name(value: &str, pos: Pos) -> Result<GqlName, InvalidSpec> {
     })
 }
 
-pub(super) fn malformed(message: String, pos: Pos) -> InvalidSpec {
+pub(crate) fn malformed(message: String, pos: Pos) -> InvalidSpec {
     InvalidSpec::Malformed {
         message,
         position: SpecPosition::LineColumn {

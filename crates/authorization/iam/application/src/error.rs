@@ -2,11 +2,11 @@
 
 use axum::http::StatusCode;
 use iam_domain::{
-    AccessLogQueryError, ConfigChangeRefused, InvalidCatalogueEntry, InvalidEventEnvelope,
-    InvalidIamValue, InvalidRole, InvalidRoute, InvalidSpec, InvalidUpstream, InvalidUserRole,
-    LastAdministratorRefused, ReferencedByRoute, RepositoryError, RoleChangeRefused, RouteConflict,
-    RouteScopeRefused, TokenRejection, UpstreamChangeRefused, UserRoleChangeRefused,
-    VersionConflict,
+    AccessLogQueryError, BoundToSubgraph, ConfigChangeRefused, InvalidCatalogueEntry,
+    InvalidEventEnvelope, InvalidIamValue, InvalidRole, InvalidRoute, InvalidSpec, InvalidUpstream,
+    InvalidUserRole, LastAdministratorRefused, ReferencedByRoute, RepositoryError,
+    RoleChangeRefused, RouteConflict, RouteScopeRefused, TokenRejection, UpstreamChangeRefused,
+    UserRoleChangeRefused, VersionConflict,
 };
 use shared_application::http::{
     CompositionFailure, CompositionFailures, Problem, TYPE_BLANK, Violation,
@@ -28,6 +28,10 @@ pub const TYPE_SYSTEM_ENTRY: &str = "/problems/system-entry";
 
 /// The `type` of the 409 problem of a deletion of an upstream that a route still references.
 pub const TYPE_REFERENCED_BY_ROUTE: &str = "/problems/referenced-by-route";
+
+/// The `type` of the 409 problem of a deletion of an upstream that subgraph registrations are still
+/// bound to (Story 8.4).
+pub const TYPE_BOUND_TO_SUBGRAPH: &str = "/problems/bound-to-subgraph";
 
 /// The `type` of the 409 problem of a route whose host and pattern conflict with a stored route, or
 /// whose candidate route table the gateway could not build.
@@ -116,6 +120,9 @@ pub enum IamError {
     /// The upstream is still referenced by a route.
     #[error("The upstream is still referenced by a route.")]
     ReferencedByRoute,
+    /// Subgraph registrations are still bound to the upstream; the refusal names them.
+    #[error(transparent)]
+    BoundToSubgraph(BoundToSubgraph),
     /// A new trusted document would exceed the limit of registered documents.
     #[error("10000 trusted documents are registered; remove one before registering another.")]
     TrustedDocumentLimit,
@@ -277,6 +284,7 @@ impl From<RepositoryError> for IamError {
             RepositoryError::LastAdministrator => Self::LastAdministrator,
             RepositoryError::AlreadyExists | RepositoryError::Conflict => Self::Conflict,
             RepositoryError::ReferencedByRoute(refusal) => Self::from(refusal),
+            RepositoryError::BoundToSubgraph(refusal) => Self::BoundToSubgraph(refusal),
             RepositoryError::RouteTable(conflict) => Self::from(conflict),
             refused @ RepositoryError::Refused(_) => Self::Internal(Box::new(refused)),
             unavailable @ RepositoryError::Unavailable(_) => Self::Storage(Box::new(unavailable)),
@@ -451,6 +459,7 @@ impl From<IamError> for Problem {
             | IamError::SystemEntry
             | IamError::SeedConflict(_)
             | IamError::ReferencedByRoute
+            | IamError::BoundToSubgraph(_)
             | IamError::TrustedDocumentLimit => StatusCode::CONFLICT,
             IamError::AccessLogTimeout => StatusCode::GATEWAY_TIMEOUT,
             IamError::AccessLogUnavailable | IamError::PropagationUnavailable => {
@@ -493,6 +502,7 @@ const fn problem_type(error: &IamError) -> &'static str {
         IamError::LastAdministrator => TYPE_LAST_ADMINISTRATOR,
         IamError::SystemEntry | IamError::SeedConflict(_) => TYPE_SYSTEM_ENTRY,
         IamError::ReferencedByRoute => TYPE_REFERENCED_BY_ROUTE,
+        IamError::BoundToSubgraph(_) => TYPE_BOUND_TO_SUBGRAPH,
         IamError::TrustedDocumentLimit => TYPE_TRUSTED_DOCUMENT_LIMIT,
         IamError::Unauthenticated
         | IamError::Forbidden

@@ -667,6 +667,12 @@ async fn an_invalid_deletion_input_fails_before_the_command(
 
 #[rstest]
 #[case::referenced(|| IamError::ReferencedByRoute, "CONFLICT")]
+#[case::bound(
+    || IamError::BoundToSubgraph(iam_domain::BoundToSubgraph {
+        services: vec![iam_domain::ServiceName::new("stub").unwrap()],
+    }),
+    "CONFLICT"
+)]
 #[case::stale(|| IamError::PreconditionFailed, "PRECONDITION_FAILED")]
 #[case::unknown(|| IamError::NotFound, "NOT_FOUND")]
 #[tokio::test]

@@ -264,6 +264,10 @@ impl PolicySnapshot for GatewaySnapshot {
         self.supergraph.as_ref()
     }
 
+    fn subgraph_binding(&self, _graph: &str) -> Option<&iam_domain::SubgraphBinding> {
+        None
+    }
+
     fn session_revoked(&self, session: &SessionId) -> bool {
         self.revoked_sessions.contains(session)
     }

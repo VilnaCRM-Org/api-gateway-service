@@ -166,3 +166,24 @@ async fn a_failing_repository_is_a_storage_failure() {
 
     assert!(matches!(error, IamError::Storage(_)), "{error:?}");
 }
+
+#[tokio::test]
+async fn removing_a_bound_registration_without_an_active_version_takes_a_policy_version() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let registered = registrations(&["iam"]);
+    let binding = iam_domain::SubgraphBinding {
+        upstream_id: iam_domain::UpstreamId::parse("0190f2a8-7b3c-7d4e-8f10-1234567890ad").unwrap(),
+        path: iam_domain::SubgraphPath::default_path(),
+    };
+    registered
+        .save(crate::supergraph_fixtures::registration("stub").with_binding(Some(binding), at()));
+
+    handler(registered, &[], &unit_of_work)
+        .handle(command())
+        .await
+        .unwrap();
+
+    let change = only_change(&unit_of_work);
+    assert_eq!(change.parts().effect, DecisionEffect::Affected);
+    assert_eq!(change.parts().statements, vec![removal()]);
+}

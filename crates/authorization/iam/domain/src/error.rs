@@ -8,7 +8,7 @@ mod state;
 mod trusted_document;
 
 pub use catalogue::{InvalidCatalogueEntry, RenameRefused};
-pub use federation::{InvalidRoutingUrl, InvalidSubgraph, InvalidSubgraphPath};
+pub use federation::{BoundToSubgraph, InvalidRoutingUrl, InvalidSubgraph, InvalidSubgraphPath};
 pub use gateway::{
     ConfigChangeRefused, InvalidRatePolicy, InvalidRoute, InvalidUpstream, ReferencedByRoute,
     RouteConflict, UpstreamChangeRefused,

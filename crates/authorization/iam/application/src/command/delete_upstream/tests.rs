@@ -104,17 +104,22 @@ async fn an_unreferenced_upstream_is_deleted_with_its_event_and_audit_record() {
     assert_eq!(parts.entity_version, EntityVersion::new(2).unwrap());
     let [
         ChangeStatement::ExpectGateway(precondition),
+        ChangeStatement::ExpectGateway(unbound),
         ChangeStatement::SaveGateway(statement),
     ] = parts.statements.as_slice()
     else {
         panic!(
-            "a reference check and one gateway statement expected: {:?}",
+            "a reference check, a binding check and one gateway statement expected: {:?}",
             parts.statements
         );
     };
     assert_eq!(
         precondition.as_ref(),
         &GatewayPrecondition::UpstreamUnreferenced(upstream_id())
+    );
+    assert_eq!(
+        unbound.as_ref(),
+        &GatewayPrecondition::UpstreamUnbound(upstream_id())
     );
     let GatewayStatement::Upstream(statement) = statement.as_ref() else {
         panic!("an upstream statement expected: {statement:?}");

@@ -120,6 +120,7 @@ fn supergraph_manifest() -> PolicyState {
     PolicyState::SupergraphManifest(SupergraphManifest {
         supergraph: ChunkId::new("0c0d").unwrap(),
         chunks: vec![ChunkId::new("00ff").unwrap(), ChunkId::new("a1").unwrap()],
+        bindings: iam_domain::SubgraphBindings::default(),
     })
 }
 

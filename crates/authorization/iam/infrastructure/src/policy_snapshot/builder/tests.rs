@@ -15,6 +15,7 @@ mod revocation_tombstone;
 mod route_table_version;
 mod size;
 mod supergraph;
+mod supergraph_bindings;
 mod support;
 mod touch;
 mod trusted_document;

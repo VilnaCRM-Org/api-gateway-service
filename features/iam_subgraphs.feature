@@ -307,3 +307,55 @@ Feature: IAM subgraph registrations
     Then the JSON pointer "/errors/0/extensions/code" should equal "VALIDATION_FAILED"
     And the service "stub" should not be registered as a subgraph
     And the audit log should hold 0 committed "subgraph.register" records for the subgraph "stub"
+
+  Scenario: A subgraph binding is published with the supergraph and keeps its upstream from being deleted
+    Given a caller authenticated as the bootstrapped administrator
+    When POST request is sent to "/api/graphql-specs" with body:
+      """
+      {"service": "stub", "sdl": "extend schema @link(url: \"https://specs.apollo.dev/federation/v2.5\", import: [\"@key\"])\n\ntype Query {\n  projects: [Project!]!\n}\n\ntype Project @key(fields: \"id\") {\n  id: ID!\n  name: String!\n  ownerRole: Role\n}\n\ntype Role @key(fields: \"id\", resolvable: false) {\n  id: ID!\n}\n"}
+      """
+    Then the response status code should be 201
+    When POST request is sent to "/api/graphql-specs/{id}/permissions" with body:
+      """
+      {}
+      """
+    Then the response status code should be 201
+    When PUT request is sent to "/api/subgraphs/iam" with body:
+      """
+      {"routingUrl": "http://iam-control:8080/graphql"}
+      """
+    Then the response status code should be 200
+    When POST request is sent to "/api/upstreams" with body:
+      """
+      {"name": "federation-stub", "namespace": "platform", "service": "federation-stub", "catalogService": "stub", "port": 4001, "protocol": "http1"}
+      """
+    Then the response status code should be 201
+    When PUT request is sent to "/api/subgraphs/stub" with body:
+      """
+      {"routingUrl": "http://federation-stub:4001/graphql", "upstreamId": "{id}", "path": "/api/graphql"}
+      """
+    Then the response status code should be 200
+    And the active supergraph should compose the subgraph "stub"
+    And the supergraph manifest of the current policy version should bind the graph "STUB" to the remembered upstream at "/api/graphql"
+    And the supergraph manifest of the current policy version should not bind the graph "IAM"
+    Given the If-Match header '"1"'
+    When DELETE request is sent to "/api/upstreams/{id}"
+    Then the response status code should be 409
+    And the response header "content-type" should contain "application/problem+json"
+    And the response body should contain "/problems/bound-to-subgraph"
+    And the response body should contain "The subgraphs stub are bound to this upstream"
+    When the GraphQL operation is sent:
+      """
+      mutation { deleteUpstream(input: {id: "{id}", expectedVersion: 1}) { id } }
+      """
+    Then the GraphQL error code should be "CONFLICT"
+    And the outbox should hold 0 "iam.upstream.deleted" events
+    When PUT request is sent to "/api/subgraphs/stub" with body:
+      """
+      {"routingUrl": "http://federation-stub:4001/graphql"}
+      """
+    Then the response status code should be 200
+    And the supergraph manifest of the current policy version should not bind the graph "STUB"
+    Given the If-Match header '"1"'
+    When DELETE request is sent to "/api/upstreams/{id}"
+    Then the response status code should be 204

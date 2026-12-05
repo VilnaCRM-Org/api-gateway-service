@@ -570,7 +570,7 @@ fn a_federation_write_holds_and_names_the_record_of_a_trusted_document_or_the_su
     ];
     let trusted = vec![StateKey::TrustedDocument(hash)];
     let expected = [
-        Vec::new(),
+        vec![StateKey::SupergraphManifest],
         vec![StateKey::SupergraphManifest],
         trusted.clone(),
         trusted,

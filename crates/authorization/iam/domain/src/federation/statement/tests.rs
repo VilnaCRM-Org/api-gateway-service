@@ -22,12 +22,12 @@ fn saving_and_removing_a_trusted_document_name_its_state_record() {
         }));
     let removed = FederationStatement::RemoveTrustedDocument(hash());
 
-    assert_eq!(saved.state_key(), Some(StateKey::TrustedDocument(hash())));
-    assert_eq!(removed.state_key(), Some(StateKey::TrustedDocument(hash())));
+    assert_eq!(saved.state_key(), StateKey::TrustedDocument(hash()));
+    assert_eq!(removed.state_key(), StateKey::TrustedDocument(hash()));
 }
 
 #[test]
-fn a_subgraph_write_has_no_state_record_and_an_activation_changes_the_supergraph_manifest() {
+fn a_subgraph_write_and_an_activation_change_the_supergraph_manifest() {
     let registration = FederationStatement::SaveSubgraph(
         SubgraphRegistration::register(
             ServiceName::new("stub").unwrap(),
@@ -43,7 +43,7 @@ fn a_subgraph_write_has_no_state_record_and_an_activation_changes_the_supergraph
     });
     let removal = FederationStatement::RemoveSubgraph(ServiceName::new("stub").unwrap());
 
-    assert_eq!(registration.state_key(), None);
-    assert_eq!(removal.state_key(), None);
-    assert_eq!(activation.state_key(), Some(StateKey::SupergraphManifest));
+    assert_eq!(registration.state_key(), StateKey::SupergraphManifest);
+    assert_eq!(removal.state_key(), StateKey::SupergraphManifest);
+    assert_eq!(activation.state_key(), StateKey::SupergraphManifest);
 }

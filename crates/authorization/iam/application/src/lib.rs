@@ -226,7 +226,10 @@ pub use gateway::rate_limit::{
 pub use gateway::request_authorizer::{
     Authorization, GraphQlAuthorization, RequestAuthorizer, RouteRequest, TracedAuthorization,
 };
-pub use gateway::snapshot_reads::{CatalogueCache, LoadedSnapshotReads};
+pub use gateway::snapshot_reads::{
+    CatalogueCache, FederatedField, FederatedTypeGraph, FederatedTypeGraphCache,
+    LoadedSnapshotReads,
+};
 pub use gateway::stream_reauthorizer::{
     OpenStreams, ReevaluationBoard, StreamReauthorizer, StreamScope,
 };

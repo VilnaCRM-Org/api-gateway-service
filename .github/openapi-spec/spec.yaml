@@ -6551,7 +6551,7 @@ paths:
       tags:
       - iam
       summary: Deletes an upstream.
-      description: 'Deletes the upstream when `If-Match` holds the current `ETag` and no route references it: it leaves the listings at once, its `upstream/<name>` state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. The caller needs `iam:route:{catalogService}` or `iam:route:*`; a system upstream and one of the `iam` service are refused with 409 `system-entry`, and an upstream that a route references with 409 `referenced-by-route`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.'
+      description: 'Deletes the upstream when `If-Match` holds the current `ETag`, no route references it and no subgraph registration is bound to it: it leaves the listings at once, its `upstream/<name>` state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. The caller needs `iam:route:{catalogService}` or `iam:route:*`; a system upstream and one of the `iam` service are refused with 409 `system-entry`, an upstream that a route references with 409 `referenced-by-route`, and an upstream that subgraphs are bound to with 409 `bound-to-subgraph` naming them. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.'
       operationId: api_upstreams_id_delete
       parameters:
       - name: id
@@ -6656,7 +6656,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: A route references the upstream, the upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.
+          description: A route references the upstream, subgraphs are bound to it, the upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.
           content:
             application/problem+json:
               schema:

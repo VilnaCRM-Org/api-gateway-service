@@ -97,3 +97,25 @@ fn every_subgraph_path_violation_names_the_path() {
         "This value must be a path without a query, a fragment, a space or a control character."
     );
 }
+
+#[test]
+fn an_upstream_without_a_bound_subgraph_can_be_deleted() {
+    assert_eq!(super::BoundToSubgraph::check(Vec::new()), Ok(()));
+}
+
+#[test]
+fn an_upstream_with_bound_subgraphs_is_refused_naming_them() {
+    let services = vec![
+        ServiceName::new("billing").unwrap(),
+        ServiceName::new("stub").unwrap(),
+    ];
+
+    let refusal = super::BoundToSubgraph::check(services.clone()).unwrap_err();
+
+    assert_eq!(refusal.services, services);
+    assert_eq!(
+        refusal.to_string(),
+        "The subgraphs billing, stub are bound to this upstream; register them without it or remove them first."
+    );
+    assert_eq!(super::BoundToSubgraph::CODE, "bound_to_subgraph");
+}

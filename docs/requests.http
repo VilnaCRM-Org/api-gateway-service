@@ -978,7 +978,7 @@ Content-Type: application/json
   "variables": { "input": { "service": "stub", "routingUrl": "http://federation-stub:4001/graphql" } }
 }
 
-### Bind a subgraph to a gateway upstream over REST: upstreamId names a stored upstream that serves the catalogue service of the subgraph and path the absolute path at which it serves it (/graphql when absent); the answer carries both, an unbound registration answers null for both; 422 naming upstreamId for an unknown upstream or one of another service, 422 naming path for a path that is not absolute or comes without upstreamId; 409 when the upstream is deleted meanwhile
+### Bind a subgraph to a gateway upstream over REST: upstreamId names a stored upstream that serves the catalogue service of the subgraph and path the absolute path at which it serves it (/graphql when absent); the answer carries both, an unbound registration answers null for both; a change of the binding takes the next policy version and the supergraph manifest of that version carries the binding of the graph; 422 naming upstreamId for an unknown upstream or one of another service, 422 naming path for a path that is not absolute or comes without upstreamId; 409 when the upstream is deleted meanwhile
 PUT {{baseUrl}}/api/subgraphs/stub
 Authorization: Bearer <caller token>
 Content-Type: application/json
@@ -1101,7 +1101,7 @@ Content-Type: application/json
   "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1, "port": 9090, "protocol": "http1" } }
 }
 
-### Delete an upstream over REST: 204 with the final ETag and Iam-Policy-Version, and a tombstone state record; 409 while a route references the upstream (referenced-by-route) and for a system upstream (system-entry); 428 without If-Match; 412 for a stale If-Match; 404 for an unknown or deleted id
+### Delete an upstream over REST: 204 with the final ETag and Iam-Policy-Version, and a tombstone state record; 409 while a route references the upstream (referenced-by-route), while subgraph registrations are bound to it (bound-to-subgraph, naming them) and for a system upstream (system-entry); 428 without If-Match; 412 for a stale If-Match; 404 for an unknown or deleted id
 DELETE {{baseUrl}}/api/upstreams/01a1c6b5-cb86-7134-868a-7608036facfe
 Authorization: Bearer <caller token>
 If-Match: "1"

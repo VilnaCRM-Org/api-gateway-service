@@ -124,6 +124,7 @@ fn a_supergraph_whose_chunk_key_holds_another_state_is_not_assembled() {
     let manifest = PolicyState::SupergraphManifest(iam_domain::SupergraphManifest {
         supergraph,
         chunks: vec![iam_domain::ChunkId::new("01").unwrap()],
+        bindings: iam_domain::SubgraphBindings::default(),
     });
     let head = PolicyState::Head(PolicyHead {
         version: PolicyVersion::ZERO,

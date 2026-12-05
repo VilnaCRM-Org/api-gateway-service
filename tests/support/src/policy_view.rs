@@ -110,6 +110,10 @@ impl PolicySnapshot for EmptySnapshot {
         None
     }
 
+    fn subgraph_binding(&self, _graph: &str) -> Option<&iam_domain::SubgraphBinding> {
+        None
+    }
+
     fn session_revoked(&self, _session: &SessionId) -> bool {
         false
     }
@@ -239,6 +243,10 @@ impl PolicySnapshot for RevocationSnapshot {
     }
 
     fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
+        None
+    }
+
+    fn subgraph_binding(&self, _graph: &str) -> Option<&iam_domain::SubgraphBinding> {
         None
     }
 

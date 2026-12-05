@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 
 use iam_domain::{
     AssignmentState, ChunkId, CompiledRoleSet, DocumentHash, GrantStatus, InvalidStateRecord,
-    OpenApiDocument, PermissionGrant, PolicyState, RoleId, ServiceName, StateKey,
+    OpenApiDocument, PermissionGrant, PolicyState, RoleId, ServiceName, StateKey, SubgraphBindings,
 };
 
 use super::shards::Derived;
@@ -101,11 +101,16 @@ pub(super) fn trusted_line(hash: &DocumentHash, document: &str) -> String {
     format!("trusted-document|{hash}|{}", document.len())
 }
 
-/// The text of the derived item that the supergraph of `hash` stands for: its hash and its length.
-/// The snapshot verified the text against its hash when it assembled it, so the text itself is not
-/// hashed again; the derived-state check compares the supergraph with its records by this item.
-pub(super) fn supergraph_line(hash: &ChunkId, length: usize) -> String {
-    format!("supergraph|{hash}|{length}")
+/// The text of the derived item that the supergraph of `hash` stands for: its hash, its length and
+/// the bindings of its graphs. The snapshot verified the text against its hash when it assembled
+/// it, so the text itself is not hashed again; the derived-state check compares the supergraph and
+/// its bindings with its records by this item.
+pub(super) fn supergraph_line(
+    hash: &ChunkId,
+    length: usize,
+    bindings: &SubgraphBindings,
+) -> String {
+    format!("supergraph|{hash}|{length}|{bindings}")
 }
 
 /// The distinct roles of an assignment list.

@@ -1,6 +1,6 @@
-//! The steps of the subgraph registration scenarios (Stories 3.7 and 8.3): the stored
-//! registrations and their bindings, the active supergraph they compose and the audit records
-//! that name a subgraph.
+//! The steps of the subgraph registration scenarios (Stories 3.7, 8.3 and 8.4): the stored
+//! registrations and their bindings, the active supergraph they compose, the bindings its manifest
+//! publishes and the audit records that name a subgraph.
 
 use cucumber::then;
 use serde_json::Value;
@@ -34,6 +34,27 @@ const SUPERGRAPHS: &str = "SELECT count(*) FROM iam_supergraphs WHERE $1::text I
 /// The active supergraphs stored in the policy version bound to `$1`.
 const ACTIVE_SUPERGRAPH_OF_VERSION: &str =
     "SELECT count(*) FROM iam_supergraphs WHERE active AND policy_version = $1::text::bigint";
+
+/// The supergraph manifests of the current policy version that bind a graph to an upstream at a
+/// path; the value holds the graph, the upstream and the path, separated by `|`.
+const MANIFEST_BINDING: &str = "SELECT count(*) FROM iam_outbox \
+     WHERE kind = 'state' AND record_key = 'supergraph/manifest' \
+     AND policy_version = (SELECT version FROM iam_policy_epoch WHERE id = 1) \
+     AND payload::jsonb -> 'bindings' -> split_part($1, '|', 1) ->> 'upstreamId' \
+         = split_part($1, '|', 2) \
+     AND payload::jsonb -> 'bindings' -> split_part($1, '|', 1) ->> 'path' = split_part($1, '|', 3)";
+
+/// The supergraph manifests of the current policy version that bind the graph bound to `$1`.
+const MANIFEST_BINDS_GRAPH: &str = "SELECT count(*) FROM iam_outbox \
+     WHERE kind = 'state' AND record_key = 'supergraph/manifest' \
+     AND policy_version = (SELECT version FROM iam_policy_epoch WHERE id = 1) \
+     AND payload::jsonb -> 'bindings' -> $1 IS NOT NULL";
+
+/// The supergraph manifests of the current policy version; `$1` is unused and only satisfies the
+/// bound value.
+const MANIFEST_OF_VERSION: &str = "SELECT count(*) FROM iam_outbox \
+     WHERE kind = 'state' AND record_key = 'supergraph/manifest' AND $1::text IS NOT NULL \
+     AND policy_version = (SELECT version FROM iam_policy_epoch WHERE id = 1)";
 
 /// The committed audit records of an action whose target is a subgraph; the value holds both,
 /// separated by `|`.
@@ -96,6 +117,22 @@ async fn supergraphs(world: &mut AppWorld, count: i64) {
 async fn supergraph_of_current_version(world: &mut AppWorld) {
     let version = world.policy_epoch().await.version().value().to_string();
     assert_eq!(world.count(ACTIVE_SUPERGRAPH_OF_VERSION, &version).await, 1);
+}
+
+#[then(
+    expr = "the supergraph manifest of the current policy version should bind the graph {string} to the remembered upstream at {string}"
+)]
+async fn manifest_binds(world: &mut AppWorld, graph: String, path: String) {
+    let value = format!("{graph}|{}|{path}", world.remembered_id());
+    assert_eq!(world.count(MANIFEST_BINDING, &value).await, 1);
+}
+
+#[then(
+    expr = "the supergraph manifest of the current policy version should not bind the graph {string}"
+)]
+async fn manifest_does_not_bind(world: &mut AppWorld, graph: String) {
+    assert_eq!(world.count(MANIFEST_OF_VERSION, "").await, 1);
+    assert_eq!(world.count(MANIFEST_BINDS_GRAPH, &graph).await, 0);
 }
 
 #[then(

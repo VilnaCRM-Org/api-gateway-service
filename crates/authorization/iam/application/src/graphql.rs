@@ -478,7 +478,7 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Deletes an upstream when `expectedVersion` is the current version and no route references it: its state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. An upstream that a route references is refused with `CONFLICT`, and so are a system upstream and one of the `iam` service.
+    /// Deletes an upstream when `expectedVersion` is the current version, no route references it and no subgraph registration is bound to it: its state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. An upstream that a route references is refused with `CONFLICT`, and so are an upstream that subgraphs are bound to (the message names them), a system upstream and one of the `iam` service.
     async fn delete_upstream(
         &self,
         ctx: &Context<'_>,

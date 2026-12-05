@@ -338,6 +338,7 @@ async fn a_binding_to_an_upstream_of_the_service_is_saved_with_the_default_path_
         path: SubgraphPath::default_path(),
     };
     assert_eq!(saved(&change).parts().binding, Some(expected));
+    assert_eq!(change.parts().effect, DecisionEffect::Affected);
     assert_eq!(
         change.parts().statements.first(),
         Some(&ChangeStatement::from(GatewayPrecondition::RouteTargets {
@@ -519,4 +520,58 @@ async fn a_failing_upstream_read_is_a_storage_failure() {
         .unwrap_err();
 
     assert!(matches!(error, IamError::Storage(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_new_routing_url_with_the_same_binding_and_no_composition_affects_no_decision() {
+    let upstreams = stored_upstreams();
+    let id = upstream_named(&upstreams, "stub-upstream");
+    let registered = Arc::new(FakeSubgraphRegistrationRepository::new());
+    let binding = SubgraphBinding {
+        upstream_id: id,
+        path: SubgraphPath::default_path(),
+    };
+    registered.save(registration("stub").with_binding(Some(binding), at()));
+    let (handler, unit_of_work) = Setup {
+        registered,
+        ..Setup::new(&[], Vec::new()).with_upstreams(upstreams)
+    }
+    .handler();
+
+    handler.handle(bound(MOVED, id, None)).await.unwrap();
+
+    let change = only_change(&unit_of_work);
+    assert_eq!(change.parts().effect, DecisionEffect::Unaffected);
+}
+
+#[tokio::test]
+async fn unbinding_a_registration_without_a_composition_takes_a_policy_version() {
+    let upstreams = stored_upstreams();
+    let id = upstream_named(&upstreams, "stub-upstream");
+    let registered = Arc::new(FakeSubgraphRegistrationRepository::new());
+    let binding = SubgraphBinding {
+        upstream_id: id,
+        path: SubgraphPath::default_path(),
+    };
+    registered.save(registration("stub").with_binding(Some(binding), at()));
+    let (handler, unit_of_work) = Setup {
+        registered,
+        ..Setup::new(&[], Vec::new()).with_upstreams(upstreams)
+    }
+    .handler();
+
+    handler.handle(command(&routing_url("stub"))).await.unwrap();
+
+    let change = only_change(&unit_of_work);
+    assert_eq!(change.parts().effect, DecisionEffect::Affected);
+    assert_eq!(saved(&change).parts().binding, None);
+    assert_eq!(
+        change
+            .parts()
+            .statements
+            .iter()
+            .flat_map(ChangeStatement::state_keys)
+            .collect::<Vec<_>>(),
+        [iam_domain::StateKey::SupergraphManifest]
+    );
 }

@@ -74,7 +74,7 @@ pub mod user_role_repository;
 
 use shared_domain::BoxError;
 
-use crate::error::{ReferencedByRoute, RouteConflict};
+use crate::error::{BoundToSubgraph, ReferencedByRoute, RouteConflict};
 
 /// A repository operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +101,11 @@ pub enum RepositoryError {
     /// answers 409).
     #[error("a route still references the entry")]
     ReferencedByRoute(#[source] ReferencedByRoute),
+    /// Subgraph registrations are still bound to the upstream that the change deletes: the
+    /// transaction found the bindings under the lock of the policy epoch (the application answers
+    /// 409).
+    #[error("subgraph registrations are still bound to the upstream")]
+    BoundToSubgraph(#[source] BoundToSubgraph),
     /// The route table of the host, rebuilt under the lock of the policy epoch with the route of
     /// the change in it, has a conflict or cannot be compiled (the application answers 409).
     #[error("the route table of the host has a conflict")]

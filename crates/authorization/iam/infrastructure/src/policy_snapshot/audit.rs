@@ -78,8 +78,8 @@ fn rebuilt_document(working: &Working, key: &StateKey) -> Option<String> {
         .map(|document| document_line(service, &document))
 }
 
-/// The text of the supergraph that the raw records give when `key` is its manifest: its hash and
-/// the length of the text of its chunks.
+/// The text of the supergraph that the raw records give when `key` is its manifest: its hash, the
+/// length of the text of its chunks and the bindings of its manifest.
 fn rebuilt_supergraph(working: &Working, key: &StateKey) -> Option<String> {
     if *key != StateKey::SupergraphManifest {
         return None;
@@ -89,7 +89,11 @@ fn rebuilt_supergraph(working: &Working, key: &StateKey) -> Option<String> {
         .iter()
         .map(|chunk| chunk.text.len())
         .fold(0_usize, usize::saturating_add);
-    Some(supergraph_line(&manifest.supergraph, length))
+    Some(supergraph_line(
+        &manifest.supergraph,
+        length,
+        &manifest.bindings,
+    ))
 }
 
 /// The texts of the structures an entry holds itself: its compiled role set or assignment list.
@@ -121,7 +125,11 @@ fn index_lines(working: &Working, group: usize) -> IndexLines {
         keep(&mut lines, &key, group, document_line(service, document));
     }
     if let Some(supergraph) = working.supergraph() {
-        let line = supergraph_line(&supergraph.hash, supergraph.text.len());
+        let line = supergraph_line(
+            &supergraph.hash,
+            supergraph.text.len(),
+            &working.supergraph_bindings,
+        );
         keep(&mut lines, &StateKey::SupergraphManifest, group, line);
     }
     for (hash, document) in working.trusted_documents.iter() {

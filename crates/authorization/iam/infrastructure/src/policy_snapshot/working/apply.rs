@@ -8,7 +8,7 @@ use iam_domain::{
     ApplyRules, CatalogueEntryState, ContentHasher, HttpMethod, InvalidStateRecord, LogEpoch,
     PolicyDigest, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, PublishedSupergraph,
     RoleId, RouteHost, RouteId, RouteMatcher, RouteParts, RouteState, RouteTableCompiler,
-    ServiceName, StateKey, StateRecordCodec, SubjectRef,
+    ServiceName, StateKey, StateRecordCodec, SubgraphBindings, SubjectRef,
 };
 
 use super::{HostRoutes, Working, supergraph_records};
@@ -43,8 +43,9 @@ pub(in crate::policy_snapshot) struct Applier {
 
 type StagedHosts = Vec<(RouteHost, Option<HostRoutes>)>;
 
-/// The supergraph a version leads to: `None` when the version leaves it as it is.
-type StagedSupergraph = Option<Option<PublishedSupergraph>>;
+/// The supergraph a version leads to, with the bindings of its graphs: `None` when the version
+/// leaves it as it is.
+type StagedSupergraph = Option<Option<(PublishedSupergraph, SubgraphBindings)>>;
 
 impl Applier {
     pub(in crate::policy_snapshot) fn new(
@@ -240,20 +241,30 @@ impl Applier {
         };
         manifest
             .assemble(&chunks, self.hasher.as_ref())
-            .map(|supergraph| Some(Some(supergraph)))
+            .map(|supergraph| Some(Some((supergraph, manifest.bindings.clone()))))
     }
 
-    /// Replaces the supergraph of `working` by the staged one, if any, and moves the derived hash
-    /// from the old supergraph to the new one.
+    /// Replaces the supergraph of `working` and the bindings of its graphs by the staged ones, if
+    /// any, and moves the derived hash from the old supergraph to the new one.
     fn replace_supergraph(&self, working: &mut Working, staged: StagedSupergraph) {
-        let Some(supergraph) = staged else {
+        let Some(staged) = staged else {
             return;
         };
-        for held in working.supergraph.iter().chain(supergraph.iter()) {
-            let line = supergraph_line(&held.hash, held.text.len());
+        let old = working
+            .supergraph
+            .as_ref()
+            .map(|held| (held, working.supergraph_bindings.as_ref()));
+        let new = staged.as_ref().map(|(held, bindings)| (held, bindings));
+        for (held, bindings) in old.into_iter().chain(new) {
+            let line = supergraph_line(&held.hash, held.text.len(), bindings);
             working.derived_hash = working.derived_hash.combined(self.item_hash(&line));
         }
+        let (supergraph, bindings) = match staged {
+            Some((supergraph, bindings)) => (Some(supergraph), bindings),
+            None => (None, SubgraphBindings::default()),
+        };
         working.supergraph = supergraph;
+        working.supergraph_bindings = Arc::new(bindings);
     }
 
     fn commit(&self, working: &mut Working, changes: Vec<Change>, hosts: StagedHosts) {

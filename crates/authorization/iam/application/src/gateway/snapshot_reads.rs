@@ -12,6 +12,10 @@ use iam_domain::{
     RoleAssignment, RoleId, ServiceCatalog, ServiceName, SubjectPolicy, SubjectRef,
 };
 
+mod federated_type_graph;
+
+pub use federated_type_graph::{FederatedField, FederatedTypeGraph, FederatedTypeGraphCache};
+
 /// The version of a snapshot a catalogue was derived from: the log epoch and the policy version.
 type Stamp = (LogEpoch, PolicyVersion);
 

@@ -741,7 +741,7 @@ type Mutation {
   deleteRole(input: DeleteRoleInput!): DeleteRolePayload!
   "Deletes a route when `expectedVersion` is the current version: its state record becomes a tombstone, the next policy version is committed, and `iam.route.deleted` and an audit record are written in the same transaction. A system route and one of the `iam` service are refused with `CONFLICT`."
   deleteRoute(input: DeleteRouteInput!): DeleteRoutePayload!
-  "Deletes an upstream when `expectedVersion` is the current version and no route references it: its state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. An upstream that a route references is refused with `CONFLICT`, and so are a system upstream and one of the `iam` service."
+  "Deletes an upstream when `expectedVersion` is the current version, no route references it and no subgraph registration is bound to it: its state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. An upstream that a route references is refused with `CONFLICT`, and so are an upstream that subgraphs are bound to (the message names them), a system upstream and one of the `iam` service."
   deleteUpstream(input: DeleteUpstreamInput!): DeleteUpstreamPayload!
   "Loads the SDL of a service as a draft version and returns it with its diff against the active versions; an SDL that the service already holds returns its version and changes nothing. The service `iam` is reserved."
   loadGraphqlSpec(input: LoadGraphqlSpecInput!): GraphqlSpec!

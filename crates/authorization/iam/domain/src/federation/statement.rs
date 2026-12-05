@@ -34,16 +34,19 @@ pub enum FederationStatement {
 impl FederationStatement {
     /// The key of the policy state record the statement changes: the trusted document it saves or
     /// removes (Story 7.3), or the manifest of the supergraph it activates, which names its chunks
-    /// (Story 3.8). A subgraph registration and its removal have no record.
+    /// (Story 3.8). A subgraph registration and its removal change the manifest too, which carries
+    /// the binding of every bound graph of the active supergraph (Story 8.4); without an active
+    /// supergraph there is no manifest, so they change nothing.
     #[must_use]
-    pub fn state_key(&self) -> Option<StateKey> {
+    pub fn state_key(&self) -> StateKey {
         match self {
             Self::SaveTrustedDocument(document) => {
-                Some(StateKey::TrustedDocument(document.parts().hash.clone()))
+                StateKey::TrustedDocument(document.parts().hash.clone())
             }
-            Self::RemoveTrustedDocument(hash) => Some(StateKey::TrustedDocument(hash.clone())),
-            Self::ActivateSupergraph(_) => Some(StateKey::SupergraphManifest),
-            Self::SaveSubgraph(_) | Self::RemoveSubgraph(_) => None,
+            Self::RemoveTrustedDocument(hash) => StateKey::TrustedDocument(hash.clone()),
+            Self::ActivateSupergraph(_) | Self::SaveSubgraph(_) | Self::RemoveSubgraph(_) => {
+                StateKey::SupergraphManifest
+            }
         }
     }
 }

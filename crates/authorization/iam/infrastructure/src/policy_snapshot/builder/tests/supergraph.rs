@@ -212,6 +212,7 @@ fn a_supergraph_above_the_size_limit_rejects_the_version() {
             Some(PolicyState::SupergraphManifest(SupergraphManifest {
                 supergraph: supergraph.clone(),
                 chunks: vec![first.clone(), second],
+                bindings: iam_domain::SubgraphBindings::default(),
             })),
         ),
         (

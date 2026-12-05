@@ -4,6 +4,7 @@
 use crate::policy::compiled_role_set::CompiledRoleSet;
 use shared_domain::Uuid;
 
+use crate::federation::registration::SubgraphBinding;
 use crate::state::model::{
     AssignmentState, CatalogueEntryState, GlobalRevocationState, OpenApiDocument, RatePolicyState,
     RouteState, UpstreamState, UserRevocationState,
@@ -102,6 +103,12 @@ pub trait PolicySnapshot: std::fmt::Debug + Send + Sync {
     /// The active supergraph, once its manifest and every chunk are applied and it hashes to the
     /// hash of its manifest (ADR 0034); none before IAM composed one.
     fn supergraph(&self) -> Option<&PublishedSupergraph>;
+
+    /// The upstream and the path that the graph whose `join__Graph` value is `graph` is bound to
+    /// in the manifest of the active supergraph (Story 8.4), so that a gateway resolves a bypass
+    /// target without a database read; none for an unbound graph and without an active
+    /// supergraph.
+    fn subgraph_binding(&self, graph: &str) -> Option<&SubgraphBinding>;
 
     /// Whether `session` has a revocation record in the revocation sets.
     fn session_revoked(&self, session: &SessionId) -> bool;

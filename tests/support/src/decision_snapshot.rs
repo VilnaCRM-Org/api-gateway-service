@@ -144,6 +144,10 @@ impl PolicySnapshot for DecisionSnapshot {
         None
     }
 
+    fn subgraph_binding(&self, _graph: &str) -> Option<&iam_domain::SubgraphBinding> {
+        None
+    }
+
     fn session_revoked(&self, _session: &SessionId) -> bool {
         false
     }

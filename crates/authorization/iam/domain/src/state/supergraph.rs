@@ -16,13 +16,21 @@ use crate::state::layout::MAX_CHUNK_BYTES;
 use crate::state::model::PolicyState;
 use crate::state::text_chunks;
 
-/// The state of `supergraph/manifest`: the hash of the active supergraph and its chunks.
+pub use bindings::SubgraphBindings;
+
+mod bindings;
+
+/// The state of `supergraph/manifest`: the hash of the active supergraph, its chunks and the
+/// bindings of its graphs to gateway upstreams.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupergraphManifest {
     /// The sha256 of the whole supergraph SDL, in lower-case hexadecimal.
     pub supergraph: ChunkId,
     /// The chunks that hold the SDL, in order.
     pub chunks: Vec<ChunkId>,
+    /// The upstream and the path of every bound graph (Story 8.4); a manifest written before the
+    /// bindings existed has none, so every graph of it is unbound.
+    pub bindings: SubgraphBindings,
 }
 
 /// The state of `supergraph/<hash>/<chunk>`: one piece of the supergraph SDL.
@@ -131,6 +139,7 @@ impl SupergraphLayout {
         let manifest = PolicyState::SupergraphManifest(SupergraphManifest {
             supergraph: supergraph.clone(),
             chunks: pieces.iter().map(|(id, _state)| id.clone()).collect(),
+            bindings: SubgraphBindings::default(),
         });
         let chunks = pieces.into_iter().map(|(chunk, state)| {
             let key = StateKey::SupergraphChunk {
@@ -143,6 +152,15 @@ impl SupergraphLayout {
             .chain(chunks)
             .collect();
         Ok(Self { states })
+    }
+
+    /// The same layout whose manifest carries `bindings`; the chunks stay as they are.
+    #[must_use]
+    pub fn with_bindings(mut self, bindings: SubgraphBindings) -> Self {
+        if let Some((_key, PolicyState::SupergraphManifest(manifest))) = self.states.first_mut() {
+            manifest.bindings = bindings;
+        }
+        self
     }
 
     /// The manifest first, then the chunks in the order of the text.

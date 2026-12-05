@@ -6,7 +6,9 @@ use iam_domain::{ActorRef, ChangeId, FederationStatement, ServiceName};
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
 use super::gateway_audit::{ChangeRecord, committed};
-use super::register_subgraph::{AUDIT_KIND, SubgraphChangePorts, commit_change, routing_summary};
+use super::register_subgraph::{
+    AUDIT_KIND, RegistrationWrite, SubgraphChangePorts, commit_change, routing_summary,
+};
 use crate::compose_supergraph::RegistrationChange;
 use crate::error::IamError;
 
@@ -79,16 +81,12 @@ impl RemoveSubgraphCommandHandler {
             idempotency: None,
         };
         let audit = committed(self.uuid_generator.as_ref(), record)?;
-        let change = RegistrationChange::Removed(command.service.clone());
-        let statement = FederationStatement::RemoveSubgraph(command.service);
-        commit_change(
-            &self.ports,
-            command.change_id,
-            (change, statement),
-            audit,
-            now,
-        )
-        .await
+        let write = RegistrationWrite {
+            change: RegistrationChange::Removed(command.service.clone()),
+            statement: FederationStatement::RemoveSubgraph(command.service),
+            rebinds: stored.parts().binding.is_some(),
+        };
+        commit_change(&self.ports, command.change_id, write, audit, now).await
     }
 }
 

@@ -669,6 +669,7 @@ async fn a_deletion_without_if_match_is_the_428_problem_and_dispatches_nothing()
 
 #[rstest]
 #[case::referenced(|| IamError::ReferencedByRoute, StatusCode::CONFLICT)]
+#[case::bound(bound_to_stub, StatusCode::CONFLICT)]
 #[case::stale(|| IamError::PreconditionFailed, StatusCode::PRECONDITION_FAILED)]
 #[case::unknown(|| IamError::NotFound, StatusCode::NOT_FOUND)]
 #[tokio::test]
@@ -698,6 +699,32 @@ async fn a_referenced_upstream_problem_has_its_own_type() {
     let (_status, _headers, problem) = answer(app, delete(&[("If-Match", "\"1\"")])).await;
 
     assert_eq!(problem["type"], json!("/problems/referenced-by-route"));
+}
+
+/// The refusal of a deletion of an upstream that the subgraph `stub` is bound to.
+fn bound_to_stub() -> IamError {
+    IamError::BoundToSubgraph(iam_domain::BoundToSubgraph {
+        services: vec![iam_domain::ServiceName::new("stub").unwrap()],
+    })
+}
+
+#[tokio::test]
+async fn a_bound_upstream_problem_has_its_own_type_and_names_the_subgraphs() {
+    let answers = Answers {
+        delete: Err(bound_to_stub),
+        ..Answers::default()
+    };
+    let (app, ..) = app(answers);
+
+    let (_status, _headers, problem) = answer(app, delete(&[("If-Match", "\"1\"")])).await;
+
+    assert_eq!(problem["type"], json!("/problems/bound-to-subgraph"));
+    assert!(
+        problem["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("The subgraphs stub are bound")),
+        "{problem}"
+    );
 }
 
 #[tokio::test]

@@ -18,6 +18,8 @@ use iam_domain::{
 use serde_json::{Map, Value};
 use shared_domain::Uuid;
 
+mod supergraph_bindings;
+
 /// The schema version that this release writes and reads.
 pub const SCHEMA_VERSION: i64 = 1;
 
@@ -177,12 +179,22 @@ fn encode_openapi_chunk(chunk: &OpenApiDocumentChunk) -> Value {
     ])
 }
 
+/// The manifest of the supergraph; the bindings only when a graph is bound (Story 8.4).
 fn encode_supergraph_manifest(manifest: &SupergraphManifest) -> Value {
-    object([
-        ("chunks", chunk_list(&manifest.chunks)),
-        ("schemaVersion", Value::from(SCHEMA_VERSION)),
-        ("supergraph", Value::String(manifest.supergraph.to_string())),
-    ])
+    let mut members = Map::new();
+    if !manifest.bindings.is_empty() {
+        members.insert(
+            supergraph_bindings::MEMBER.to_owned(),
+            supergraph_bindings::encode(&manifest.bindings),
+        );
+    }
+    members.insert("chunks".to_owned(), chunk_list(&manifest.chunks));
+    members.insert("schemaVersion".to_owned(), Value::from(SCHEMA_VERSION));
+    members.insert(
+        "supergraph".to_owned(),
+        Value::String(manifest.supergraph.to_string()),
+    );
+    Value::Object(members)
 }
 
 fn encode_supergraph_chunk(chunk: &SupergraphChunk) -> Value {
@@ -580,6 +592,7 @@ fn decode_supergraph_manifest(fields: &Fields) -> Result<PolicyState, InvalidSta
     Ok(PolicyState::SupergraphManifest(SupergraphManifest {
         supergraph: supergraph_hash(fields)?,
         chunks: chunk_ids(fields)?,
+        bindings: supergraph_bindings::decode(fields)?,
     }))
 }
 

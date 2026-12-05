@@ -1,6 +1,8 @@
 use super::*;
+use crate::federation::registration::{SubgraphBinding, SubgraphPath};
 use crate::state::fakes::{HashDigest, TextCodec};
 use crate::value_object::content_hash::ContentHash;
+use crate::value_object::identifier::UpstreamId;
 
 const PORTS: (&dyn StateRecordCodec, &dyn PolicyDigest) = (&TextCodec, &HashDigest);
 
@@ -131,6 +133,7 @@ fn a_supergraph_that_does_not_hash_to_its_manifest_is_refused() {
     let manifest = SupergraphManifest {
         supergraph: hash(),
         chunks: vec![ChunkId::new("01").unwrap()],
+        bindings: SubgraphBindings::default(),
     };
 
     assert_eq!(
@@ -144,6 +147,7 @@ fn chunks_other_than_the_ones_the_manifest_lists_are_refused() {
     let manifest = SupergraphManifest {
         supergraph: hash(),
         chunks: vec![ChunkId::new("01").unwrap(), ChunkId::new("02").unwrap()],
+        bindings: SubgraphBindings::default(),
     };
 
     assert_eq!(
@@ -157,6 +161,7 @@ fn a_supergraph_above_the_size_limit_is_refused_and_one_at_the_limit_is_kept() {
     let manifest = SupergraphManifest {
         supergraph: hash(),
         chunks: vec![ChunkId::new("01").unwrap(), ChunkId::new("02").unwrap()],
+        bindings: SubgraphBindings::default(),
     };
     let half = MAX_SUPERGRAPH_BYTES / 2;
     let (first, at_limit) = (chunk(&"s".repeat(half)), chunk(&"s".repeat(half)));
@@ -187,6 +192,7 @@ fn a_chunk_belongs_to_the_key_of_its_supergraph_only() {
     let manifest = PolicyState::SupergraphManifest(SupergraphManifest {
         supergraph: hash(),
         chunks: Vec::new(),
+        bindings: SubgraphBindings::default(),
     });
 
     assert!(state.belongs_to(&own));
@@ -212,4 +218,21 @@ fn the_test_codec_names_the_supergraph_and_the_chunks_of_the_manifest() {
             manifest.supergraph, manifest.chunks
         )
     );
+}
+
+#[test]
+fn a_layout_with_bindings_carries_them_in_its_manifest_and_keeps_its_chunks() {
+    let bare = layout("schema { query: Query }", 80);
+    let binding = SubgraphBinding {
+        upstream_id: UpstreamId::parse("0193a5a0-0000-7000-8000-000000000001").unwrap(),
+        path: SubgraphPath::default_path(),
+    };
+    let bindings = SubgraphBindings::decoded([("STUB".to_owned(), binding)]).unwrap();
+
+    let bound = bare.clone().with_bindings(bindings.clone());
+
+    assert!(manifest(&bare).bindings.is_empty());
+    assert_eq!(manifest(&bound).bindings, bindings);
+    assert_eq!(manifest(&bound).chunks, manifest(&bare).chunks);
+    assert_eq!(chunks(&bound), chunks(&bare));
 }
