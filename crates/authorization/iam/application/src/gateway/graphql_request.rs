@@ -14,10 +14,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use iam_domain::{
-    AnalyzedDocument, DecisionReason, DocumentCache, DocumentKey, GraphQlTarget, ServiceCatalog,
+    AnalyzedDocument, DecisionReason, DocumentCache, DocumentKey, GraphQlTarget, GraphQlTypeGraph,
+    PolicyEpoch, ServiceCatalog, ServiceName,
 };
 use tokio::time::Instant;
 
+use super::snapshot_reads::FederatedTypeGraph;
 use crate::required_key_resolver::{analyze_versions, refusal_reason};
 
 /// The size above which a document is parsed on the blocking pool: 8 KB.
@@ -152,6 +154,47 @@ pub trait ParseObserver: std::fmt::Debug + Send + Sync {
     fn parsed(&self, site: ParseSite, bytes: usize);
 }
 
+/// The type graphs a document is analysed against, with the service and the epoch its analysis is
+/// cached under.
+#[derive(Debug, Clone)]
+pub(crate) enum AnalysisSchema {
+    /// The active GraphQL versions of the catalogue of a service.
+    Catalog(ServiceCatalog),
+    /// The supergraph of a federated route (ADR 0034): the route's service and the epoch of the
+    /// snapshot whose supergraph made the graph.
+    Supergraph {
+        /// The catalogue service of the federated route.
+        service: ServiceName,
+        /// The epoch of the snapshot the graph was read from.
+        epoch: PolicyEpoch,
+        /// The federated type graph of the snapshot's supergraph.
+        graph: Arc<FederatedTypeGraph>,
+    },
+}
+
+impl AnalysisSchema {
+    const fn service(&self) -> &ServiceName {
+        match self {
+            Self::Catalog(catalog) => catalog.service(),
+            Self::Supergraph { service, .. } => service,
+        }
+    }
+
+    const fn epoch(&self) -> PolicyEpoch {
+        match self {
+            Self::Catalog(catalog) => catalog.epoch(),
+            Self::Supergraph { epoch, .. } => *epoch,
+        }
+    }
+
+    fn graphs(&self) -> &[GraphQlTypeGraph] {
+        match self {
+            Self::Catalog(catalog) => catalog.type_graphs(),
+            Self::Supergraph { graph, .. } => std::slice::from_ref(graph.types()),
+        }
+    }
+}
+
 /// What analysing the operations of a request found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Analysis {
@@ -202,12 +245,28 @@ impl GraphQlRequestAnalyzer {
         subject: &str,
         operations: &[GraphQlOperation],
     ) -> Analysis {
+        self.analyze_in(
+            &AnalysisSchema::Catalog(catalog.clone()),
+            subject,
+            operations,
+        )
+        .await
+    }
+
+    /// Analyses `operations` against the type graphs of `schema` for `subject`, under the same
+    /// cache, parse budget and document limits as [`Self::analyze`].
+    pub(crate) async fn analyze_in(
+        &self,
+        schema: &AnalysisSchema,
+        subject: &str,
+        operations: &[GraphQlOperation],
+    ) -> Analysis {
         if operations.is_empty() {
             return Analysis::Refused(DecisionReason::MalformedOperation);
         }
         let mut merged = AnalyzedDocument::default();
         for operation in operations {
-            match self.analyze_one(catalog, subject, operation).await {
+            match self.analyze_one(schema, subject, operation).await {
                 Analysis::Analyzed(analyzed) => merged = merge(&merged, &analyzed),
                 refused
                 @ (Analysis::Refused(_) | Analysis::RateLimited | Analysis::Unavailable) => {
@@ -220,15 +279,15 @@ impl GraphQlRequestAnalyzer {
 
     async fn analyze_one(
         &self,
-        catalog: &ServiceCatalog,
+        schema: &AnalysisSchema,
         subject: &str,
         operation: &GraphQlOperation,
     ) -> Analysis {
-        let service = catalog.service();
+        let service = schema.service();
         let key = DocumentKey::in_epoch(
             &operation.document,
             operation.operation_name.as_deref(),
-            &catalog.epoch(),
+            &schema.epoch(),
         );
         if let Some(found) = self.cache.get(service, key, &operation.document) {
             self.looked_up(true);
@@ -238,7 +297,7 @@ impl GraphQlRequestAnalyzer {
         if !self.budget.charge(subject, operation.document.len()) {
             return Analysis::RateLimited;
         }
-        match self.parse(catalog, operation).await {
+        match self.parse(schema, operation).await {
             Some(Ok(analyzed)) if usable(&analyzed) => {
                 self.cache
                     .insert(service, key, &operation.document, analyzed.clone());
@@ -253,7 +312,7 @@ impl GraphQlRequestAnalyzer {
     /// Parses the document where its size says; `None` when the blocking task did not finish.
     async fn parse(
         &self,
-        catalog: &ServiceCatalog,
+        schema: &AnalysisSchema,
         operation: &GraphQlOperation,
     ) -> Option<Result<AnalyzedDocument, DecisionReason>> {
         let target =
@@ -262,12 +321,12 @@ impl GraphQlRequestAnalyzer {
         let observer = self.observer.clone();
         if bytes <= BLOCKING_THRESHOLD_BYTES {
             observe(observer.as_ref(), ParseSite::Worker, bytes);
-            return Some(resolve(&target, catalog));
+            return Some(resolve(&target, schema.graphs()));
         }
-        let catalog = catalog.clone();
+        let schema = schema.clone();
         tokio::task::spawn_blocking(move || {
             observe(observer.as_ref(), ParseSite::BlockingPool, bytes);
-            resolve(&target, &catalog)
+            resolve(&target, schema.graphs())
         })
         .await
         .ok()
@@ -323,13 +382,14 @@ fn usable(analyzed: &AnalyzedDocument) -> bool {
     !analyzed.coordinates().is_empty() || analyzed.introspection()
 }
 
-/// Analyses `target` against every active version of the catalogue and merges what the versions
-/// that accept it found; the reason of the refusal when none accepts it.
+/// Analyses `target` against every graph of the schema (the active versions of a catalogue, or one
+/// supergraph) and merges what the graphs that accept it found; the reason of the refusal when none
+/// accepts it.
 fn resolve(
     target: &GraphQlTarget,
-    catalog: &ServiceCatalog,
+    graphs: &[GraphQlTypeGraph],
 ) -> Result<AnalyzedDocument, DecisionReason> {
-    let (resolved, refusals) = analyze_versions(target, catalog.type_graphs());
+    let (resolved, refusals) = analyze_versions(target, graphs);
     if resolved.is_empty() {
         return Err(refusal_reason(&refusals));
     }

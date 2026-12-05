@@ -80,15 +80,7 @@ impl LoadedSnapshotReads {
     }
 
     fn epoch(&self) -> Result<PolicyEpoch, RepositoryError> {
-        PolicyEpoch::new(
-            self.snapshot.version(),
-            self.snapshot.digest(),
-            self.snapshot.log_epoch(),
-            RelayEpoch::ZERO,
-            0,
-        )
-        .ok()
-        .ok_or(RepositoryError::NotFound)
+        snapshot_epoch(self.snapshot.as_ref()).ok_or(RepositoryError::NotFound)
     }
 
     fn subject_policy(&self, subject: &SubjectRef) -> Result<SubjectPolicy, RepositoryError> {
@@ -134,6 +126,18 @@ impl PolicyReadRepository for LoadedSnapshotReads {
     ) -> Result<Option<ServiceCatalog>, RepositoryError> {
         self.service_catalog(service)
     }
+}
+
+/// The epoch of `snapshot`: its version, digest and log epoch.
+pub(crate) fn snapshot_epoch(snapshot: &dyn PolicySnapshot) -> Option<PolicyEpoch> {
+    PolicyEpoch::new(
+        snapshot.version(),
+        snapshot.digest(),
+        snapshot.log_epoch(),
+        RelayEpoch::ZERO,
+        0,
+    )
+    .ok()
 }
 
 /// The assignment of the decision rule: an expiry before 1970 is read as the epoch itself, which

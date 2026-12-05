@@ -29,7 +29,7 @@ Issue #27 delivers the federated graph in stories. The IAM side, which is everyt
 | Subgraph registration (`PUT /api/subgraphs/{service}`, `registerSubgraph`) | available |
 | Publication of the supergraph and of trusted documents in the policy state | available |
 | Trusted-document registry (`PUT /api/trusted-documents/{hash}`) and the route flags `federated` and `trustedDocumentsOnly` | available as stored configuration |
-| Authorization of federated operations against the supergraph at the gateway | planned: Stories 5.2 and 5.3 |
+| Authorization of federated operations against the supergraph at the gateway | decision logic available (Stories 5.2 and 5.3); applied to `POST /graphql` with Story 5.4 |
 | Routing of federated requests to the Hive Router sidecar | planned: Stories 3.9, 5.4, 5.5 and 9.1 |
 | Persisted-query hashes and the refusal of inline documents on `trustedDocumentsOnly` routes | planned: Story 7.5 |
 | Authorization plan cache, router bypass and edge compression | planned: Epic 8 |
@@ -259,12 +259,13 @@ Each item holds `code`, `coordinate` (a type such as `Role`, a field such as `Pr
 
 ## Authorization keys of a federated field
 
-Activation creates the keys `gql:{service}:{Type}.{field}` of every field of the SDL; roles grant them with `PUT /api/roles/{id}/permissions` like any other key. On a federated route the gateway will decide the whole request before any subgraph is called (Stories 5.2 and 5.3, ADR 0034):
+Activation creates the keys `gql:{service}:{Type}.{field}` of every field of the SDL; roles grant them with `PUT /api/roles/{id}/permissions` like any other key. On a federated route the gateway decides the whole request before any subgraph is called (Stories 5.2 and 5.3, ADR 0034; the route is served from Story 5.4):
 
 - Every selected coordinate needs `gql:{owner}:{Type}.{field}` of every subgraph that owns it. A `@shareable` field or an entity key field owned by several subgraphs needs the key of each of them, so a role that reads `Project.id` from `core` and `reporting` holds `gql:core:Project.id` and `gql:reporting:Project.id`.
-- Root fields owned by `iam` are decided by IAM's access guard, as on IAM's own GraphQL route.
+- Root fields owned by `iam` are decided by IAM's access guard, as on IAM's own GraphQL route. Fields of an IAM entity below the root (`Role.name` reached through `Project.ownerRole`) need no key at the gateway: IAM's entity resolver decides them.
 - Introspection needs `gql:{service}:__introspection` for every subgraph service.
-- `_entities` and `_service` are not part of the federated API schema and are refused.
+- `_entities` and `_service` are not part of the federated API schema and are refused, like any field the supergraph does not define, as `unknown_operation`.
+- The document limits of the GraphQL routes apply (depth 15, 500 fields, 50 aliases, 100 fragments), and the access-decision log names each missing key, for example `gql:stub:Project.name`.
 - A deny answers 403 `application/problem+json` `/problems/permission_missing` for the whole request, and no subgraph is called. A stale snapshot answers 503 `iam_stale`.
 
 Keep the sensitive and always-audit marks of the catalogue (`@iamSensitive`, `@iamAuditAlways`) on the fields that need them: they mark the same `gql:` keys that the federated check requires.
