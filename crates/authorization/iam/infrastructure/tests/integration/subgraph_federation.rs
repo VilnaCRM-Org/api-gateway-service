@@ -147,6 +147,67 @@ async fn a_second_save_for_the_same_service_replaces_the_routing_url(pool: PgPoo
     );
 }
 
+fn remove(name: &str) -> ChangeStatement {
+    ChangeStatement::SaveFederation(Box::new(FederationStatement::RemoveSubgraph(service(name))))
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_removed_registration_is_gone_and_the_others_stay(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    let stub = SubgraphRegistration::register(
+        service("stub"),
+        "http://federation-stub:4001/graphql",
+        at(1_700_000_000),
+    )
+    .unwrap();
+    let billing = SubgraphRegistration::register(
+        service("billing"),
+        "https://billing.example.com/graphql",
+        at(1_700_000_050),
+    )
+    .unwrap();
+    commit(
+        &pool,
+        change_with(&mut rng, vec![save(stub), save(billing.clone())]),
+    )
+    .await
+    .unwrap();
+
+    commit(&pool, change_with(&mut rng, vec![remove("stub")]))
+        .await
+        .unwrap();
+
+    let repository = PgSubgraphRegistrationRepository::new(pool.clone());
+    assert_eq!(repository.find(&service("stub")).await.unwrap(), None);
+    assert_eq!(repository.find_all().await.unwrap(), vec![billing]);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn removing_a_service_without_a_registration_is_not_found_and_rolls_the_change_back(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let billing = SubgraphRegistration::register(
+        service("billing"),
+        "https://billing.example.com/graphql",
+        at(1_700_000_050),
+    )
+    .unwrap();
+
+    let outcome = commit(
+        &pool,
+        change_with(&mut rng, vec![save(billing), remove("stub")]),
+    )
+    .await;
+
+    assert!(
+        matches!(outcome, Err(RepositoryError::NotFound)),
+        "{outcome:?}"
+    );
+    let repository = PgSubgraphRegistrationRepository::new(pool.clone());
+    assert_eq!(repository.find_all().await.unwrap(), []);
+}
+
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn the_table_refuses_a_routing_url_with_user_info_or_a_fragment(pool: PgPool) {
     for routing_url in [

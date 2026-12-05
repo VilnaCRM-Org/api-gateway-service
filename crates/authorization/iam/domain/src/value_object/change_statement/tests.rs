@@ -529,7 +529,7 @@ fn a_decision_basis_is_checked_by_the_storage_and_changes_no_state() {
 }
 
 #[test]
-fn a_federation_or_trusted_document_write_holds_and_names_no_state_record() {
+fn a_federation_write_holds_and_only_a_trusted_document_names_its_state_record() {
     use crate::federation::active_supergraph::SupergraphActivation;
     use crate::federation::registration::SubgraphRegistration;
     use crate::federation::statement::FederationStatement;
@@ -539,6 +539,7 @@ fn a_federation_or_trusted_document_write_holds_and_names_no_state_record() {
     use crate::value_object::actor_ref::SystemComponent;
     use crate::value_object::content_hash::ContentHash;
 
+    let hash = DocumentHash::new(&"ab".repeat(32)).unwrap();
     let registration = SubgraphRegistration::register(
         ServiceName::new("stub").unwrap(),
         "http://federation-stub:4001/graphql",
@@ -556,18 +557,23 @@ fn a_federation_or_trusted_document_write_holds_and_names_no_state_record() {
         ))),
         ChangeStatement::SaveFederation(Box::new(FederationStatement::SaveTrustedDocument(
             TrustedDocument::restore(TrustedDocumentParts {
-                hash: DocumentHash::new(&"ab".repeat(32)).unwrap(),
+                hash: hash.clone(),
                 client_name: ClientName::new("web-app").unwrap(),
                 document: "{ me { id } }".to_owned(),
                 created_by: ActorRef::System(SystemComponent::Startup),
                 created_at: SystemTime::UNIX_EPOCH,
             }),
         ))),
+        ChangeStatement::SaveFederation(Box::new(FederationStatement::RemoveTrustedDocument(
+            hash.clone(),
+        ))),
     ];
+    let trusted = vec![StateKey::TrustedDocument(hash)];
+    let expected = [Vec::new(), Vec::new(), trusted.clone(), trusted];
 
-    for statement in &statements {
+    for (statement, keys) in statements.iter().zip(expected) {
         assert!(statement.holds(PolicyVersion::new(7).unwrap()));
-        assert_eq!(statement.state_keys(), Vec::new());
+        assert_eq!(statement.state_keys(), keys);
         assert_eq!(statement.catalogue_service(), None);
         assert_eq!(statement.republished_services(), Vec::<ServiceName>::new());
         assert_eq!(statement.epoch_change(), None);

@@ -5,6 +5,7 @@ use std::fmt;
 use shared_domain::Uuid;
 
 use crate::error::InvalidStateRecord;
+use crate::trusted_document::DocumentHash;
 use crate::value_object::identifier::{RatePolicyId, RoleId, RouteId};
 use crate::value_object::policy_digest_value::PolicyDigestValue;
 use crate::value_object::service_name::ServiceName;
@@ -102,6 +103,9 @@ pub enum StateKey {
     UserRevocation(Uuid),
     /// `revocation/global`.
     GlobalRevocation,
+    /// `trusted-document/<hash>`: one trusted document of the fast path, named by its sha256
+    /// (ADR 0034).
+    TrustedDocument(DocumentHash),
     /// `__head`: the version and the digest the transaction ended with.
     Head,
 }
@@ -137,6 +141,7 @@ impl StateKey {
             ["openapi", service, rest @ ..] => Self::openapi(service, rest),
             ["revocation", "user", user] => Uuid::parse(user).ok().map(Self::UserRevocation),
             ["revocation", "global"] => Some(Self::GlobalRevocation),
+            ["trusted-document", hash] => DocumentHash::new(hash).ok().map(Self::TrustedDocument),
             _ => None,
         }
     }
@@ -203,6 +208,7 @@ impl fmt::Display for StateKey {
             Self::SessionRevocation(session) => write!(f, "revocation/session/{session}"),
             Self::UserRevocation(user) => write!(f, "revocation/user/{user}"),
             Self::GlobalRevocation => f.write_str("revocation/global"),
+            Self::TrustedDocument(hash) => write!(f, "trusted-document/{hash}"),
             Self::Head => f.write_str(HEAD),
         }
     }

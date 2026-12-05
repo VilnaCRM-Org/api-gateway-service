@@ -5,12 +5,14 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iam_domain::{
-    ApplyRules, CatalogueEntryState, HttpMethod, LogEpoch, PolicyDigest, PolicyDigestValue,
-    PolicyHead, PolicyState, PolicyVersion, RoleId, RouteHost, RouteId, RouteMatcher, RouteParts,
-    RouteState, RouteTableCompiler, ServiceName, StateKey, StateRecordCodec, SubjectRef,
+    ApplyRules, CatalogueEntryState, ContentHasher, HttpMethod, InvalidStateRecord, LogEpoch,
+    PolicyDigest, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, RoleId, RouteHost,
+    RouteId, RouteMatcher, RouteParts, RouteState, RouteTableCompiler, ServiceName, StateKey,
+    StateRecordCodec, SubjectRef,
 };
 
 use super::{HostRoutes, Working};
+use crate::content_hasher::Sha256ContentHasher;
 use crate::policy_snapshot::builder::SnapshotBuildError;
 use crate::policy_snapshot::derived::{Interner, derive, document_line, items, roles_of};
 use crate::policy_snapshot::shards::{Derived, Entry};
@@ -31,6 +33,9 @@ pub(in crate::policy_snapshot) struct Applier {
     codec: Arc<dyn StateRecordCodec>,
     digest: Arc<dyn PolicyDigest>,
     compiler: Arc<dyn RouteTableCompiler>,
+    /// Checks that a trusted document hashes to its key: the sha256 that names a trusted document
+    /// in the domain, not a port the builder varies.
+    hasher: Arc<dyn ContentHasher>,
     interner: Interner,
 }
 
@@ -46,6 +51,7 @@ impl Applier {
             codec,
             digest,
             compiler,
+            hasher: Arc::new(Sha256ContentHasher),
             interner: Interner::default(),
         }
     }
@@ -73,12 +79,13 @@ impl Applier {
         if let StateKey::OpenApiChunk { chunk, .. } = key
             && self.digest.content_id(payload) != *chunk
         {
-            return Err(iam_domain::InvalidStateRecord::ChunkDigest.into());
+            return Err(InvalidStateRecord::ChunkDigest.into());
         }
         let state = self.codec.decode(key, payload)?;
         if !state.belongs_to(key) {
-            return Err(iam_domain::InvalidStateRecord::Field { field: "state" }.into());
+            return Err(InvalidStateRecord::Field { field: "state" }.into());
         }
+        verified(&state, self.hasher.as_ref())?;
         Ok(Change {
             key: key.clone(),
             version,
@@ -297,6 +304,16 @@ impl Applier {
     }
 }
 
+/// Checks the content of a state that carries its own content hash: a trusted document must hash to
+/// its key, or the whole version is refused and the snapshot is withdrawn.
+fn verified(state: &PolicyState, hasher: &dyn ContentHasher) -> Result<(), InvalidStateRecord> {
+    if let PolicyState::TrustedDocument(document) = state {
+        document.verify(hasher)
+    } else {
+        Ok(())
+    }
+}
+
 const fn route_in(change: &Change) -> Option<&RouteState> {
     if let Some(PolicyState::Route(route)) = &change.state {
         Some(route)
@@ -413,6 +430,7 @@ const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
         | StateKey::SessionRevocation(_)
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
+        | StateKey::TrustedDocument(_)
         | StateKey::Head => None,
     }
 }
@@ -432,6 +450,7 @@ const fn document_service(key: &StateKey) -> Option<&ServiceName> {
         | StateKey::SessionRevocation(_)
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
+        | StateKey::TrustedDocument(_)
         | StateKey::Head => None,
     }
 }
@@ -470,6 +489,21 @@ fn update_indexes(working: &mut Working, change: &Change, old: Option<&Entry>) {
         if let Some(PolicyState::Upstream(upstream)) = &change.state {
             ids.insert(upstream.id, upstream.name.clone());
         }
+    }
+    update_trusted(working, change);
+}
+
+/// Keeps the index of the trusted documents in step with the record of `change`: the index shares
+/// the text of the record, so each document is held once.
+fn update_trusted(working: &mut Working, change: &Change) {
+    let StateKey::TrustedDocument(hash) = &change.key else {
+        return;
+    };
+    let documents = Arc::make_mut(&mut working.trusted_documents);
+    if let Some(PolicyState::TrustedDocument(state)) = &change.state {
+        documents.insert(hash.clone(), Arc::clone(&state.document));
+    } else {
+        documents.remove(hash);
     }
 }
 

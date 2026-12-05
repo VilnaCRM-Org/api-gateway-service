@@ -34,6 +34,7 @@ pub mod schema_parser;
 pub mod security_audit_event;
 pub mod session_revocation;
 pub mod spec_retirement;
+pub mod subgraph;
 pub mod subgraph_parser;
 pub mod trusted_document;
 pub mod upstream;
@@ -139,6 +140,10 @@ use session_revocation::{RevocationPayload, RevokeSessionsInput, revoke_sessions
 use spec_retirement::{
     RetireGraphQlSpecInput, RetireOpenApiSpecInput, SpecRetirementObject,
     retire_graphql_spec_field, retire_openapi_spec_field,
+};
+use subgraph::{
+    RegisterSubgraphInput, RemoveSubgraphInput, RemovedSubgraphObject, SubgraphObject,
+    SubgraphPageObject, register_subgraph_field, remove_subgraph_field, subgraphs_field,
 };
 use trusted_document::{
     RegisterTrustedDocumentInput, RemoveTrustedDocumentInput, RemovedTrustedDocumentObject,
@@ -638,6 +643,28 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
+    /// Registers the service as a Federation v2 subgraph with the URL the federation router calls for it, or replaces the routing URL of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose fail with `VALIDATION_FAILED` and the broken rules in `extensions.errors` and change nothing. A registration with the same routing URL changes nothing. Needs `iam:subgraph:write`.
+    async fn register_subgraph(
+        &self,
+        ctx: &Context<'_>,
+        input: RegisterSubgraphInput,
+    ) -> async_graphql::Result<SubgraphObject> {
+        register_subgraph_field(ctx, input)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Removes the subgraph registration of the service and records an audit record that names the service; a service without a registration fails with `NOT_FOUND`. When the service has an active GraphQL version, the supergraph of the other registered services is composed again and stored in the same change; subgraphs that do not compose fail with `VALIDATION_FAILED` and change nothing. Needs `iam:subgraph:write`.
+    async fn remove_subgraph(
+        &self,
+        ctx: &Context<'_>,
+        input: RemoveSubgraphInput,
+    ) -> async_graphql::Result<RemovedSubgraphObject> {
+        remove_subgraph_field(ctx, input)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
     /// Replaces the whole grant set of a role when `expectedVersion` is the current version: every key must be in an active catalogue, be a reserved `iam:` key (no catalogue lists it) or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys fail with `VALIDATION_FAILED` and one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`.
     async fn set_role_permissions(
         &self,
@@ -1081,6 +1108,19 @@ impl IamQuery {
         #[graphql(desc = "The nextCursor of the previous page.")] after: Option<String>,
     ) -> async_graphql::Result<TrustedDocumentPageObject> {
         trusted_documents_field(ctx, first, after)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Retrieves one page of subgraph registrations in the order of their services. Needs `iam:subgraph:read`.
+    #[graphql(complexity = "page_complexity(first, child_complexity)")]
+    async fn subgraphs(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(default = 30, desc = "Page size, from 1 to 100.")] first: Option<i32>,
+        #[graphql(desc = "The nextCursor of the previous page.")] after: Option<String>,
+    ) -> async_graphql::Result<SubgraphPageObject> {
+        subgraphs_field(ctx, first, after)
             .await
             .map_err(iam_problem_to_graphql_error)
     }

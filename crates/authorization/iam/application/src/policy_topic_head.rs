@@ -102,6 +102,7 @@ impl PolicyTopicHead {
                 | PolicyState::Chunk(_)
                 | PolicyState::OpenApiManifest(_)
                 | PolicyState::OpenApiChunk(_)
+                | PolicyState::TrustedDocument(_)
                 | PolicyState::Route(_)
                 | PolicyState::Upstream(_)
                 | PolicyState::RatePolicy(_)

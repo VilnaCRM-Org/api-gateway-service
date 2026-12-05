@@ -113,8 +113,8 @@ impl ChangeStatement {
             | Self::SaveGraphQlSpec(_)
             | Self::SaveOpenApiSpec(_)
             | Self::SaveBulkProgress(_)
-            | Self::StartResync(_)
-            | Self::SaveFederation(_) => Vec::new(),
+            | Self::StartResync(_) => Vec::new(),
+            Self::SaveFederation(statement) => statement.state_key().into_iter().collect(),
             Self::RepublishState(republication) => republication.keys().to_vec(),
             Self::SaveRole(statement) => vec![StateKey::Role(statement.role().id)],
             Self::SaveUserRole(statement) => {

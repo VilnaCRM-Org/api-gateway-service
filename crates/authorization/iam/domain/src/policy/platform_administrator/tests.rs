@@ -51,7 +51,7 @@ fn the_grants_hold_the_two_wildcards_and_every_reserved_key_but_the_cache_flush(
             .iter()
             .filter(|grant| grant.starts_with("iam:"))
             .count(),
-        14
+        16
     );
     assert!(!grants.iter().any(|grant| grant.contains("cache")));
 }

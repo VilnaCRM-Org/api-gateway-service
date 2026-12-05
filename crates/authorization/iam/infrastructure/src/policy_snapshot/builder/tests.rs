@@ -16,6 +16,7 @@ mod route_table_version;
 mod size;
 mod support;
 mod touch;
+mod trusted_document;
 
 use support::route_with_pattern;
 use support::{

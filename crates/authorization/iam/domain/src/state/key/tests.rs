@@ -21,6 +21,9 @@ const OPENAPI_CHUNK: &str = "openapi/user-service/0a0b/00ff00ff00ff00ff00ff00ff0
 #[case::session("revocation/session/abc/def-123")]
 #[case::user("revocation/user/0192f6a0-0000-7000-8000-000000000005")]
 #[case::global("revocation/global")]
+#[case::trusted_document(
+    "trusted-document/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)]
 #[case::head("__head")]
 fn a_key_prints_the_text_it_was_parsed_from(#[case] text: &str) {
     let key = StateKey::parse(text).unwrap();
@@ -45,6 +48,13 @@ fn a_key_prints_the_text_it_was_parsed_from(#[case] text: &str) {
 #[case::openapi_bad_service("openapi/User Service/manifest")]
 #[case::global_with_tail("revocation/global/1")]
 #[case::empty_session("revocation/session/")]
+#[case::trusted_document_short_hash("trusted-document/0a0b")]
+#[case::trusted_document_upper_case(
+    "trusted-document/0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
+)]
+#[case::trusted_document_with_tail(
+    "trusted-document/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/1"
+)]
 #[case::head_with_tail("__head/1")]
 fn a_text_that_is_not_a_key_is_refused(#[case] text: &str) {
     let error = StateKey::parse(text).unwrap_err();

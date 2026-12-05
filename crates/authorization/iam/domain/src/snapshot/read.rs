@@ -8,6 +8,7 @@ use crate::state::model::{
     AssignmentState, CatalogueEntryState, GlobalRevocationState, OpenApiDocument, RatePolicyState,
     RouteState, UpstreamState, UserRevocationState,
 };
+use crate::trusted_document::DocumentHash;
 use crate::value_object::boot_instant::BootInstant;
 use crate::value_object::http_method::HttpMethod;
 use crate::value_object::identifier::{RatePolicyId, RoleId, UpstreamId};
@@ -92,6 +93,10 @@ pub trait PolicySnapshot: std::fmt::Debug + Send + Sync {
 
     /// Every published `OpenAPI` document with its service, in service order.
     fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)>;
+
+    /// The trusted document registered under `hash`, once its record is applied (ADR 0034): a
+    /// gateway resolves a persisted-query hash without a database read.
+    fn trusted_document(&self, hash: &DocumentHash) -> Option<&str>;
 
     /// Whether `session` has a revocation record in the revocation sets.
     fn session_revoked(&self, session: &SessionId) -> bool;

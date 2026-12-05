@@ -247,6 +247,10 @@ impl PolicySnapshot for GatewaySnapshot {
         self.openapi_documents.iter().collect()
     }
 
+    fn trusted_document(&self, _hash: &iam_domain::DocumentHash) -> Option<&str> {
+        None
+    }
+
     fn session_revoked(&self, session: &SessionId) -> bool {
         self.revoked_sessions.contains(session)
     }

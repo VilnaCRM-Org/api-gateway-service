@@ -108,7 +108,7 @@ async fn a_new_document_commits_its_insert_and_an_audit_record_that_names_the_ha
     };
     let parts = change.parts();
     assert_eq!(parts.change_id, ChangeId::parse(CHANGE).unwrap());
-    assert_eq!(parts.effect, DecisionEffect::Unaffected);
+    assert_eq!(parts.effect, DecisionEffect::Affected);
     assert_eq!(parts.events.len(), 0);
     let [ChangeStatement::SaveFederation(statement)] = parts.statements.as_slice() else {
         panic!("one federation statement: {:?}", parts.statements);

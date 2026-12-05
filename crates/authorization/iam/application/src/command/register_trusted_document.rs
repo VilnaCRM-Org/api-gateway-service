@@ -64,7 +64,8 @@ pub struct TrustedDocumentChecks {
 /// limits of the decision API (64 KiB, depth 15, 500 coordinates), each as a violation of its
 /// property. A hash that is registered already returns without a write; a new document beyond
 /// [`MAX_TRUSTED_DOCUMENTS`] is [`IamError::TrustedDocumentLimit`]. Otherwise it commits the
-/// insert and an audit record that names the hash in one transaction.
+/// insert and an audit record that names the hash in one transaction, which takes the next policy
+/// version and writes the `trusted-document/{hash}` state record (Story 7.3).
 #[derive(Debug)]
 pub struct RegisterTrustedDocumentCommandHandler {
     documents: Arc<dyn TrustedDocumentRepository>,
@@ -153,7 +154,7 @@ impl RegisterTrustedDocumentCommandHandler {
         let audit = committed(self.uuid_generator.as_ref(), record)?;
         Ok(IamChange::new(IamChangeParts {
             change_id,
-            effect: DecisionEffect::Unaffected,
+            effect: DecisionEffect::Affected,
             statements: vec![ChangeStatement::SaveFederation(Box::new(
                 FederationStatement::SaveTrustedDocument(document),
             ))],

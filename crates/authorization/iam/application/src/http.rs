@@ -27,6 +27,7 @@ pub mod route_configuration;
 pub mod security_audit_event;
 pub mod session_revocation;
 pub mod spec_retirement;
+pub mod subgraph;
 pub mod trusted_document;
 pub mod upstream;
 pub mod user_role;
@@ -87,6 +88,7 @@ where
         .merge(security_audit_event_router())
         .merge(access_decision_router())
         .merge(trusted_document_router())
+        .merge(subgraph_router())
 }
 
 /// The routes of the decision API, to be nested under `/api`.
@@ -344,6 +346,17 @@ where
     OpenApiRouter::new()
         .routes(routes!(access_decision::list))
         .routes(routes!(access_decision::get_one))
+}
+
+/// The routes of the subgraph registrations, merged into [`router`].
+fn subgraph_router<S>() -> OpenApiRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+    IamState: FromRef<S>,
+{
+    OpenApiRouter::new()
+        .routes(routes!(subgraph::list))
+        .routes(routes!(subgraph::register, subgraph::remove))
 }
 
 /// The routes of the trusted documents, merged into [`router`].

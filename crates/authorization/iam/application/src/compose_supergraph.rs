@@ -7,6 +7,9 @@
 //! the candidate substituted. A composition that breaks a rule refuses the change, so the active
 //! supergraph, the catalogue and the policy version stay as they are; a composition that succeeds
 //! adds the new active supergraph to the change.
+//!
+//! A registration that is added, changed or removed composes the full supergraph again in the same
+//! way, with the registration substituted, when its service has an active version.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,6 +37,42 @@ pub enum SupergraphCandidate {
     /// if any, takes its place.
     Retired(SpecId),
 }
+
+/// The change of the subgraph registrations that a composition takes into account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistrationChange {
+    /// The registration is stored in place of the stored registration of its service, if any.
+    Saved(SubgraphRegistration),
+    /// The registration of the service is removed.
+    Removed(ServiceName),
+}
+
+impl RegistrationChange {
+    /// The service whose registration changes.
+    #[must_use]
+    pub const fn service(&self) -> &ServiceName {
+        match self {
+            Self::Saved(registration) => &registration.parts().service,
+            Self::Removed(service) => service,
+        }
+    }
+
+    /// The registrations after the change, ordered by service.
+    fn applied_to(&self, stored: Vec<SubgraphRegistration>) -> Vec<SubgraphRegistration> {
+        let mut registrations: Vec<SubgraphRegistration> = stored
+            .into_iter()
+            .filter(|registration| &registration.parts().service != self.service())
+            .collect();
+        if let Self::Saved(registration) = self {
+            registrations.push(registration.clone());
+        }
+        registrations.sort_by(|left, right| left.parts().service.cmp(&right.parts().service));
+        registrations
+    }
+}
+
+/// The service whose version candidate replaces its latest active SDL in a composition.
+type Substitution<'a> = (&'a ServiceName, SupergraphCandidate);
 
 /// The ports a composition reads.
 #[derive(Debug, Clone)]
@@ -92,7 +131,48 @@ impl ComposeSupergraph {
         {
             return Ok(None);
         }
-        let subgraphs = self.subgraphs(&registrations, service, candidate).await?;
+        self.composed(&registrations, Some((service, candidate)), at)
+            .await
+    }
+
+    /// The statement that makes the supergraph composed with the registration change substituted
+    /// the active one at `at`, when the service of the change has an active version.
+    ///
+    /// Every registered service takes part with its latest active SDL: with the saved registration
+    /// in place of the stored one of its service, or without the removed one. `None` when the
+    /// service of the change has no active version, so the supergraph cannot change, and when no
+    /// registered service has an active SDL after the change, which keeps the stored supergraph.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::statement`].
+    pub async fn registration_statement(
+        &self,
+        change: &RegistrationChange,
+        at: SystemTime,
+    ) -> Result<Option<ChangeStatement>, IamError> {
+        if self
+            .ports
+            .specs
+            .find_active(change.service())
+            .await?
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        let registrations = change.applied_to(self.ports.registrations.find_all().await?);
+        self.composed(&registrations, None, at).await
+    }
+
+    /// The statement that activates the supergraph of `registrations` with the version candidate
+    /// of a service substituted, if any; `None` when no registration has an SDL.
+    async fn composed(
+        &self,
+        registrations: &[SubgraphRegistration],
+        substitution: Option<Substitution<'_>>,
+        at: SystemTime,
+    ) -> Result<Option<ChangeStatement>, IamError> {
+        let subgraphs = self.subgraphs(registrations, substitution).await?;
         if subgraphs.schemas.is_empty() {
             return Ok(None);
         }
@@ -108,8 +188,7 @@ impl ComposeSupergraph {
     async fn subgraphs(
         &self,
         registrations: &[SubgraphRegistration],
-        service: &ServiceName,
-        candidate: SupergraphCandidate,
+        substitution: Option<Substitution<'_>>,
     ) -> Result<Subgraphs, IamError> {
         let mut subgraphs = Subgraphs {
             schemas: Vec::new(),
@@ -118,7 +197,7 @@ impl ComposeSupergraph {
         let mut failures = Vec::new();
         for registration in registrations {
             let parts = registration.parts();
-            let Some(sdl) = self.sdl_of(&parts.service, service, candidate).await? else {
+            let Some(sdl) = self.sdl_of(&parts.service, substitution).await? else {
                 continue;
             };
             let name = registration.subgraph();
@@ -142,19 +221,16 @@ impl ComposeSupergraph {
     async fn sdl_of(
         &self,
         registered: &ServiceName,
-        service: &ServiceName,
-        candidate: SupergraphCandidate,
+        substitution: Option<Substitution<'_>>,
     ) -> Result<Option<String>, IamError> {
-        match candidate {
-            SupergraphCandidate::Activated(id) if registered == service => {
+        match substitution {
+            Some((service, SupergraphCandidate::Activated(id))) if registered == service => {
                 Ok(self.ports.specs.find_sdl(id).await?)
             }
-            SupergraphCandidate::Retired(id) if registered == service => {
+            Some((service, SupergraphCandidate::Retired(id))) if registered == service => {
                 self.latest_active_sdl(registered, Some(id)).await
             }
-            SupergraphCandidate::Activated(_) | SupergraphCandidate::Retired(_) => {
-                self.latest_active_sdl(registered, None).await
-            }
+            Some(_) | None => self.latest_active_sdl(registered, None).await,
         }
     }
 

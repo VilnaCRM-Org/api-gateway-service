@@ -163,6 +163,13 @@ lto = "fat"
 codegen-units = 1
 panic = "unwind"
 
+# The SHA-256 of the policy state and of the trusted documents is optimised in test and coverage
+# builds as well: a gateway bootstrap hashes every record twice (its entity hash and the content
+# check of a trusted document), and the rebuild of 10,000 trusted documents of 64 KiB is measured
+# against the bootstrap budget in a debug build (Story 7.3).
+[profile.dev.package.sha2]
+opt-level = 3
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 non_ascii_idents = "forbid"

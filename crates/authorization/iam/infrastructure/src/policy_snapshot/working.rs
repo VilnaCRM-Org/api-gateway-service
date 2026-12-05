@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use iam_domain::{
-    AssignmentState, CatalogueEntryState, CompiledRoleSet, GlobalRevocationState, HttpMethod,
-    LogEpoch, OpenApiDocument, PolicyDigestValue, PolicyState, PolicyVersion, RatePolicyId,
-    RatePolicyState, RoleId, RouteHost, RouteId, RouteMatcher, RouteState, ServiceName, SessionId,
-    StateKey, SubjectRef, UpstreamId, UpstreamName, UpstreamState, UserRevocationState,
+    AssignmentState, CatalogueEntryState, CompiledRoleSet, DocumentHash, GlobalRevocationState,
+    HttpMethod, LogEpoch, OpenApiDocument, PolicyDigestValue, PolicyState, PolicyVersion,
+    RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteId, RouteMatcher, RouteState,
+    ServiceName, SessionId, StateKey, SubjectRef, UpstreamId, UpstreamName, UpstreamState,
+    UserRevocationState,
 };
 use shared_domain::Uuid;
 
@@ -43,6 +44,8 @@ pub(super) struct Working {
     pub(super) role_subjects: Arc<BTreeMap<RoleId, Arc<BTreeSet<SubjectRef>>>>,
     pub(super) catalogues: Arc<BTreeMap<ServiceName, Arc<[CatalogueEntryState]>>>,
     pub(super) openapi_documents: Arc<BTreeMap<ServiceName, Arc<OpenApiDocument>>>,
+    /// The trusted documents by hash; each text is shared with the raw record it comes from.
+    pub(super) trusted_documents: Arc<BTreeMap<DocumentHash, Arc<str>>>,
 }
 
 impl Working {
@@ -60,6 +63,7 @@ impl Working {
             role_subjects: Arc::default(),
             catalogues: Arc::default(),
             openapi_documents: Arc::default(),
+            trusted_documents: Arc::default(),
         }
     }
 
@@ -179,7 +183,12 @@ impl Working {
             .values()
             .map(|subjects| subjects.len().saturating_mul(size_of::<SubjectRef>()))
             .fold(0_usize, usize::saturating_add);
-        entries.saturating_add(index)
+        let documents = self
+            .trusted_documents
+            .values()
+            .map(|document| document.len())
+            .fold(0_usize, usize::saturating_add);
+        entries.saturating_add(index).saturating_add(documents)
     }
 
     pub(super) fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]> {
@@ -219,6 +228,10 @@ impl Working {
             hash: manifest.document.clone(),
             text,
         })
+    }
+
+    pub(super) fn trusted_document(&self, hash: &DocumentHash) -> Option<&str> {
+        self.trusted_documents.get(hash).map(AsRef::as_ref)
     }
 
     pub(super) fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)> {

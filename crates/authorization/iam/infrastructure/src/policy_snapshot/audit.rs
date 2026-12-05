@@ -3,17 +3,18 @@
 //! For one group of shards it rebuilds, from the raw records alone, the texts of the derived items
 //! that decisions read, and reads the same texts from the incremental structures: the compiled role
 //! sets and the interned assignment lists of the entries, the role-to-subject reverse index, the
-//! route tables of the hosts and the published `OpenAPI` documents. Each side is folded into one
-//! hash per shard, the same way the derived hash of the snapshot is, and the two hashes must be
-//! equal.
+//! route tables of the hosts, the published `OpenAPI` documents and the index of the trusted
+//! documents. Each side is folded into one hash per shard, the same way the derived hash of the
+//! snapshot is, and the two hashes must be equal.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use iam_domain::{
     CHECK_GROUPS, DerivedMismatch, PolicyDigestValue, PolicyState, RouteHost, StateKey, in_group,
 };
 
-use super::derived::{Interner, derive, document_line, items};
+use super::derived::{Interner, derive, document_line, items, trusted_line};
 use super::fnv::{SHARD_COUNT, shard_of};
 use super::shards::{Derived, Entry};
 use super::working::{Applier, Working};
@@ -77,16 +78,21 @@ fn rebuilt_document(working: &Working, key: &StateKey) -> Option<String> {
 }
 
 /// The texts of the structures an entry holds itself: its compiled role set or assignment list.
-/// The reverse index and the route tables are read from their own structures.
+/// The reverse index, the route tables and the index of the trusted documents are read from their
+/// own structures.
 fn held_lines(key: &StateKey, entry: &Entry) -> Vec<String> {
     items(key, &entry.state, &entry.derived)
         .into_iter()
-        .filter(|line| !line.starts_with("reverse|") && !line.starts_with("route|"))
+        .filter(|line| {
+            !line.starts_with("reverse|")
+                && !line.starts_with("route|")
+                && !line.starts_with("trusted-document|")
+        })
         .collect()
 }
 
-/// The texts of the reverse index, of the route tables and of the published `OpenAPI` documents, for
-/// the shards of `group`.
+/// The texts of the reverse index, of the route tables, of the published `OpenAPI` documents and of
+/// the index of the trusted documents, for the shards of `group`.
 fn index_lines(working: &Working, group: usize) -> IndexLines {
     let mut lines = IndexLines::new();
     for (role, subjects) in working.role_subjects.iter() {
@@ -98,6 +104,11 @@ fn index_lines(working: &Working, group: usize) -> IndexLines {
     for (service, document) in working.openapi_documents.iter() {
         let key = StateKey::OpenApiManifest(service.clone());
         keep(&mut lines, &key, group, document_line(service, document));
+    }
+    for (hash, document) in working.trusted_documents.iter() {
+        let key = StateKey::TrustedDocument(hash.clone());
+        let line = indexed_document(working, &key, document);
+        keep(&mut lines, &key, group, line);
     }
     for (host, routes) in working.hosts.iter() {
         for id in &routes.ids {
@@ -131,6 +142,18 @@ fn listed_route(working: &Working, key: &StateKey, host: &RouteHost) -> String {
     items(key, &entry.state, &Derived::Nothing)
         .pop()
         .unwrap_or_default()
+}
+
+/// The text of a trusted document that the index holds: the one its raw record gives when the
+/// index shares the text of that record, otherwise a text that no raw record gives.
+fn indexed_document(working: &Working, key: &StateKey, document: &Arc<str>) -> String {
+    if let Some(entry) = working.shards.get(key)
+        && let PolicyState::TrustedDocument(state) = &entry.state
+        && Arc::ptr_eq(&state.document, document)
+    {
+        return trusted_line(&state.hash, &state.document);
+    }
+    format!("orphan|{key}")
 }
 
 /// Drops the derived structure of `key`, as a bug of the incremental maintenance would, and moves

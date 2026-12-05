@@ -580,3 +580,114 @@ async fn a_trusted_document_operation_without_a_principal_is_a_401_problem_and_n
     assert_eq!(served_count(&served), 0);
     assert!(refusals(&recorded).is_empty());
 }
+
+const SUBGRAPH_PATH: &str = "/api/subgraphs/stub";
+
+/// The subgraph routes under the guard, with handlers that count the requests they serve.
+fn subgraph_app(guard: Arc<IamAccessGuard>, authenticated: bool) -> (Router, Arc<AtomicUsize>) {
+    let served = Arc::new(AtomicUsize::new(0));
+    let (list, write, remove) = (
+        Arc::clone(&served),
+        Arc::clone(&served),
+        Arc::clone(&served),
+    );
+    let routes = Router::new()
+        .route(
+            "/api/subgraphs",
+            get(async move || {
+                list.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }),
+        )
+        .route(
+            "/api/subgraphs/{service}",
+            axum::routing::put(async move || {
+                write.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            })
+            .delete(async move || {
+                remove.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }),
+        )
+        .route_layer(from_fn_with_state(guard, require_operation));
+    let routes = if authenticated {
+        routes.route_layer(from_fn_with_state(principal(), put_principal))
+    } else {
+        routes
+    };
+    (routes, served)
+}
+
+#[rstest::rstest]
+#[case::list_without_keys(Method::GET, "/api/subgraphs", &[], "subgraph.list")]
+#[case::list_with_the_write_key(Method::GET, "/api/subgraphs", &["iam:subgraph:write"], "subgraph.list")]
+#[case::register_with_the_read_key(Method::PUT, SUBGRAPH_PATH, &["iam:subgraph:read"], "subgraph.register")]
+#[case::register_with_the_catalogue_wildcard(Method::PUT, SUBGRAPH_PATH, &["rest:iam:*"], "subgraph.register")]
+#[case::remove_with_the_read_key(Method::DELETE, SUBGRAPH_PATH, &["iam:subgraph:read"], "subgraph.remove")]
+#[case::remove_without_keys(Method::DELETE, SUBGRAPH_PATH, &[], "subgraph.remove")]
+#[tokio::test]
+async fn a_subgraph_operation_without_its_reserved_key_is_a_403_problem_and_never_runs(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] grants: &[&str],
+    #[case] action: &str,
+) {
+    let (guard, recorded) = guard_over(repository(grants));
+    let (app, served) = subgraph_app(guard, true);
+
+    let answer = call(app, method, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        answer.content_type.as_deref(),
+        Some("application/problem+json")
+    );
+    assert_eq!(served_count(&served), 0);
+    let offered = refusals(&recorded);
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].action.as_str(), action);
+}
+
+#[rstest::rstest]
+#[case::list(Method::GET, "/api/subgraphs", "iam:subgraph:read")]
+#[case::register(Method::PUT, SUBGRAPH_PATH, "iam:subgraph:write")]
+#[case::remove(Method::DELETE, SUBGRAPH_PATH, "iam:subgraph:write")]
+#[tokio::test]
+async fn a_subgraph_operation_reaches_its_handler_with_its_reserved_key(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] grant: &str,
+) {
+    let (guard, recorded) = guard_over(repository(&[grant]));
+    let (app, served) = subgraph_app(guard, true);
+
+    let answer = call(app, method, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(served_count(&served), 1);
+    assert!(refusals(&recorded).is_empty());
+}
+
+#[rstest::rstest]
+#[case::list(Method::GET, "/api/subgraphs")]
+#[case::register(Method::PUT, SUBGRAPH_PATH)]
+#[case::remove(Method::DELETE, SUBGRAPH_PATH)]
+#[tokio::test]
+async fn a_subgraph_operation_without_a_principal_is_a_401_problem_and_never_runs(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let (guard, recorded) = guard_over(repository(&["iam:subgraph:read", "iam:subgraph:write"]));
+    let (app, served) = subgraph_app(guard, false);
+
+    let answer = call(app, method, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        answer.content_type.as_deref(),
+        Some("application/problem+json")
+    );
+    assert_eq!(served_count(&served), 0);
+    assert!(refusals(&recorded).is_empty());
+}

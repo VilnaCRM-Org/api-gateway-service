@@ -35,6 +35,8 @@ fn parse(text: &str) -> ReservedPermission {
 #[case("iam:route:*", ReservedPermission::Route(ServiceScope::All))]
 #[case("iam:trusted-document:read", ReservedPermission::TrustedDocumentRead)]
 #[case("iam:trusted-document:write", ReservedPermission::TrustedDocumentWrite)]
+#[case("iam:subgraph:read", ReservedPermission::SubgraphRead)]
+#[case("iam:subgraph:write", ReservedPermission::SubgraphWrite)]
 fn every_reserved_key_parses_and_prints_back(
     #[case] text: &str,
     #[case] expected: ReservedPermission,
@@ -50,6 +52,7 @@ fn every_reserved_key_parses_and_prints_back(
 #[case("iam:audit:write", InvalidPermissionKey::Reserved)]
 #[case("iam:revoke:all", InvalidPermissionKey::Reserved)]
 #[case("iam:trusted-document:delete", InvalidPermissionKey::Reserved)]
+#[case("iam:subgraph:delete", InvalidPermissionKey::Reserved)]
 #[case("iam:policy:flush", InvalidPermissionKey::Reserved)]
 #[case("iam:validate", InvalidPermissionKey::Reserved)]
 #[case("iam:", InvalidPermissionKey::Reserved)]
@@ -114,6 +117,8 @@ fn an_explicit_iam_key_covers_iam(#[case] text: &str) {
 #[case("iam:upstream:credentials")]
 #[case("iam:trusted-document:read")]
 #[case("iam:trusted-document:write")]
+#[case("iam:subgraph:read")]
+#[case("iam:subgraph:write")]
 fn a_key_without_a_service_segment_covers_no_service(#[case] text: &str) {
     assert!(!parse(text).covers_service(&service("core")));
 }
@@ -141,6 +146,9 @@ fn a_key_without_a_service_segment_covers_no_service(#[case] text: &str) {
 #[case("iam:trusted-document:write", "iam:trusted-document:write", true)]
 #[case("iam:trusted-document:write", "iam:trusted-document:read", false)]
 #[case("iam:trusted-document:read", "iam:trusted-document:write", false)]
+#[case("iam:subgraph:write", "iam:subgraph:write", true)]
+#[case("iam:subgraph:write", "iam:subgraph:read", false)]
+#[case("iam:subgraph:read", "iam:subgraph:write", false)]
 fn a_held_key_covers_a_required_key(
     #[case] held: &str,
     #[case] required: &str,

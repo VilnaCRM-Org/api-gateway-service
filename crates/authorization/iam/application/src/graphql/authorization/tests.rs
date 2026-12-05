@@ -64,6 +64,10 @@ impl Query {
     async fn trusted_documents(&self) -> &str {
         "listed"
     }
+
+    async fn subgraphs(&self) -> &str {
+        "listed"
+    }
 }
 
 struct Mutation;
@@ -79,6 +83,14 @@ impl Mutation {
     }
 
     async fn remove_trusted_document(&self) -> &str {
+        "removed"
+    }
+
+    async fn register_subgraph(&self) -> &str {
+        "registered"
+    }
+
+    async fn remove_subgraph(&self) -> &str {
         "removed"
     }
 }
@@ -588,6 +600,62 @@ async fn a_trusted_document_field_runs_for_a_holder_of_its_reserved_key(
 #[tokio::test]
 async fn a_trusted_document_field_without_a_principal_is_unauthenticated(#[case] query: &str) {
     let (schema, recorded) = schema(&["iam:trusted-document:read", "iam:trusted-document:write"]);
+
+    let response = schema.execute(request(query, None)).await;
+
+    assert_eq!(code(&response).as_deref(), Some("UNAUTHENTICATED"));
+    assert_eq!(response.data, Value::Null);
+    assert_eq!(recorded_actions(&recorded), Vec::<String>::new());
+}
+
+#[rstest]
+#[case::list("{ subgraphs }", &["iam:subgraph:write"], "subgraph.list")]
+#[case::register("mutation { registerSubgraph }", &["iam:subgraph:read"], "subgraph.register")]
+#[case::remove("mutation { removeSubgraph }", &["iam:subgraph:read"], "subgraph.remove")]
+#[case::register_without_keys("mutation { registerSubgraph }", &[], "subgraph.register")]
+#[case::catalogue_wildcard_is_not_enough("mutation { removeSubgraph }", &["gql:iam:*"], "subgraph.remove")]
+#[tokio::test]
+async fn a_subgraph_field_without_its_reserved_key_is_forbidden_and_does_not_run(
+    #[case] query: &str,
+    #[case] grants: &[&str],
+    #[case] action: &str,
+) {
+    let (schema, recorded) = schema(grants);
+
+    let response = schema.execute(request(query, Some(principal()))).await;
+
+    assert_eq!(code(&response).as_deref(), Some("FORBIDDEN"));
+    assert_eq!(response.data, Value::Null);
+    assert_eq!(recorded_actions(&recorded), [action]);
+}
+
+#[rstest]
+#[case::list("{ subgraphs }", "iam:subgraph:read", "listed")]
+#[case::register("mutation { registerSubgraph }", "iam:subgraph:write", "registered")]
+#[case::remove("mutation { removeSubgraph }", "iam:subgraph:write", "removed")]
+#[tokio::test]
+async fn a_subgraph_field_runs_for_a_holder_of_its_reserved_key(
+    #[case] query: &str,
+    #[case] grant: &str,
+    #[case] answer: &str,
+) {
+    let (schema, recorded) = schema(&[grant]);
+
+    let response = schema.execute(request(query, Some(principal()))).await;
+
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data.as_object().unwrap().values().next().unwrap(), answer);
+    assert_eq!(recorded_actions(&recorded), Vec::<String>::new());
+}
+
+#[rstest]
+#[case::list("{ subgraphs }")]
+#[case::register("mutation { registerSubgraph }")]
+#[case::remove("mutation { removeSubgraph }")]
+#[tokio::test]
+async fn a_subgraph_field_without_a_principal_is_unauthenticated(#[case] query: &str) {
+    let (schema, recorded) = schema(&["iam:subgraph:read", "iam:subgraph:write"]);
 
     let response = schema.execute(request(query, None)).await;
 

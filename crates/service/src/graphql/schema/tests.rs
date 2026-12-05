@@ -760,8 +760,12 @@ type Mutation {
   loadGraphqlSpec(input: LoadGraphqlSpecInput!): GraphqlSpec!
   "Loads the `OpenAPI` document of a service as a draft version and returns it with its diff against the active versions; a document that the service already holds returns its version and changes nothing. The service `iam` is reserved."
   loadOpenapiSpec(input: LoadOpenapiSpecInput!): OpenApiSpec!
+  "Registers the service as a Federation v2 subgraph with the URL the federation router calls for it, or replaces the routing URL of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose fail with `VALIDATION_FAILED` and the broken rules in `extensions.errors` and change nothing. A registration with the same routing URL changes nothing. Needs `iam:subgraph:write`."
+  registerSubgraph(input: RegisterSubgraphInput!): Subgraph!
   "Registers the GraphQL document under its sha256 `hash` for the client `clientName` and records an audit record that names the hash. The document must be an executable GraphQL document within the limits of the decision API: 65,536 bytes, depth 15 and 500 coordinates. A hash that is registered already returns the stored document and changes nothing; a new document beyond 10,000 fails with `CONFLICT`. Needs `iam:trusted-document:write`."
   registerTrustedDocument(input: RegisterTrustedDocumentInput!): TrustedDocument!
+  "Removes the subgraph registration of the service and records an audit record that names the service; a service without a registration fails with `NOT_FOUND`. When the service has an active GraphQL version, the supergraph of the other registered services is composed again and stored in the same change; subgraphs that do not compose fail with `VALIDATION_FAILED` and change nothing. Needs `iam:subgraph:write`."
+  removeSubgraph(input: RemoveSubgraphInput!): RemovedSubgraph!
   "Removes the trusted document with the hash and records an audit record that names the hash; an unknown hash fails with `NOT_FOUND`. Needs `iam:trusted-document:write`."
   removeTrustedDocument(input: RemoveTrustedDocumentInput!): RemovedTrustedDocument!
   "Resyncs the policy state: republishes the complete current policy as a new log epoch, with versions continuing above the highest version of the state topic, as a bulk operation of kind `resync`, and records `iam.policy.resynced`. `reason` is required. Needs `iam:policy:resync`. Returns the bulk operation; follow it with `bulkOperation(id)` until it is `completed`. A repeated `idempotencyKey` with the same input within 24 hours returns the original operation."
@@ -1071,6 +1075,13 @@ type Query {
     "Page size, from 1 to 100."
     first: Int = 30
   ): SessionRevocationPage!
+  "Retrieves one page of subgraph registrations in the order of their services. Needs `iam:subgraph:read`."
+  subgraphs(
+    "The nextCursor of the previous page."
+    after: String,
+    "Page size, from 1 to 100."
+    first: Int = 30
+  ): SubgraphPage!
   "Retrieves one page of trusted documents in the order of their hashes. Needs `iam:trusted-document:read`."
   trustedDocuments(
     "The nextCursor of the previous page."
@@ -1149,6 +1160,14 @@ type RatePolicyPage {
   nextCursor: String
 }
 
+"Input of the subgraph registration mutation."
+input RegisterSubgraphInput {
+  "The URL the federation router calls for the subgraph: `http` or `https`, with a host, without user information or a fragment, at most 2,048 bytes."
+  routingUrl: String!
+  "The registered service: a lower-case service name such as `billing`."
+  service: String!
+}
+
 "Input of the trusted-document registration mutation."
 input RegisterTrustedDocumentInput {
   "The client that sends the document: 1 to 64 characters of `a` to `z`, `0` to `9` and `-`."
@@ -1157,6 +1176,12 @@ input RegisterTrustedDocumentInput {
   document: String!
   "The lower-case hexadecimal sha256 of the document: 64 characters."
   hash: String!
+}
+
+"Input of the subgraph removal mutation."
+input RemoveSubgraphInput {
+  "The service whose registration is removed."
+  service: String!
 }
 
 "Input of the trusted-document removal mutation."
@@ -1179,6 +1204,12 @@ type RemovedOperationGrant {
   operation: String!
   "The identifiers of the roles that grant it."
   roles: [String!]!
+}
+
+"The result of a subgraph removal."
+type RemovedSubgraph {
+  "The service whose registration was removed."
+  service: String!
 }
 
 "The result of a trusted-document removal."
@@ -1728,6 +1759,26 @@ type SpecRetirement {
   status: String!
 }
 
+"The registration of a service as a subgraph."
+type Subgraph {
+  "When the service was first registered, as an RFC 3339 UTC time."
+  createdAt: String!
+  "The URL the federation router calls for the subgraph."
+  routingUrl: String!
+  "The registered service."
+  service: String!
+  "When the routing URL was last written, as an RFC 3339 UTC time."
+  updatedAt: String!
+}
+
+"One page of subgraph registrations."
+type SubgraphPage {
+  "The registrations of the page, in the order of their services."
+  items: [Subgraph!]!
+  "The `after` value of the next page; null on the last page."
+  nextCursor: String
+}
+
 "The resolution of a credential: the subject and its token claims, or the reason it is refused."
 type TokenResolution {
   "When the token expires, in seconds since 1970-01-01T00:00:00Z."
@@ -2125,6 +2176,9 @@ fn the_sdl_has_the_template_and_iam_operations_and_nothing_else_to_call() {
         "removeTrustedDocument(input: RemoveTrustedDocumentInput!): RemovedTrustedDocument!"
     ));
     assert!(text.contains("trustedDocuments("));
+    assert!(text.contains("registerSubgraph(input: RegisterSubgraphInput!): Subgraph!"));
+    assert!(text.contains("removeSubgraph(input: RemoveSubgraphInput!): RemovedSubgraph!"));
+    assert!(text.contains("subgraphs("));
     assert!(text.contains("role(id: ID!): Role"));
     assert!(text.contains("roles("));
     assert!(text.contains("assignUserRole(input: AssignUserRoleInput!): UserRole!"));

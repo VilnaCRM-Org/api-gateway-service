@@ -102,6 +102,10 @@ impl PolicySnapshot for EmptySnapshot {
         Vec::new()
     }
 
+    fn trusted_document(&self, _hash: &iam_domain::DocumentHash) -> Option<&str> {
+        None
+    }
+
     fn session_revoked(&self, _session: &SessionId) -> bool {
         false
     }
@@ -224,6 +228,10 @@ impl PolicySnapshot for RevocationSnapshot {
 
     fn openapi_documents(&self) -> Vec<(&ServiceName, &iam_domain::OpenApiDocument)> {
         Vec::new()
+    }
+
+    fn trusted_document(&self, _hash: &iam_domain::DocumentHash) -> Option<&str> {
+        None
     }
 
     fn session_revoked(&self, session: &SessionId) -> bool {

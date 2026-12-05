@@ -31,6 +31,9 @@ pub enum InvalidStateRecord {
     /// The content of a content-addressed chunk does not hash to the address its key carries.
     #[error("The content of a chunk does not match its address.")]
     ChunkDigest,
+    /// The document of a trusted-document record does not hash to the hash its key carries.
+    #[error("The document of a trusted-document record does not match its hash.")]
+    TrustedDocumentDigest,
     /// One catalogue entry is larger than a chunk can hold.
     #[error("A catalogue entry is larger than a chunk of the policy state.")]
     EntryTooLarge,

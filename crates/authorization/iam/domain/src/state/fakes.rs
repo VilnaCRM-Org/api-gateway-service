@@ -58,6 +58,9 @@ impl StateRecordCodec for TextCodec {
             PolicyState::GlobalRevocation(state) => {
                 format!("global cutoff {}", state.tokens_valid_after_micros)
             }
+            PolicyState::TrustedDocument(state) => {
+                format!("trusted document {} {}", state.client_name, state.document)
+            }
             PolicyState::Head(head) => {
                 format!("head {} {:?}", head.version.value(), head.digest.as_bytes())
             }

@@ -36,7 +36,9 @@ macro_rules! entries {
         SELECT service FROM iam_openapi_specs WHERE status = 'active'
         UNION
         SELECT service FROM iam_openapi_published
-    ) AS services"
+    ) AS services
+    UNION ALL
+    SELECT 7, 'trusted-document', hash, '' FROM iam_trusted_documents"
     };
 }
 

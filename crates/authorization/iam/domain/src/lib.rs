@@ -305,7 +305,7 @@ pub use state::model::{
     AssignmentState, CatalogueChunk, CatalogueEntryState, CatalogueManifest, GlobalRevocationState,
     GrantState, OpenApiDocument, OpenApiDocumentChunk, OpenApiDocumentManifest, PolicyHead,
     PolicyState, RatePolicyState, RoleState, RouteState, SessionRevocationState, StateRecord,
-    SubjectState, UpstreamState, UserRevocationState,
+    SubjectState, TrustedDocumentState, UpstreamState, UserRevocationState,
 };
 pub use state::openapi_layout::{OpenApiDocumentLayout, OpenApiDocumentSource};
 pub use state::shadow::{ShadowState, ShadowVerdict};

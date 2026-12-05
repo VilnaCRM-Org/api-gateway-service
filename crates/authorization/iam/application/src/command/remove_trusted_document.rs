@@ -37,7 +37,9 @@ impl Command for RemoveTrustedDocumentCommand {
 /// Handles [`RemoveTrustedDocumentCommand`].
 ///
 /// An unknown hash is [`IamError::NotFound`]. Otherwise it commits the deletion and an audit record
-/// that names the hash in one transaction; a document removed concurrently is not found either.
+/// that names the hash in one transaction, which takes the next policy version and tombstones the
+/// `trusted-document/{hash}` state record (Story 7.3); a document removed concurrently is not found
+/// either.
 #[derive(Debug)]
 pub struct RemoveTrustedDocumentCommandHandler {
     documents: Arc<dyn TrustedDocumentRepository>,
@@ -82,7 +84,7 @@ impl RemoveTrustedDocumentCommandHandler {
         let audit = committed(self.uuid_generator.as_ref(), record)?;
         let change = IamChange::new(IamChangeParts {
             change_id: command.change_id,
-            effect: DecisionEffect::Unaffected,
+            effect: DecisionEffect::Affected,
             statements: vec![ChangeStatement::SaveFederation(Box::new(
                 FederationStatement::RemoveTrustedDocument(command.hash),
             ))],

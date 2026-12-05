@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use iam_domain::{
-    AssignmentState, CompiledRoleSet, GrantStatus, InvalidStateRecord, OpenApiDocument,
-    PermissionGrant, PolicyState, RoleId, ServiceName, StateKey,
+    AssignmentState, CompiledRoleSet, DocumentHash, GrantStatus, InvalidStateRecord,
+    OpenApiDocument, PermissionGrant, PolicyState, RoleId, ServiceName, StateKey,
 };
 
 use super::shards::Derived;
@@ -81,6 +81,7 @@ pub(super) fn derive(
         | PolicyState::SessionRevocation(_)
         | PolicyState::UserRevocation(_)
         | PolicyState::GlobalRevocation(_)
+        | PolicyState::TrustedDocument(_)
         | PolicyState::Head(_) => Ok(Derived::Nothing),
     }
 }
@@ -88,6 +89,14 @@ pub(super) fn derive(
 /// The text of the derived item that the published `OpenAPI` document of `service` stands for.
 pub(super) fn document_line(service: &ServiceName, document: &OpenApiDocument) -> String {
     format!("openapi|{service}|{}|{}", document.hash, document.text)
+}
+
+/// The text of the derived item that the trusted document of `hash` stands for: its hash and its
+/// length. The decode of the record already checked that the document hashes to its hash, so the
+/// text itself is not hashed again; the derived-state check compares the index with the records by
+/// these items and by the identity of the shared text.
+pub(super) fn trusted_line(hash: &DocumentHash, document: &str) -> String {
+    format!("trusted-document|{hash}|{}", document.len())
 }
 
 /// The distinct roles of an assignment list.
@@ -121,6 +130,9 @@ pub(super) fn items(key: &StateKey, state: &PolicyState, derived: &Derived) -> V
         )],
         (PolicyState::Upstream(upstream), _) => {
             vec![format!("upstream|{}|{}", upstream.id, upstream.name)]
+        }
+        (PolicyState::TrustedDocument(state), _) => {
+            vec![trusted_line(&state.hash, &state.document)]
         }
         _ => Vec::new(),
     }

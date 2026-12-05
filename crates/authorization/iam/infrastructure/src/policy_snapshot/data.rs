@@ -1,11 +1,11 @@
 //! The published snapshot: the working state at one version, frozen.
 
 use iam_domain::{
-    AssignmentState, BootInstant, CatalogueEntryState, CompiledRoleSet, FreshnessProof,
-    GlobalRevocationState, HttpMethod, LogEpoch, OpenApiDocument, PolicyDigestValue,
-    PolicySnapshot, PolicyVersion, RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteState,
-    ServiceName, SessionId, SubjectRef, UpstreamId, UpstreamName, UpstreamState,
-    UserRevocationState,
+    AssignmentState, BootInstant, CatalogueEntryState, CompiledRoleSet, DocumentHash,
+    FreshnessProof, GlobalRevocationState, HttpMethod, LogEpoch, OpenApiDocument,
+    PolicyDigestValue, PolicySnapshot, PolicyVersion, RatePolicyId, RatePolicyState, RoleId,
+    RouteHost, RouteState, ServiceName, SessionId, SubjectRef, UpstreamId, UpstreamName,
+    UpstreamState, UserRevocationState,
 };
 use shared_domain::Uuid;
 
@@ -121,6 +121,10 @@ impl PolicySnapshot for SnapshotData {
 
     fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)> {
         self.working.openapi_documents()
+    }
+
+    fn trusted_document(&self, hash: &DocumentHash) -> Option<&str> {
+        self.working.trusted_document(hash)
     }
 
     fn session_revoked(&self, session: &SessionId) -> bool {

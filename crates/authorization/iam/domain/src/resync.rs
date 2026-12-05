@@ -130,7 +130,7 @@ impl Republication {
 /// service.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InventoryEntry {
-    /// A role, a subject, an upstream, a route or a rate policy.
+    /// A role, a subject, an upstream, a route, a rate policy or a trusted document.
     State(StateKey),
     /// The manifest and the chunks of the catalogue and of the published `OpenAPI` document of a
     /// service.

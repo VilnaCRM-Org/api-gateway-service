@@ -15,10 +15,11 @@ use std::error::Error;
 
 use iam_domain::{
     AssignmentScope, AssignmentState, CatalogueEntryState, CatalogueLayout, ChangeStatement,
-    EntityVersion, GrantState, InvalidIamValue, LogEpoch, PolicyDigestValue, PolicyState,
-    PolicyVersion, ProjectId, RatePolicyId, RatePolicyState, RepositoryError, RoleId, RoleKind,
-    RoleState, RouteId, RouteState, ServiceName, SessionId, StateBatch, StateChange, StateKey,
-    StateRecordCodec as _, StateRow, SubjectRef, SubjectState, UpstreamName, UpstreamState,
+    DocumentHash, EntityVersion, GrantState, InvalidIamValue, LogEpoch, PolicyDigestValue,
+    PolicyState, PolicyVersion, ProjectId, RatePolicyId, RatePolicyState, RepositoryError, RoleId,
+    RoleKind, RoleState, RouteId, RouteState, ServiceName, SessionId, StateBatch, StateChange,
+    StateKey, StateRecordCodec as _, StateRow, SubjectRef, SubjectState, TrustedDocumentState,
+    UpstreamName, UpstreamState,
 };
 use sha2::{Digest as _, Sha256};
 use shared_domain::Uuid;
@@ -31,6 +32,7 @@ use crate::persistence::rate_policy;
 use crate::persistence::revocation_statement;
 use crate::persistence::role::translate;
 use crate::persistence::route;
+use crate::persistence::trusted_document;
 use crate::persistence::upstream;
 use crate::policy_state::json_state_record_codec::JsonStateRecordCodec;
 use crate::policy_state::sha256_policy_digest::Sha256PolicyDigest;
@@ -133,6 +135,7 @@ const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
         | StateKey::SessionRevocation(_)
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
+        | StateKey::TrustedDocument(_)
         | StateKey::Head => None,
     }
 }
@@ -290,6 +293,7 @@ async fn store_published(
         | StateKey::SessionRevocation(_)
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
+        | StateKey::TrustedDocument(_)
         | StateKey::Head => Ok(()),
     }
 }
@@ -414,22 +418,31 @@ async fn read_catalogues(
 }
 
 /// An entity whose state a versioned transaction writes: a role, a subject, an upstream, a route, a
-/// rate policy, a revoked session or a cut-off; no other kind of entity is written from these
-/// tables.
+/// rate policy, a revoked session, a cut-off or a trusted document; no other kind of entity is
+/// written from these tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entity<'key> {
     /// A role with its grants.
     Role(RoleId),
     /// The assignments of a subject.
     Subject(&'key SubjectRef),
+    /// An upstream, a route or a rate policy.
+    Configuration(Configuration<'key>),
+    /// A revoked session or a cut-off.
+    Revocation(Revocation<'key>),
+    /// A trusted document, named by its hash.
+    TrustedDocument(&'key DocumentHash),
+}
+
+/// A record of the gateway configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Configuration<'key> {
     /// An upstream, named by its record key.
     Upstream(&'key UpstreamName),
     /// A route with its rate policies.
     Route(RouteId),
     /// A rate policy.
     RatePolicy(RatePolicyId),
-    /// A revoked session or a cut-off.
-    Revocation(Revocation<'key>),
 }
 
 /// A record of the revocation state.
@@ -448,14 +461,15 @@ const fn entity(key: &StateKey) -> Option<Entity<'_>> {
     match key {
         StateKey::Role(id) => Some(Entity::Role(*id)),
         StateKey::Subject(subject) => Some(Entity::Subject(subject)),
-        StateKey::Upstream(name) => Some(Entity::Upstream(name)),
-        StateKey::Route(id) => Some(Entity::Route(*id)),
-        StateKey::RatePolicy(id) => Some(Entity::RatePolicy(*id)),
+        StateKey::Upstream(name) => Some(Entity::Configuration(Configuration::Upstream(name))),
+        StateKey::Route(id) => Some(Entity::Configuration(Configuration::Route(*id))),
+        StateKey::RatePolicy(id) => Some(Entity::Configuration(Configuration::RatePolicy(*id))),
         StateKey::SessionRevocation(session) => {
             Some(Entity::Revocation(Revocation::Session(session)))
         }
         StateKey::UserRevocation(user) => Some(Entity::Revocation(Revocation::User(*user))),
         StateKey::GlobalRevocation => Some(Entity::Revocation(Revocation::Global)),
+        StateKey::TrustedDocument(hash) => Some(Entity::TrustedDocument(hash)),
         StateKey::CatalogueManifest(_)
         | StateKey::CatalogueChunk { .. }
         | StateKey::OpenApiManifest(_)
@@ -472,17 +486,38 @@ async fn read_entity(
     match entity {
         Entity::Role(id) => read_role(connection, id).await,
         Entity::Subject(subject) => read_subject(connection, subject).await,
-        Entity::Upstream(name) => Ok(upstream::select_by_name(connection, name)
+        Entity::Configuration(configuration) => read_configuration(connection, configuration).await,
+        Entity::Revocation(revocation) => read_revocation(connection, revocation).await,
+        Entity::TrustedDocument(hash) => read_trusted_document(connection, hash).await,
+    }
+}
+
+/// The state of an upstream, a route or a rate policy, or `None` when it is unknown or deleted.
+async fn read_configuration(
+    connection: &mut PgConnection,
+    configuration: Configuration<'_>,
+) -> Result<Option<PolicyState>, RepositoryError> {
+    match configuration {
+        Configuration::Upstream(name) => Ok(upstream::select_by_name(connection, name)
             .await?
             .map(|parts| PolicyState::Upstream(UpstreamState::of(&parts)))),
-        Entity::Route(id) => Ok(route::select_by_id(connection, id)
+        Configuration::Route(id) => Ok(route::select_by_id(connection, id)
             .await?
             .map(|parts| PolicyState::Route(RouteState::of(&parts)))),
-        Entity::RatePolicy(id) => Ok(rate_policy::select_by_id(connection, id)
+        Configuration::RatePolicy(id) => Ok(rate_policy::select_by_id(connection, id)
             .await?
             .map(|parts| PolicyState::RatePolicy(RatePolicyState::of(&parts)))),
-        Entity::Revocation(revocation) => read_revocation(connection, revocation).await,
     }
+}
+
+/// The state of the trusted document with the hash, or `None` when it is not registered.
+async fn read_trusted_document(
+    connection: &mut PgConnection,
+    hash: &DocumentHash,
+) -> Result<Option<PolicyState>, RepositoryError> {
+    let stored = trusted_document::select_within(connection, hash).await?;
+    Ok(stored
+        .map(|document| PolicyState::TrustedDocument(TrustedDocumentState::of(document.parts()))))
 }
 
 /// The state of a revoked session or of a cut-off.

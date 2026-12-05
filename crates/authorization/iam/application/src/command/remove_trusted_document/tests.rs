@@ -79,7 +79,7 @@ async fn a_stored_document_commits_its_deletion_and_an_audit_record_that_names_t
         panic!("one change: {committed:?}");
     };
     let parts = change.parts();
-    assert_eq!(parts.effect, DecisionEffect::Unaffected);
+    assert_eq!(parts.effect, DecisionEffect::Affected);
     assert_eq!(
         parts.statements,
         vec![ChangeStatement::SaveFederation(Box::new(

@@ -136,6 +136,10 @@ impl PolicySnapshot for DecisionSnapshot {
         Vec::new()
     }
 
+    fn trusted_document(&self, _hash: &iam_domain::DocumentHash) -> Option<&str> {
+        None
+    }
+
     fn session_revoked(&self, _session: &SessionId) -> bool {
         false
     }

@@ -91,6 +91,8 @@ pub mod singleton_loop;
 pub mod snapshot_policy_reads;
 #[cfg(test)]
 mod spec_retirement_fixtures;
+#[cfg(test)]
+mod subgraph_fixtures;
 pub mod subscriber;
 #[cfg(test)]
 mod supergraph_fixtures;
@@ -161,10 +163,14 @@ pub use command::record_rejected_attempt::{
     RecordRejectedAttemptCommand, RecordRejectedAttemptCommandHandler,
 };
 pub use command::register_own_specs::{RegisterOwnSpecsCommand, RegisterOwnSpecsCommandHandler};
+pub use command::register_subgraph::{
+    RegisterSubgraphCommand, RegisterSubgraphCommandHandler, SubgraphChangePorts,
+};
 pub use command::register_trusted_document::{
     MAX_TRUSTED_DOCUMENTS, RegisterTrustedDocumentCommand, RegisterTrustedDocumentCommandHandler,
     TrustedDocumentChecks,
 };
+pub use command::remove_subgraph::{RemoveSubgraphCommand, RemoveSubgraphCommandHandler};
 pub use command::remove_trusted_document::{
     RemoveTrustedDocumentCommand, RemoveTrustedDocumentCommandHandler,
 };
@@ -195,7 +201,9 @@ pub use command::update_upstream::{
     UpdateUpstreamCommand, UpdateUpstreamCommandHandler, UpstreamPatch,
 };
 pub use command::update_user_role::{UpdateUserRoleCommand, UpdateUserRoleCommandHandler};
-pub use compose_supergraph::{ComposeSupergraph, CompositionPorts, SupergraphCandidate};
+pub use compose_supergraph::{
+    ComposeSupergraph, CompositionPorts, RegistrationChange, SupergraphCandidate,
+};
 pub use derived_state_checker::{CheckOutcome, DerivedStateChecker};
 pub use endpoint_directory::{EndpointDirectory, EndpointView, ZoneSource};
 pub use endpoint_watcher::{EndpointWatcher, TargetFeed, WatcherSettings};
@@ -326,6 +334,7 @@ pub use query::get_security_audit_events::{
 pub use query::get_session_revocation::{
     GetSessionRevocationQuery, GetSessionRevocationQueryHandler,
 };
+pub use query::get_subgraph::{GetSubgraphQuery, GetSubgraphQueryHandler};
 pub use query::get_trusted_document::{GetTrustedDocumentQuery, GetTrustedDocumentQueryHandler};
 pub use query::get_upstream::{GetUpstreamQuery, GetUpstreamQueryHandler};
 pub use query::get_user_role::{GetUserRoleQuery, GetUserRoleQueryHandler, UserRoleView};
@@ -346,6 +355,7 @@ pub use query::list_routes::{ListRoutesQuery, ListRoutesQueryHandler, RoutePage}
 pub use query::list_session_revocations::{
     ListSessionRevocationsQuery, ListSessionRevocationsQueryHandler, SessionRevocationPage,
 };
+pub use query::list_subgraphs::{ListSubgraphsQuery, ListSubgraphsQueryHandler, SubgraphPage};
 pub use query::list_trusted_documents::{
     ListTrustedDocumentsQuery, ListTrustedDocumentsQueryHandler, TrustedDocumentPage,
 };

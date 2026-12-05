@@ -1,13 +1,13 @@
 use iam_domain::{
     AssignmentScope, AssignmentState, CatalogueChunk, CatalogueEntryState, CatalogueManifest,
-    ChunkId, CorsDraft, EnforcementMode, EntityVersion, GlobalRevocationState, GrantState,
-    HttpMethod, InvalidStateRecord, OpenApiDocumentChunk, OpenApiDocumentManifest,
-    PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, ProjectId, RateFallback,
-    RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId, RatePolicyState, RetryPolicy,
-    RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag, RouteFlags, RouteId,
-    RouteState, ServiceName, SessionId, SessionRevocationState, StateKey, StateRecordCodec as _,
-    SubjectRef, SubjectState, UpstreamFields, UpstreamId, UpstreamProtocol, UpstreamSettingsDraft,
-    UpstreamState, UserRevocationState,
+    ChunkId, ClientName, CorsDraft, DocumentHash, EnforcementMode, EntityVersion,
+    GlobalRevocationState, GrantState, HttpMethod, InvalidStateRecord, OpenApiDocumentChunk,
+    OpenApiDocumentManifest, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, ProjectId,
+    RateFallback, RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId, RatePolicyState,
+    RetryPolicy, RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag, RouteFlags,
+    RouteId, RouteState, ServiceName, SessionId, SessionRevocationState, StateKey,
+    StateRecordCodec as _, SubjectRef, SubjectState, TrustedDocumentState, UpstreamFields,
+    UpstreamId, UpstreamProtocol, UpstreamSettingsDraft, UpstreamState, UserRevocationState,
 };
 use rstest::rstest;
 use serde_json::Value as Json;
@@ -214,6 +214,16 @@ fn rate_policy() -> PolicyState {
     })
 }
 
+const TRUSTED_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn trusted_document() -> PolicyState {
+    PolicyState::TrustedDocument(TrustedDocumentState {
+        hash: DocumentHash::new(TRUSTED_HASH).unwrap(),
+        client_name: ClientName::new("web-app").unwrap(),
+        document: "query Me { me { name(locale: \"é\") } }".into(),
+    })
+}
+
 fn head() -> PolicyState {
     PolicyState::Head(PolicyHead {
         version: PolicyVersion::new(12).unwrap(),
@@ -243,6 +253,7 @@ fn key_of(state: &PolicyState) -> StateKey {
         PolicyState::SessionRevocation(state) => StateKey::SessionRevocation(state.session.clone()),
         PolicyState::UserRevocation(state) => StateKey::UserRevocation(state.user),
         PolicyState::GlobalRevocation(_) => StateKey::GlobalRevocation,
+        PolicyState::TrustedDocument(state) => StateKey::TrustedDocument(state.hash.clone()),
         PolicyState::Head(_) => StateKey::Head,
     }
 }
@@ -257,6 +268,7 @@ fn key_of(state: &PolicyState) -> StateKey {
 #[case::upstream(upstream())]
 #[case::route(route())]
 #[case::rate_policy(rate_policy())]
+#[case::trusted_document(trusted_document())]
 #[case::head(head())]
 fn each_kind_round_trips_to_the_same_state_and_the_same_bytes(#[case] state: PolicyState) {
     let key = key_of(&state);
@@ -828,4 +840,49 @@ fn an_openapi_chunk_that_breaks_an_invariant_is_refused(#[case] payload: &str) {
     };
 
     assert!(JsonStateRecordCodec.decode(&key, payload).is_err());
+}
+
+#[test]
+fn a_trusted_document_encodes_to_canonical_json_with_its_schema_version() {
+    assert_eq!(
+        JsonStateRecordCodec.encode(&trusted_document()).unwrap(),
+        concat!(
+            r#"{"clientName":"web-app","document":"query Me { me { name(locale: \"é\") } }","#,
+            r#""hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
+            r#""schemaVersion":1}"#
+        )
+    );
+}
+
+#[rstest]
+#[case::bad_hash(
+    r#"{"clientName":"web","document":"{ a }","hash":"0A","schemaVersion":1}"#,
+    "hash"
+)]
+#[case::bad_client(
+    r#"{"clientName":"Web App","document":"{ a }","hash":"HASH","schemaVersion":1}"#,
+    "clientName"
+)]
+#[case::no_document(r#"{"clientName":"web","hash":"HASH","schemaVersion":1}"#, "document")]
+fn a_trusted_document_with_an_invalid_field_is_refused(
+    #[case] payload: &str,
+    #[case] field: &'static str,
+) {
+    let key = StateKey::TrustedDocument(DocumentHash::new(TRUSTED_HASH).unwrap());
+
+    let error = JsonStateRecordCodec
+        .decode(&key, &payload.replace("HASH", TRUSTED_HASH))
+        .unwrap_err();
+
+    assert_eq!(error, InvalidStateRecord::Field { field });
+}
+
+#[test]
+fn a_trusted_document_is_refused_for_the_key_of_another_hash() {
+    let encoded = JsonStateRecordCodec.encode(&trusted_document()).unwrap();
+    let other = StateKey::TrustedDocument(DocumentHash::new(&"ab".repeat(32)).unwrap());
+
+    let error = JsonStateRecordCodec.decode(&other, &encoded).unwrap_err();
+
+    assert_eq!(error, InvalidStateRecord::Field { field: "key" });
 }

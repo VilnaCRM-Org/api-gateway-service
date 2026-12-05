@@ -9,11 +9,11 @@ use shared_application::http::CompositionFailure;
 use test_support::federation::{FakeSubgraphRegistrationRepository, LengthHasher};
 use test_support::graphql_spec::FakeGraphQlSpecRepository;
 
-use super::{SupergraphCandidate, print_failed};
+use super::{RegistrationChange, SupergraphCandidate, print_failed};
 use crate::error::IamError;
 use crate::supergraph_fixtures::{
     IAM_SDL, STUB_KEY_MISMATCH_SDL, STUB_SDL, STUB_WITH_CODE_SDL, activated, composition,
-    registrations, routing_url, version, version_id,
+    registration, registrations, routing_url, version, version_id,
 };
 
 fn at() -> SystemTime {
@@ -420,4 +420,202 @@ fn a_composed_subgraph_without_a_routing_url_is_a_defect() {
     )));
 
     assert!(matches!(error, IamError::Internal(_)));
+}
+
+/// The registration of `name` with the routing URL `url`.
+fn registered_at(name: &str, url: &str) -> iam_domain::SubgraphRegistration {
+    iam_domain::SubgraphRegistration::register(service(name), url, SystemTime::UNIX_EPOCH).unwrap()
+}
+
+/// The SDL of the supergraph that the registration change activates, when it composes one.
+async fn registration_sdl(
+    versions: &[GraphQlSpecStatement],
+    registered: &[&str],
+    change: &RegistrationChange,
+) -> Option<String> {
+    let composition = composition(specs(versions), registrations(registered));
+    let statement = composition
+        .registration_statement(change, at())
+        .await
+        .unwrap()?;
+    Some(activated(&statement).unwrap().sdl.clone())
+}
+
+#[tokio::test]
+async fn a_new_registration_of_a_service_with_an_active_version_joins_the_supergraph() {
+    let versions = [
+        version("iam", 1, SpecStatus::Active, 1, IAM_SDL),
+        version("stub", 2, SpecStatus::Active, 2, STUB_SDL),
+    ];
+
+    let sdl = registration_sdl(
+        &versions,
+        &["iam"],
+        &RegistrationChange::Saved(registration("stub")),
+    )
+    .await
+    .unwrap();
+
+    assert!(sdl.contains(&format!(
+        r#"IAM @join__graph(name: "iam", url: "{}")"#,
+        routing_url("iam")
+    )));
+    assert!(sdl.contains(&format!(
+        r#"STUB @join__graph(name: "stub", url: "{}")"#,
+        routing_url("stub")
+    )));
+}
+
+#[tokio::test]
+async fn a_changed_routing_url_replaces_the_stored_one_in_the_supergraph() {
+    let versions = [
+        version("iam", 1, SpecStatus::Active, 1, IAM_SDL),
+        version("stub", 2, SpecStatus::Active, 2, STUB_SDL),
+    ];
+    let moved = registered_at("stub", "https://stub.example.com/graphql");
+
+    let sdl = registration_sdl(
+        &versions,
+        &["iam", "stub"],
+        &RegistrationChange::Saved(moved),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        sdl.contains(r#"STUB @join__graph(name: "stub", url: "https://stub.example.com/graphql")"#)
+    );
+    assert!(!sdl.contains(&routing_url("stub")));
+}
+
+#[tokio::test]
+async fn a_registration_of_a_service_without_an_active_version_composes_nothing() {
+    let versions = [
+        version("iam", 1, SpecStatus::Active, 1, IAM_SDL),
+        version("stub", 2, SpecStatus::Draft, 0, STUB_KEY_MISMATCH_SDL),
+    ];
+
+    let saved = registration_sdl(
+        &versions,
+        &["iam"],
+        &RegistrationChange::Saved(registration("stub")),
+    )
+    .await;
+    let removed = registration_sdl(
+        &versions,
+        &["iam", "stub"],
+        &RegistrationChange::Removed(service("stub")),
+    )
+    .await;
+
+    assert_eq!(saved, None);
+    assert_eq!(removed, None);
+}
+
+#[tokio::test]
+async fn a_removed_registration_leaves_the_supergraph() {
+    let versions = [
+        version("iam", 1, SpecStatus::Active, 1, IAM_SDL),
+        version("stub", 2, SpecStatus::Active, 2, STUB_SDL),
+    ];
+
+    let sdl = registration_sdl(
+        &versions,
+        &["iam", "stub"],
+        &RegistrationChange::Removed(service("stub")),
+    )
+    .await
+    .unwrap();
+
+    assert!(sdl.contains("IAM @join__graph"));
+    assert!(!sdl.contains("STUB @join__graph"));
+}
+
+#[tokio::test]
+async fn a_removal_after_which_no_registered_service_has_an_sdl_keeps_the_stored_supergraph() {
+    let versions = [version("stub", 2, SpecStatus::Active, 2, STUB_SDL)];
+
+    let sdl = registration_sdl(
+        &versions,
+        &["iam", "stub"],
+        &RegistrationChange::Removed(service("stub")),
+    )
+    .await;
+
+    assert_eq!(sdl, None);
+}
+
+#[tokio::test]
+async fn a_registration_that_does_not_compose_is_refused_with_its_rules() {
+    let versions = [
+        version("iam", 1, SpecStatus::Active, 1, IAM_SDL),
+        version("stub", 2, SpecStatus::Active, 2, STUB_KEY_MISMATCH_SDL),
+    ];
+    let composition = composition(specs(&versions), registrations(&["iam"]));
+
+    let error = composition
+        .registration_statement(&RegistrationChange::Saved(registration("stub")), at())
+        .await
+        .unwrap_err();
+
+    let IamError::CompositionFailed(failures) = error else {
+        panic!("a composition failure expected: {error:?}");
+    };
+    assert_eq!(failures[0].code, "KEY_MISMATCH");
+    assert_eq!(failures[0].subgraphs, ["iam", "stub"]);
+}
+
+#[tokio::test]
+async fn a_registration_change_over_failing_repositories_is_a_storage_failure() {
+    let versions = [version("stub", 2, SpecStatus::Active, 2, STUB_SDL)];
+    let failing_registrations = composition(
+        specs(&versions),
+        Arc::new(FakeSubgraphRegistrationRepository::failing()),
+    );
+    let failing_specs = composition(
+        Arc::new(FakeGraphQlSpecRepository::failing()),
+        registrations(&["stub"]),
+    );
+    let change = RegistrationChange::Removed(service("stub"));
+
+    let registrations_error = failing_registrations
+        .registration_statement(&change, at())
+        .await
+        .unwrap_err();
+    let specs_error = failing_specs
+        .registration_statement(&change, at())
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(registrations_error, IamError::Storage(_)),
+        "{registrations_error:?}"
+    );
+    assert!(
+        matches!(specs_error, IamError::Storage(_)),
+        "{specs_error:?}"
+    );
+}
+
+#[test]
+fn a_registration_change_names_its_service_and_keeps_the_registrations_ordered() {
+    let saved = RegistrationChange::Saved(registered_at("billing", "http://billing:4001/graphql"));
+    let removed = RegistrationChange::Removed(service("iam"));
+    let stored = vec![registration("iam"), registration("stub")];
+
+    let after_save: Vec<String> = saved
+        .applied_to(stored.clone())
+        .iter()
+        .map(|registration| registration.parts().service.to_string())
+        .collect();
+    let after_removal: Vec<String> = removed
+        .applied_to(stored)
+        .iter()
+        .map(|registration| registration.parts().service.to_string())
+        .collect();
+
+    assert_eq!(saved.service(), &service("billing"));
+    assert_eq!(removed.service(), &service("iam"));
+    assert_eq!(after_save, ["billing", "iam", "stub"]);
+    assert_eq!(after_removal, ["stub"]);
 }

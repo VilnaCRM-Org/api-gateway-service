@@ -1,0 +1,166 @@
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use iam_domain::{
+    ActorRef, ChangeId, ChangeStatement, DecisionEffect, FederationStatement, GraphQlSpecStatement,
+    IamChange, IamUnitOfWork, PolicyEpochRepository, ServiceName, SpecStatus,
+};
+use shared_domain::{Command as _, CommandHandler as _, Uuid};
+use test_support::clock::FixedClock;
+use test_support::federation::FakeSubgraphRegistrationRepository;
+use test_support::graphql_spec::FakeGraphQlSpecRepository;
+use test_support::id::SequenceUuidGenerator;
+use test_support::policy_epoch::FakePolicyEpochRepository;
+use test_support::unit_of_work::FakeIamUnitOfWork;
+
+use super::{RemoveSubgraphCommand, RemoveSubgraphCommandHandler};
+use crate::command::register_subgraph::SubgraphChangePorts;
+use crate::error::IamError;
+use crate::supergraph_fixtures::{
+    IAM_SDL, STUB_SDL, activated_by, composition, registrations, routing_url, version,
+};
+
+const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
+const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
+
+fn at() -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_hours(600_000))
+        .unwrap()
+}
+
+fn stub() -> ServiceName {
+    ServiceName::new("stub").unwrap()
+}
+
+fn command() -> RemoveSubgraphCommand {
+    RemoveSubgraphCommand {
+        change_id: ChangeId::parse(CHANGE).unwrap(),
+        actor: ActorRef::User(Uuid::parse(USER).unwrap()),
+        service: stub(),
+    }
+}
+
+fn handler(
+    registered: Arc<FakeSubgraphRegistrationRepository>,
+    versions: &[GraphQlSpecStatement],
+    unit_of_work: &Arc<FakeIamUnitOfWork>,
+) -> RemoveSubgraphCommandHandler {
+    let specs = FakeGraphQlSpecRepository::new();
+    for statement in versions {
+        specs.save(statement).unwrap();
+    }
+    let unit_of_work: Arc<dyn IamUnitOfWork> = Arc::<FakeIamUnitOfWork>::clone(unit_of_work);
+    let policy_epochs: Arc<dyn PolicyEpochRepository> = Arc::new(FakePolicyEpochRepository::new());
+    let ports = SubgraphChangePorts {
+        registrations: Arc::<FakeSubgraphRegistrationRepository>::clone(&registered),
+        unit_of_work,
+        supergraph: composition(Arc::new(specs), registered),
+        policy_epochs,
+    };
+    RemoveSubgraphCommandHandler::new(
+        ports,
+        Arc::new(FixedClock::at(at())),
+        Arc::new(SequenceUuidGenerator::starting_at(1)),
+    )
+}
+
+fn only_change(unit_of_work: &FakeIamUnitOfWork) -> IamChange {
+    let committed = unit_of_work.committed();
+    let [change] = committed.as_slice() else {
+        panic!("one change: {committed:?}");
+    };
+    change.clone()
+}
+
+fn removal() -> ChangeStatement {
+    ChangeStatement::SaveFederation(Box::new(FederationStatement::RemoveSubgraph(stub())))
+}
+
+#[test]
+fn the_command_is_named_after_its_type() {
+    assert_eq!(RemoveSubgraphCommand::NAME, "RemoveSubgraphCommand");
+}
+
+#[tokio::test]
+async fn a_registration_without_an_active_version_is_removed_with_an_audit_record() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+
+    handler(registrations(&["iam", "stub"]), &[], &unit_of_work)
+        .handle(command())
+        .await
+        .unwrap();
+
+    let change = only_change(&unit_of_work);
+    assert_eq!(change.parts().effect, DecisionEffect::Unaffected);
+    assert_eq!(change.parts().statements, vec![removal()]);
+    let audit = change.parts().audit.parts();
+    assert_eq!(audit.action.as_str(), "subgraph.remove");
+    assert_eq!(audit.target.target_type(), "subgraph");
+    assert_eq!(audit.target.target_id(), "stub");
+    assert_eq!(
+        audit
+            .before
+            .as_ref()
+            .map(|summary| summary.as_str().to_owned()),
+        Some(format!("routingUrl={}", routing_url("stub")))
+    );
+    assert_eq!(
+        audit
+            .after
+            .as_ref()
+            .map(|summary| summary.as_str().to_owned()),
+        Some("removed".to_owned())
+    );
+    assert_eq!(audit.occurred_at, at());
+}
+
+#[tokio::test]
+async fn a_registration_with_an_active_version_composes_the_supergraph_without_it() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let versions = [
+        version("iam", 1, SpecStatus::Active, 1, IAM_SDL),
+        version("stub", 2, SpecStatus::Active, 2, STUB_SDL),
+    ];
+
+    handler(registrations(&["iam", "stub"]), &versions, &unit_of_work)
+        .handle(command())
+        .await
+        .unwrap();
+
+    let change = only_change(&unit_of_work);
+    assert_eq!(change.parts().effect, DecisionEffect::Affected);
+    assert!(change.parts().statements.contains(&removal()));
+    let supergraph = activated_by(&change).unwrap();
+    assert!(supergraph.sdl.contains("IAM @join__graph"));
+    assert!(!supergraph.sdl.contains("STUB @join__graph"));
+}
+
+#[tokio::test]
+async fn a_service_without_a_registration_is_not_found_and_commits_nothing() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+
+    let error = handler(registrations(&["iam"]), &[], &unit_of_work)
+        .handle(command())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, IamError::NotFound), "{error:?}");
+    assert_eq!(unit_of_work.committed(), Vec::<IamChange>::new());
+}
+
+#[tokio::test]
+async fn a_failing_repository_is_a_storage_failure() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+
+    let error = handler(
+        Arc::new(FakeSubgraphRegistrationRepository::failing()),
+        &[],
+        &unit_of_work,
+    )
+    .handle(command())
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, IamError::Storage(_)), "{error:?}");
+}

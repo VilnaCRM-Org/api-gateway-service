@@ -15,8 +15,8 @@ use crate::value_object::subject::SubjectRef;
 /// The records that one or several versions changed, by what a stream is bound to.
 ///
 /// A user cut-off touches the user as a subject. A global cut-off, and a state that was replaced
-/// as a whole, touch everything. An upstream, a rate policy, an `OpenAPI` document and the head
-/// change no decision of an open stream, so they touch nothing.
+/// as a whole, touch everything. An upstream, a rate policy, an `OpenAPI` document, a trusted
+/// document and the head change no decision of an open stream, so they touch nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolicyTouch {
     everything: bool,
@@ -69,6 +69,7 @@ impl PolicyTouch {
             | StateKey::RatePolicy(_)
             | StateKey::OpenApiManifest(_)
             | StateKey::OpenApiChunk { .. }
+            | StateKey::TrustedDocument(_)
             | StateKey::Head => {}
         }
     }

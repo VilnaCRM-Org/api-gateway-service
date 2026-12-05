@@ -5,14 +5,14 @@
 
 use iam_domain::{
     AssignmentScope, AssignmentState, CatalogueChunk, CatalogueEntryState, CatalogueManifest,
-    ChunkId, CorsDraft, CorsPolicy, EnforcementMode, EntityVersion, GlobalRevocationState,
-    GrantState, HttpMethod, InvalidStateRecord, OpenApiDocumentChunk, OpenApiDocumentManifest,
-    PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, ProjectId, RateFallback,
-    RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId, RatePolicyState, RetryPolicy,
-    RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag, RouteFlags, RouteId,
-    RouteState, ServiceName, SessionId, SessionRevocationState, StateKey, StateRecordCodec,
-    SubjectKind, SubjectRef, SubjectState, UpstreamFields, UpstreamId, UpstreamProtocol,
-    UpstreamSettingsDraft, UpstreamState, UserRevocationState,
+    ChunkId, ClientName, CorsDraft, CorsPolicy, DocumentHash, EnforcementMode, EntityVersion,
+    GlobalRevocationState, GrantState, HttpMethod, InvalidStateRecord, OpenApiDocumentChunk,
+    OpenApiDocumentManifest, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, ProjectId,
+    RateFallback, RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId, RatePolicyState,
+    RetryPolicy, RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag, RouteFlags,
+    RouteId, RouteState, ServiceName, SessionId, SessionRevocationState, StateKey,
+    StateRecordCodec, SubjectKind, SubjectRef, SubjectState, TrustedDocumentState, UpstreamFields,
+    UpstreamId, UpstreamProtocol, UpstreamSettingsDraft, UpstreamState, UserRevocationState,
 };
 use serde_json::{Map, Value};
 use shared_domain::Uuid;
@@ -356,6 +356,15 @@ fn encode_global_revocation(state: &GlobalRevocationState) -> Value {
             "tokensValidAfterMicros",
             Value::from(state.tokens_valid_after_micros),
         ),
+    ])
+}
+
+fn encode_trusted_document(state: &TrustedDocumentState) -> Value {
+    object([
+        ("clientName", Value::String(state.client_name.to_string())),
+        ("document", Value::String(state.document.to_string())),
+        ("hash", Value::String(state.hash.to_string())),
+        ("schemaVersion", Value::from(SCHEMA_VERSION)),
     ])
 }
 
@@ -739,6 +748,15 @@ fn decode_global_revocation(fields: &Fields) -> Result<PolicyState, InvalidState
     }))
 }
 
+fn decode_trusted_document(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::TrustedDocument(TrustedDocumentState {
+        hash: DocumentHash::new(&text(fields, "hash")?).map_err(|_error| field_error("hash"))?,
+        client_name: ClientName::new(&text(fields, "clientName")?)
+            .map_err(|_error| field_error("clientName"))?,
+        document: text(fields, "document")?.into(),
+    }))
+}
+
 fn decode_head(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
     Ok(PolicyState::Head(PolicyHead {
         version: PolicyVersion::new(number(fields, "version")?)
@@ -763,6 +781,7 @@ impl StateRecordCodec for JsonStateRecordCodec {
             PolicyState::SessionRevocation(state) => encode_session_revocation(state),
             PolicyState::UserRevocation(state) => encode_user_revocation(state),
             PolicyState::GlobalRevocation(state) => encode_global_revocation(state),
+            PolicyState::TrustedDocument(state) => encode_trusted_document(state),
             PolicyState::Head(head) => encode_head(head),
         };
         Ok(value.to_string())
@@ -790,6 +809,7 @@ impl StateRecordCodec for JsonStateRecordCodec {
             StateKey::SessionRevocation(_) => decode_session_revocation(fields),
             StateKey::UserRevocation(_) => decode_user_revocation(fields),
             StateKey::GlobalRevocation => decode_global_revocation(fields),
+            StateKey::TrustedDocument(_) => decode_trusted_document(fields),
         }?;
         if state.belongs_to(key) {
             Ok(state)

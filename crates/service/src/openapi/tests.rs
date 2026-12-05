@@ -153,6 +153,9 @@ fn documents_exactly_the_twenty_four_operations() {
             "get /api/session-revocations",
             "post /api/session-revocations",
             "get /api/session-revocations/{id}",
+            "get /api/subgraphs",
+            "put /api/subgraphs/{service}",
+            "delete /api/subgraphs/{service}",
             "post /api/token-resolutions",
             "get /api/trusted-documents",
             "put /api/trusted-documents/{hash}",
@@ -493,6 +496,63 @@ fn documents_the_trusted_document_operations_with_the_bearer_requirement_and_the
     );
     assert_eq!(
         schemas["RegisterTrustedDocumentRequest"]["additionalProperties"],
+        false
+    );
+}
+
+#[test]
+fn documents_the_subgraph_operations_with_the_bearer_requirement_and_the_iam_tag() {
+    let json = json_document();
+    let cases = [
+        (
+            "/api/subgraphs",
+            "get",
+            "api_subgraphs_get",
+            ["200", "400", "401", "422", "default"].as_slice(),
+        ),
+        (
+            "/api/subgraphs/{service}",
+            "put",
+            "api_subgraphs_service_put",
+            ["200", "400", "401", "409", "413", "415", "422", "default"].as_slice(),
+        ),
+        (
+            "/api/subgraphs/{service}",
+            "delete",
+            "api_subgraphs_service_delete",
+            ["200", "400", "401", "404", "409", "422", "default"].as_slice(),
+        ),
+    ];
+
+    for (path, method, operation_id, statuses) in cases {
+        let operation = &json["paths"][path][method];
+        assert_eq!(operation["operationId"], operation_id);
+        assert_eq!(operation["tags"], json!(["iam"]), "{operation_id}");
+        assert_eq!(
+            operation["security"],
+            json!([{ "bearerAuth": [] }]),
+            "{operation_id}"
+        );
+        let mut documented: Vec<&str> = operation["responses"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        documented.sort_unstable();
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
+    }
+    let schemas = &json["components"]["schemas"];
+    assert_eq!(
+        schemas["RegisterSubgraphRequest"]["required"],
+        json!(["routingUrl"])
+    );
+    assert_eq!(
+        schemas["RegisterSubgraphRequest"]["additionalProperties"],
         false
     );
 }
@@ -1513,9 +1573,11 @@ fn defines_exactly_the_documented_schemas() {
             "Problem",
             "RatePolicy",
             "RatePolicyPage",
+            "RegisterSubgraphRequest",
             "RegisterTrustedDocumentRequest",
             "RemovedGrant",
             "RemovedOperationGrant",
+            "RemovedSubgraph",
             "RemovedTrustedDocument",
             "RestPermission",
             "RestPermissionPage",
@@ -1548,6 +1610,8 @@ fn defines_exactly_the_documented_schemas() {
             "SetGlobalTokenCutoffRequest",
             "SetRolePermissionsRequest",
             "SpecRetirement",
+            "Subgraph",
+            "SubgraphPage",
             "TokenResolution",
             "TokenResolutionRequest",
             "TrustedDocument",
@@ -2564,7 +2628,7 @@ fn every_iam_operation_documents_the_problem_responses() {
             );
         }
     }
-    assert_eq!(checked, 68);
+    assert_eq!(checked, 71);
 }
 
 #[test]
@@ -2646,7 +2710,7 @@ type CapabilityRow = (
     &'static [&'static str],
 );
 
-const CAPABILITIES: [CapabilityRow; 51] = [
+const CAPABILITIES: [CapabilityRow; 54] = [
     (
         "Validate access",
         &["post /api/access-validations"],
@@ -2869,6 +2933,21 @@ const CAPABILITIES: [CapabilityRow; 51] = [
         "Remove trusted document",
         &["delete /api/trusted-documents/{hash}"],
         &["Mutation.removeTrustedDocument"],
+    ),
+    (
+        "Register subgraph",
+        &["put /api/subgraphs/{service}"],
+        &["Mutation.registerSubgraph"],
+    ),
+    (
+        "List subgraphs",
+        &["get /api/subgraphs"],
+        &["Query.subgraphs"],
+    ),
+    (
+        "Remove subgraph",
+        &["delete /api/subgraphs/{service}"],
+        &["Mutation.removeSubgraph"],
     ),
     (
         "Revoke sessions",

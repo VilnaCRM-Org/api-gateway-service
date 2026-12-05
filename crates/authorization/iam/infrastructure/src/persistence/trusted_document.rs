@@ -54,16 +54,8 @@ impl PgTrustedDocumentRepository {
         &self,
         hash: &DocumentHash,
     ) -> Result<Option<TrustedDocument>, RepositoryError> {
-        let row = sqlx::query_as!(
-            TrustedDocumentRow,
-            "SELECT hash, client_name, document, created_by, created_at
-            FROM iam_trusted_documents WHERE hash = $1",
-            hash.as_str(),
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(translate)?;
-        row.as_ref().map(restore).transpose()
+        let mut connection = self.pool.acquire().await.map_err(translate)?;
+        select_within(&mut connection, hash).await
     }
 
     async fn select_page(
@@ -95,6 +87,28 @@ impl PgTrustedDocumentRepository {
         // `count(*)` is never negative, so its magnitude is the count itself.
         Ok(count.unsigned_abs())
     }
+}
+
+/// Reads the trusted document with the hash inside the caller's transaction, or `None` when no
+/// stored document has it.
+///
+/// # Errors
+///
+/// [`RepositoryError::Unavailable`] when the storage fails or the stored row breaks an invariant.
+pub async fn select_within(
+    connection: &mut PgConnection,
+    hash: &DocumentHash,
+) -> Result<Option<TrustedDocument>, RepositoryError> {
+    let row = sqlx::query_as!(
+        TrustedDocumentRow,
+        "SELECT hash, client_name, document, created_by, created_at
+            FROM iam_trusted_documents WHERE hash = $1",
+        hash.as_str(),
+    )
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(translate)?;
+    row.as_ref().map(restore).transpose()
 }
 
 /// Inserts the trusted document inside the caller's transaction; a stored row with the same hash

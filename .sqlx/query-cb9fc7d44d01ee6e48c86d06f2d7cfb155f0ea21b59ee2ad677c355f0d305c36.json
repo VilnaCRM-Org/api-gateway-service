@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM iam_subgraphs WHERE service = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cb9fc7d44d01ee6e48c86d06f2d7cfb155f0ea21b59ee2ad677c355f0d305c36"
+}

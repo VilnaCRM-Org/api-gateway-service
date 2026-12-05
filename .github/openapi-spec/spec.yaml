@@ -5684,6 +5684,250 @@ paths:
                 $ref: '#/components/schemas/Problem'
       security:
       - bearerAuth: []
+  /api/subgraphs:
+    get:
+      tags:
+      - iam
+      summary: Retrieves the collection of subgraphs.
+      description: Returns one page of subgraph registrations in the order of their services, with the `nextCursor` of the next page. Needs `iam:subgraph:read`.
+      operationId: api_subgraphs_get
+      parameters:
+      - name: limit
+        in: query
+        description: The largest number of registrations of the page.
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 30
+          maximum: 100
+          minimum: 1
+      - name: after
+        in: query
+        description: The `nextCursor` of the previous page; absent for the first page.
+        required: false
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9]*(-[a-z0-9]+)*$
+      responses:
+        '200':
+          description: One page of subgraph registrations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubgraphPage'
+        '400':
+          description: Invalid query parameter.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Validation failed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/subgraphs/{service}:
+    put:
+      tags:
+      - iam
+      summary: Registers a subgraph.
+      description: Registers the service as a Federation v2 subgraph with the URL the federation router calls for it, or replaces the routing URL of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. A registration with the same routing URL changes nothing. Needs `iam:subgraph:write`.
+      operationId: api_subgraphs_service_put
+      parameters:
+      - name: service
+        in: path
+        description: 'The registered service: a lower-case service name such as `billing`.'
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterSubgraphRequest'
+        required: true
+      responses:
+        '200':
+          description: The stored registration.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subgraph'
+        '400':
+          description: Invalid input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The policy version changed while the supergraph was composed; retry.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: 'Validation failed: the service or the routing URL breaks its rule, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+    delete:
+      tags:
+      - iam
+      summary: Removes a subgraph.
+      description: Removes the subgraph registration of the service and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of the other registered services is composed again and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. When no registered service keeps an active GraphQL version, the stored supergraph stays. Needs `iam:subgraph:write`.
+      operationId: api_subgraphs_service_delete
+      parameters:
+      - name: service
+        in: path
+        description: 'The registered service: a lower-case service name such as `billing`.'
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The registration was removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedSubgraph'
+        '400':
+          description: Invalid input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: The service has no registration.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The policy version changed while the supergraph was composed; retry.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The service is not a service name, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
   /api/token-resolutions:
     post:
       tags:
@@ -9227,6 +9471,20 @@ components:
           - 'null'
           format: uuid
           description: The `after` value of the next page; absent on the last page.
+    RegisterSubgraphRequest:
+      type: object
+      description: Body of the subgraph registration operation.
+      required:
+      - routingUrl
+      properties:
+        routingUrl:
+          type: string
+          description: |-
+            The URL the federation router calls for the subgraph: `http` or `https`, with a host,
+            without user information or a fragment, at most 2,048 bytes.
+          example: http://federation-stub:4001/graphql
+          maxLength: 2048
+      additionalProperties: false
     RegisterTrustedDocumentRequest:
       type: object
       description: Body of the trusted-document registration operation.
@@ -9281,6 +9539,16 @@ components:
           items:
             type: string
           description: The identifiers of the roles that grant it, in order.
+    RemovedSubgraph:
+      type: object
+      description: The result of a subgraph removal.
+      required:
+      - service
+      properties:
+        service:
+          type: string
+          description: The service whose registration was removed.
+          example: stub
     RemovedTrustedDocument:
       type: object
       description: The result of a trusted-document removal.
@@ -10230,6 +10498,49 @@ components:
           type: string
           description: '`retired`.'
           example: retired
+    Subgraph:
+      type: object
+      description: The registration of a service as a subgraph.
+      required:
+      - service
+      - routingUrl
+      - createdAt
+      - updatedAt
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+          description: When the service was first registered, as an RFC 3339 UTC time.
+          example: 2026-12-05T10:15:30.123456Z
+        routingUrl:
+          type: string
+          description: The URL the federation router calls for the subgraph.
+          example: http://federation-stub:4001/graphql
+        service:
+          type: string
+          description: The registered service.
+          example: stub
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the routing URL was last written, as an RFC 3339 UTC time.
+          example: 2026-12-05T10:15:30.123456Z
+    SubgraphPage:
+      type: object
+      description: One page of subgraph registrations.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Subgraph'
+          description: The registrations of the page, in the order of their services.
+        nextCursor:
+          type:
+          - string
+          - 'null'
+          description: The `after` value of the next page; absent on the last page.
     TokenResolution:
       type: object
       description: |-

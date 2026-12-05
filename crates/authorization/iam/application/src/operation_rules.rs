@@ -37,6 +37,12 @@ pub const TRUSTED_DOCUMENT_READ: &str = "iam:trusted-document:read";
 /// trusted documents.
 pub const TRUSTED_DOCUMENT_WRITE: &str = "iam:trusted-document:write";
 
+/// `iam:subgraph:read`: the reserved key of the operation that lists the subgraph registrations.
+pub const SUBGRAPH_READ: &str = "iam:subgraph:read";
+
+/// `iam:subgraph:write`: the reserved key of the operations that register and remove subgraphs.
+pub const SUBGRAPH_WRITE: &str = "iam:subgraph:write";
+
 /// What an operation requires of its caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requirement {
@@ -340,6 +346,21 @@ const GRAPHQL_RULES: &[GraphQlRule] = &[
         "Mutation.removeTrustedDocument",
         "trusted_document.remove",
         Requirement::Reserved(&[TRUSTED_DOCUMENT_WRITE]),
+    ),
+    field(
+        "Query.subgraphs",
+        "subgraph.list",
+        Requirement::Reserved(&[SUBGRAPH_READ]),
+    ),
+    field(
+        "Mutation.registerSubgraph",
+        "subgraph.register",
+        Requirement::Reserved(&[SUBGRAPH_WRITE]),
+    ),
+    field(
+        "Mutation.removeSubgraph",
+        "subgraph.remove",
+        Requirement::Reserved(&[SUBGRAPH_WRITE]),
     ),
     field(
         "Query.policyStatus",
@@ -835,6 +856,24 @@ const RULES: &[OperationRule] = &[
         "/api/trusted-documents/{hash}",
         "trusted_document.remove",
         Requirement::Reserved(&[TRUSTED_DOCUMENT_WRITE]),
+    ),
+    row(
+        HttpMethod::Get,
+        "/api/subgraphs",
+        "subgraph.list",
+        Requirement::Reserved(&[SUBGRAPH_READ]),
+    ),
+    row(
+        HttpMethod::Put,
+        "/api/subgraphs/{service}",
+        "subgraph.register",
+        Requirement::Reserved(&[SUBGRAPH_WRITE]),
+    ),
+    row(
+        HttpMethod::Delete,
+        "/api/subgraphs/{service}",
+        "subgraph.remove",
+        Requirement::Reserved(&[SUBGRAPH_WRITE]),
     ),
 ];
 

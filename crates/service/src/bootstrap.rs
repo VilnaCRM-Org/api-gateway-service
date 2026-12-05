@@ -1279,6 +1279,7 @@ fn register_buses(adapters: &Adapters, config: &Config) -> Result<Buses, Bootstr
     let commands = register_route_commands(commands, adapters, &guarded, max_routes)?;
     let commands = register_rate_policy_commands(commands, adapters, &guarded)?;
     let commands = trusted_documents::register_commands(commands, adapters, &guarded)?;
+    let commands = subgraphs::register_commands(commands, adapters, &guarded)?;
     let commands = register_resync_commands(commands, adapters, &guarded)?;
     let commands = register_revocation_commands(commands, adapters, &guarded)?;
     let commands = register_graphql_spec_commands(commands, adapters, &guarded)?;
@@ -1296,6 +1297,7 @@ fn register_buses(adapters: &Adapters, config: &Config) -> Result<Buses, Bootstr
     let queries = register_route_queries(queries, adapters, &guarded, max_routes)?;
     let queries = register_rate_policy_queries(queries, &adapters.rate_policies)?;
     let queries = trusted_documents::register_queries(queries, adapters)?;
+    let queries = subgraphs::register_queries(queries, adapters)?;
     let queries = register_graphql_spec_queries(queries, adapters)?;
     let queries = register_graphql_activation_queries(queries, adapters)?;
     let queries = register_graphql_permission_queries(queries, adapters)?;
@@ -1457,6 +1459,7 @@ mod anti_entropy;
 mod kafka_probe;
 mod outbox_relay;
 mod propagation;
+mod subgraphs;
 mod sync_fence;
 mod tasks;
 mod trusted_documents;

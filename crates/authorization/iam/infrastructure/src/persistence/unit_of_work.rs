@@ -458,6 +458,9 @@ async fn run_federation(
         FederationStatement::SaveSubgraph(registration) => {
             subgraph_registration::save_within(connection, registration).await
         }
+        FederationStatement::RemoveSubgraph(service) => {
+            subgraph_registration::remove_within(connection, service).await
+        }
         FederationStatement::ActivateSupergraph(activation) => {
             supergraph::activate_within(connection, activation, policy_version).await
         }

@@ -251,7 +251,14 @@ fn the_router_documents_the_role_operations_under_the_iam_tag_behind_the_bearer_
             .delete
             .is_some()
     );
-    assert_eq!(document.paths.paths.len(), 41);
+    assert!(document.paths.paths["/subgraphs"].get.is_some());
+    assert!(document.paths.paths["/subgraphs/{service}"].put.is_some());
+    assert!(
+        document.paths.paths["/subgraphs/{service}"]
+            .delete
+            .is_some()
+    );
+    assert_eq!(document.paths.paths.len(), 43);
 }
 
 #[test]

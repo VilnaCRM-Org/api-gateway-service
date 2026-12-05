@@ -109,12 +109,15 @@ fn an_upstream_a_route_and_a_rate_policy_are_read_from_their_tables() {
 
     assert_eq!(
         entity(&StateKey::Upstream(name.clone())),
-        Some(Entity::Upstream(&name))
+        Some(Entity::Configuration(Configuration::Upstream(&name)))
     );
-    assert_eq!(entity(&StateKey::Route(route)), Some(Entity::Route(route)));
+    assert_eq!(
+        entity(&StateKey::Route(route)),
+        Some(Entity::Configuration(Configuration::Route(route)))
+    );
     assert_eq!(
         entity(&StateKey::RatePolicy(policy)),
-        Some(Entity::RatePolicy(policy))
+        Some(Entity::Configuration(Configuration::RatePolicy(policy)))
     );
 }
 
@@ -189,4 +192,13 @@ async fn active_versions_that_disagree_publish_no_return_type(pool: sqlx::PgPool
     seed_version(&pool, ("Parcel", 2)).await;
 
     assert_eq!(published_return_type(&pool).await, None);
+}
+
+#[test]
+fn a_trusted_document_is_read_from_its_table_and_belongs_to_no_catalogue() {
+    let hash = DocumentHash::new(&"0f".repeat(32)).unwrap();
+    let key = StateKey::TrustedDocument(hash.clone());
+
+    assert_eq!(entity(&key), Some(Entity::TrustedDocument(&hash)));
+    assert_eq!(catalogue_service(&key), None);
 }

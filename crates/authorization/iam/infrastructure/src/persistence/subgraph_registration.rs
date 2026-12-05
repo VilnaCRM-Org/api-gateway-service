@@ -1,5 +1,5 @@
 //! PostgreSQL implementation of the subgraph registration repository port: reads `iam_subgraphs`,
-//! and runs the upsert statement that the unit of work contributes to a change.
+//! and runs the upsert and delete statements that the unit of work contributes to a change.
 
 use std::time::SystemTime;
 
@@ -99,6 +99,31 @@ pub async fn save_within(
     .await
     .map(|_done| ())
     .map_err(translate)
+}
+
+/// Deletes the registration of the service inside the caller's transaction. A failure leaves the
+/// rollback to the caller.
+///
+/// # Errors
+///
+/// [`RepositoryError::NotFound`] when the service has no registration,
+/// [`RepositoryError::Unavailable`] when the storage fails.
+pub async fn remove_within(
+    connection: &mut PgConnection,
+    service: &ServiceName,
+) -> Result<(), RepositoryError> {
+    let removed = sqlx::query!(
+        "DELETE FROM iam_subgraphs WHERE service = $1",
+        service.as_str(),
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(translate)?;
+    if removed.rows_affected() == 0 {
+        Err(RepositoryError::NotFound)
+    } else {
+        Ok(())
+    }
 }
 
 /// Rebuilds one stored registration; a value that breaks an invariant is unusable data.
