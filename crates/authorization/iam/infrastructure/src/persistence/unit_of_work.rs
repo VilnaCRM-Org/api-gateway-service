@@ -30,6 +30,7 @@ use crate::persistence::security_audit_log::{PgSecurityAuditLog, emit};
 use crate::persistence::state_writer::{POLICY_TOPIC, StateCapture, Versioned};
 use crate::persistence::subgraph_registration;
 use crate::persistence::supergraph;
+use crate::persistence::trusted_document;
 use crate::persistence::user_role;
 use crate::policy_snapshot::MatchitRouteTableCompiler;
 
@@ -446,7 +447,8 @@ async fn run_aggregate(
     }
 }
 
-/// Runs one federation write under `policy_version`, the policy version of the change.
+/// Runs one federation write; the supergraph is activated under `policy_version`, the policy
+/// version of the change.
 async fn run_federation(
     connection: &mut PgConnection,
     statement: &FederationStatement,
@@ -458,6 +460,9 @@ async fn run_federation(
         }
         FederationStatement::ActivateSupergraph(activation) => {
             supergraph::activate_within(connection, activation, policy_version).await
+        }
+        FederationStatement::SaveTrustedDocument(document) => {
+            trusted_document::save_within(connection, document).await
         }
     }
 }

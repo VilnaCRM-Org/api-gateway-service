@@ -9,6 +9,7 @@ pub mod access_log_query;
 pub mod bucket_local_rate_limiter;
 pub mod buffered_rejected_attempt_log;
 pub mod clock;
+pub mod content_hasher;
 pub mod cursor_seal;
 pub mod document_cache;
 #[cfg(test)]
@@ -33,6 +34,7 @@ pub use access_log_query::{LokiAccessLogQuery, LokiQueryTransport, LokiResponse}
 pub use bucket_local_rate_limiter::BucketLocalRateLimiter;
 pub use buffered_rejected_attempt_log::BufferedRejectedAttemptLog;
 pub use clock::LinuxBootClock;
+pub use content_hasher::Sha256ContentHasher;
 pub use cursor_seal::HmacCursorSeal;
 pub use document_cache::{DocumentCacheSettings, MokaDocumentCache};
 pub use kafka::{
@@ -75,6 +77,7 @@ pub use persistence::subgraph_registration::PgSubgraphRegistrationRepository;
 pub use persistence::supergraph::PgSupergraphRepository;
 pub use persistence::task_state::PgTaskStateRepository;
 pub use persistence::token_lifetime_floor::PgTokenLifetimeFloor;
+pub use persistence::trusted_document::PgTrustedDocumentRepository;
 pub use persistence::unit_of_work::PgIamUnitOfWork;
 pub use persistence::upstream::PgUpstreamRepository;
 pub use persistence::user_role::PgUserRoleRepository;

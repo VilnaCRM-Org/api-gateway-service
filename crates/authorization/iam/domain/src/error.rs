@@ -5,6 +5,7 @@ mod federation;
 mod gateway;
 mod spec;
 mod state;
+mod trusted_document;
 
 pub use catalogue::{InvalidCatalogueEntry, RenameRefused};
 pub use federation::{InvalidRoutingUrl, InvalidSubgraph};
@@ -14,6 +15,7 @@ pub use gateway::{
 };
 pub use spec::{InvalidSpec, SpecPosition, SpecTransitionRefused};
 pub use state::InvalidStateRecord;
+pub use trusted_document::InvalidTrustedDocument;
 
 use crate::value_object::entity_version::EntityVersion;
 

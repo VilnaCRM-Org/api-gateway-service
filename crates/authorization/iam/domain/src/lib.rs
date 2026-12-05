@@ -40,6 +40,7 @@ pub mod security_audit_search;
 pub mod snapshot;
 pub mod state;
 pub mod sync_fence;
+pub mod trusted_document;
 pub mod upstream;
 pub mod user_event;
 pub mod user_role;
@@ -90,7 +91,7 @@ pub use error::{
     InvalidUserRole, RoleChangeRefused, UserRoleChangeRefused, VersionConflict,
 };
 pub use error::{InvalidCatalogueEntry, InvalidStateRecord, RenameRefused};
-pub use error::{InvalidRoutingUrl, InvalidSubgraph};
+pub use error::{InvalidRoutingUrl, InvalidSubgraph, InvalidTrustedDocument};
 pub use error::{InvalidSpec, SpecPosition, SpecTransitionRefused};
 pub use federation::active_supergraph::{ActiveSupergraph, SupergraphActivation};
 pub use federation::composition::{
@@ -178,6 +179,7 @@ pub use port::bulk_chunk_committer::{BulkChunkCommitter, ChunkCommitError, Commi
 pub use port::bulk_operation_repository::BulkOperationRepository;
 pub use port::bulk_role_target_store::BulkRoleTargetStore;
 pub use port::change_receipt_repository::ChangeReceiptRepository;
+pub use port::content_hasher::ContentHasher;
 pub use port::document_cache::DocumentCache;
 pub use port::endpoint_watch::{
     EndpointListing, EndpointSlice, EndpointWatch, EndpointWatchError, SliceChange, WatchBatch,
@@ -241,6 +243,7 @@ pub use port::task_state_repository::{TaskState, TaskStateRepository};
 pub use port::token_lifetime_floor::TokenLifetimeFloor;
 pub use port::token_memo::{TokenMemo, Verification};
 pub use port::token_repository::TokenRepository;
+pub use port::trusted_document_repository::TrustedDocumentRepository;
 pub use port::upstream_forwarder::{ForwardError, UpstreamForwarder, UpstreamTarget};
 pub use port::upstream_repository::{UpstreamPageQuery, UpstreamRepository};
 pub use port::user_event_lag::{KafkaMetadataUnavailable, UserEventLagReader};
@@ -307,6 +310,9 @@ pub use state::model::{
 pub use state::openapi_layout::{OpenApiDocumentLayout, OpenApiDocumentSource};
 pub use state::shadow::{ShadowState, ShadowVerdict};
 pub use sync_fence::{ContainerState, FenceOutcome, FencePlan, FenceStatus, GatewayPod};
+pub use trusted_document::{
+    ClientName, DocumentHash, TrustedDocument, TrustedDocumentDraft, TrustedDocumentParts,
+};
 pub use upstream::event::{UpstreamCreated, UpstreamDeleted, UpstreamUpdated};
 pub use upstream::settings::{
     UpstreamFields, UpstreamProtocol, UpstreamSettings, UpstreamSettingsDraft,

@@ -529,10 +529,14 @@ fn a_decision_basis_is_checked_by_the_storage_and_changes_no_state() {
 }
 
 #[test]
-fn a_subgraph_registration_or_a_supergraph_write_holds_and_names_no_state_record() {
+fn a_federation_or_trusted_document_write_holds_and_names_no_state_record() {
     use crate::federation::active_supergraph::SupergraphActivation;
     use crate::federation::registration::SubgraphRegistration;
     use crate::federation::statement::FederationStatement;
+    use crate::trusted_document::{
+        ClientName, DocumentHash, TrustedDocument, TrustedDocumentParts,
+    };
+    use crate::value_object::actor_ref::SystemComponent;
     use crate::value_object::content_hash::ContentHash;
 
     let registration = SubgraphRegistration::register(
@@ -549,6 +553,15 @@ fn a_subgraph_registration_or_a_supergraph_write_holds_and_names_no_state_record
                 sdl: "schema { query: Query }".to_owned(),
                 created_at: SystemTime::UNIX_EPOCH,
             },
+        ))),
+        ChangeStatement::SaveFederation(Box::new(FederationStatement::SaveTrustedDocument(
+            TrustedDocument::restore(TrustedDocumentParts {
+                hash: DocumentHash::new(&"ab".repeat(32)).unwrap(),
+                client_name: ClientName::new("web-app").unwrap(),
+                document: "{ me { id } }".to_owned(),
+                created_by: ActorRef::System(SystemComponent::Startup),
+                created_at: SystemTime::UNIX_EPOCH,
+            }),
         ))),
     ];
 

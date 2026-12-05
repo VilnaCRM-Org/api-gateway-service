@@ -1,10 +1,12 @@
-//! The federation writes that a change runs inside its transaction.
+//! The federation writes that a change runs inside its transaction: subgraph registrations, the
+//! active supergraph and the trusted documents of the fast path (ADR 0034).
 
 use crate::federation::active_supergraph::SupergraphActivation;
 use crate::federation::registration::SubgraphRegistration;
+use crate::trusted_document::TrustedDocument;
 
-/// One write of a subgraph registration or of the active supergraph, described for the unit of
-/// work to execute.
+/// One write of a subgraph registration, of the active supergraph or of a trusted document,
+/// described for the unit of work to execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FederationStatement {
     /// Insert a subgraph registration, or replace the routing URL and the update time of the
@@ -14,4 +16,7 @@ pub enum FederationStatement {
     /// deactivate the previous active supergraph; a stored supergraph with the same hash becomes
     /// active again.
     ActivateSupergraph(SupergraphActivation),
+    /// Insert a trusted document; a stored document with the same hash, which is the sha256 of the
+    /// same document, stays as it is.
+    SaveTrustedDocument(TrustedDocument),
 }

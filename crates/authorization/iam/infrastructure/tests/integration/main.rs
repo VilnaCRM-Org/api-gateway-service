@@ -78,6 +78,8 @@ mod token_lifetime_floor;
 #[cfg(test)]
 mod token_resolution;
 #[cfg(test)]
+mod trusted_documents;
+#[cfg(test)]
 mod unit_of_work;
 #[cfg(test)]
 mod unit_of_work_batch;

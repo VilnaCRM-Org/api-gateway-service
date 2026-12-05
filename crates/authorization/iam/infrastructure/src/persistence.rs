@@ -38,6 +38,7 @@ pub mod subgraph_registration;
 pub mod supergraph;
 pub mod task_state;
 pub mod token_lifetime_floor;
+pub mod trusted_document;
 pub mod unit_of_work;
 pub mod upstream;
 pub mod user_role;

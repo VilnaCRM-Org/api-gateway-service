@@ -72,8 +72,9 @@ pub enum ChangeStatement {
     /// Record a revoked session or set a user or the global cut-off; the storage keeps the first
     /// record of a session and never moves a cut-off back.
     SaveRevocation(Box<RevocationStatement>),
-    /// Save a subgraph registration, replacing the routing URL of a registered service, or store
-    /// a new active supergraph under the policy version of the change.
+    /// Save a subgraph registration, replacing the routing URL of a registered service, store a
+    /// new active supergraph under the policy version of the change, or save a trusted document,
+    /// which a second save of the same hash leaves as it is.
     SaveFederation(Box<FederationStatement>),
 }
 
