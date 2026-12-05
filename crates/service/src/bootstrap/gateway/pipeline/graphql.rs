@@ -27,7 +27,9 @@ use iam_application::{
     Authorization, GraphQlAuthorization, GraphQlOperation, MAX_BATCH_OPERATIONS, Principal,
     TracedAuthorization,
 };
-use iam_domain::{ForwardError, HttpMethod, NormalizedPath, PolicySnapshot, RouteState};
+use iam_domain::{
+    DecisionReason, ForwardError, HttpMethod, NormalizedPath, PolicySnapshot, RouteState,
+};
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
@@ -81,6 +83,7 @@ async fn authorize(
     body: Body,
     seen: &mut Observed,
 ) -> Result<(Body, Option<Arc<GraphQlOperation>>), Refusal> {
+    no_federated_stream(matched.route)?;
     content_type(&matched.parts.headers)?;
     let bytes = buffer(
         body,
@@ -90,10 +93,7 @@ async fn authorize(
     .await?;
     let operations = decode(&bytes)?;
     one_operation_per_stream(matched.route.fields.flags().streaming(), operations.len())?;
-    let decided = pipeline
-        .authorizer
-        .authorize_graphql(matched.request, principal, &operations)
-        .await;
+    let decided = decide(pipeline, matched, principal, &operations).await;
     match decided {
         GraphQlAuthorization::RateLimited => Err(Refusal::RateLimited(BUDGET_RETRY_SECONDS)),
         GraphQlAuthorization::Decided(traced) => {
@@ -102,6 +102,37 @@ async fn authorize(
             Ok((Body::from(bytes), operation))
         }
     }
+}
+
+/// The decision on `operations`: against the supergraph of the snapshot on a federated route
+/// (Story 5.4 of issue #27), against the catalogue of the route's service on any other.
+async fn decide(
+    pipeline: &Pipeline,
+    matched: &Matched<'_>,
+    principal: &Principal,
+    operations: &[GraphQlOperation],
+) -> GraphQlAuthorization {
+    if matched.route.fields.flags().federated() {
+        return pipeline
+            .federated
+            .authorize(matched.request, principal, operations)
+            .await;
+    }
+    pipeline
+        .authorizer
+        .authorize_graphql(matched.request, principal, operations)
+        .await
+}
+
+/// A federated route opens no stream: its requests are forwarded to the router as they are, and
+/// no open federated operation is decided again after a revocation, so a route that is also
+/// flagged `streaming` is refused 403 `unknown_operation` before its body is read.
+const fn no_federated_stream(route: &RouteState) -> Result<(), Refusal> {
+    let flags = route.fields.flags();
+    if flags.federated() && flags.streaming() {
+        return Err(Refusal::Forbidden(DecisionReason::UnknownOperation));
+    }
+    Ok(())
 }
 
 /// A request on a route flagged `streaming` opens a stream, and the stream is decided again with

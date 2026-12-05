@@ -3,15 +3,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use iam_domain::{
-    DecisionReason, DocumentCache, GqlName, GraphQlCoordinate, GraphQlField, GraphQlTypeGraph,
-    LogEpoch, PermissionFlags, PolicyDigestValue, PolicyEpoch, PolicyVersion, RelayEpoch,
-    ServiceCatalog, ServiceName,
+    ChunkId, DecisionReason, DocumentCache, GqlName, GraphQlCoordinate, GraphQlField,
+    GraphQlTypeGraph, LogEpoch, PermissionFlags, PolicyDigestValue, PolicyEpoch, PolicyVersion,
+    RelayEpoch, ServiceCatalog, ServiceName,
 };
 use test_support::log::LogRecorder;
 use test_support::policy_epoch::seeded_policy_epoch;
 use tokio::time::Instant;
 
 use crate::document_cache_fixtures::MapDocumentCache;
+use crate::gateway::snapshot_reads::FederatedTypeGraph;
 
 use super::{
     Analysis, BLOCKING_THRESHOLD_BYTES, GraphQlOperation, GraphQlRequestAnalyzer, PRUNE_ABOVE,
@@ -337,4 +338,107 @@ async fn the_windows_that_have_ended_are_dropped_once_there_are_too_many() {
 
     assert!(charged);
     assert_eq!(windows.len(), 1);
+}
+
+/// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
+const STUB_AND_IAM: &str =
+    include_str!("../../../../domain/src/federation/supergraph/fixtures/stub-and-iam.graphql");
+
+/// A supergraph of every kind of type, with a subscription root.
+const EVERY_KIND: &str =
+    include_str!("../../../../domain/src/federation/supergraph/fixtures/every-kind.graphql");
+
+/// The analysis schema of a federated route over the golden supergraph with the hash `hash`.
+fn supergraph(hash: &str) -> super::AnalysisSchema {
+    supergraph_of(hash, STUB_AND_IAM)
+}
+
+/// The analysis schema of a federated route over the supergraph `sdl` with the hash `hash`.
+fn supergraph_of(hash: &str, sdl: &str) -> super::AnalysisSchema {
+    let hash = ChunkId::new(hash).unwrap();
+    let graph = FederatedTypeGraph::parse(hash, sdl).unwrap();
+    super::AnalysisSchema::Supergraph {
+        service: ServiceName::new("federation").unwrap(),
+        graph: Arc::new(graph),
+    }
+}
+
+#[tokio::test]
+async fn a_federated_document_is_cached_under_the_supergraph_hash_alone() {
+    let cache = Arc::new(MapDocumentCache::default());
+    let analyzer = analyzer(&cache);
+    let same = [operation("{ projects { name } }")];
+
+    let first = analyzer
+        .analyze_in(&supergraph("a1"), "subject", &same)
+        .await;
+    let rebuilt = analyzer
+        .analyze_in(&supergraph("a1"), "subject", &same)
+        .await;
+    assert!(matches!(first, Analysis::Analyzed(_)));
+    assert_eq!(first, rebuilt);
+    assert_eq!(cache.len(), 1);
+
+    analyzer
+        .analyze_in(&supergraph("b2"), "subject", &same)
+        .await;
+    assert_eq!(cache.len(), 2);
+}
+
+#[tokio::test]
+async fn a_federated_route_refuses_a_subscription_even_when_the_supergraph_defines_it() {
+    let cache = Arc::new(MapDocumentCache::default());
+    let analyzer = analyzer(&cache);
+    let schema = supergraph_of("e5", EVERY_KIND);
+    let subscription = [operation("subscription { projectChanged { name } }")];
+    let batch = [
+        operation("{ projects { name } }"),
+        operation("subscription { projectChanged { name } }"),
+    ];
+
+    let refused = analyzer.analyze_in(&schema, "subject", &subscription).await;
+    let again = analyzer.analyze_in(&schema, "subject", &subscription).await;
+    let in_a_batch = analyzer.analyze_in(&schema, "subject", &batch).await;
+    let query = analyzer
+        .analyze_in(&schema, "subject", &[operation("{ projects { name } }")])
+        .await;
+
+    let unknown = Analysis::Refused(DecisionReason::UnknownOperation);
+    assert_eq!(refused, unknown);
+    assert_eq!(again, unknown, "a cached analysis is refused as well");
+    assert_eq!(in_a_batch, unknown);
+    assert!(matches!(query, Analysis::Analyzed(_)));
+}
+
+#[tokio::test]
+async fn a_graphql_route_keeps_serving_its_subscriptions() {
+    let field = |coordinate: &str, return_type: &str| {
+        (
+            GraphQlCoordinate::parse(coordinate).unwrap(),
+            GraphQlField {
+                return_type: GqlName::parse(return_type).unwrap(),
+                flags: PermissionFlags::NONE,
+            },
+        )
+    };
+    let graph = GraphQlTypeGraph::new(
+        [
+            field("Subscription.orderChanged", "Order"),
+            field("Order.id", "ID"),
+        ],
+        [],
+    )
+    .unwrap();
+    let catalog = ServiceCatalog::new(service(), seeded_policy_epoch(), Vec::new(), vec![graph]);
+    let cache = Arc::new(MapDocumentCache::default());
+
+    let analysis = analyzer(&cache)
+        .analyze(
+            &catalog,
+            "subject",
+            &[operation("subscription { orderChanged { id } }")],
+        )
+        .await;
+
+    assert!(matches!(analysis, Analysis::Analyzed(_)));
 }

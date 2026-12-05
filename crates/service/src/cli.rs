@@ -545,6 +545,15 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_supergraph_file: Option<String>,
+    /// The loopback URL of the federation router sidecar that the requests of federated routes
+    /// are forwarded to, `http://127.0.0.1:<port>` (default none: federated routes have no
+    /// endpoint and answer 502).
+    #[arg(
+        long = "gateway-router-url",
+        env = "GATEWAY_ROUTER_URL",
+        hide_env_values = true
+    )]
+    pub gateway_router_url: Option<String>,
     /// Whether requests prefer the endpoints of the gateway's own zone (default `true`).
     #[arg(
         long = "upstream-zone-aware",

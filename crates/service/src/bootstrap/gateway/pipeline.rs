@@ -44,6 +44,16 @@
 //! at `/api/docs` and `/api/docs/{*file}` from the vendored Swagger UI, after the freshness check and
 //! the per-IP guard and before the route lookup; only the public listener has docs hosts.
 //!
+//! A route flagged `federated` (Story 5.4 of issue #27, ADR 0034) is a GraphQL route whose documents
+//! the [`FederatedRequestAuthorizer`] decides against the supergraph of the snapshot, every
+//! coordinate with the key of each subgraph that owns it, and whose allowed requests the forwarder
+//! sends to the router sidecar of `GATEWAY_ROUTER_URL`. Authentication, the rate limits, the body
+//! limit, the parse budget and the freshness check apply as on every GraphQL route, and the flag
+//! `anonymous` does not lift authentication on it. It opens no stream, because no open federated
+//! operation could be decided again after a revocation: a federated subscription and a route also
+//! flagged `streaming` are refused 403 `unknown_operation`, and no subscription socket is opened on
+//! it (its upgrade is a `GET`, answered 405).
+//!
 //! One snapshot answers the whole request: the freshness check, the route, the revocation check and
 //! the decision read the same version, and the request drops its `Arc` before it awaits the
 //! forwarder (FR-13). The forwarder of production is the `HyperUpstreamForwarder` of Story 10.3:
@@ -62,8 +72,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::from_fn;
 use axum::response::{IntoResponse as _, Response};
 use iam_application::{
-    Authorization, BarrierVerdict, FreshnessState, GraphQlOperation, Principal, RateLimitGate,
-    ReadYourWritesBarrier, RequestAuthorizer, RouteRequest, TracedAuthorization,
+    Authorization, BarrierVerdict, FederatedRequestAuthorizer, FederatedTypeGraphCache,
+    FreshnessState, GraphQlOperation, Principal, RateLimitGate, ReadYourWritesBarrier,
+    RequestAuthorizer, RouteRequest, TracedAuthorization,
 };
 use iam_domain::{
     CallerTokenRule, Decision, DecisionReason, ForwardError, HttpMethod, IamGatewaySeed,
@@ -142,6 +153,7 @@ pub struct Pipeline {
     freshness: Arc<FreshnessState>,
     tokens: Arc<CachingTokenRepository>,
     authorizer: Arc<RequestAuthorizer>,
+    federated: Arc<FederatedRequestAuthorizer>,
     forwarder: Arc<Forwarder>,
     barrier: Option<Arc<ReadYourWritesBarrier>>,
     rate_limits: Option<Arc<RateLimitGate>>,
@@ -328,21 +340,27 @@ struct Matched<'request> {
 
 impl Pipeline {
     /// A pipeline over the published snapshot of `view`, served while `freshness` finds the pod
-    /// fresh. Tokens are resolved through `tokens`, requests are decided by `authorizer` and the
+    /// fresh. Tokens are resolved through `tokens`, requests are decided by `authorizer` (those of
+    /// federated routes against the supergraph, through the same decision path) and the
     /// authorized ones go to `forwarder`.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         view: Arc<dyn PolicyView>,
         freshness: Arc<FreshnessState>,
         tokens: Arc<CachingTokenRepository>,
         authorizer: Arc<RequestAuthorizer>,
         forwarder: Arc<Forwarder>,
     ) -> Self {
+        let federated = Arc::new(FederatedRequestAuthorizer::new(
+            Arc::clone(&authorizer),
+            Arc::new(FederatedTypeGraphCache::new()),
+        ));
         Self {
             view,
             freshness,
             tokens,
             authorizer,
+            federated,
             forwarder,
             barrier: None,
             rate_limits: None,
@@ -611,7 +629,8 @@ impl Pipeline {
     }
 
     /// The principal of the request and the body to forward: a GraphQL route that needs a token
-    /// buffers and authorizes its body, every other route leaves it untouched.
+    /// buffers and authorizes its body, every other route leaves it untouched. A federated route
+    /// always needs a token, whatever its flag `anonymous` says.
     async fn principal_and_body(
         &self,
         matched: &Matched<'_>,
@@ -619,7 +638,7 @@ impl Pipeline {
         seen: &mut Observed,
     ) -> Result<Identified, Refusal> {
         let flags = matched.route.fields.flags();
-        if flags.graphql() && !flags.anonymous() {
+        if flags.graphql() && (flags.federated() || !flags.anonymous()) {
             return graphql::identify(self, matched, body, seen).await;
         }
         let principal = self

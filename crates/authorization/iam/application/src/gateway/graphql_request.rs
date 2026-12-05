@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use iam_domain::{
     AnalyzedDocument, DecisionReason, DocumentCache, DocumentKey, GraphQlTarget, GraphQlTypeGraph,
-    PolicyEpoch, ServiceCatalog, ServiceName,
+    ServiceCatalog, ServiceName,
 };
 use tokio::time::Instant;
 
@@ -24,6 +24,9 @@ use crate::required_key_resolver::{analyze_versions, refusal_reason};
 
 /// The size above which a document is parsed on the blocking pool: 8 KB.
 pub const BLOCKING_THRESHOLD_BYTES: usize = 8 * 1024;
+
+/// The root type of the subscriptions of a supergraph, whatever a subgraph calls it.
+const SUBSCRIPTION_ROOT: &str = "Subscription";
 
 /// The most operations of one batch.
 pub const MAX_BATCH_OPERATIONS: usize = 10;
@@ -160,13 +163,11 @@ pub trait ParseObserver: std::fmt::Debug + Send + Sync {
 pub(crate) enum AnalysisSchema {
     /// The active GraphQL versions of the catalogue of a service.
     Catalog(ServiceCatalog),
-    /// The supergraph of a federated route (ADR 0034): the route's service and the epoch of the
-    /// snapshot whose supergraph made the graph.
+    /// The supergraph of a federated route (ADR 0034): the route's service and the graph of the
+    /// snapshot's supergraph, whose hash keys the analyses (Story 5.4 of issue #27).
     Supergraph {
         /// The catalogue service of the federated route.
         service: ServiceName,
-        /// The epoch of the snapshot the graph was read from.
-        epoch: PolicyEpoch,
         /// The federated type graph of the snapshot's supergraph.
         graph: Arc<FederatedTypeGraph>,
     },
@@ -180,10 +181,31 @@ impl AnalysisSchema {
         }
     }
 
-    const fn epoch(&self) -> PolicyEpoch {
+    /// The cache key of `operation`: under the catalogue's epoch, or under the hash of the
+    /// supergraph, which alone makes the federated type graph.
+    fn key(&self, operation: &GraphQlOperation) -> DocumentKey {
+        let name = operation.operation_name.as_deref();
         match self {
-            Self::Catalog(catalog) => catalog.epoch(),
-            Self::Supergraph { epoch, .. } => *epoch,
+            Self::Catalog(catalog) => {
+                DocumentKey::in_epoch(&operation.document, name, &catalog.epoch())
+            }
+            Self::Supergraph { graph, .. } => {
+                DocumentKey::in_supergraph(&operation.document, name, graph.hash())
+            }
+        }
+    }
+
+    /// Whether the documents may be served on the route: a federated route serves no
+    /// subscription (Story 5.4 of issue #27), because a federated operation is forwarded to the
+    /// router as one request and opens no stream that the gateway could decide again after a
+    /// revocation, as the subscriptions of a GraphQL route are (Story 11.3).
+    fn serves(&self, document: &AnalyzedDocument) -> bool {
+        match self {
+            Self::Catalog(_) => true,
+            Self::Supergraph { .. } => !document
+                .coordinates()
+                .iter()
+                .any(|(coordinate, _flags)| coordinate.type_name().as_str() == SUBSCRIPTION_ROOT),
         }
     }
 
@@ -274,6 +296,9 @@ impl GraphQlRequestAnalyzer {
                 }
             }
         }
+        if !schema.serves(&merged) {
+            return Analysis::Refused(DecisionReason::UnknownOperation);
+        }
         Analysis::Analyzed(merged)
     }
 
@@ -284,11 +309,7 @@ impl GraphQlRequestAnalyzer {
         operation: &GraphQlOperation,
     ) -> Analysis {
         let service = schema.service();
-        let key = DocumentKey::in_epoch(
-            &operation.document,
-            operation.operation_name.as_deref(),
-            &schema.epoch(),
-        );
+        let key = schema.key(operation);
         if let Some(found) = self.cache.get(service, key, &operation.document) {
             self.looked_up(true);
             return Analysis::Analyzed(found);

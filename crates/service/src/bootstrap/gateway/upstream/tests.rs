@@ -596,3 +596,88 @@ fn endpoint_ids_are_equal_only_with_the_same_address_and_port() {
     assert!(id_of(&one) != id_of(&other_address));
     assert!(Borrow::<dyn EndpointId>::borrow(&key) != id_of(&other_address));
 }
+
+/// The target of a federated route on an upstream that speaks `protocol`.
+fn federated_target(protocol: UpstreamProtocol) -> UpstreamTarget {
+    let settings = UpstreamSettings::new(&UpstreamSettingsDraft {
+        namespace: "vilnacrm".to_owned(),
+        service_name: "user-service".to_owned(),
+        catalog_service: "federation".to_owned(),
+        port: 8080,
+        protocol,
+        forward_credentials: true,
+        connect_timeout_ms: 250,
+        response_timeout_ms: 10_000,
+        concurrency_limit: 100,
+        retry_budget_percent: 10,
+        outlier_threshold: 5,
+    })
+    .unwrap();
+    let flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
+    let draft = RouteDraft {
+        service: "federation".to_owned(),
+        methods: vec![HttpMethod::Post],
+        ..route_draft(flags, RetryPolicy::None)
+    };
+    UpstreamTarget::new(
+        UpstreamName::new("router").unwrap(),
+        RouteId::from_uuid(Uuid::parse("00000000-0000-0000-0000-000000000003").unwrap()),
+    )
+    .with_settings(&settings)
+    .with_route(&RouteFields::new(&draft).unwrap())
+}
+
+#[test]
+fn a_federated_route_is_offered_only_the_router_and_other_routes_only_their_service() {
+    let router: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+    let forwarder = forwarder_over(vec![endpoint("10.0.0.7", 8080)]).with_router(Some(router));
+    let federated = federated_target(UpstreamProtocol::Http1);
+
+    assert_eq!(forwarder.offered(&federated), [endpoint("127.0.0.1", 4000)]);
+    assert_eq!(forwarder.offered(&target()), [endpoint("10.0.0.7", 8080)]);
+    assert_eq!(
+        forwarder.choose(&federated, None).unwrap(),
+        endpoint("127.0.0.1", 4000)
+    );
+}
+
+#[test]
+fn an_ipv6_router_is_reached_through_its_bracketed_authority() {
+    let router: SocketAddr = "[::1]:4000".parse().unwrap();
+    let forwarder = forwarder_over(Vec::new()).with_router(Some(router));
+
+    let chosen = forwarder
+        .choose(&federated_target(UpstreamProtocol::Http1), None)
+        .unwrap();
+
+    assert_eq!(authority_of(&chosen).unwrap().as_str(), "[::1]:4000");
+}
+
+#[test]
+fn without_a_router_a_federated_route_has_no_endpoint_even_when_its_service_has_some() {
+    let forwarder = forwarder_over(vec![endpoint("10.0.0.7", 8080)]).with_router(None);
+
+    assert_eq!(
+        forwarder.choose(&federated_target(UpstreamProtocol::Http1), None),
+        Err(ForwardError::NoEndpoint)
+    );
+}
+
+#[test]
+fn the_router_is_spoken_to_over_http_1_1_whatever_the_upstream_names() {
+    assert_eq!(
+        protocol_of(&federated_target(UpstreamProtocol::H2c)),
+        UpstreamProtocol::Http1
+    );
+    assert_eq!(protocol_of(&target()), UpstreamProtocol::Http1);
+    let h2c = federated_target(UpstreamProtocol::H2c);
+    let parts = axum::http::Request::post("/graphql")
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0;
+
+    assert_eq!(Template::of(parts, &h2c).version, Version::HTTP_11);
+}

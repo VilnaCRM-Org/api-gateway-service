@@ -206,7 +206,7 @@ fn typed_field(
         GraphQlCoordinate::new(type_name, field),
         GraphQlField {
             return_type,
-            flags: flags(entry),
+            flags: entry_flags(entry),
         },
     ))
 }
@@ -221,7 +221,7 @@ fn operation(service: &ServiceName, entry: &CatalogueEntryState) -> Option<RestO
         method,
         template,
         label: None,
-        flags: flags(entry),
+        flags: entry_flags(entry),
     })
 }
 
@@ -239,7 +239,8 @@ fn rest_key(service: &ServiceName, key: &str) -> Option<(HttpMethod, PathTemplat
     Some((method, PathTemplate::from_stored(template.as_str())?))
 }
 
-const fn flags(entry: &CatalogueEntryState) -> PermissionFlags {
+/// The sensitive and always-audit marks of `entry`.
+pub(crate) const fn entry_flags(entry: &CatalogueEntryState) -> PermissionFlags {
     let flags = if entry.sensitive {
         PermissionFlags::NONE.with_sensitive()
     } else {

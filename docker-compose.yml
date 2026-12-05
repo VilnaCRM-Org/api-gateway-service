@@ -90,6 +90,8 @@ services:
       GATEWAY_DOCS_HOSTS: ${GATEWAY_DOCS_HOSTS:-}
       # The supergraph file of the router sidecar (ADR 0034); empty by default, so no file is written.
       GATEWAY_SUPERGRAPH_FILE: ${GATEWAY_SUPERGRAPH_FILE:-}
+      # The loopback URL of the router sidecar (ADR 0034); empty by default, so federated routes answer 502.
+      GATEWAY_ROUTER_URL: ${GATEWAY_ROUTER_URL:-}
       # The gateway smoke load tests (Story 16.6) shorten it so that idle streams end with 1001.
       STREAM_IDLE_TIMEOUT: ${STREAM_IDLE_TIMEOUT:-5m}
       POD_NAME: iam-gateway

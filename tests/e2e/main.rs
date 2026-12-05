@@ -7,6 +7,8 @@ mod events_topic;
 #[cfg(test)]
 mod fence_pods;
 #[cfg(test)]
+mod gateway_federated;
+#[cfg(test)]
 mod gateway_proxy;
 #[cfg(test)]
 mod gateway_state;

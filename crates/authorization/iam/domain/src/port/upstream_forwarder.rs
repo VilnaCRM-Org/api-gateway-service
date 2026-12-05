@@ -171,6 +171,13 @@ impl UpstreamTarget {
         self.flags.graphql()
     }
 
+    /// Whether the route is the federated GraphQL endpoint, whose requests go to the local router
+    /// instead of the endpoints of the upstream's Service (Story 5.4 of issue #27).
+    #[must_use]
+    pub const fn federated(&self) -> bool {
+        self.flags.federated()
+    }
+
     /// Which failed requests the route retries.
     #[must_use]
     pub const fn retry(&self) -> RetryPolicy {

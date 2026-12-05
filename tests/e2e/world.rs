@@ -35,6 +35,7 @@ use tower::ServiceExt as _;
 
 use crate::administrator_policy::AdministratorCallerPolicy;
 use crate::events_topic::{self, EventRecord};
+use crate::gateway_federated::FederatedGateway;
 use crate::gateway_proxy::{GatewayHarness, GatewayPlan};
 use crate::gateway_state::StateGateway;
 use crate::gateway_streams::{StreamsHarness, StreamsPlan};
@@ -137,6 +138,10 @@ pub(crate) struct AppWorld {
     pub(crate) gateway_plan: Option<GatewayPlan>,
     /// The in-process gateway with its fake upstream, built at the first request.
     pub(crate) gateway: Option<GatewayHarness>,
+    /// The keys the subject of a federated scenario holds, until its first request.
+    pub(crate) federated_keys: Option<Vec<String>>,
+    /// The in-process federated gateway with its fake router, built at the first request.
+    pub(crate) federated: Option<FederatedGateway>,
     /// The in-process gateway that is built from the state rows of the scenario database, at the
     /// first request of the bootstrapped administrator through it.
     state_gateway: Option<StateGateway>,
@@ -1413,6 +1418,25 @@ impl AppWorld {
         self.streams
             .as_mut()
             .expect("the streaming gateway is built")
+    }
+
+    /// Posts `body` to the federated route of the in-process federated gateway, with the
+    /// subject's bearer token when `authenticated`, and keeps the answer as the last reply.
+    ///
+    /// # Panics
+    ///
+    /// When the scenario described no federated gateway.
+    pub(crate) async fn send_through_federated_gateway(&mut self, authenticated: bool, body: &str) {
+        if self.federated.is_none() {
+            let keys = self
+                .federated_keys
+                .as_deref()
+                .expect("a federated gateway was described");
+            self.federated = Some(FederatedGateway::start(keys).await);
+        }
+        let gateway = self.federated.as_ref().expect("the gateway is built");
+        let answer = gateway.post(authenticated, body).await;
+        self.remember_gateway_reply(answer);
     }
 
     fn remember_gateway_reply(&mut self, answer: crate::gateway_proxy::GatewayReply) {

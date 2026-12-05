@@ -187,3 +187,21 @@ fn a_graphql_route_waits_thirty_seconds_for_headers_unless_its_upstream_override
         4_000
     );
 }
+
+#[test]
+fn only_a_target_of_a_federated_route_goes_to_the_router() {
+    let mut draft = fixtures::draft("api.example.test", "/graphql", &[HttpMethod::Post]);
+    draft.service = "federation".to_owned();
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
+    let graphql = RouteFlags::default().with(RouteFlag::Graphql, true);
+
+    let federated = target().with_route(&RouteFields::new(&draft).unwrap());
+    let plain = target().with_route(&route_fields(graphql, RetryPolicy::None, 60_000));
+
+    assert!(federated.federated());
+    assert!(federated.graphql());
+    assert!(!plain.federated());
+    assert!(!target().federated());
+}

@@ -99,7 +99,7 @@ pub(super) fn opens(
         && graphql_ws::asks_for_websocket(&parts.headers)
         && super::route_of(snapshot, parts, method, path).is_some_and(|route| {
             let flags = route.fields.flags();
-            flags.graphql() && flags.streaming()
+            flags.graphql() && flags.streaming() && !flags.federated()
         })
 }
 

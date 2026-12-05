@@ -28,6 +28,13 @@
 //! - the `concurrencyLimit` of the upstream, which fails fast with 503 `upstream_overloaded` and is
 //!   held until the response body ends.
 //!
+//! What it adds in Story 5.4 of issue #27 (ADR 0034):
+//!
+//! - a request of a federated route goes to the federation router of `GATEWAY_ROUTER_URL` instead
+//!   of the endpoints of its upstream's Service, over pooled keep-alive HTTP/1.1 connections; the
+//!   upstream still supplies the timeouts, the limits and `forwardCredentials`. Without a router
+//!   such a request has no endpoint and is answered 502.
+//!
 //! What it adds in Story 11.1 (FR-61):
 //!
 //! - [`HyperUpstreamForwarder::forward_upgrade`] sends the WebSocket upgrade of a request that
@@ -40,6 +47,7 @@ use std::borrow::Borrow;
 use std::error::Error as StdError;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -60,8 +68,9 @@ use hyper_util::rt::{TokioExecutor, TokioTimer};
 use iam_application::EndpointView;
 use iam_domain::endpoint::selector::{Candidate, DEFAULT_SPILL_THRESHOLD};
 use iam_domain::{
-    Delivery, EndpointSelector, ForwardError, HttpMethod, OutlierRule, RequestBody, RetryCase,
-    RetryRule, Rng, UpstreamEndpoint, UpstreamForwarder, UpstreamProtocol, UpstreamTarget,
+    Delivery, EndpointConditions, EndpointParts, EndpointSelector, ForwardError, HttpMethod,
+    OutlierRule, RequestBody, RetryCase, RetryRule, Rng, UpstreamEndpoint, UpstreamForwarder,
+    UpstreamProtocol, UpstreamTarget,
 };
 use tokio::time::Instant;
 use tower::Service;
@@ -284,6 +293,7 @@ pub struct HyperUpstreamForwarder {
     slots: SharedMap<EndpointKey, EndpointSlot>,
     registry: Arc<Registry>,
     zones: ZoneTally,
+    router: Option<UpstreamEndpoint>,
 }
 
 /// The request as every attempt sends it, apart from its endpoint and its body.
@@ -323,7 +333,33 @@ impl HyperUpstreamForwarder {
             slots: SharedMap::new(),
             registry: Registry::new(),
             zones: ZoneTally::default(),
+            router: None,
         }
+    }
+
+    /// The same forwarder that sends the requests of federated routes to the router at `address`,
+    /// `GATEWAY_ROUTER_URL`; without one they have no endpoint (Story 5.4 of issue #27).
+    #[must_use]
+    pub fn with_router(mut self, address: Option<SocketAddr>) -> Self {
+        self.router = address.map(|address| {
+            UpstreamEndpoint::new(EndpointParts {
+                address: address.ip().to_string(),
+                port: address.port(),
+                zone: None,
+                pod: None,
+                conditions: EndpointConditions::healthy(),
+            })
+        });
+        self
+    }
+
+    /// The endpoints offered to the requests of `target`: the router for a federated route, the
+    /// endpoints of the upstream's Service for any other.
+    fn offered(&self, target: &UpstreamTarget) -> Vec<UpstreamEndpoint> {
+        if target.federated() {
+            return self.router.iter().cloned().collect();
+        }
+        self.endpoints.offered(target.service())
     }
 
     /// Forwards the WebSocket upgrade of `request` to an endpoint of the upstream of `target`.
@@ -482,8 +518,7 @@ impl HyperUpstreamForwarder {
 
     fn record_error(&self, target: &UpstreamTarget, key: &str) {
         let offered: Vec<Arc<EndpointSlot>> = self
-            .endpoints
-            .offered(target.service())
+            .offered(target)
             .iter()
             .map(|endpoint| self.slot(endpoint))
             .collect();
@@ -519,7 +554,7 @@ impl HyperUpstreamForwarder {
         target: &UpstreamTarget,
         avoid: Option<&UpstreamEndpoint>,
     ) -> Vec<UpstreamEndpoint> {
-        let offered = self.endpoints.offered(target.service());
+        let offered = self.offered(target);
         let now = self.registry.now_ms();
         let healthy: Vec<UpstreamEndpoint> = offered
             .iter()
@@ -561,7 +596,7 @@ impl HyperUpstreamForwarder {
     /// The pooled client for the protocol and the connect timeout of `target`, built on first use.
     fn client(&self, target: &UpstreamTarget) -> Arc<UpstreamClient> {
         self.pooled(ClientKey {
-            http2: target.protocol() == UpstreamProtocol::H2c,
+            http2: protocol_of(target) == UpstreamProtocol::H2c,
             connect_ms: target.connect_timeout_ms(),
         })
     }
@@ -603,6 +638,16 @@ fn build_client(key: ClientKey) -> UpstreamClient {
     builder.build(timed)
 }
 
+/// The protocol spoken to the endpoints of `target`: HTTP/1.1 with keep-alive to the router of a
+/// federated route, whatever its upstream names, and the upstream's protocol otherwise.
+const fn protocol_of(target: &UpstreamTarget) -> UpstreamProtocol {
+    if target.federated() {
+        UpstreamProtocol::Http1
+    } else {
+        target.protocol()
+    }
+}
+
 /// The key of an endpoint in the in-flight counts.
 fn endpoint_key(endpoint: &UpstreamEndpoint) -> String {
     format!("{}:{}", endpoint.address(), endpoint.port())
@@ -627,7 +672,7 @@ impl Template {
         Self {
             method: parts.method,
             uri: parts.uri,
-            version: match target.protocol() {
+            version: match protocol_of(target) {
                 UpstreamProtocol::Http1 => Version::HTTP_11,
                 UpstreamProtocol::H2c => Version::HTTP_2,
             },

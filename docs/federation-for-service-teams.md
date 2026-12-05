@@ -29,8 +29,9 @@ Issue #27 delivers the federated graph in stories. The IAM side, which is everyt
 | Subgraph registration (`PUT /api/subgraphs/{service}`, `registerSubgraph`) | available |
 | Publication of the supergraph and of trusted documents in the policy state | available |
 | Trusted-document registry (`PUT /api/trusted-documents/{hash}`) and the route flags `federated` and `trustedDocumentsOnly` | available as stored configuration |
-| Authorization of federated operations against the supergraph at the gateway | decision logic available (Stories 5.2 and 5.3); applied to `POST /graphql` with Story 5.4 |
-| Routing of federated requests to the Hive Router sidecar | planned: Stories 3.9, 5.4, 5.5 and 9.1 |
+| Authorization of federated operations against the supergraph at the gateway | available on federated routes (Stories 5.2 to 5.4) |
+| Routing of federated requests to the Hive Router sidecar | gateway side available (`GATEWAY_ROUTER_URL`, Stories 3.9 and 5.4); the router sidecar in the stack is planned: Stories 5.5 and 9.1 |
+| Federated subscriptions | not served: refused 403 `unknown_operation` (Story 5.4) |
 | Persisted-query hashes and the refusal of inline documents on `trustedDocumentsOnly` routes | planned: Story 7.5 |
 | Authorization plan cache, router bypass and edge compression | planned: Epic 8 |
 | Router-to-subgraph pooling and `trafficDistribution: PreferClose` on IAM's own Service | planned: Story 9.3 |
@@ -259,14 +260,18 @@ Each item holds `code`, `coordinate` (a type such as `Role`, a field such as `Pr
 
 ## Authorization keys of a federated field
 
-Activation creates the keys `gql:{service}:{Type}.{field}` of every field of the SDL; roles grant them with `PUT /api/roles/{id}/permissions` like any other key. On a federated route the gateway decides the whole request before any subgraph is called (Stories 5.2 and 5.3, ADR 0034; the route is served from Story 5.4):
+Activation creates the keys `gql:{service}:{Type}.{field}` of every field of the SDL; roles grant them with `PUT /api/roles/{id}/permissions` like any other key. On a federated route the gateway decides the whole request before any subgraph is called, and forwards an allowed request to its router sidecar at `GATEWAY_ROUTER_URL` (Stories 5.2 to 5.4, ADR 0034):
 
 - Every selected coordinate needs `gql:{owner}:{Type}.{field}` of every subgraph that owns it. A `@shareable` field or an entity key field owned by several subgraphs needs the key of each of them, so a role that reads `Project.id` from `core` and `reporting` holds `gql:core:Project.id` and `gql:reporting:Project.id`.
 - Root fields owned by `iam` are decided by IAM's access guard, as on IAM's own GraphQL route. Fields of an IAM entity below the root (`Role.name` reached through `Project.ownerRole`) need no key at the gateway: IAM's entity resolver decides them.
-- Introspection needs `gql:{service}:__introspection` for every subgraph service.
+- Introspection needs `gql:{service}:__introspection` for every subgraph service, `gql:iam:__introspection` included. Unlike IAM's own GraphQL route, which the rule table of IAM's access guard decides, a holder of every subgraph's `__introspection` key may introspect the federated schema.
+- A key is sensitive or always audited when any catalogue entry of its owner for that key carries the mark, whether the entry has a return type or not and whatever active version it belongs to, so a mark is never dropped. A field whose owner has no catalogue entry for its key is refused as `unknown_operation`. When `iam` shares a field below the root with a service, the marks of IAM's catalogue entries for that field also apply to the service's key; without an IAM entry they add nothing.
+- A field selected through an interface or a union (`node { secret }`, or a fragment on the interface) also carries the marks of the same field of every possible type, so a wildcard never covers `Node.secret` when an owner marks `Project.secret` sensitive.
 - `_entities` and `_service` are not part of the federated API schema and are refused, like any field the supergraph does not define, as `unknown_operation`.
 - The document limits of the GraphQL routes apply (depth 15, 500 fields, 50 aliases, 100 fragments), and the access-decision log names each missing key, for example `gql:stub:Project.name`.
-- A deny answers 403 `application/problem+json` `/problems/permission_missing` for the whole request, and no subgraph is called. A stale snapshot answers 503 `iam_stale`.
+- A deny answers 403 `application/problem+json` `/problems/permission_missing` for the whole request, and no subgraph is called. A stale snapshot answers 503 `iam_stale`, and a snapshot without a supergraph answers 403 `/problems/unknown_service`.
+- A request without a valid token answers 401 and the router is not called; the rate limits (429) and the body limit of the route (413) apply as on every GraphQL route. The router receives the original body, the `X-IAM-*` principal headers and, because the route's upstream sets `forwardCredentials`, the `Authorization` header.
+- Subscriptions are not served on a federated route, because the gateway could not decide an open federated subscription again after a grant is revoked: an operation that selects a `Subscription` field and any request to a federated route also flagged `streaming` answer 403 `/problems/unknown_operation`, and a subscription socket is never opened (its `GET` upgrade answers 405). Without `GATEWAY_ROUTER_URL` an allowed request answers 502.
 
 Keep the sensitive and always-audit marks of the catalogue (`@iamSensitive`, `@iamAuditAlways`) on the fields that need them: they mark the same `gql:` keys that the federated check requires.
 

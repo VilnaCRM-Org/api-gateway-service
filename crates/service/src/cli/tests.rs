@@ -696,6 +696,28 @@ fn the_supergraph_file_flag_is_bound_to_its_variable_and_hides_its_value() {
 }
 
 #[test]
+fn the_router_url_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_router_url")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_ROUTER_URL");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-router-url", "http://127.0.0.1:4000"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(
+        args.gateway_router_url.as_deref(),
+        Some("http://127.0.0.1:4000")
+    );
+}
+
+#[test]
 fn the_proxy_protocol_flag_is_bound_to_its_variable_and_hides_its_value() {
     let command = Cli::command();
     let gateway = command.find_subcommand("gateway").unwrap();

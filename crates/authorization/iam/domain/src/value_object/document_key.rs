@@ -2,6 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
+use crate::state::key::ChunkId;
 use crate::value_object::log_epoch::LogEpoch;
 use crate::value_object::policy_digest_value::PolicyDigestValue;
 use crate::value_object::policy_epoch::PolicyEpoch;
@@ -10,6 +11,9 @@ use crate::value_object::policy_version::PolicyVersion;
 /// What besides the version tells two catalogues of one version apart: the epoch of the log and
 /// the digest of the state.
 type Stamp = Option<(LogEpoch, PolicyDigestValue)>;
+
+/// What sets the keys of supergraph analyses apart from those of catalogue analyses.
+const SUPERGRAPH_SCOPE: &str = "supergraph";
 
 /// A 128-bit hash of the document, the operation name and the catalogue version.
 ///
@@ -41,6 +45,30 @@ impl DocumentKey {
             epoch.version(),
             Some((epoch.log_epoch(), epoch.digest())),
         )
+    }
+
+    /// The key of `document` analysed for `operation_name` against the supergraph whose hash is
+    /// `supergraph` (Story 5.4 of issue #27).
+    ///
+    /// The federated type graph is a function of the supergraph text alone, so its hash is the
+    /// whole stamp: a snapshot that changes the policy but keeps the supergraph keeps the
+    /// analysed documents, and a new supergraph never reads an analysis of the old one.
+    #[must_use]
+    pub fn in_supergraph(
+        document: &str,
+        operation_name: Option<&str>,
+        supergraph: &ChunkId,
+    ) -> Self {
+        let half = |seed: u8| {
+            let mut hasher = DefaultHasher::new();
+            seed.hash(&mut hasher);
+            SUPERGRAPH_SCOPE.hash(&mut hasher);
+            document.hash(&mut hasher);
+            operation_name.hash(&mut hasher);
+            supergraph.as_str().hash(&mut hasher);
+            hasher.finish()
+        };
+        Self((u128::from(half(0)) << 64) | u128::from(half(1)))
     }
 
     fn stamped(

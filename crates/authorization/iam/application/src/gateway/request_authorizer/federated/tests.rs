@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -26,7 +27,7 @@ use crate::gateway::graphql_request::{
 use crate::gateway::request_authorizer::{
     Authorization, GraphQlAuthorization, RequestAuthorizer, RouteRequest, TracedAuthorization,
 };
-use crate::gateway::snapshot_reads::FederatedTypeGraphCache;
+use crate::gateway::snapshot_reads::{FederatedTypeGraph, FederatedTypeGraphCache};
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
 const STUB_AND_IAM: &str =
@@ -74,6 +75,7 @@ type Mutation @join__type(graph: BILLING) {
 
 interface Node @join__type(graph: BILLING) @join__type(graph: STUB) {
   id: ID!
+  secret: String
 }
 
 type Orphan {
@@ -86,6 +88,7 @@ type Project implements Node @join__type(graph: BILLING, key: "id") @join__type(
   budget: Int @join__field(graph: BILLING)
   id: ID!
   name: String! @join__field(graph: STUB)
+  secret: String @join__field(graph: STUB)
 }
 
 type Query @join__type(graph: BILLING) @join__type(graph: STUB) {
@@ -153,13 +156,74 @@ fn bare(grants: &[&str]) -> GatewaySnapshot {
         .with_catalogue(ServiceName::new("iam").unwrap(), iam_catalogue())
 }
 
+/// The unmarked catalogue entry of `key`, without type information.
+fn unmarked(key: String) -> CatalogueEntryState {
+    CatalogueEntryState::untyped(key, [false, false])
+}
+
+/// `snapshot` with the supergraph `text` and, for every subgraph but `iam`, a catalogue of one
+/// unmarked entry per field it owns; `edit` then changes the catalogue of the stub service.
+fn published(
+    snapshot: GatewaySnapshot,
+    hash: &str,
+    text: &str,
+    edit: impl FnOnce(&mut Vec<CatalogueEntryState>),
+) -> GatewaySnapshot {
+    published_with(snapshot, hash, text, |catalogues| {
+        edit(catalogue_of(catalogues, "stub"));
+    })
+}
+
+/// The catalogues of the subgraph services, by service.
+type Catalogues = BTreeMap<ServiceName, Vec<CatalogueEntryState>>;
+
+/// The catalogue of `service` in `catalogues`, created empty when it has none.
+fn catalogue_of<'a>(
+    catalogues: &'a mut Catalogues,
+    service: &str,
+) -> &'a mut Vec<CatalogueEntryState> {
+    catalogues
+        .entry(ServiceName::new(service).unwrap())
+        .or_default()
+}
+
+/// [`published`] with `edit` applied to the catalogues of every service: a catalogue of `iam` that
+/// `edit` adds replaces the one of `snapshot`, and a service that `edit` removes has none.
+fn published_with(
+    snapshot: GatewaySnapshot,
+    hash: &str,
+    text: &str,
+    edit: impl FnOnce(&mut Catalogues),
+) -> GatewaySnapshot {
+    let mut catalogues = Catalogues::new();
+    if let Ok(graph) = FederatedTypeGraph::parse(ChunkId::new(hash).unwrap(), text) {
+        for (coordinate, _field) in graph.types().fields() {
+            for owner in graph.field(coordinate).unwrap().owners() {
+                let key = coordinate.permission_key(owner).to_string();
+                catalogues
+                    .entry(owner.clone())
+                    .or_default()
+                    .push(unmarked(key));
+            }
+        }
+    }
+    catalogues.remove(&ServiceName::new("iam").unwrap());
+    edit(&mut catalogues);
+    let snapshot = catalogues
+        .into_iter()
+        .fold(snapshot, |snapshot, (service, entries)| {
+            snapshot.with_catalogue(service, entries)
+        });
+    snapshot.with_supergraph(PublishedSupergraph {
+        hash: ChunkId::new(hash).unwrap(),
+        text: Arc::from(text),
+    })
+}
+
 /// The snapshot with `grants` and the supergraph `text`.
 fn snapshot_over(text: &str, grants: &[&str]) -> Arc<dyn PolicySnapshot> {
     let hash = if text == SHARED { "b2" } else { "a1" };
-    Arc::new(bare(grants).with_supergraph(PublishedSupergraph {
-        hash: ChunkId::new(hash).unwrap(),
-        text: Arc::from(text),
-    }))
+    Arc::new(published(bare(grants), hash, text, |_stub| ()))
 }
 
 /// The typed entries of the stub service: `Project.name` is sensitive and `Query.projects` is
@@ -178,16 +242,17 @@ fn stub_catalogue() -> Vec<CatalogueEntryState> {
     ]
 }
 
+/// The snapshot with `grants`, the golden supergraph and the catalogue of the stub service with
+/// `entries` added to its unmarked entries.
+fn snapshot_marking(grants: &[&str], entries: Vec<CatalogueEntryState>) -> Arc<dyn PolicySnapshot> {
+    Arc::new(published(bare(grants), "c3", STUB_AND_IAM, |stub| {
+        stub.extend(entries);
+    }))
+}
+
 /// The snapshot with `grants`, the golden supergraph and the marked catalogue of the stub service.
 fn marked_snapshot(grants: &[&str]) -> Arc<dyn PolicySnapshot> {
-    Arc::new(
-        bare(grants)
-            .with_catalogue(ServiceName::new("stub").unwrap(), stub_catalogue())
-            .with_supergraph(PublishedSupergraph {
-                hash: ChunkId::new("c3").unwrap(),
-                text: Arc::from(STUB_AND_IAM),
-            }),
-    )
+    snapshot_marking(grants, stub_catalogue())
 }
 
 /// The snapshot with `grants` and the golden supergraph.
@@ -823,4 +888,245 @@ async fn a_closed_audit_gate_refuses_a_field_that_its_owner_always_audits() {
 
     assert_eq!(refused, (Authorization::AuditUnavailable, Vec::new()));
     assert_eq!(served, (allowed(), Vec::new()));
+}
+
+const PROJECT_NAME: &str = "{ projects { name } }";
+
+const NODE_SECRET: &str = "{ node(id: \"1\") { secret } }";
+
+/// The catalogue entry of `key` with the marks `[sensitive, audit_always]`, typed `return_type`
+/// or untyped.
+fn entry(key: &str, return_type: Option<&str>, marks: [bool; 2]) -> CatalogueEntryState {
+    CatalogueEntryState {
+        return_type: return_type.map(str::to_owned),
+        ..CatalogueEntryState::untyped(key.to_owned(), marks)
+    }
+}
+
+#[tokio::test]
+async fn a_wildcard_never_covers_a_sensitive_field_whose_entry_carries_no_return_type() {
+    let marks = vec![entry("gql:stub:Project.name", None, [true, false])];
+    let wildcard = snapshot_marking(&["gql:stub:*"], marks.clone());
+    let explicit = snapshot_marking(&["gql:stub:*", "gql:stub:Project.name"], marks);
+    let authorizer = federated();
+    let document = "{ projects { name } }";
+
+    let with_wildcard = decide_with(&authorizer, &wildcard, document).await;
+    let with_explicit = decide_with(&authorizer, &explicit, document).await;
+
+    assert_eq!(
+        with_wildcard,
+        (
+            denied(DecisionReason::PermissionMissing),
+            vec!["gql:stub:Project.name".to_owned()]
+        )
+    );
+    assert_eq!(with_explicit, (allowed(), Vec::new()));
+}
+
+#[tokio::test]
+async fn a_mark_on_one_active_version_of_a_key_is_kept() {
+    let versions = vec![
+        entry("gql:stub:Project.name", Some("String"), [false, false]),
+        entry("gql:stub:Project.name", Some("String"), [true, false]),
+    ];
+
+    let decided = decide(
+        &snapshot_marking(&["gql:stub:*"], versions),
+        "{ projects { name } }",
+    )
+    .await;
+
+    assert_eq!(
+        decided,
+        (
+            denied(DecisionReason::PermissionMissing),
+            vec!["gql:stub:Project.name".to_owned()]
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_closed_audit_gate_refuses_an_always_audited_field_whose_entry_carries_no_return_type() {
+    let snapshot = snapshot_marking(
+        &["gql:stub:*"],
+        vec![entry("gql:stub:Project.name", None, [false, true])],
+    );
+    let document = "{ projects { name } }";
+
+    let refused = decide_with(&gated(false), &snapshot, document).await;
+    let served = decide_with(&gated(true), &snapshot, document).await;
+
+    assert_eq!(refused, (Authorization::AuditUnavailable, Vec::new()));
+    assert_eq!(served, (allowed(), Vec::new()));
+}
+
+/// Removes `key` from the catalogue of the stub service.
+fn drop_stub_key(catalogues: &mut Catalogues, key: &str) {
+    catalogue_of(catalogues, "stub").retain(|entry| entry.key != key);
+}
+
+fn drop_project_name(catalogues: &mut Catalogues) {
+    drop_stub_key(catalogues, "gql:stub:Project.name");
+}
+
+fn empty_stub_catalogue(catalogues: &mut Catalogues) {
+    catalogue_of(catalogues, "stub").clear();
+}
+
+fn no_stub_catalogue(catalogues: &mut Catalogues) {
+    catalogues.remove(&ServiceName::new("stub").unwrap());
+}
+
+fn drop_project_secret(catalogues: &mut Catalogues) {
+    drop_stub_key(catalogues, "gql:stub:Project.secret");
+}
+
+#[rstest::rstest]
+#[case::no_entry_for_the_key(STUB_AND_IAM, PROJECT_NAME, drop_project_name)]
+#[case::empty_catalogue(STUB_AND_IAM, PROJECT_NAME, empty_stub_catalogue)]
+#[case::no_catalogue_at_all(STUB_AND_IAM, PROJECT_NAME, no_stub_catalogue)]
+#[case::no_entry_for_a_possible_type(SHARED, NODE_SECRET, drop_project_secret)]
+#[tokio::test]
+async fn a_field_without_an_entry_in_its_owners_catalogue_is_an_unknown_operation(
+    #[case] text: &str,
+    #[case] document: &str,
+    #[case] edit: fn(&mut Catalogues),
+) {
+    let grants = ["gql:stub:*", "gql:billing:*"];
+    let snapshot: Arc<dyn PolicySnapshot> =
+        Arc::new(published_with(bare(&grants), "a1", text, edit));
+
+    let decided = decide(&snapshot, document).await;
+
+    assert_eq!(
+        decided,
+        (denied(DecisionReason::UnknownOperation), Vec::new())
+    );
+}
+
+#[rstest::rstest]
+#[case::interface_field("{ node(id: \"1\") { secret } }")]
+#[case::fragment_on_the_interface("{ node(id: \"1\") { ...N } } fragment N on Node { secret }")]
+#[tokio::test]
+async fn a_selection_through_an_interface_carries_the_marks_of_its_implementations(
+    #[case] document: &str,
+) {
+    let snapshot: Arc<dyn PolicySnapshot> = Arc::new(published(
+        bare(&["gql:stub:*", "gql:billing:*"]),
+        "b2",
+        SHARED,
+        |stub| stub.push(entry("gql:stub:Project.secret", None, [true, false])),
+    ));
+
+    let decided = decide(&snapshot, document).await;
+
+    assert_eq!(
+        decided,
+        (
+            denied(DecisionReason::PermissionMissing),
+            vec![
+                "gql:billing:Node.secret".to_owned(),
+                "gql:stub:Node.secret".to_owned()
+            ]
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_selection_through_an_interface_needs_no_more_than_its_keys_when_no_mark_applies() {
+    let snapshot = snapshot_over(SHARED, &["gql:stub:*", "gql:billing:*"]);
+
+    let decided = decide(&snapshot, "{ node(id: \"1\") { secret } }").await;
+
+    assert_eq!(decided, (allowed(), Vec::new()));
+}
+
+#[rstest::rstest]
+#[case::enforce(EnforcementMode::Enforce, denied(DecisionReason::PermissionMissing))]
+#[case::audit(
+    EnforcementMode::Audit,
+    Authorization::WouldDeny(DecisionReason::PermissionMissing)
+)]
+#[tokio::test]
+async fn a_guard_denial_still_logs_the_missing_keys_of_the_services(
+    #[case] mode: EnforcementMode,
+    #[case] expected: Authorization,
+) {
+    let decided = decide_operations(
+        &federated(),
+        &snapshot(&["gql:stub:Query.projects"]),
+        mode,
+        &[named("{ roles { id name } }", None)],
+    )
+    .await;
+
+    let traced = traced(decided);
+    assert_eq!(traced.authorization, expected);
+    assert_eq!(traced.denied, ["gql:stub:Role.id"]);
+}
+
+#[tokio::test]
+async fn a_possible_type_without_the_field_of_its_interface_is_an_unknown_operation() {
+    let text = SHARED.replace("  secret: String @join__field(graph: STUB)\n", "");
+    let snapshot: Arc<dyn PolicySnapshot> = Arc::new(published(
+        bare(&["gql:stub:*", "gql:billing:*"]),
+        "e5",
+        &text,
+        |stub| stub.push(entry("gql:stub:Project.secret", None, [true, false])),
+    ));
+
+    let decided = decide(&snapshot, NODE_SECRET).await;
+
+    assert_eq!(
+        decided,
+        (denied(DecisionReason::UnknownOperation), Vec::new())
+    );
+}
+
+/// A supergraph of `iam` and the stub service that share the entity `User` and its field `email`.
+fn shared_with_iam() -> String {
+    let header = SHARED.split("type Mutation").next().unwrap();
+    let header = header.replace("  mutation: Mutation\n", "").replace(
+        "BILLING @join__graph(name: \"billing\", url: \"http://billing:8080/graphql\")",
+        "IAM @join__graph(name: \"iam\", url: \"http://iam:8080/graphql\")",
+    );
+    format!(
+        "{header}type Query @join__type(graph: IAM) @join__type(graph: STUB) {{
+  me: User @join__field(graph: STUB)
+}}
+
+type User @join__type(graph: IAM, key: \"id\") @join__type(graph: STUB, key: \"id\") {{
+  email: String @join__field(graph: IAM) @join__field(graph: STUB)
+  id: ID!
+}}
+"
+    )
+}
+
+#[tokio::test]
+async fn a_field_shared_with_iam_carries_the_marks_of_the_iam_catalogue() {
+    let text = shared_with_iam();
+    let marked = |catalogues: &mut Catalogues| {
+        let iam = catalogue_of(catalogues, "iam");
+        iam.extend(iam_catalogue());
+        iam.push(entry("gql:iam:User.email", Some("String"), [true, false]));
+    };
+    let wildcard: Arc<dyn PolicySnapshot> =
+        Arc::new(published_with(bare(&["gql:stub:*"]), "f6", &text, marked));
+    let without_iam_entry: Arc<dyn PolicySnapshot> =
+        Arc::new(published(bare(&["gql:stub:*"]), "f6", &text, |_stub| ()));
+    let document = "{ me { email } }";
+
+    let with_wildcard = decide(&wildcard, document).await;
+    let unmarked = decide(&without_iam_entry, document).await;
+
+    assert_eq!(
+        with_wildcard,
+        (
+            denied(DecisionReason::PermissionMissing),
+            vec!["gql:stub:User.email".to_owned()]
+        )
+    );
+    assert_eq!(unmarked, (allowed(), Vec::new()));
 }

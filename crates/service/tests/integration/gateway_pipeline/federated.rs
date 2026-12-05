@@ -1,0 +1,613 @@
+//! The federated route of the pipeline (Story 5.4 of issue #27, ADR 0034) in process, with the
+//! production [`HyperUpstreamForwarder`] and a fake router on a loopback socket: a request is
+//! authenticated, limited and decided against the snapshot supergraph before the router is called,
+//! and an allowed one reaches the router with its original body, the principal headers and the
+//! `Authorization` header, over a connection that later requests reuse.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, State};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, UPGRADE};
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::post;
+use http_body_util::BodyExt as _;
+use iam_application::{
+    EndpointDirectory, FreshnessState, GraphQlRequestAnalyzer, ParseBudgetSettings,
+    RequestAuthorizer, ZoneSource,
+};
+use iam_domain::freshness::proof::FreshnessProof;
+use iam_domain::{
+    AccessTokenVerifier, AssignmentScope, AssignmentState, BootClock as _, BootInstant,
+    CatalogueEntryState, ChunkId, CompiledRoleSet, DocumentCache, FreshnessRule, GrantStatus,
+    HttpMethod, PermissionGrant, PolicyVersion, PolicyView, PublishedSupergraph, RevocationView,
+    RoleId, RouteFlag, RouteFlags, RouteState, ServiceName, SessionId, SubjectRef, TokenMemo,
+    TokenRepository, UpstreamState, WatchTarget,
+};
+use iam_infrastructure::{
+    CachingTokenRepository, DocumentCacheSettings, MokaDocumentCache, MokaTokenMemo,
+    SnapshotRevocationView, TokenMemoSettings,
+};
+use service::bootstrap::gateway::pipeline::{
+    Forwarder, Pipeline, TYPE_PERMISSION_MISSING, TYPE_UNKNOWN_OPERATION, TYPE_UNKNOWN_SERVICE,
+    UnauditedCommands, router,
+};
+use service::bootstrap::gateway::streams::{StreamSettings, Streams};
+use service::bootstrap::gateway::upstream::HyperUpstreamForwarder;
+use shared_domain::{Clock, CommandBus, Uuid};
+use test_support::boot_clock::FakeBootClock;
+use test_support::clock::FixedClock;
+use test_support::gateway_snapshot::{CountingPolicyView, GatewaySnapshot};
+use test_support::id::SequenceUuidGenerator;
+use test_support::rng::FakeRng;
+use test_support::route::{route, route_draft};
+use test_support::seed::TestRng;
+use test_support::upstream::upstream_forwarding;
+use tokio::net::TcpListener;
+use tower::ServiceExt as _;
+
+use super::{GOOD, HARD_BOUND, HOST, NOW, OTHER, REVOKED, ROLE, USER, at, verifier};
+
+/// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
+const STUB_AND_IAM: &str = include_str!(
+    "../../../../authorization/iam/domain/src/federation/supergraph/fixtures/stub-and-iam.graphql"
+);
+
+/// A supergraph with a subscription root.
+const EVERY_KIND: &str = include_str!(
+    "../../../../authorization/iam/domain/src/federation/supergraph/fixtures/every-kind.graphql"
+);
+
+/// The body limit of the federated routes: 64 KiB.
+const LIMIT: i64 = 65_536;
+
+/// The query that `USER` may send: the stub's root field and a stub field below it.
+const QUERY: &str = "{ projects { name } }";
+
+/// What the fake router saw of one request.
+#[derive(Debug, Clone)]
+struct Call {
+    peer: SocketAddr,
+    path: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+/// The requests the fake router received, in order.
+#[derive(Debug, Clone, Default)]
+struct Calls(Arc<Mutex<Vec<Call>>>);
+
+impl Calls {
+    fn all(&self) -> Vec<Call> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+async fn record(
+    State(calls): State<Calls>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request<Body>,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = body.collect().await.unwrap().to_bytes();
+    calls
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(Call {
+            peer,
+            path: parts.uri.path().to_owned(),
+            headers: parts.headers,
+            body,
+        });
+    (
+        StatusCode::OK,
+        [(CONTENT_TYPE, "application/json")],
+        r#"{"data":{"projects":[]}}"#,
+    )
+        .into_response()
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an integration test serves its fake router on a free loopback port"
+)]
+async fn bound() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").await.unwrap()
+}
+
+/// Serves the fake router and returns its address with the calls it records.
+async fn fake_router() -> (SocketAddr, Calls) {
+    let calls = Calls::default();
+    let app = Router::new()
+        .route("/graphql", post(record))
+        .with_state(calls.clone());
+    let listener = bound().await;
+    let address = listener.local_addr().unwrap();
+    drop(tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    }));
+    (address, calls)
+}
+
+/// The route draft `POST {path}` of the service `federation` on `upstream`, flagged `flags`.
+fn federated_route(
+    rng: &mut TestRng,
+    path: &str,
+    upstream: &UpstreamState,
+    flags: RouteFlags,
+) -> RouteState {
+    let mut draft = route_draft(HOST, path, &[HttpMethod::Post], "federation", upstream.id);
+    draft.flags = flags
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
+    draft.body_limit = LIMIT;
+    RouteState::of(route(rng, &draft).parts())
+}
+
+/// The catalogue of the stub service: the fields the scenarios select.
+fn stub_catalogue() -> Vec<CatalogueEntryState> {
+    let field = |key: &str, return_type: &str| CatalogueEntryState {
+        key: key.to_owned(),
+        sensitive: false,
+        audit_always: false,
+        return_type: Some(return_type.to_owned()),
+        possible_types: Vec::new(),
+    };
+    vec![
+        field("gql:stub:Query.projects", "Project"),
+        field("gql:stub:Project.id", "ID"),
+        field("gql:stub:Project.name", "String"),
+        field("gql:stub:Subscription.projectChanged", "Project"),
+    ]
+}
+
+/// The snapshot of the federated routes `POST /graphql`, `POST /anon/graphql` (also flagged
+/// `anonymous`) and `POST /stream/graphql` (also flagged `streaming`) on the upstream `router`,
+/// which forwards credentials, with the supergraph `supergraph` when there is one. `USER` holds
+/// `gql:stub:*`; the session `session-revoked` is revoked.
+fn snapshot(supergraph: Option<(&str, &str)>) -> GatewaySnapshot {
+    let mut rng = TestRng::from_env();
+    let sidecar =
+        UpstreamState::of(upstream_forwarding(&mut rng, "router", "federation", true).parts());
+    let none = RouteFlags::default();
+    let routes = [
+        federated_route(&mut rng, "/graphql", &sidecar, none),
+        federated_route(
+            &mut rng,
+            "/anon/graphql",
+            &sidecar,
+            none.with(RouteFlag::Anonymous, true),
+        ),
+        federated_route(
+            &mut rng,
+            "/stream/graphql",
+            &sidecar,
+            none.with(RouteFlag::Streaming, true),
+        ),
+    ];
+    let role = RoleId::parse(ROLE).unwrap();
+    let granted = CompiledRoleSet::compile([(
+        PermissionGrant::parse("gql:stub:*").unwrap(),
+        GrantStatus::Active,
+    )]);
+    let mut snapshot = GatewaySnapshot::at(PolicyVersion::new(7).unwrap())
+        .with_upstream(sidecar)
+        .with_catalogue(ServiceName::new("stub").unwrap(), stub_catalogue())
+        .with_assignments(
+            SubjectRef::user(Uuid::parse(USER).unwrap()),
+            vec![AssignmentState {
+                role,
+                scope: AssignmentScope::Global,
+                expires_at_micros: None,
+            }],
+        )
+        .with_role_set(role, granted)
+        .with_revoked_session(SessionId::new("session-revoked").unwrap());
+    for state in routes {
+        snapshot = snapshot.with_route(state);
+    }
+    match supergraph {
+        Some((hash, text)) => snapshot.with_supergraph(PublishedSupergraph {
+            hash: ChunkId::new(hash).unwrap(),
+            text: Arc::from(text),
+        }),
+        None => snapshot,
+    }
+}
+
+/// The production forwarder: no upstream has an endpoint, and federated routes go to the router
+/// at `router` when there is one.
+fn forwarder(router: Option<SocketAddr>) -> Arc<HyperUpstreamForwarder> {
+    let directory = EndpointDirectory::new(ZoneSource {
+        peers: WatchTarget {
+            namespace: "platform".to_owned(),
+            service: "iam-gateway-peers".to_owned(),
+        },
+        pod: None,
+        explicit: None,
+    });
+    Arc::new(
+        HyperUpstreamForwarder::new(directory.view(), true, Arc::new(FakeRng::seeded(1)))
+            .with_router(router),
+    )
+}
+
+/// The gateway under test with the boot clock its freshness runs on.
+struct Gateway {
+    router: Router,
+    boot: Arc<FakeBootClock>,
+}
+
+/// The tokens of the gateway: the verifier double of the pipeline tests over `policy`.
+fn tokens(policy: &Arc<dyn PolicyView>, clock: &Arc<dyn Clock>) -> Arc<CachingTokenRepository> {
+    let verifier: Arc<dyn AccessTokenVerifier> = Arc::new(verifier());
+    let memo: Arc<dyn TokenMemo> = Arc::new(MokaTokenMemo::new(
+        TokenMemoSettings {
+            capacity: 1_000,
+            max_ttl: Duration::from_mins(5),
+        },
+        Arc::clone(clock),
+    ));
+    let revocations: Arc<dyn RevocationView> =
+        Arc::new(SnapshotRevocationView::new(Arc::clone(policy)));
+    Arc::new(CachingTokenRepository::new(verifier, memo, revocations))
+}
+
+/// The pipeline over `state` that forwards through `forwarder`, with the parse budget `budget`.
+fn gateway_over(
+    state: GatewaySnapshot,
+    forwarder: Arc<Forwarder>,
+    budget: ParseBudgetSettings,
+) -> Gateway {
+    let view = Arc::new(CountingPolicyView::serving(state));
+    let boot = Arc::new(FakeBootClock::starting_at(BootInstant::from_elapsed(
+        Duration::from_secs(100),
+    )));
+    let freshness = Arc::new(FreshnessState::new(
+        FreshnessRule::new(HARD_BOUND, Duration::from_secs(2)),
+        Arc::<FakeBootClock>::clone(&boot),
+    ));
+    freshness.attach(
+        FreshnessProof {
+            taken_at: boot.now(),
+            watermark: 1,
+        },
+        PolicyVersion::new(7).unwrap(),
+    );
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock::at(at(NOW)));
+    let policy: Arc<dyn PolicyView> = view;
+    let tokens = tokens(&policy, &clock);
+    let token_port: Arc<dyn TokenRepository> = Arc::<CachingTokenRepository>::clone(&tokens);
+    let commands: Arc<dyn CommandBus> = Arc::new(UnauditedCommands);
+    let cache: Arc<dyn DocumentCache> = Arc::new(MokaDocumentCache::new(DocumentCacheSettings {
+        capacity_bytes: 1 << 20,
+        time_to_idle: Duration::from_mins(1),
+    }));
+    let authorizer = RequestAuthorizer::new(
+        token_port,
+        Arc::clone(&clock),
+        Arc::new(SequenceUuidGenerator::starting_at(1)),
+        commands,
+    )
+    .with_graphql(Arc::new(GraphQlRequestAnalyzer::new(cache, budget)));
+    let streams = Streams::new(
+        StreamSettings {
+            idle_timeout: Duration::from_mins(5),
+            per_subject: 8,
+        },
+        Arc::clone(&clock),
+    );
+    let pipeline = Pipeline::new(policy, freshness, tokens, Arc::new(authorizer), forwarder)
+        .with_streams(streams);
+    Gateway {
+        router: router(pipeline),
+        boot,
+    }
+}
+
+/// The gateway over the golden supergraph, forwarding to the fake router.
+async fn routed() -> (Gateway, Calls) {
+    let (address, calls) = fake_router().await;
+    let gateway = gateway_over(
+        snapshot(Some(("a1", STUB_AND_IAM))),
+        forwarder(Some(address)),
+        ParseBudgetSettings::default(),
+    );
+    (gateway, calls)
+}
+
+fn envelope(document: &str) -> String {
+    serde_json::json!({ "query": document }).to_string()
+}
+
+/// `POST {path}` with the envelope of `document` and the bearer `token`, when there is one.
+fn graphql(path: &str, token: Option<&str>, document: &str) -> Request<Body> {
+    let mut builder = Request::post(path)
+        .header("host", HOST)
+        .header(CONTENT_TYPE, "application/json")
+        .header("x-iam-subject", "spoofed");
+    if let Some(token) = token {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
+    }
+    builder.body(Body::from(envelope(document))).unwrap()
+}
+
+async fn send(gateway: &Gateway, request: Request<Body>) -> Response {
+    gateway.router.clone().oneshot(request).await.unwrap()
+}
+
+/// The status, the content type and the problem `type` of a refusal.
+async fn refusal(response: Response) -> (StatusCode, String, String) {
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let document: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let kind = document["type"].as_str().unwrap_or_default().to_owned();
+    (status, content_type, kind)
+}
+
+const PROBLEM: &str = "application/problem+json";
+
+// AC1, AC2
+
+#[tokio::test]
+async fn a_request_without_a_token_or_with_a_revoked_session_is_401_and_never_reaches_the_router() {
+    let (gateway, calls) = routed().await;
+
+    for token in [None, Some(REVOKED)] {
+        let (status, content_type, _kind) =
+            refusal(send(&gateway, graphql("/graphql", token, QUERY)).await).await;
+
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?}");
+        assert_eq!(content_type, PROBLEM);
+    }
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn the_anonymous_flag_does_not_lift_authentication_on_a_federated_route() {
+    let (gateway, calls) = routed().await;
+
+    let (status, _content_type, _kind) =
+        refusal(send(&gateway, graphql("/anon/graphql", None, QUERY)).await).await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(calls.all().is_empty());
+}
+
+// AC3
+
+#[tokio::test]
+async fn a_denied_operation_is_403_permission_missing_and_never_reaches_the_router() {
+    let (gateway, calls) = routed().await;
+
+    let refused = refusal(send(&gateway, graphql("/graphql", Some(OTHER), QUERY)).await).await;
+
+    assert_eq!(
+        refused,
+        (
+            StatusCode::FORBIDDEN,
+            PROBLEM.to_owned(),
+            TYPE_PERMISSION_MISSING.to_owned()
+        )
+    );
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn allowed_requests_reach_the_router_with_their_body_and_identity_over_one_reused_connection()
+{
+    let (gateway, calls) = routed().await;
+
+    for _ in 0..3 {
+        let response = send(&gateway, graphql("/graphql", Some(GOOD), QUERY)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], br#"{"data":{"projects":[]}}"#);
+    }
+
+    let seen = calls.all();
+    assert_eq!(seen.len(), 3);
+    let first = &seen[0];
+    assert_eq!(first.path, "/graphql");
+    assert_eq!(first.body, Bytes::from(envelope(QUERY)));
+    assert_eq!(first.headers["x-iam-subject"], USER);
+    assert_eq!(first.headers["x-iam-subject-kind"], "user");
+    assert_eq!(first.headers["x-iam-session"], "session-1");
+    assert_eq!(first.headers["x-iam-policy-version"], "7");
+    assert_eq!(first.headers[AUTHORIZATION], format!("Bearer {GOOD}"));
+    assert!(
+        seen.iter().all(|call| call.peer == first.peer),
+        "every request reuses the first pooled connection: {:?}",
+        seen.iter().map(|call| call.peer).collect::<Vec<_>>()
+    );
+}
+
+// AC4
+
+#[tokio::test]
+async fn a_snapshot_without_a_supergraph_is_403_unknown_service() {
+    let (address, calls) = fake_router().await;
+    let gateway = gateway_over(
+        snapshot(None),
+        forwarder(Some(address)),
+        ParseBudgetSettings::default(),
+    );
+
+    let refused = refusal(send(&gateway, graphql("/graphql", Some(GOOD), QUERY)).await).await;
+
+    assert_eq!(
+        refused,
+        (
+            StatusCode::FORBIDDEN,
+            PROBLEM.to_owned(),
+            TYPE_UNKNOWN_SERVICE.to_owned()
+        )
+    );
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_stale_snapshot_is_503_iam_stale() {
+    let (gateway, calls) = routed().await;
+    gateway.boot.advance(HARD_BOUND + Duration::from_secs(1));
+
+    let (status, content_type, kind) =
+        refusal(send(&gateway, graphql("/graphql", Some(GOOD), QUERY)).await).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(content_type, PROBLEM);
+    assert_eq!(kind, "/problems/iam_stale");
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_body_above_the_route_limit_is_413() {
+    let (gateway, calls) = routed().await;
+    let padding = " ".repeat(usize::try_from(LIMIT).unwrap());
+
+    let (status, content_type, _kind) = refusal(
+        send(
+            &gateway,
+            graphql("/graphql", Some(GOOD), &format!("{QUERY}{padding}")),
+        )
+        .await,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(content_type, PROBLEM);
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_subject_over_its_parse_budget_is_429_with_retry_after() {
+    let (address, calls) = fake_router().await;
+    let gateway = gateway_over(
+        snapshot(Some(("a1", STUB_AND_IAM))),
+        forwarder(Some(address)),
+        ParseBudgetSettings {
+            misses_per_second: 1,
+            bytes_per_second: 1_048_576,
+        },
+    );
+
+    let first = send(&gateway, graphql("/graphql", Some(GOOD), QUERY)).await;
+    let over = send(
+        &gateway,
+        graphql("/graphql", Some(GOOD), "{ projects { id } }"),
+    )
+    .await;
+
+    assert_eq!(first.status(), StatusCode::OK);
+    assert!(over.headers().contains_key("retry-after"));
+    let (status, content_type, _kind) = refusal(over).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(content_type, PROBLEM);
+    assert_eq!(calls.all().len(), 1);
+}
+
+#[tokio::test]
+async fn without_a_router_an_allowed_request_is_502() {
+    let gateway = gateway_over(
+        snapshot(Some(("a1", STUB_AND_IAM))),
+        forwarder(None),
+        ParseBudgetSettings::default(),
+    );
+
+    let (status, content_type, _kind) =
+        refusal(send(&gateway, graphql("/graphql", Some(GOOD), QUERY)).await).await;
+
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(content_type, PROBLEM);
+}
+
+// Federated subscriptions are refused (audit finding 4 of Story 5.3)
+
+#[tokio::test]
+async fn a_subscription_is_403_unknown_operation_even_when_the_supergraph_defines_it() {
+    let (address, calls) = fake_router().await;
+    let gateway = gateway_over(
+        snapshot(Some(("e5", EVERY_KIND))),
+        forwarder(Some(address)),
+        ParseBudgetSettings::default(),
+    );
+
+    let refused = refusal(
+        send(
+            &gateway,
+            graphql(
+                "/graphql",
+                Some(GOOD),
+                "subscription { projectChanged { name } }",
+            ),
+        )
+        .await,
+    )
+    .await;
+
+    assert_eq!(
+        refused,
+        (
+            StatusCode::FORBIDDEN,
+            PROBLEM.to_owned(),
+            TYPE_UNKNOWN_OPERATION.to_owned()
+        )
+    );
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_federated_route_flagged_streaming_is_403_unknown_operation() {
+    let (gateway, calls) = routed().await;
+
+    let refused =
+        refusal(send(&gateway, graphql("/stream/graphql", Some(GOOD), QUERY)).await).await;
+
+    assert_eq!(
+        refused,
+        (
+            StatusCode::FORBIDDEN,
+            PROBLEM.to_owned(),
+            TYPE_UNKNOWN_OPERATION.to_owned()
+        )
+    );
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_subscription_socket_on_a_federated_route_is_never_opened() {
+    let (gateway, calls) = routed().await;
+    let upgrade = Request::get("/stream/graphql")
+        .header("host", HOST)
+        .header(AUTHORIZATION, format!("Bearer {GOOD}"))
+        .header("connection", "upgrade")
+        .header(UPGRADE, "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-protocol", "graphql-transport-ws")
+        .body(Body::empty())
+        .unwrap();
+
+    let response = send(&gateway, upgrade).await;
+
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(calls.all().is_empty());
+}
