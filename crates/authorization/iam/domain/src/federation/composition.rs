@@ -12,7 +12,11 @@
 //!   each of them, unless it is a key field of an entity, and a root field is resolved by one
 //!   subgraph unless it is `@shareable` everywhere;
 //! - the entity and key rules: one key field set per entity, a resolvable key in every subgraph
-//!   that adds fields beyond the key, and `@external` on key fields only.
+//!   that adds fields beyond the key, and `@external` on key fields only;
+//! - the reserved-name rule: no subgraph defines or references a `join__` or `link__` name, a type
+//!   of the subgraph protocol (`_Any`, `_Entity`, `_Service`) or one of its root fields
+//!   (`_entities`, `_service`), so the printed supergraph holds one definition of each router
+//!   control type, the printer's own.
 //!
 //! A composition that breaks no rule yields a [`ComposedSupergraph`]: the subgraphs and the owner
 //! set of every field coordinate, which the printed supergraph builds on.
@@ -20,6 +24,7 @@
 mod composed;
 mod entity_rules;
 mod graph_names;
+mod reserved_names;
 mod sharing_rules;
 mod type_rules;
 mod types;
@@ -54,6 +59,8 @@ pub enum CompositionCode {
     GraphNameConflict,
     /// The printed supergraph is larger than 8 MiB.
     SupergraphTooLarge,
+    /// A subgraph defines or references a name that the supergraph reserves for itself.
+    ReservedName,
 }
 
 impl CompositionCode {
@@ -72,6 +79,7 @@ impl CompositionCode {
             Self::ExternalNotKey => "EXTERNAL_NOT_KEY",
             Self::GraphNameConflict => "GRAPH_NAME_CONFLICT",
             Self::SupergraphTooLarge => "SUPERGRAPH_TOO_LARGE",
+            Self::ReservedName => "RESERVED_NAME",
         }
     }
 }
@@ -109,8 +117,8 @@ impl CompositionError {
     }
 
     /// Where the rule is broken: a graph name such as `STUB`, a type such as `Status`, a field
-    /// such as `Project.name`, an argument such as `Project.tasks(first:)`, or `supergraph` for the
-    /// whole printed supergraph.
+    /// such as `Project.name`, an argument such as `Project.tasks(first:)`, a reserved name such as
+    /// `join__Graph` or `Query._service`, or `supergraph` for the whole printed supergraph.
     #[must_use]
     pub fn coordinate(&self) -> &str {
         &self.coordinate
@@ -166,6 +174,9 @@ impl CompositionError {
             CompositionCode::SupergraphTooLarge => {
                 format!("The {coordinate} of the subgraphs {subgraphs} is larger than 8 MiB.")
             }
+            CompositionCode::ReservedName => format!(
+                "The subgraphs {subgraphs} use the name {coordinate}, which the supergraph reserves for itself."
+            ),
         }
     }
 }
@@ -212,6 +223,7 @@ impl SupergraphComposer {
     pub fn compose(subgraphs: &[SubgraphSchema]) -> Result<ComposedSupergraph, CompositionErrors> {
         let types = types::by_name(subgraphs);
         let mut errors = graph_names::conflicts(subgraphs);
+        errors.extend(reserved_names::violations(subgraphs));
         errors.extend(type_rules::mismatches(subgraphs));
         errors.extend(sharing_rules::violations(&types));
         errors.extend(entity_rules::violations(&types));

@@ -115,6 +115,7 @@ fn first(default_value: Option<&str>) -> SubgraphInputValue {
 #[case::external_not_key(CompositionCode::ExternalNotKey, "EXTERNAL_NOT_KEY")]
 #[case::graph_name_conflict(CompositionCode::GraphNameConflict, "GRAPH_NAME_CONFLICT")]
 #[case::supergraph_too_large(CompositionCode::SupergraphTooLarge, "SUPERGRAPH_TOO_LARGE")]
+#[case::reserved_name(CompositionCode::ReservedName, "RESERVED_NAME")]
 fn every_code_prints_as_the_code_of_the_adr(#[case] code: CompositionCode, #[case] text: &str) {
     assert_eq!(code.as_str(), text);
 }
@@ -174,6 +175,11 @@ fn every_code_prints_as_the_code_of_the_adr(#[case] code: CompositionCode, #[cas
     CompositionCode::SupergraphTooLarge,
     "supergraph",
     "The supergraph of the subgraphs billing, stub is larger than 8 MiB."
+)]
+#[case::reserved_name(
+    CompositionCode::ReservedName,
+    "join__Graph",
+    "The subgraphs billing, stub use the name join__Graph, which the supergraph reserves for itself."
 )]
 fn the_message_names_the_rule_the_coordinate_and_the_sorted_subgraphs(
     #[case] code: CompositionCode,
@@ -1249,4 +1255,158 @@ fn an_external_key_field_does_not_make_its_subgraph_an_owner() {
     assert_eq!(owners_of(&composed, "Role.rating"), [name("reviews")]);
     assert_eq!(owners_of(&composed, "Query.audits"), [name("audit")]);
     assert_eq!(composed.owners("RootQuery.audits"), None);
+}
+
+fn reserved(coordinate: &str, services: &[&str]) -> CompositionError {
+    error(CompositionCode::ReservedName, coordinate, services)
+}
+
+#[rstest]
+#[case::join_graph("join__Graph", with_members(SubgraphTypeKind::Enum, &["STUB"]))]
+#[case::join_field_set("join__FieldSet", SubgraphType::new(SubgraphTypeKind::Scalar))]
+#[case::join_object("join__Owner", object(vec![field("id", "ID!", Vec::new())]))]
+#[case::link_import("link__Import", SubgraphType::new(SubgraphTypeKind::Scalar))]
+#[case::link_purpose("link__Purpose", with_members(SubgraphTypeKind::Enum, &["EXECUTION"]))]
+#[case::link_input("link__Filter", input(vec![value("id", "ID", None)]))]
+#[case::protocol_any("_Any", SubgraphType::new(SubgraphTypeKind::Scalar))]
+#[case::protocol_entity("_Entity", with_members(SubgraphTypeKind::Union, &["Project"]))]
+#[case::protocol_service("_Service", object(vec![field("sdl", "String", Vec::new())]))]
+fn a_subgraph_type_with_a_reserved_name_is_reserved_name(
+    #[case] type_name: &str,
+    #[case] definition: SubgraphType,
+) {
+    let subgraphs = [schema("stub", vec![(type_name, definition)])];
+
+    assert_eq!(errors_of(&subgraphs), [reserved(type_name, &["stub"])]);
+}
+
+#[rstest]
+#[case::field_type(
+    "join__Graph",
+    object(vec![field("graph", "[join__Graph!]!", Vec::new())])
+)]
+#[case::argument_type(
+    "link__Import",
+    object(vec![field("imports", "String", vec![value("of", "link__Import", None)])])
+)]
+#[case::input_field_type("join__FieldSet", input(vec![value("keys", "join__FieldSet!", None)]))]
+#[case::implemented_interface(
+    "link__Purpose",
+    SubgraphType { implements: vec!["link__Purpose".to_owned()], ..object(Vec::new()) }
+)]
+#[case::union_member("_Entity", with_members(SubgraphTypeKind::Union, &["Project", "_Entity"]))]
+fn a_reference_to_a_reserved_type_is_reserved_name_at_the_referenced_name(
+    #[case] referenced: &str,
+    #[case] definition: SubgraphType,
+) {
+    let subgraphs = [schema("stub", vec![("Holder", definition)])];
+
+    assert_eq!(errors_of(&subgraphs), [reserved(referenced, &["stub"])]);
+}
+
+#[rstest]
+#[case::capitalised_prefix("Join__Graph")]
+#[case::upper_case_prefix("LINK__IMPORT")]
+#[case::single_underscore("join_Graph")]
+#[case::prefix_inside("myjoin__Graph")]
+#[case::lower_case_protocol_type("_any")]
+#[case::protocol_type_without_underscore("Service")]
+fn names_outside_the_case_sensitive_reserved_namespace_compose(#[case] type_name: &str) {
+    let subgraphs = [schema(
+        "stub",
+        vec![
+            (type_name, SubgraphType::new(SubgraphTypeKind::Scalar)),
+            (
+                "Query",
+                object(vec![field("value", &format!("{type_name}!"), Vec::new())]),
+            ),
+        ],
+    )];
+
+    assert!(SupergraphComposer::compose(&subgraphs).is_ok());
+}
+
+#[test]
+fn reserved_values_of_an_enum_and_protocol_field_names_outside_the_query_root_compose() {
+    let subgraphs = [schema(
+        "stub",
+        vec![
+            (
+                "Graph",
+                with_members(SubgraphTypeKind::Enum, &["join__Graph", "_Any"]),
+            ),
+            (
+                "Project",
+                object(vec![
+                    owned("_service", "String"),
+                    owned("_entities", "[String]"),
+                ]),
+            ),
+        ],
+    )];
+
+    assert!(SupergraphComposer::compose(&subgraphs).is_ok());
+}
+
+#[rstest]
+#[case::default_root("Query", RootTypes::default())]
+#[case::renamed_root(
+    "RootQuery",
+    RootTypes { query: "RootQuery".to_owned(), ..RootTypes::default() }
+)]
+fn a_protocol_root_field_of_the_query_root_is_reserved_name(
+    #[case] query: &str,
+    #[case] roots: RootTypes,
+) {
+    let stub = SubgraphSchema {
+        roots,
+        ..schema(
+            "stub",
+            vec![(
+                query,
+                object(vec![
+                    owned("_service", "String"),
+                    owned("_entities", "[String]"),
+                    owned("projects", "[String!]!"),
+                ]),
+            )],
+        )
+    };
+
+    assert_eq!(
+        errors_of(&[stub]),
+        [
+            reserved("Query._entities", &["stub"]),
+            reserved("Query._service", &["stub"]),
+        ]
+    );
+}
+
+#[test]
+fn a_reserved_name_is_reported_once_naming_every_subgraph_that_uses_it() {
+    let stub = schema(
+        "stub",
+        vec![
+            (
+                "join__Graph",
+                with_members(SubgraphTypeKind::Enum, &["STUB"]),
+            ),
+            (
+                "Query",
+                object(vec![
+                    owned("graph", "join__Graph"),
+                    owned("graphs", "[join__Graph!]"),
+                ]),
+            ),
+        ],
+    );
+    let billing = schema(
+        "billing",
+        vec![("Invoice", object(vec![owned("graph", "join__Graph!")]))],
+    );
+
+    assert_eq!(
+        errors_of(&[stub, billing]),
+        [reserved("join__Graph", &["billing", "stub"])]
+    );
 }

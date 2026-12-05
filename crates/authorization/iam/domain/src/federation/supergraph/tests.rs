@@ -439,3 +439,39 @@ fn a_string_is_quoted_with_quotes_and_backslashes_escaped(
 ) {
     assert_eq!(quoted(text), expected);
 }
+
+#[rstest]
+#[case::join_graph("enum join__Graph {")]
+#[case::join_field_set("scalar join__FieldSet")]
+#[case::link_import("scalar link__Import")]
+#[case::link_purpose("enum link__Purpose {")]
+fn the_printer_defines_each_reserved_type_once(#[case] definition: &str) {
+    let sdl = print(&[shared_stub_subgraph(), billing_subgraph()])
+        .sdl()
+        .to_owned();
+
+    assert_eq!(sdl.matches(definition).count(), 1);
+}
+
+#[test]
+fn a_subgraph_that_redefines_a_reserved_type_never_reaches_the_printer() {
+    let hostile = schema(
+        "billing",
+        vec![(
+            "join__Graph",
+            with_members(SubgraphTypeKind::Enum, &["BILLING", "EVIL"]),
+        )],
+    );
+
+    let errors = SupergraphComposer::compose(&[stub_subgraph(), hostile])
+        .expect_err("a reserved name does not compose");
+
+    assert_eq!(
+        errors.errors(),
+        [CompositionError::new(
+            CompositionCode::ReservedName,
+            "join__Graph".to_owned(),
+            vec![name("billing")],
+        )]
+    );
+}

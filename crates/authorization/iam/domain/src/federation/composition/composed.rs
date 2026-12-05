@@ -11,6 +11,9 @@ use crate::federation::subgraph::{SubgraphName, SubgraphSchema};
 /// field on the type without `@external`. A root field is named after the supergraph's root type
 /// (`Query`, `Mutation`, `Subscription`) whatever the subgraph calls it. The value does not depend
 /// on the order of the subgraphs given to the composer.
+///
+/// Only the composer builds the value, so its subgraphs have passed every composition rule,
+/// among them the refusal of the names the printed supergraph reserves for itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposedSupergraph {
     subgraphs: Vec<SubgraphSchema>,

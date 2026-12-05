@@ -1,4 +1,10 @@
 //! The printer of the schema definition, the `join__Graph` enum and every type of the supergraph.
+//!
+//! The `join__` and `link__` definitions are the printer's own and are printed once. No subgraph
+//! type can repeat or reference one of them, nor a type or root field of the subgraph protocol
+//! (`_Any`, `_Entity`, `_Service`, `_entities`, `_service`): a [`ComposedSupergraph`] exists only
+//! as the result of a composition, which refuses every such name with `RESERVED_NAME`, so the
+//! printer needs no check of its own that could never fail.
 
 use std::collections::{BTreeMap, BTreeSet};
 
