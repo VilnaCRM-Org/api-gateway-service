@@ -182,3 +182,48 @@ fn the_inputs_show_their_fields_in_debug_output() {
     assert!(format!("{register:?}").contains("client_name: \"web\""));
     assert!(format!("{remove:?}").contains(HASH));
 }
+
+#[test]
+fn the_inputs_are_read_from_graphql_objects_and_reject_other_values() {
+    use async_graphql::{InputType as _, Name};
+
+    let object = |fields: &[(&str, Value)]| {
+        Value::Object(
+            fields
+                .iter()
+                .map(|(name, value)| (Name::new(*name), value.clone()))
+                .collect(),
+        )
+    };
+    let text = |value: &str| Value::String(value.to_owned());
+    let register = object(&[
+        ("hash", text(HASH)),
+        ("clientName", text("web")),
+        ("document", text(DOCUMENT)),
+    ]);
+
+    let parsed = RegisterTrustedDocumentInput::parse(Some(register.clone())).unwrap();
+    let removal = RemoveTrustedDocumentInput::parse(Some(object(&[("hash", text(HASH))]))).unwrap();
+
+    assert_eq!(parsed.client_name, "web");
+    assert_eq!(parsed.to_value(), register);
+    assert_eq!(removal.to_value(), object(&[("hash", text(HASH))]));
+    assert!(RegisterTrustedDocumentInput::parse(Some(Value::Boolean(true))).is_err());
+    assert!(RemoveTrustedDocumentInput::parse(Some(Value::Boolean(true))).is_err());
+    for field in ["hash", "clientName", "document"] {
+        let mut fields = vec![
+            ("hash", text(HASH)),
+            ("clientName", text("web")),
+            ("document", text(DOCUMENT)),
+        ];
+        fields.retain(|(name, _)| *name != field);
+        fields.push((field, Value::Boolean(true)));
+        assert!(
+            RegisterTrustedDocumentInput::parse(Some(object(&fields))).is_err(),
+            "{field}"
+        );
+    }
+    assert!(
+        RemoveTrustedDocumentInput::parse(Some(object(&[("hash", Value::Boolean(true))]))).is_err()
+    );
+}
