@@ -7,7 +7,8 @@
 //!
 //! - startup passes once every condition of the start held, and then stays passed for the life of
 //!   the pod, so a pod that fences later is never restarted for it;
-//! - ready passes while the pod is started, not rebootstrapping, holds a published snapshot, the
+//! - ready passes while the pod is started, not rebootstrapping, its last write of the router's
+//!   supergraph file did not fail (Story 3.9 of issue #27), holds a published snapshot, the
 //!   freshness rule finds it fresh and its proof is no older than `FRESHNESS_READY_BOUND`; with a
 //!   [`ReadinessGate`] (Story 15.1) that age check is replaced by the peer-relative verdict: the pod
 //!   is ready until the [`PeerReadinessChecker`](crate::PeerReadinessChecker) fails it;
@@ -67,6 +68,9 @@ pub enum NotReady {
     /// The pod drains before it stops (Story 15.2).
     #[error("the pod is draining")]
     Draining,
+    /// The last write of the router's supergraph file failed (Story 3.9 of issue #27).
+    #[error("the supergraph file of the router could not be written")]
+    SupergraphFileNotWritten,
 }
 
 /// The facts of the start of a pod, written by the composition root and read by the probes.
@@ -77,6 +81,7 @@ pub struct PodStatus {
     bootstrapped: AtomicBool,
     rebootstrapping: AtomicBool,
     started: AtomicBool,
+    supergraph_file_failed: AtomicBool,
 }
 
 impl PodStatus {
@@ -109,6 +114,23 @@ impl PodStatus {
     /// The rebootstrap installed a verified snapshot.
     pub fn end_rebootstrap(&self) {
         self.rebootstrapping.store(false, Ordering::Release);
+    }
+
+    /// The last write of the router's supergraph file failed: the pod is not ready until a write
+    /// succeeds.
+    pub fn mark_supergraph_file_failed(&self) {
+        self.supergraph_file_failed.store(true, Ordering::Release);
+    }
+
+    /// The router's supergraph file holds the supergraph of the published snapshot.
+    pub fn mark_supergraph_file_written(&self) {
+        self.supergraph_file_failed.store(false, Ordering::Release);
+    }
+
+    /// Whether the last write of the router's supergraph file failed.
+    #[must_use]
+    pub fn is_supergraph_file_failed(&self) -> bool {
+        self.supergraph_file_failed.load(Ordering::Acquire)
     }
 
     /// Whether the JWT key set was parsed.
@@ -216,9 +238,7 @@ impl PodProbes {
     /// Returns why the pod should not receive traffic now.
     pub fn ready(&self) -> Result<(), NotReady> {
         self.startup().map_err(NotReady::NotStarted)?;
-        if self.status.is_rebootstrapping() {
-            return Err(NotReady::Rebootstrapping);
-        }
+        self.check_status()?;
         if self.view.current().is_none() {
             return Err(NotReady::NoSnapshot);
         }
@@ -240,6 +260,17 @@ impl PodProbes {
             Some(age) if age <= self.freshness.rule().ready_bound() => Ok(()),
             _ => Err(NotReady::ProofAged),
         }
+    }
+
+    /// The conditions of the status that keep a started pod out of the load balancer.
+    fn check_status(&self) -> Result<(), NotReady> {
+        if self.status.is_rebootstrapping() {
+            return Err(NotReady::Rebootstrapping);
+        }
+        if self.status.is_supergraph_file_failed() {
+            return Err(NotReady::SupergraphFileNotWritten);
+        }
+        Ok(())
     }
 
     /// The liveness probe: the watchdog ticked less than [`LIVENESS_LIMIT`] ago.

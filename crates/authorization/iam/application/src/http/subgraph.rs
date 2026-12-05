@@ -14,7 +14,7 @@ use shared_application::http::{ApiPath, Problem, ValidatedJson, ValidatedQuery};
 
 use self::dto::{
     ListSubgraphsParams, RegisterSubgraphRequest, RemovedSubgraphResponse, SubgraphPageResponse,
-    SubgraphResponse, parse_service,
+    SubgraphResponse, parse_service, parse_upstream,
 };
 use super::IamState;
 use super::extract::CallerPrincipal;
@@ -28,15 +28,17 @@ use crate::query::list_subgraphs::SubgraphPage;
 /// The property that names the service of a path or an argument.
 const SERVICE_PROPERTY: &str = "service";
 
-/// Registers `service` with the routing URL of `request` as `caller`; REST and GraphQL share it.
+/// Registers `service` with the routing URL and the binding of `request` as `caller`; REST and
+/// GraphQL share it.
 ///
 /// The registration is read back, because a command returns no data.
 ///
 /// # Errors
 ///
-/// The problem of a refused request: 422 for a service or a routing URL that breaks its rule, or
-/// for subgraphs that do not compose (`/problems/supergraph-composition-failed`), 500 for a
-/// storage failure.
+/// The problem of a refused request: 422 for a service, a routing URL or a path that breaks its
+/// rule, for an upstream that is not a stored upstream of the service, or for subgraphs that do
+/// not compose (`/problems/supergraph-composition-failed`), 409 when the upstream is deleted
+/// concurrently, 500 for a storage failure.
 pub(crate) async fn register_subgraph(
     state: &IamState,
     caller: &Principal,
@@ -44,11 +46,18 @@ pub(crate) async fn register_subgraph(
     request: RegisterSubgraphRequest,
 ) -> Result<SubgraphRegistrationParts, Problem> {
     let service = parse_service(service, SERVICE_PROPERTY)?;
+    let upstream_id = request
+        .upstream_id
+        .as_deref()
+        .map(parse_upstream)
+        .transpose()?;
     let command = RegisterSubgraphCommand {
         change_id: ChangeId::from_uuid(state.uuid_generator.generate()),
         actor: caller.actor(),
         service: service.clone(),
         routing_url: request.routing_url,
+        upstream_id,
+        path: request.path,
     };
     state.command_bus.dispatch(command).await?;
     Ok(state
@@ -96,16 +105,16 @@ pub(crate) async fn list_subgraphs(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 403 without `iam:subgraph:write`, 422 for an
-/// invalid service or routing URL or for subgraphs that do not compose, 500 when the storage
-/// fails.
+/// A problem document: 401 without a valid token, 403 without `iam:subgraph:write`, 409 when the
+/// bound upstream is deleted concurrently, 422 for an invalid service, routing URL, path or
+/// upstream or for subgraphs that do not compose, 500 when the storage fails.
 #[utoipa::path(
     put,
     path = "/subgraphs/{service}",
     operation_id = "api_subgraphs_service_put",
     tag = "iam",
     summary = "Registers a subgraph.",
-    description = "Registers the service as a Federation v2 subgraph with the URL the federation router calls for it, or replaces the routing URL of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. A registration with the same routing URL changes nothing. Needs `iam:subgraph:write`.",
+    description = "Registers the service as a Federation v2 subgraph with the URL the federation router calls for it and, optionally, the gateway upstream that serves it (`upstreamId`, which must serve the catalogue service of the subgraph) and the absolute `path` at which it does (`/graphql` when absent), or replaces the routing URL and the binding of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. A registration with the same routing URL and binding changes nothing. Needs `iam:subgraph:write`.",
     security(("bearerAuth" = [])),
     params(("service" = String, Path, description = "The registered service: a lower-case service name such as `billing`.")),
     request_body(content = RegisterSubgraphRequest, content_type = "application/json"),
@@ -119,10 +128,10 @@ pub(crate) async fn list_subgraphs(
             content_type = "application/problem+json",
             headers(("www-authenticate" = String, description = "The `Bearer` challenge."))
         ),
-        (status = 409, description = "The policy version changed while the supergraph was composed; retry.", body = Problem, content_type = "application/problem+json"),
+        (status = 409, description = "The policy version changed while the supergraph was composed, or the bound upstream was deleted meanwhile; retry.", body = Problem, content_type = "application/problem+json"),
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),
-        (status = 422, description = "Validation failed: the service or the routing URL breaks its rule, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).", body = Problem, content_type = "application/problem+json"),
+        (status = 422, description = "Validation failed: the service, the routing URL or the path breaks its rule, the `upstreamId` is not a stored upstream of the service, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).", body = Problem, content_type = "application/problem+json"),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json"),
     )
 )]

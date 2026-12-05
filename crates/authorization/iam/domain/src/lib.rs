@@ -91,13 +91,15 @@ pub use error::{
     InvalidUserRole, RoleChangeRefused, UserRoleChangeRefused, VersionConflict,
 };
 pub use error::{InvalidCatalogueEntry, InvalidStateRecord, RenameRefused};
-pub use error::{InvalidRoutingUrl, InvalidSubgraph, InvalidTrustedDocument};
+pub use error::{InvalidRoutingUrl, InvalidSubgraph, InvalidSubgraphPath, InvalidTrustedDocument};
 pub use error::{InvalidSpec, SpecPosition, SpecTransitionRefused};
 pub use federation::active_supergraph::{ActiveSupergraph, SupergraphActivation};
 pub use federation::composition::{
     ComposedSupergraph, CompositionCode, CompositionError, CompositionErrors, SupergraphComposer,
 };
-pub use federation::registration::{RoutingUrl, SubgraphRegistration, SubgraphRegistrationParts};
+pub use federation::registration::{
+    RoutingUrl, SubgraphBinding, SubgraphPath, SubgraphRegistration, SubgraphRegistrationParts,
+};
 pub use federation::statement::FederationStatement;
 pub use federation::subgraph::{
     EntityKey, RootTypes, SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema,

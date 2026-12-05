@@ -12,7 +12,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::{CATALOGUE, Kind, Metrics, Plane, route_of};
 
-const GATEWAY: [&str; 19] = [
+const GATEWAY: [&str; 21] = [
     "gateway_residence_seconds",
     "gateway_decisions_total",
     "policy_applied_version",
@@ -32,6 +32,8 @@ const GATEWAY: [&str; 19] = [
     "upstream_rtt_seconds",
     "upstream_cross_zone_ratio",
     "gateway_docs_compressions_total",
+    "iam_gateway_supergraph_file_writes_total",
+    "iam_gateway_supergraph_info",
 ];
 
 const CONTROL: [&str; 9] = [
@@ -88,6 +90,7 @@ fn every_label_is_one_of_the_words_that_name_a_bounded_set() {
         "kind",
         "digest",
         "derived_hash",
+        "hash",
     ]);
     let used: BTreeSet<&str> = CATALOGUE
         .iter()

@@ -34,6 +34,7 @@ pub struct GatewaySnapshot {
     revoked_sessions: Vec<SessionId>,
     user_cutoffs: Vec<UserRevocationState>,
     global_cutoff: Option<GlobalRevocationState>,
+    supergraph: Option<iam_domain::PublishedSupergraph>,
 }
 
 impl GatewaySnapshot {
@@ -54,6 +55,7 @@ impl GatewaySnapshot {
             revoked_sessions: Vec::new(),
             user_cutoffs: Vec::new(),
             global_cutoff: None,
+            supergraph: None,
         }
     }
 
@@ -118,6 +120,13 @@ impl GatewaySnapshot {
         document: OpenApiDocument,
     ) -> Self {
         self.openapi_documents.insert(service, document);
+        self
+    }
+
+    /// The same snapshot that also holds the published `supergraph`.
+    #[must_use]
+    pub fn with_supergraph(mut self, supergraph: iam_domain::PublishedSupergraph) -> Self {
+        self.supergraph = Some(supergraph);
         self
     }
 
@@ -252,7 +261,7 @@ impl PolicySnapshot for GatewaySnapshot {
     }
 
     fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
-        None
+        self.supergraph.as_ref()
     }
 
     fn session_revoked(&self, session: &SessionId) -> bool {

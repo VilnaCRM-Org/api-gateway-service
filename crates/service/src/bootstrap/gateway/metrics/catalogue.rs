@@ -136,7 +136,7 @@ pub const BUCKETS: [f64; 17] = [
 
 /// Every metric of NFR-27, and the compression counter of the merged `OpenAPI` document (FR-27 of
 /// issue #27): 19 of the gateway and 9 of the control plane.
-pub static CATALOGUE: [Spec; 28] = [
+pub static CATALOGUE: [Spec; 30] = [
     histogram(
         "gateway_residence_seconds",
         "Time a request spends in the gateway itself: accept to upstream write, plus upstream first byte to last client byte.",
@@ -254,6 +254,19 @@ pub static CATALOGUE: [Spec; 28] = [
         Plane::Gateway,
         None,
         &[],
+    ),
+    counter(
+        "iam_gateway_supergraph_file_writes_total",
+        "Writes of the supergraph file of the router sidecar, by outcome.",
+        Plane::Gateway,
+        None,
+        &["outcome"],
+    ),
+    info(
+        "iam_gateway_supergraph_info",
+        "The hash of the supergraph the gateway wrote to the file of its router sidecar.",
+        Plane::Gateway,
+        &["hash"],
     ),
     gauge(
         "outbox_oldest_unpublished_seconds",

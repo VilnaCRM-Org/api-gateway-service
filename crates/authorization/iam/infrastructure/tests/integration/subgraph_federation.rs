@@ -5,10 +5,11 @@
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    ChangeStatement, ContentHash, DecisionEffect, FederationStatement, IamChange,
-    IamUnitOfWork as _, PolicyVersion, RepositoryError, RoutingUrl, ServiceName,
-    SubgraphRegistration, SubgraphRegistrationRepository as _, SupergraphActivation,
-    SupergraphRepository as _, WriteMode,
+    ChangeStatement, ContentHash, DecisionEffect, EntityVersion, FederationStatement,
+    GatewayPrecondition, IamChange, IamUnitOfWork as _, PolicyVersion, RepositoryError, RoutingUrl,
+    ServiceName, SubgraphBinding, SubgraphPath, SubgraphRegistration,
+    SubgraphRegistrationRepository as _, SupergraphActivation, SupergraphRepository as _, Upstream,
+    UpstreamId, UpstreamParts, UpstreamStatement, WriteMode,
 };
 use iam_infrastructure::{
     PgIamUnitOfWork, PgSubgraphRegistrationRepository, PgSupergraphRepository,
@@ -16,6 +17,7 @@ use iam_infrastructure::{
 use sqlx::PgPool;
 use test_support::seed::TestRng;
 use test_support::unit_of_work::{iam_change, rebuilt};
+use test_support::upstream::{upstream, upstream_change};
 
 fn at(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH
@@ -362,4 +364,142 @@ async fn the_table_refuses_a_second_active_supergraph(pool: PgPool) {
         .unwrap_err();
 
     assert!(error.to_string().contains("iam_supergraphs_active_key"));
+}
+
+/// Stores the upstream `name` that serves `catalog_service` and answers its identifier.
+async fn stored_upstream(
+    pool: &PgPool,
+    rng: &mut TestRng,
+    name: &str,
+    catalog_service: &str,
+) -> UpstreamParts {
+    let upstream = upstream(rng, name, catalog_service);
+    let change = upstream_change(rng, vec![UpstreamStatement::insert(&upstream)]);
+    commit(pool, change).await.unwrap();
+    upstream.parts().clone()
+}
+
+fn binding(upstream_id: UpstreamId, path: &str) -> SubgraphBinding {
+    SubgraphBinding {
+        upstream_id,
+        path: SubgraphPath::new(path).unwrap(),
+    }
+}
+
+fn stub_registration() -> SubgraphRegistration {
+    SubgraphRegistration::register(
+        service("stub"),
+        "http://federation-stub:4001/graphql",
+        at(1_700_000_000),
+    )
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_bound_registration_is_read_back_with_its_binding_and_a_later_save_unbinds_it(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let stub_upstream = stored_upstream(&pool, &mut rng, "stub-upstream", "stub").await;
+    let bound = stub_registration().with_binding(
+        Some(binding(stub_upstream.id, "/api/graphql")),
+        at(1_700_000_010),
+    );
+    commit(&pool, change_with(&mut rng, vec![save(bound.clone())]))
+        .await
+        .unwrap();
+    let repository = PgSubgraphRegistrationRepository::new(pool.clone());
+    assert_eq!(
+        repository.find(&service("stub")).await.unwrap(),
+        Some(bound.clone())
+    );
+
+    let unbound = bound.with_binding(None, at(1_700_000_020));
+    commit(&pool, change_with(&mut rng, vec![save(unbound.clone())]))
+        .await
+        .unwrap();
+
+    assert_eq!(repository.find_all().await.unwrap(), vec![unbound]);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_binding_to_a_deleted_upstream_or_one_of_another_service_is_a_conflict(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    let stub_upstream = stored_upstream(&pool, &mut rng, "stub-upstream", "stub").await;
+    let billing = stored_upstream(&pool, &mut rng, "billing", "billing").await;
+    let deleted = Upstream::restore(UpstreamParts {
+        version: stub_upstream.version.next().unwrap(),
+        deleted_at: Some(at(1_700_000_005)),
+        updated_at: at(1_700_000_005),
+        ..stub_upstream.clone()
+    });
+    let deletion = upstream_change(
+        &mut rng,
+        vec![UpstreamStatement::update(&deleted, EntityVersion::INITIAL)],
+    );
+    commit(&pool, deletion).await.unwrap();
+
+    for upstream_id in [stub_upstream.id, billing.id] {
+        let guard = GatewayPrecondition::RouteTargets {
+            upstream_id,
+            service: service("stub"),
+            rate_policies: Vec::new(),
+        };
+        let bound = stub_registration()
+            .with_binding(Some(binding(upstream_id, "/graphql")), at(1_700_000_010));
+        let outcome = commit(
+            &pool,
+            change_with(&mut rng, vec![guard.into(), save(bound)]),
+        )
+        .await;
+
+        assert!(
+            matches!(outcome, Err(RepositoryError::Conflict)),
+            "{outcome:?}"
+        );
+    }
+    let repository = PgSubgraphRegistrationRepository::new(pool.clone());
+    assert_eq!(repository.find_all().await.unwrap(), []);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_table_refuses_half_a_binding_a_relative_path_and_an_unknown_upstream(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    let stub_upstream = stored_upstream(&pool, &mut rng, "stub-upstream", "stub").await;
+    let known = stub_upstream.id.as_uuid().to_string();
+    let unknown = "0190f2a8-7b3c-7d4e-8f10-1234567890ff".to_owned();
+    let refused = [
+        (Some(known.clone()), None, "iam_subgraphs_binding_check"),
+        (None, Some("/graphql"), "iam_subgraphs_binding_check"),
+        (
+            Some(known.clone()),
+            Some("graphql"),
+            "iam_subgraphs_path_check",
+        ),
+        (
+            Some(known.clone()),
+            Some("/graphql?a=1"),
+            "iam_subgraphs_path_check",
+        ),
+        (Some(known), Some("/graph ql"), "iam_subgraphs_path_check"),
+        (
+            Some(unknown),
+            Some("/graphql"),
+            "iam_subgraphs_upstream_id_fkey",
+        ),
+    ];
+
+    for (upstream_id, path, constraint) in refused {
+        let error = sqlx::query(
+            "INSERT INTO iam_subgraphs (service, routing_url, upstream_id, path, created_at, \
+             updated_at) VALUES ('stub', 'http://stub/graphql', $1::uuid, $2, now(), now())",
+        )
+        .bind(upstream_id)
+        .bind(path)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains(constraint), "{error}");
+    }
 }

@@ -13,6 +13,7 @@ mod docs_hosts;
 mod endpoints;
 mod proxy_protocol;
 mod rate_limit;
+mod supergraph_file;
 
 fn valid() -> ServeArgs {
     ServeArgs {

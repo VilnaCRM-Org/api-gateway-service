@@ -12,6 +12,7 @@ use test_support::graphql_spec::FakeGraphQlSpecRepository;
 use test_support::id::SequenceUuidGenerator;
 use test_support::policy_epoch::FakePolicyEpochRepository;
 use test_support::unit_of_work::FakeIamUnitOfWork;
+use test_support::upstream::FakeUpstreamRepository;
 
 use super::{RemoveSubgraphCommand, RemoveSubgraphCommandHandler};
 use crate::command::register_subgraph::SubgraphChangePorts;
@@ -57,6 +58,7 @@ fn handler(
         unit_of_work,
         supergraph: composition(Arc::new(specs), registered),
         policy_epochs,
+        upstreams: Arc::new(FakeUpstreamRepository::new()),
     };
     RemoveSubgraphCommandHandler::new(
         ports,

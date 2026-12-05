@@ -978,6 +978,27 @@ Content-Type: application/json
   "variables": { "input": { "service": "stub", "routingUrl": "http://federation-stub:4001/graphql" } }
 }
 
+### Bind a subgraph to a gateway upstream over REST: upstreamId names a stored upstream that serves the catalogue service of the subgraph and path the absolute path at which it serves it (/graphql when absent); the answer carries both, an unbound registration answers null for both; 422 naming upstreamId for an unknown upstream or one of another service, 422 naming path for a path that is not absolute or comes without upstreamId; 409 when the upstream is deleted meanwhile
+PUT {{baseUrl}}/api/subgraphs/stub
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "routingUrl": "http://federation-stub:4001/graphql",
+  "upstreamId": "<upstream id>",
+  "path": "/graphql"
+}
+
+### Bind a subgraph to a gateway upstream over GraphQL: the same data as the REST operation
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RegisterSubgraphInput!) { registerSubgraph(input: $input) { service routingUrl upstreamId path createdAt updatedAt } }",
+  "variables": { "input": { "service": "stub", "routingUrl": "http://federation-stub:4001/graphql", "upstreamId": "<upstream id>", "path": "/graphql" } }
+}
+
 ### List subgraphs over REST: a page of 1 to 100 registrations in the order of their services with the nextCursor of the next page; needs iam:subgraph:read
 GET {{baseUrl}}/api/subgraphs?limit=30
 Authorization: Bearer <caller token>

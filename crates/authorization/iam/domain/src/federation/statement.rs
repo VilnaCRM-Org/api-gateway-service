@@ -11,8 +11,8 @@ use crate::value_object::service_name::ServiceName;
 /// described for the unit of work to execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FederationStatement {
-    /// Insert a subgraph registration, or replace the routing URL and the update time of the
-    /// stored registration of the same service; the time of the first registration stays.
+    /// Insert a subgraph registration, or replace the routing URL, the binding and the update time
+    /// of the stored registration of the same service; the time of the first registration stays.
     SaveSubgraph(SubgraphRegistration),
     /// Delete the registration of the service; a service without a registration is
     /// [`RepositoryError::NotFound`](crate::RepositoryError::NotFound), so the change writes

@@ -2,8 +2,9 @@ use std::time::{Duration, SystemTime};
 
 use rstest::rstest;
 
-use super::{RoutingUrl, SubgraphRegistration};
-use crate::error::InvalidRoutingUrl;
+use super::{RoutingUrl, SubgraphBinding, SubgraphPath, SubgraphRegistration};
+use crate::error::{InvalidRoutingUrl, InvalidSubgraphPath};
+use crate::value_object::identifier::UpstreamId;
 use crate::value_object::service_name::ServiceName;
 
 fn at(seconds: u64) -> SystemTime {
@@ -85,6 +86,7 @@ fn a_registration_holds_the_service_the_routing_url_and_the_time_of_registration
         parts.routing_url.as_str(),
         "http://federation-stub:4001/graphql"
     );
+    assert_eq!(parts.binding, None);
     assert_eq!((parts.created_at, parts.updated_at), (at(10), at(10)));
     assert_eq!(registration.subgraph().graph_value(), "STUB");
 }
@@ -115,4 +117,120 @@ fn a_new_routing_url_replaces_the_old_one_and_keeps_the_time_of_registration() {
     );
     assert_eq!((parts.created_at, parts.updated_at), (at(10), at(20)));
     assert_eq!(SubgraphRegistration::restore(parts.clone()), moved);
+}
+
+const UPSTREAM: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ad";
+
+fn upstream() -> UpstreamId {
+    UpstreamId::parse(UPSTREAM).unwrap()
+}
+
+#[rstest]
+#[case("/graphql")]
+#[case("/")]
+#[case("/api/v2/graphql")]
+#[case("/users/@me/graph-ql_1.0")]
+fn an_absolute_path_is_kept(#[case] value: &str) {
+    let path = SubgraphPath::new(value).unwrap();
+
+    assert_eq!(path.as_str(), value);
+    assert_eq!(path.to_string(), value);
+}
+
+#[rstest]
+#[case("", InvalidSubgraphPath::Relative)]
+#[case("graphql", InvalidSubgraphPath::Relative)]
+#[case("http://stub/graphql", InvalidSubgraphPath::Relative)]
+#[case("/graphql?tenant=a", InvalidSubgraphPath::Format)]
+#[case("/graphql#top", InvalidSubgraphPath::Format)]
+#[case("/graph ql", InvalidSubgraphPath::Format)]
+#[case("/graph\tql", InvalidSubgraphPath::Format)]
+#[case("/graph\u{7f}ql", InvalidSubgraphPath::Format)]
+fn a_path_that_is_not_absolute_or_holds_a_query_is_refused(
+    #[case] value: &str,
+    #[case] expected: InvalidSubgraphPath,
+) {
+    assert_eq!(SubgraphPath::new(value), Err(expected));
+}
+
+#[test]
+fn a_path_of_at_most_2048_bytes_is_kept_and_a_longer_one_is_refused() {
+    let longest = format!("/{}", "a".repeat(SubgraphPath::MAX_BYTES - 1));
+    let longer = format!("{longest}a");
+
+    assert_eq!(SubgraphPath::new(&longest).unwrap().as_str().len(), 2_048);
+    assert_eq!(SubgraphPath::new(&longer), Err(InvalidSubgraphPath::Length));
+}
+
+#[test]
+fn the_default_path_is_graphql() {
+    assert_eq!(SubgraphPath::default_path().as_str(), "/graphql");
+    assert_eq!(SubgraphPath::DEFAULT, "/graphql");
+}
+
+#[test]
+fn a_request_without_an_upstream_or_a_path_binds_nothing() {
+    assert_eq!(SubgraphBinding::from_request(None, None), Ok(None));
+}
+
+#[test]
+fn a_request_with_an_upstream_and_no_path_binds_the_default_path() {
+    let binding = SubgraphBinding::from_request(Some(upstream()), None)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(binding.upstream_id, upstream());
+    assert_eq!(binding.path, SubgraphPath::default_path());
+}
+
+#[test]
+fn a_request_with_an_upstream_and_a_path_binds_both() {
+    let binding = SubgraphBinding::from_request(Some(upstream()), Some("/api/graphql"))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(binding.upstream_id, upstream());
+    assert_eq!(binding.path.as_str(), "/api/graphql");
+}
+
+#[test]
+fn a_request_with_a_path_but_no_upstream_is_refused_naming_the_path() {
+    assert_eq!(
+        SubgraphBinding::from_request(None, Some("/graphql")),
+        Err(InvalidSubgraphPath::Unbound)
+    );
+}
+
+#[test]
+fn a_request_with_a_relative_path_is_refused_even_without_an_upstream() {
+    assert_eq!(
+        SubgraphBinding::from_request(Some(upstream()), Some("graphql")),
+        Err(InvalidSubgraphPath::Relative)
+    );
+    assert_eq!(
+        SubgraphBinding::from_request(None, Some("graphql")),
+        Err(InvalidSubgraphPath::Relative)
+    );
+}
+
+#[test]
+fn a_new_binding_replaces_the_old_one_and_keeps_the_time_of_registration() {
+    let registration =
+        SubgraphRegistration::register(stub(), "http://federation-stub:4001/graphql", at(10))
+            .unwrap();
+    let binding = SubgraphBinding {
+        upstream_id: upstream(),
+        path: SubgraphPath::default_path(),
+    };
+
+    let bound = registration.with_binding(Some(binding.clone()), at(20));
+
+    assert_eq!(bound.parts().binding, Some(binding));
+    assert_eq!(
+        (bound.parts().created_at, bound.parts().updated_at),
+        (at(10), at(20))
+    );
+    let unbound = bound.with_binding(None, at(30));
+    assert_eq!(unbound.parts().binding, None);
+    assert_eq!(unbound.parts().updated_at, at(30));
 }

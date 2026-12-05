@@ -82,5 +82,39 @@ impl InvalidRoutingUrl {
     }
 }
 
+/// A path of a subgraph binding at which the bound gateway upstream cannot serve the subgraph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidSubgraphPath {
+    /// The path is longer than 2,048 bytes.
+    #[error("This value must contain at most 2048 bytes.")]
+    Length,
+    /// The path does not start with `/`.
+    #[error("This value must be an absolute path that starts with /, such as /graphql.")]
+    Relative,
+    /// The path holds a query, a fragment, a space or a control character.
+    #[error(
+        "This value must be a path without a query, a fragment, a space or a control character."
+    )]
+    Format,
+    /// The binding names a path but no upstream.
+    #[error("This value needs an upstreamId.")]
+    Unbound,
+}
+
+impl InvalidSubgraphPath {
+    /// The property that carries the invalid value, whatever the violation.
+    pub const PROPERTY_PATH: &'static str = "path";
+
+    /// The machine-readable violation code.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Length => "length",
+            Self::Relative | Self::Format => "format",
+            Self::Unbound => "required",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

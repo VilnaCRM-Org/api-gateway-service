@@ -63,3 +63,37 @@ fn every_routing_url_violation_names_the_routing_url() {
         "This value must contain at most 2048 bytes."
     );
 }
+
+#[test]
+fn every_subgraph_path_violation_names_the_path() {
+    use super::InvalidSubgraphPath;
+
+    let violations = [
+        InvalidSubgraphPath::Length,
+        InvalidSubgraphPath::Relative,
+        InvalidSubgraphPath::Format,
+        InvalidSubgraphPath::Unbound,
+    ];
+
+    assert_eq!(InvalidSubgraphPath::PROPERTY_PATH, "path");
+    assert_eq!(
+        violations.map(InvalidSubgraphPath::code),
+        ["length", "format", "format", "required"]
+    );
+    assert_eq!(
+        InvalidSubgraphPath::Relative.to_string(),
+        "This value must be an absolute path that starts with /, such as /graphql."
+    );
+    assert_eq!(
+        InvalidSubgraphPath::Unbound.to_string(),
+        "This value needs an upstreamId."
+    );
+    assert_eq!(
+        InvalidSubgraphPath::Length.to_string(),
+        "This value must contain at most 2048 bytes."
+    );
+    assert_eq!(
+        InvalidSubgraphPath::Format.to_string(),
+        "This value must be a path without a query, a fragment, a space or a control character."
+    );
+}

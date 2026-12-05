@@ -1,5 +1,6 @@
-//! The steps of the subgraph registration scenarios (Story 3.7): the stored registrations, the
-//! active supergraph they compose and the audit records that name a subgraph.
+//! The steps of the subgraph registration scenarios (Stories 3.7 and 8.3): the stored
+//! registrations and their bindings, the active supergraph they compose and the audit records
+//! that name a subgraph.
 
 use cucumber::then;
 use serde_json::Value;
@@ -9,6 +10,12 @@ use crate::world::AppWorld;
 /// The registrations of the service and routing URL bound to `$1` as `service|url`.
 const REGISTRATION: &str = "SELECT count(*) FROM iam_subgraphs \
      WHERE service = split_part($1, '|', 1) AND routing_url = split_part($1, '|', 2)";
+
+/// The registrations of a service bound to an upstream at a path; the value holds the service,
+/// the upstream and the path, separated by `|`.
+const BOUND_REGISTRATION: &str = "SELECT count(*) FROM iam_subgraphs \
+     WHERE service = split_part($1, '|', 1) AND upstream_id::text = split_part($1, '|', 2) \
+     AND path = split_part($1, '|', 3)";
 
 /// The registrations of the service bound to `$1`.
 const REGISTRATIONS_OF_SERVICE: &str = "SELECT count(*) FROM iam_subgraphs WHERE service = $1";
@@ -38,6 +45,30 @@ const RECORDS_FOR_SUBGRAPH: &str = "SELECT count(*) FROM iam_security_audit_even
 async fn registered_with(world: &mut AppWorld, service: String, url: String) {
     let value = format!("{service}|{url}");
     assert_eq!(world.count(REGISTRATION, &value).await, 1);
+}
+
+#[then(expr = "the service {string} should be bound to the remembered upstream at {string}")]
+async fn bound_to(world: &mut AppWorld, service: String, path: String) {
+    let value = format!("{service}|{}|{path}", world.remembered_id());
+    assert_eq!(world.count(BOUND_REGISTRATION, &value).await, 1);
+}
+
+#[then(expr = "the JSON pointer {string} should equal the remembered id")]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "cucumber fixes the step signature"
+)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "cucumber fixes the step signature"
+)]
+fn pointer_is_remembered_id(world: &mut AppWorld, pointer: String) {
+    let json = world.reply().json();
+    assert_eq!(
+        json.pointer(&pointer).and_then(Value::as_str),
+        Some(world.remembered_id()),
+        "body: {json}"
+    );
 }
 
 #[then(expr = "the service {string} should not be registered as a subgraph")]

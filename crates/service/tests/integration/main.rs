@@ -47,6 +47,8 @@ mod gateway_resilience;
 #[cfg(test)]
 mod gateway_streams;
 #[cfg(test)]
+mod gateway_supergraph_file;
+#[cfg(test)]
 mod gateway_upstream;
 #[cfg(test)]
 mod healthcheck;

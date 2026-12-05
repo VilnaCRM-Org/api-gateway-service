@@ -3,11 +3,15 @@
 //!
 //! A service joins the supergraph when it holds a registration and an active Federation v2 SDL.
 //! Routing URLs are deployment data of the registration and never come from the SDL.
+//!
+//! A registration may also bind the subgraph to a gateway upstream and the absolute path at which
+//! that upstream serves it (Story 8.3), so that the gateway can call the subgraph directly.
 
 use std::time::SystemTime;
 
-use crate::error::InvalidRoutingUrl;
+use crate::error::{InvalidRoutingUrl, InvalidSubgraphPath};
 use crate::federation::subgraph::SubgraphName;
+use crate::value_object::identifier::UpstreamId;
 use crate::value_object::service_name::ServiceName;
 
 /// The URL the federation router calls for a subgraph: `http` or `https`, with a host, without user
@@ -99,6 +103,93 @@ fn is_port(port: &str) -> bool {
     port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port > 0)
 }
 
+/// The absolute path at which a bound gateway upstream serves a subgraph: it starts with `/`,
+/// holds no query, fragment, space or control character and has at most 2,048 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SubgraphPath(String);
+
+impl SubgraphPath {
+    /// The largest path, in bytes.
+    pub const MAX_BYTES: usize = 2_048;
+
+    /// The path of a binding that names none.
+    pub const DEFAULT: &'static str = "/graphql";
+
+    /// Validates a path.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSubgraphPath::Length`] above [`Self::MAX_BYTES`],
+    /// [`InvalidSubgraphPath::Relative`] for a path that does not start with `/` and
+    /// [`InvalidSubgraphPath::Format`] for a `?`, a `#`, a space or a control character.
+    pub fn new(value: &str) -> Result<Self, InvalidSubgraphPath> {
+        if value.len() > Self::MAX_BYTES {
+            return Err(InvalidSubgraphPath::Length);
+        }
+        if !value.starts_with('/') {
+            return Err(InvalidSubgraphPath::Relative);
+        }
+        if value.chars().any(|character| {
+            matches!(character, '?' | '#') || character.is_whitespace() || character.is_control()
+        }) {
+            return Err(InvalidSubgraphPath::Format);
+        }
+        Ok(Self(value.to_owned()))
+    }
+
+    /// The path of a binding that names none: [`Self::DEFAULT`].
+    #[must_use]
+    pub fn default_path() -> Self {
+        Self(Self::DEFAULT.to_owned())
+    }
+
+    /// The path.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SubgraphPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The gateway upstream that serves a subgraph and the path at which it serves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubgraphBinding {
+    /// The upstream that serves the subgraph.
+    pub upstream_id: UpstreamId,
+    /// The absolute path at which the upstream serves the subgraph.
+    pub path: SubgraphPath,
+}
+
+impl SubgraphBinding {
+    /// The binding that an optional upstream and an optional path name: none without either, the
+    /// upstream at `path` or at [`SubgraphPath::DEFAULT`] otherwise.
+    ///
+    /// # Errors
+    ///
+    /// The [`InvalidSubgraphPath`] of [`SubgraphPath::new`], and [`InvalidSubgraphPath::Unbound`]
+    /// for a path without an upstream; its property path is
+    /// [`InvalidSubgraphPath::PROPERTY_PATH`], `path`.
+    pub fn from_request(
+        upstream_id: Option<UpstreamId>,
+        path: Option<&str>,
+    ) -> Result<Option<Self>, InvalidSubgraphPath> {
+        let path = path.map(SubgraphPath::new).transpose()?;
+        match (upstream_id, path) {
+            (None, None) => Ok(None),
+            (None, Some(_path)) => Err(InvalidSubgraphPath::Unbound),
+            (Some(upstream_id), path) => Ok(Some(Self {
+                upstream_id,
+                path: path.unwrap_or_else(SubgraphPath::default_path),
+            })),
+        }
+    }
+}
+
 /// The stored state of a registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubgraphRegistrationParts {
@@ -106,9 +197,11 @@ pub struct SubgraphRegistrationParts {
     pub service: ServiceName,
     /// The URL the federation router calls for the subgraph.
     pub routing_url: RoutingUrl,
+    /// The gateway upstream that serves the subgraph, if it is bound to one.
+    pub binding: Option<SubgraphBinding>,
     /// When the service was first registered.
     pub created_at: SystemTime,
-    /// When the routing URL was last written.
+    /// When the routing URL or the binding was last written.
     pub updated_at: SystemTime,
 }
 
@@ -119,7 +212,8 @@ pub struct SubgraphRegistration {
 }
 
 impl SubgraphRegistration {
-    /// Registers `service` with its routing URL at `at` (from the `Clock` port).
+    /// Registers `service` with its routing URL and without a binding at `at` (from the `Clock`
+    /// port).
     ///
     /// # Errors
     ///
@@ -133,6 +227,7 @@ impl SubgraphRegistration {
         Ok(Self::restore(SubgraphRegistrationParts {
             service,
             routing_url: RoutingUrl::new(routing_url)?,
+            binding: None,
             created_at: at,
             updated_at: at,
         }))
@@ -149,6 +244,15 @@ impl SubgraphRegistration {
     #[must_use]
     pub fn with_routing_url(mut self, routing_url: RoutingUrl, at: SystemTime) -> Self {
         self.parts.routing_url = routing_url;
+        self.parts.updated_at = at;
+        self
+    }
+
+    /// The same registration with `binding`, written at `at`; the time of the first registration
+    /// stays.
+    #[must_use]
+    pub fn with_binding(mut self, binding: Option<SubgraphBinding>, at: SystemTime) -> Self {
+        self.parts.binding = binding;
         self.parts.updated_at = at;
         self
     }

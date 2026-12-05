@@ -5770,7 +5770,7 @@ paths:
       tags:
       - iam
       summary: Registers a subgraph.
-      description: Registers the service as a Federation v2 subgraph with the URL the federation router calls for it, or replaces the routing URL of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. A registration with the same routing URL changes nothing. Needs `iam:subgraph:write`.
+      description: Registers the service as a Federation v2 subgraph with the URL the federation router calls for it and, optionally, the gateway upstream that serves it (`upstreamId`, which must serve the catalogue service of the subgraph) and the absolute `path` at which it does (`/graphql` when absent), or replaces the routing URL and the binding of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. A registration with the same routing URL and binding changes nothing. Needs `iam:subgraph:write`.
       operationId: api_subgraphs_service_put
       parameters:
       - name: service
@@ -5816,7 +5816,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: The policy version changed while the supergraph was composed; retry.
+          description: The policy version changed while the supergraph was composed, or the bound upstream was deleted meanwhile; retry.
           content:
             application/problem+json:
               schema:
@@ -5834,7 +5834,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 'Validation failed: the service or the routing URL breaks its rule, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).'
+          description: 'Validation failed: the service, the routing URL or the path breaks its rule, the `upstreamId` is not a stored upstream of the service, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).'
           content:
             application/problem+json:
               schema:
@@ -9485,6 +9485,15 @@ components:
       required:
       - routingUrl
       properties:
+        path:
+          type:
+          - string
+          - 'null'
+          description: |-
+            The absolute path at which the upstream serves the subgraph: it starts with `/` and holds
+            no query or fragment, at most 2,048 bytes; `/graphql` when absent. It needs `upstreamId`.
+          example: /graphql
+          maxLength: 2048
         routingUrl:
           type: string
           description: |-
@@ -9492,6 +9501,16 @@ components:
             without user information or a fragment, at most 2,048 bytes.
           example: http://federation-stub:4001/graphql
           maxLength: 2048
+        upstreamId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: |-
+            The gateway upstream that serves the subgraph, so that the gateway can call it directly; it
+            must be stored and serve the catalogue service of the subgraph. Absent or null leaves the
+            subgraph unbound.
+          example: 0190f2a8-7b3c-7d4e-8f10-1234567890ad
       additionalProperties: false
     RegisterTrustedDocumentRequest:
       type: object
@@ -10534,6 +10553,12 @@ components:
           format: date-time
           description: When the service was first registered, as an RFC 3339 UTC time.
           example: 2026-12-05T10:15:30.123456Z
+        path:
+          type:
+          - string
+          - 'null'
+          description: The absolute path at which the upstream serves the subgraph; null for an unbound subgraph.
+          example: /graphql
         routingUrl:
           type: string
           description: The URL the federation router calls for the subgraph.
@@ -10545,8 +10570,15 @@ components:
         updatedAt:
           type: string
           format: date-time
-          description: When the routing URL was last written, as an RFC 3339 UTC time.
+          description: When the routing URL or the binding was last written, as an RFC 3339 UTC time.
           example: 2026-12-05T10:15:30.123456Z
+        upstreamId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: The gateway upstream that serves the subgraph; null for an unbound subgraph.
+          example: 0190f2a8-7b3c-7d4e-8f10-1234567890ad
     SubgraphPage:
       type: object
       description: One page of subgraph registrations.

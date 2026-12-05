@@ -3,7 +3,7 @@
 //! The resolvers share the use-case calls and the DTOs of the REST handlers, so both transports
 //! apply one set of rules (ADR 0021).
 
-use async_graphql::{Context, InputObject, SimpleObject};
+use async_graphql::{Context, ID, InputObject, SimpleObject};
 use shared_application::http::Problem;
 use validator::Validate as _;
 
@@ -23,6 +23,10 @@ pub struct RegisterSubgraphInput {
     pub service: String,
     /// The URL the federation router calls for the subgraph: `http` or `https`, with a host, without user information or a fragment, at most 2,048 bytes.
     pub routing_url: String,
+    /// The gateway upstream that serves the subgraph, so that the gateway can call it directly; it must be stored and serve the catalogue service of the subgraph. Null leaves the subgraph unbound.
+    pub upstream_id: Option<ID>,
+    /// The absolute path at which the upstream serves the subgraph: it starts with `/` and holds no query or fragment, at most 2,048 bytes; `/graphql` when null. It needs `upstreamId`.
+    pub path: Option<String>,
 }
 
 /// Input of the subgraph removal mutation.
@@ -41,9 +45,13 @@ pub struct SubgraphObject {
     pub service: String,
     /// The URL the federation router calls for the subgraph.
     pub routing_url: String,
+    /// The gateway upstream that serves the subgraph; null for an unbound subgraph.
+    pub upstream_id: Option<ID>,
+    /// The absolute path at which the upstream serves the subgraph; null for an unbound subgraph.
+    pub path: Option<String>,
     /// When the service was first registered, as an RFC 3339 UTC time.
     pub created_at: String,
-    /// When the routing URL was last written, as an RFC 3339 UTC time.
+    /// When the routing URL or the binding was last written, as an RFC 3339 UTC time.
     pub updated_at: String,
 }
 
@@ -52,6 +60,8 @@ impl From<SubgraphResponse> for SubgraphObject {
         Self {
             service: response.service,
             routing_url: response.routing_url,
+            upstream_id: response.upstream_id.map(ID::from),
+            path: response.path,
             created_at: response.created_at,
             updated_at: response.updated_at,
         }
@@ -101,6 +111,8 @@ pub(super) async fn register_subgraph_field(
     let caller = require_caller(ctx)?;
     let request = RegisterSubgraphRequest {
         routing_url: input.routing_url,
+        upstream_id: input.upstream_id.map(|id| id.as_str().to_owned()),
+        path: input.path,
     };
     let registration = register_subgraph(state(ctx)?, caller, &input.service, request).await?;
     Ok(SubgraphObject::from(SubgraphResponse::from(registration)))

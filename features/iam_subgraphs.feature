@@ -39,7 +39,7 @@ Feature: IAM subgraph registrations
     And the audit log should hold 1 committed "subgraph.register" record for the subgraph "stub"
     When the GraphQL operation is sent:
       """
-      mutation { registerSubgraph(input: {service: "stub", routingUrl: "http://federation-stub:4001/graphql"}) { service routingUrl createdAt updatedAt } }
+      mutation { registerSubgraph(input: {service: "stub", routingUrl: "http://federation-stub:4001/graphql"}) { service routingUrl upstreamId path createdAt updatedAt } }
       """
     Then the GraphQL response should have no errors
     And the REST and GraphQL subgraph registrations should be the same
@@ -220,3 +220,90 @@ Feature: IAM subgraph registrations
     And the service "stub" should not be registered as a subgraph
     And the audit log should hold 0 committed "subgraph.register" records for the subgraph "stub"
     And the audit log should hold 0 committed "subgraph.remove" records for the subgraph "iam"
+
+  Scenario: A subgraph bound to a gateway upstream answers its binding over REST and GraphQL and an unbound one answers null
+    Given a caller authenticated as the bootstrapped administrator
+    When PUT request is sent to "/api/subgraphs/stub" with body:
+      """
+      {"routingUrl": "http://federation-stub:4001/graphql"}
+      """
+    Then the response status code should be 200
+    And the JSON pointer "/upstreamId" should be null
+    And the JSON pointer "/path" should be null
+    When the GraphQL operation is sent:
+      """
+      query { subgraphs(first: 10) { items { service upstreamId path } } }
+      """
+    Then the GraphQL response should have no errors
+    And the JSON pointer "/data/subgraphs/items/0/service" should equal "stub"
+    And the JSON pointer "/data/subgraphs/items/0/upstreamId" should be null
+    And the JSON pointer "/data/subgraphs/items/0/path" should be null
+    When POST request is sent to "/api/upstreams" with body:
+      """
+      {"name": "federation-stub", "namespace": "platform", "service": "federation-stub", "catalogService": "stub", "port": 4001, "protocol": "http1"}
+      """
+    Then the response status code should be 201
+    When PUT request is sent to "/api/subgraphs/stub" with body:
+      """
+      {"routingUrl": "http://federation-stub:4001/graphql", "upstreamId": "{id}"}
+      """
+    Then the response status code should be 200
+    And the JSON pointer "/upstreamId" should equal the remembered id
+    And the JSON pointer "/path" should equal "/graphql"
+    And the service "stub" should be bound to the remembered upstream at "/graphql"
+    And the audit log should hold 2 committed "subgraph.register" records for the subgraph "stub"
+    When GET request is sent to "/api/subgraphs?limit=10"
+    Then the response status code should be 200
+    And the JSON pointer "/items/0/upstreamId" should equal the remembered id
+    And the JSON pointer "/items/0/path" should equal "/graphql"
+    When the GraphQL operation is sent:
+      """
+      mutation { registerSubgraph(input: {service: "stub", routingUrl: "http://federation-stub:4001/graphql", upstreamId: "{id}", path: "/api/graphql"}) { service upstreamId path } }
+      """
+    Then the GraphQL response should have no errors
+    And the JSON pointer "/data/registerSubgraph/upstreamId" should equal the remembered id
+    And the JSON pointer "/data/registerSubgraph/path" should equal "/api/graphql"
+    When the GraphQL operation is sent:
+      """
+      query { subgraphs(first: 10) { items { service upstreamId path } } }
+      """
+    Then the GraphQL response should have no errors
+    And the JSON pointer "/data/subgraphs/items/0/upstreamId" should equal the remembered id
+    And the JSON pointer "/data/subgraphs/items/0/path" should equal "/api/graphql"
+    And the service "stub" should be bound to the remembered upstream at "/api/graphql"
+
+  Scenario: A subgraph binding to an unknown upstream or with a path that is not absolute is refused naming the field
+    Given a caller authenticated as the bootstrapped administrator
+    When POST request is sent to "/api/upstreams" with body:
+      """
+      {"name": "federation-stub", "namespace": "platform", "service": "federation-stub", "catalogService": "stub", "port": 4001, "protocol": "http1"}
+      """
+    Then the response status code should be 201
+    When PUT request is sent to "/api/subgraphs/stub" with body:
+      """
+      {"routingUrl": "http://federation-stub:4001/graphql", "upstreamId": "0190f2a8-7b3c-7d4e-8f10-1234567890ff"}
+      """
+    Then the response status code should be 422
+    And the response header "content-type" should contain "application/problem+json"
+    And the response body should contain "/problems/validation-failed"
+    And the JSON pointer "/violations/0/propertyPath" should equal "upstreamId"
+    When PUT request is sent to "/api/subgraphs/stub" with body:
+      """
+      {"routingUrl": "http://federation-stub:4001/graphql", "upstreamId": "{id}", "path": "graphql"}
+      """
+    Then the response status code should be 422
+    And the response header "content-type" should contain "application/problem+json"
+    And the JSON pointer "/violations/0/propertyPath" should equal "path"
+    When PUT request is sent to "/api/subgraphs/stub" with body:
+      """
+      {"routingUrl": "http://federation-stub:4001/graphql", "path": "/graphql"}
+      """
+    Then the response status code should be 422
+    And the JSON pointer "/violations/0/propertyPath" should equal "path"
+    When the GraphQL operation is sent:
+      """
+      mutation { registerSubgraph(input: {service: "stub", routingUrl: "http://federation-stub:4001/graphql", upstreamId: "0190f2a8-7b3c-7d4e-8f10-1234567890ff"}) { service } }
+      """
+    Then the JSON pointer "/errors/0/extensions/code" should equal "VALIDATION_FAILED"
+    And the service "stub" should not be registered as a subgraph
+    And the audit log should hold 0 committed "subgraph.register" records for the subgraph "stub"

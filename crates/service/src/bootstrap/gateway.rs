@@ -39,6 +39,7 @@ pub mod probe;
 pub mod readiness;
 pub mod shedding;
 pub mod streams;
+pub mod supergraph_file;
 pub mod upstream;
 
 /// Every driven port of the gateway.

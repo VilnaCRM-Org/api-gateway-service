@@ -31,6 +31,7 @@ pub(crate) fn stored() -> SubgraphRegistrationParts {
     SubgraphRegistrationParts {
         service: ServiceName::new(SERVICE).unwrap(),
         routing_url: RoutingUrl::new(ROUTING_URL).unwrap(),
+        binding: None,
         created_at: SystemTime::UNIX_EPOCH,
         updated_at: SystemTime::UNIX_EPOCH,
     }

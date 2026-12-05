@@ -4,10 +4,13 @@
 use std::time::SystemTime;
 
 use iam_domain::{
-    InvalidIamValue, InvalidRoutingUrl, RepositoryError, RoutingUrl, ServiceName,
-    SubgraphRegistration, SubgraphRegistrationParts, SubgraphRegistrationRepository,
+    InvalidIamValue, InvalidRoutingUrl, InvalidSubgraphPath, RepositoryError, RoutingUrl,
+    ServiceName, SubgraphBinding, SubgraphPath, SubgraphRegistration, SubgraphRegistrationParts,
+    SubgraphRegistrationRepository, UpstreamId,
 };
+use shared_domain::Uuid;
 use sqlx::PgConnection;
+use sqlx::types::Uuid as SqlUuid;
 use sqlx::types::time::OffsetDateTime;
 
 use crate::persistence::role::translate;
@@ -27,6 +30,12 @@ enum UnusableRegistrationRow {
     /// The stored routing URL breaks its invariant.
     #[error("a stored routing URL is invalid")]
     RoutingUrl(#[source] InvalidRoutingUrl),
+    /// The stored path of the binding breaks its invariant.
+    #[error("a stored subgraph path is invalid")]
+    Path(#[source] InvalidSubgraphPath),
+    /// The stored binding names an upstream without a path, or a path without an upstream.
+    #[error("a stored subgraph binding is incomplete")]
+    Binding,
 }
 
 /// The stored registration row; it never leaves this module.
@@ -34,6 +43,8 @@ enum UnusableRegistrationRow {
 struct RegistrationRow {
     service: String,
     routing_url: String,
+    upstream_id: Option<SqlUuid>,
+    path: Option<String>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
 }
@@ -51,7 +62,7 @@ impl PgSubgraphRegistrationRepository {
     ) -> Result<Option<SubgraphRegistration>, RepositoryError> {
         let row = sqlx::query_as!(
             RegistrationRow,
-            "SELECT service, routing_url, created_at, updated_at
+            "SELECT service, routing_url, upstream_id, path, created_at, updated_at
             FROM iam_subgraphs WHERE service = $1",
             service.as_str(),
         )
@@ -64,7 +75,7 @@ impl PgSubgraphRegistrationRepository {
     async fn select_all(&self) -> Result<Vec<SubgraphRegistration>, RepositoryError> {
         let rows = sqlx::query_as!(
             RegistrationRow,
-            "SELECT service, routing_url, created_at, updated_at
+            "SELECT service, routing_url, upstream_id, path, created_at, updated_at
             FROM iam_subgraphs ORDER BY service",
         )
         .fetch_all(&self.pool)
@@ -74,8 +85,11 @@ impl PgSubgraphRegistrationRepository {
     }
 }
 
-/// Writes the registration inside the caller's transaction: a new row, or the routing URL and the
-/// update time of the stored row of the same service. A failure leaves the rollback to the caller.
+/// Writes the registration inside the caller's transaction: a new row, or the new state of the
+/// stored row of the same service.
+///
+/// The routing URL, the binding and the update time are replaced; the time of the first
+/// registration stays. A failure leaves the rollback to the caller.
 ///
 /// # Errors
 ///
@@ -85,13 +99,17 @@ pub async fn save_within(
     registration: &SubgraphRegistration,
 ) -> Result<(), RepositoryError> {
     let parts = registration.parts();
+    let binding = parts.binding.as_ref();
     sqlx::query!(
-        "INSERT INTO iam_subgraphs (service, routing_url, created_at, updated_at)
-        VALUES ($1, $2, $3, $4)
+        "INSERT INTO iam_subgraphs (service, routing_url, upstream_id, path, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6)
         ON CONFLICT (service) DO UPDATE
-            SET routing_url = EXCLUDED.routing_url, updated_at = EXCLUDED.updated_at",
+            SET routing_url = EXCLUDED.routing_url, upstream_id = EXCLUDED.upstream_id,
+                path = EXCLUDED.path, updated_at = EXCLUDED.updated_at",
         parts.service.as_str(),
         parts.routing_url.as_str(),
+        binding.map(|binding| binding.upstream_id.as_uuid().as_uuid()),
+        binding.map(|binding| binding.path.as_str()),
         OffsetDateTime::from(parts.created_at),
         OffsetDateTime::from(parts.updated_at),
     )
@@ -133,9 +151,25 @@ fn restore(row: &RegistrationRow) -> Result<SubgraphRegistration, RepositoryErro
             .map_err(|error| unusable(UnusableRegistrationRow::Service(error)))?,
         routing_url: RoutingUrl::new(&row.routing_url)
             .map_err(|error| unusable(UnusableRegistrationRow::RoutingUrl(error)))?,
+        binding: binding_of(row.upstream_id, row.path.as_deref()).map_err(unusable)?,
         created_at: SystemTime::from(row.created_at),
         updated_at: SystemTime::from(row.updated_at),
     }))
+}
+
+/// Rebuilds the stored binding: none without an upstream and a path, both otherwise.
+fn binding_of(
+    upstream_id: Option<SqlUuid>,
+    path: Option<&str>,
+) -> Result<Option<SubgraphBinding>, UnusableRegistrationRow> {
+    match (upstream_id, path) {
+        (None, None) => Ok(None),
+        (Some(upstream_id), Some(path)) => Ok(Some(SubgraphBinding {
+            upstream_id: UpstreamId::from_uuid(Uuid::from_uuid(upstream_id)),
+            path: SubgraphPath::new(path).map_err(UnusableRegistrationRow::Path)?,
+        })),
+        (Some(_), None) | (None, Some(_)) => Err(UnusableRegistrationRow::Binding),
+    }
 }
 
 /// A stored value that cannot be rebuilt is unusable data.

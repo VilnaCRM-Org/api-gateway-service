@@ -2,9 +2,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    ActorRef, ChangeId, ChangeStatement, DecisionEffect, FederationStatement, GraphQlSpecStatement,
-    IamChange, IamUnitOfWork, PolicyEpochRepository, PolicyVersion, ServiceName, SpecStatus,
-    SubgraphRegistration,
+    ActorRef, ChangeId, ChangeStatement, DecisionEffect, FederationStatement, GatewayPrecondition,
+    GraphQlSpecStatement, IamChange, IamUnitOfWork, PolicyEpochRepository, PolicyVersion,
+    ServiceName, SpecStatus, SubgraphBinding, SubgraphPath, SubgraphRegistration, UpstreamId,
+    UpstreamParts,
 };
 use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::clock::FixedClock;
@@ -12,7 +13,9 @@ use test_support::federation::FakeSubgraphRegistrationRepository;
 use test_support::graphql_spec::FakeGraphQlSpecRepository;
 use test_support::id::SequenceUuidGenerator;
 use test_support::policy_epoch::FakePolicyEpochRepository;
+use test_support::seed::TestRng;
 use test_support::unit_of_work::FakeIamUnitOfWork;
+use test_support::upstream::{FakeUpstreamRepository, upstream};
 
 use super::{RegisterSubgraphCommand, RegisterSubgraphCommandHandler, SubgraphChangePorts};
 use crate::error::IamError;
@@ -41,6 +44,39 @@ fn command(routing_url: &str) -> RegisterSubgraphCommand {
         actor: ActorRef::User(Uuid::parse(USER).unwrap()),
         service: stub(),
         routing_url: routing_url.to_owned(),
+        upstream_id: None,
+        path: None,
+    }
+}
+
+/// The stored upstreams of the tests: `stub-upstream`, which serves `stub`, and `billing`, which
+/// serves `billing`.
+fn stored_upstreams() -> Vec<UpstreamParts> {
+    let mut rng = TestRng::from_env();
+    vec![
+        upstream(&mut rng, "stub-upstream", "stub").parts().clone(),
+        upstream(&mut rng, "billing", "billing").parts().clone(),
+    ]
+}
+
+/// The identifier of the stored upstream named `name`.
+fn upstream_named(upstreams: &[UpstreamParts], name: &str) -> UpstreamId {
+    upstreams
+        .iter()
+        .find(|upstream| upstream.name.as_str() == name)
+        .unwrap()
+        .id
+}
+
+fn bound(
+    routing_url: &str,
+    upstream_id: UpstreamId,
+    path: Option<&str>,
+) -> RegisterSubgraphCommand {
+    RegisterSubgraphCommand {
+        upstream_id: Some(upstream_id),
+        path: path.map(str::to_owned),
+        ..command(routing_url)
     }
 }
 
@@ -58,6 +94,7 @@ struct Setup {
     versions: Vec<GraphQlSpecStatement>,
     epochs: FakePolicyEpochRepository,
     unit_of_work: Arc<FakeIamUnitOfWork>,
+    upstreams: FakeUpstreamRepository,
 }
 
 impl Setup {
@@ -67,6 +104,14 @@ impl Setup {
             versions,
             epochs: FakePolicyEpochRepository::new(),
             unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
+            upstreams: FakeUpstreamRepository::new(),
+        }
+    }
+
+    fn with_upstreams(self, upstreams: Vec<UpstreamParts>) -> Self {
+        Self {
+            upstreams: FakeUpstreamRepository::holding(upstreams),
+            ..self
         }
     }
 
@@ -79,6 +124,7 @@ impl Setup {
             unit_of_work,
             supergraph: composition(specs(&self.versions), Arc::clone(&self.registered)),
             policy_epochs,
+            upstreams: Arc::new(self.upstreams),
         };
         let handler = RegisterSubgraphCommandHandler::new(
             ports,
@@ -271,4 +317,206 @@ async fn failing_ports_are_storage_failures() {
             .unwrap_err();
         assert!(matches!(error, IamError::Storage(_)), "{error:?}");
     }
+}
+
+#[tokio::test]
+async fn a_binding_to_an_upstream_of_the_service_is_saved_with_the_default_path_and_guarded() {
+    let upstreams = stored_upstreams();
+    let id = upstream_named(&upstreams, "stub-upstream");
+    let (handler, unit_of_work) = Setup::new(&["iam"], Vec::new())
+        .with_upstreams(upstreams)
+        .handler();
+
+    handler
+        .handle(bound(&routing_url("stub"), id, None))
+        .await
+        .unwrap();
+
+    let change = only_change(&unit_of_work);
+    let expected = SubgraphBinding {
+        upstream_id: id,
+        path: SubgraphPath::default_path(),
+    };
+    assert_eq!(saved(&change).parts().binding, Some(expected));
+    assert_eq!(
+        change.parts().statements.first(),
+        Some(&ChangeStatement::from(GatewayPrecondition::RouteTargets {
+            upstream_id: id,
+            service: stub(),
+            rate_policies: Vec::new(),
+        }))
+    );
+    assert_eq!(
+        change
+            .parts()
+            .audit
+            .parts()
+            .after
+            .as_ref()
+            .map(|summary| summary.as_str().to_owned()),
+        Some(format!(
+            "routingUrl={} upstreamId={id} path=/graphql",
+            routing_url("stub")
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_binding_of_a_composed_subgraph_is_guarded_before_the_policy_version() {
+    let upstreams = stored_upstreams();
+    let id = upstream_named(&upstreams, "stub-upstream");
+    let (handler, unit_of_work) = Setup::new(&["iam"], active_stub())
+        .with_upstreams(upstreams)
+        .handler();
+
+    handler
+        .handle(bound(&routing_url("stub"), id, Some("/api/graphql")))
+        .await
+        .unwrap();
+
+    let change = only_change(&unit_of_work);
+    let statements = &change.parts().statements;
+    assert!(matches!(
+        statements.first(),
+        Some(ChangeStatement::ExpectGateway(_))
+    ));
+    assert_eq!(
+        statements.get(1),
+        Some(&ChangeStatement::ExpectPolicyVersion(PolicyVersion::ZERO))
+    );
+    let binding = saved(&change).parts().binding.clone().unwrap();
+    assert_eq!(binding.path.as_str(), "/api/graphql");
+}
+
+#[tokio::test]
+async fn binding_a_stored_registration_replaces_its_binding_and_keeps_its_routing_url() {
+    let upstreams = stored_upstreams();
+    let id = upstream_named(&upstreams, "stub-upstream");
+    let (handler, unit_of_work) = Setup::new(&["iam", "stub"], Vec::new())
+        .with_upstreams(upstreams)
+        .handler();
+
+    handler
+        .handle(bound(&routing_url("stub"), id, None))
+        .await
+        .unwrap();
+
+    let change = only_change(&unit_of_work);
+    let saved = saved(&change);
+    assert_eq!(saved.parts().routing_url.as_str(), routing_url("stub"));
+    assert_eq!(
+        saved
+            .parts()
+            .binding
+            .as_ref()
+            .map(|binding| binding.upstream_id),
+        Some(id)
+    );
+    assert_eq!(saved.parts().updated_at, at());
+}
+
+#[tokio::test]
+async fn the_same_routing_url_and_binding_change_nothing() {
+    let upstreams = stored_upstreams();
+    let id = upstream_named(&upstreams, "stub-upstream");
+    let registered = Arc::new(FakeSubgraphRegistrationRepository::new());
+    let binding = SubgraphBinding {
+        upstream_id: id,
+        path: SubgraphPath::default_path(),
+    };
+    registered.save(registration("stub").with_binding(Some(binding), at()));
+    let (handler, unit_of_work) = Setup {
+        registered,
+        ..Setup::new(&[], Vec::new()).with_upstreams(upstreams)
+    }
+    .handler();
+
+    handler
+        .handle(bound(&routing_url("stub"), id, Some("/graphql")))
+        .await
+        .unwrap();
+
+    assert_eq!(unit_of_work.committed(), Vec::<IamChange>::new());
+}
+
+#[tokio::test]
+async fn an_unknown_upstream_is_a_violation_of_upstream_id_and_commits_nothing() {
+    let missing = UpstreamId::parse("0190f2a8-7b3c-7d4e-8f10-1234567890ff").unwrap();
+    let (handler, unit_of_work) = Setup::new(&[], Vec::new())
+        .with_upstreams(stored_upstreams())
+        .handler();
+
+    let error = handler
+        .handle(bound(&routing_url("stub"), missing, None))
+        .await
+        .unwrap_err();
+
+    let IamError::Invalid(violations) = error else {
+        panic!("a violation expected: {error:?}");
+    };
+    assert_eq!(violations[0].property_path, "upstreamId");
+    assert_eq!(violations[0].code, "exists");
+    assert_eq!(unit_of_work.committed(), Vec::<IamChange>::new());
+}
+
+#[tokio::test]
+async fn an_upstream_of_another_service_is_a_violation_of_upstream_id() {
+    let upstreams = stored_upstreams();
+    let billing = upstream_named(&upstreams, "billing");
+    let (handler, unit_of_work) = Setup::new(&[], Vec::new())
+        .with_upstreams(upstreams)
+        .handler();
+
+    let error = handler
+        .handle(bound(&routing_url("stub"), billing, None))
+        .await
+        .unwrap_err();
+
+    let IamError::Invalid(violations) = error else {
+        panic!("a violation expected: {error:?}");
+    };
+    assert_eq!(violations[0].property_path, "upstreamId");
+    assert_eq!(violations[0].code, "service_mismatch");
+    assert_eq!(unit_of_work.committed(), Vec::<IamChange>::new());
+}
+
+#[tokio::test]
+async fn a_path_that_is_not_absolute_or_has_no_upstream_is_a_violation_of_path() {
+    let upstreams = stored_upstreams();
+    let id = upstream_named(&upstreams, "stub-upstream");
+    let relative = bound(&routing_url("stub"), id, Some("graphql"));
+    let unbound = RegisterSubgraphCommand {
+        path: Some("/graphql".to_owned()),
+        ..command(&routing_url("stub"))
+    };
+
+    for (refused, code) in [(relative, "format"), (unbound, "required")] {
+        let (handler, unit_of_work) = Setup::new(&[], Vec::new())
+            .with_upstreams(upstreams.clone())
+            .handler();
+        let error = handler.handle(refused).await.unwrap_err();
+        let IamError::Invalid(violations) = error else {
+            panic!("a violation expected: {error:?}");
+        };
+        assert_eq!(violations[0].property_path, "path");
+        assert_eq!(violations[0].code, code);
+        assert_eq!(unit_of_work.committed(), Vec::<IamChange>::new());
+    }
+}
+
+#[tokio::test]
+async fn a_failing_upstream_read_is_a_storage_failure() {
+    let id = upstream_named(&stored_upstreams(), "stub-upstream");
+    let (handler, _unit_of_work) = Setup {
+        upstreams: FakeUpstreamRepository::failing(),
+        ..Setup::new(&[], Vec::new())
+    }
+    .handler();
+
+    let error = handler
+        .handle(bound(&routing_url("stub"), id, None))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, IamError::Storage(_)), "{error:?}");
 }

@@ -1,7 +1,7 @@
 //! The data of the subgraph registration operations: the request body, the responses and the list
 //! parameters, shared by the REST handlers and the GraphQL resolvers (ADR 0034, FR-7).
 
-use iam_domain::{ServiceName, SubgraphRegistrationParts};
+use iam_domain::{ServiceName, SubgraphRegistrationParts, UpstreamId};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use validator::Validate;
@@ -20,6 +20,17 @@ pub(crate) fn parse_service(text: &str, property: &str) -> Result<ServiceName, I
         .map_err(|error| IamError::invalid_property(property, &error.to_string(), error.code()))
 }
 
+/// The upstream of a binding named by the text of `upstreamId`.
+///
+/// # Errors
+///
+/// [`IamError::Invalid`] with a violation of `upstreamId` unless the text is a UUID.
+pub(crate) fn parse_upstream(text: &str) -> Result<UpstreamId, IamError> {
+    UpstreamId::parse(text).map_err(|_error| {
+        IamError::invalid_property("upstreamId", "This value is not a valid UUID.", "uuid")
+    })
+}
+
 /// Body of the subgraph registration operation.
 #[derive(Debug, Clone, Deserialize, ToSchema, Validate)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -29,6 +40,17 @@ pub struct RegisterSubgraphRequest {
     /// without user information or a fragment, at most 2,048 bytes.
     #[schema(max_length = 2048, example = "http://federation-stub:4001/graphql")]
     pub routing_url: String,
+    /// The gateway upstream that serves the subgraph, so that the gateway can call it directly; it
+    /// must be stored and serve the catalogue service of the subgraph. Absent or null leaves the
+    /// subgraph unbound.
+    #[serde(default)]
+    #[schema(format = Uuid, example = "0190f2a8-7b3c-7d4e-8f10-1234567890ad")]
+    pub upstream_id: Option<String>,
+    /// The absolute path at which the upstream serves the subgraph: it starts with `/` and holds
+    /// no query or fragment, at most 2,048 bytes; `/graphql` when absent. It needs `upstreamId`.
+    #[serde(default)]
+    #[schema(max_length = 2048, example = "/graphql")]
+    pub path: Option<String>,
 }
 
 /// The registration of a service as a subgraph.
@@ -42,19 +64,28 @@ pub struct SubgraphResponse {
     /// The URL the federation router calls for the subgraph.
     #[schema(example = "http://federation-stub:4001/graphql")]
     pub routing_url: String,
+    /// The gateway upstream that serves the subgraph; null for an unbound subgraph.
+    #[schema(format = Uuid, example = "0190f2a8-7b3c-7d4e-8f10-1234567890ad")]
+    pub upstream_id: Option<String>,
+    /// The absolute path at which the upstream serves the subgraph; null for an unbound subgraph.
+    #[schema(example = "/graphql")]
+    pub path: Option<String>,
     /// When the service was first registered, as an RFC 3339 UTC time.
     #[schema(format = DateTime, example = "2026-12-05T10:15:30.123456Z")]
     pub created_at: String,
-    /// When the routing URL was last written, as an RFC 3339 UTC time.
+    /// When the routing URL or the binding was last written, as an RFC 3339 UTC time.
     #[schema(format = DateTime, example = "2026-12-05T10:15:30.123456Z")]
     pub updated_at: String,
 }
 
 impl From<SubgraphRegistrationParts> for SubgraphResponse {
     fn from(registration: SubgraphRegistrationParts) -> Self {
+        let binding = registration.binding.as_ref();
         Self {
             service: registration.service.to_string(),
             routing_url: registration.routing_url.to_string(),
+            upstream_id: binding.map(|binding| binding.upstream_id.to_string()),
+            path: binding.map(|binding| binding.path.to_string()),
             created_at: humantime::format_rfc3339_micros(registration.created_at).to_string(),
             updated_at: humantime::format_rfc3339_micros(registration.updated_at).to_string(),
         }

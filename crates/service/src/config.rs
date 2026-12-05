@@ -418,6 +418,10 @@ pub struct GatewayConfig {
     /// `GATEWAY_DOCS_HOSTS`: the hosts on which the public listener serves the merged `OpenAPI`
     /// document itself, in the order given and without repeats (ADR 0033).
     pub docs_hosts: Vec<RouteHost>,
+    /// `GATEWAY_SUPERGRAPH_FILE`: the file on the volume shared with the router sidecar that the
+    /// gateway writes the supergraph of its snapshot to; `None` when empty or unset, which writes
+    /// no file (Story 3.9 of issue #27).
+    pub supergraph_file: Option<PathBuf>,
 }
 
 /// How the gateway discovers the endpoints of its upstreams (`UPSTREAM_DISCOVERY`).
@@ -490,6 +494,7 @@ impl GatewayConfig {
                 applied_poll_max_concurrent: tail.waits.applied_poll_max_concurrent,
                 proxy_protocol: listeners.proxy_protocol,
                 docs_hosts: listeners.docs_hosts,
+                supergraph_file: supergraph_file(args.gateway_supergraph_file.as_deref()),
                 pod_name,
                 pod_namespace,
                 endpoints,
@@ -1321,6 +1326,13 @@ fn docs_hosts(raw: Option<&str>) -> Parsed<Vec<RouteHost>> {
         }
     }
     Ok(hosts)
+}
+
+/// `GATEWAY_SUPERGRAPH_FILE`: the path, trimmed; `None` when it is empty or unset.
+fn supergraph_file(raw: Option<&str>) -> Option<PathBuf> {
+    raw.map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
 }
 
 /// `GATEWAY_PROXY_PROTOCOL`: whether the public listener expects a Proxy Protocol v2 header

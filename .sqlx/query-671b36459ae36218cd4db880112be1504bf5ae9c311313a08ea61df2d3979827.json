@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT service, routing_url, created_at, updated_at\n            FROM iam_subgraphs WHERE service = $1",
+  "query": "SELECT service, routing_url, upstream_id, path, created_at, updated_at\n            FROM iam_subgraphs WHERE service = $1",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,28 @@
       },
       {
         "ordinal": 2,
+        "name": "upstream_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "iam_subgraphs",
+            "name": "upstream_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "iam_subgraphs",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -37,7 +59,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 5,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -56,9 +78,11 @@
     "nullable": [
       false,
       false,
+      true,
+      true,
       false,
       false
     ]
   },
-  "hash": "f46ed9bf0a75a68d776e07366bd797f65bde3d7e59e83c6a94d7ab2c21a3c160"
+  "hash": "671b36459ae36218cd4db880112be1504bf5ae9c311313a08ea61df2d3979827"
 }

@@ -4,17 +4,17 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Method, Request, StatusCode};
-use iam_domain::{ActorRef, ServiceName};
+use iam_domain::{ActorRef, ServiceName, SubgraphBinding, SubgraphPath, UpstreamId};
 use serde_json::{Value, json};
 use shared_domain::Uuid;
 use test_support::bus::{FakeCommandBus, FakeQueryBus};
 use tower::ServiceExt as _;
 
 use crate::error::IamError;
-use crate::fixtures::{USER, principal, recorded};
+use crate::fixtures::{Refusal, USER, principal, recorded};
 use crate::http::{IamState, router};
 use crate::subgraph_fixtures::{
-    Answers, Asked, ROUTING_URL, SERVICE, composition_failed, scenario, unavailable,
+    Answers, Asked, ROUTING_URL, SERVICE, composition_failed, scenario, stored, unavailable,
 };
 
 const BODY: &str = r#"{"routingUrl":"http://federation-stub:4001/graphql"}"#;
@@ -57,6 +57,8 @@ fn registration_json() -> Value {
     json!({
         "service": SERVICE,
         "routingUrl": ROUTING_URL,
+        "upstreamId": null,
+        "path": null,
         "createdAt": "1970-01-01T00:00:00.000000Z",
         "updatedAt": "1970-01-01T00:00:00.000000Z",
     })
@@ -83,7 +85,78 @@ async fn a_registration_is_200_with_the_stored_registration() {
     assert_eq!(command.actor, ActorRef::User(Uuid::parse(USER).unwrap()));
     assert_eq!(command.service, stub());
     assert_eq!(command.routing_url, ROUTING_URL);
+    assert_eq!((command.upstream_id, command.path.clone()), (None, None));
     assert_eq!(recorded(&asked.reads)[0].service, stub());
+}
+
+const UPSTREAM: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ad";
+
+#[tokio::test]
+async fn a_bound_registration_sends_the_upstream_and_the_path_and_answers_them() {
+    let mut bound = stored();
+    bound.binding = Some(SubgraphBinding {
+        upstream_id: UpstreamId::parse(UPSTREAM).unwrap(),
+        path: SubgraphPath::new("/api/graphql").unwrap(),
+    });
+    let answers = Answers {
+        read: Ok(Some(bound)),
+        ..Answers::default()
+    };
+    let (app, _commands, _queries, asked) = app(answers);
+    let body = format!(
+        r#"{{"routingUrl":"{ROUTING_URL}","upstreamId":"{UPSTREAM}","path":"/api/graphql"}}"#
+    );
+
+    let (status, body) = answer(app, put(SERVICE, &body)).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["upstreamId"], UPSTREAM);
+    assert_eq!(body["path"], "/api/graphql");
+    let sent = recorded(&asked.registrations);
+    assert_eq!(
+        sent[0].upstream_id,
+        Some(UpstreamId::parse(UPSTREAM).unwrap())
+    );
+    assert_eq!(sent[0].path.as_deref(), Some("/api/graphql"));
+}
+
+#[tokio::test]
+async fn an_upstream_id_that_is_not_a_uuid_is_422_and_sends_no_command() {
+    let (app, commands, _queries, _asked) = app(Answers::default());
+    let body = format!(r#"{{"routingUrl":"{ROUTING_URL}","upstreamId":"core"}}"#);
+
+    let (status, body) = answer(app, put(SERVICE, &body)).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["violations"][0]["propertyPath"], "upstreamId");
+    assert_eq!(body["violations"][0]["code"], "uuid");
+    assert_eq!(commands.dispatched().len(), 0);
+}
+
+#[tokio::test]
+async fn an_unknown_upstream_or_a_relative_path_is_the_422_of_the_command() {
+    let refusals: [(&str, Refusal); 2] = [
+        ("upstreamId", || {
+            IamError::invalid_property("upstreamId", "unknown", "exists")
+        }),
+        ("path", || {
+            IamError::invalid_property("path", "relative", "format")
+        }),
+    ];
+    for (property, refusal) in refusals {
+        let answers = Answers {
+            register: Err(refusal),
+            ..Answers::default()
+        };
+        let (app, _commands, queries, _asked) = app(answers);
+        let body = format!(r#"{{"routingUrl":"{ROUTING_URL}","upstreamId":"{UPSTREAM}"}}"#);
+
+        let (status, body) = answer(app, put(SERVICE, &body)).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["violations"][0]["propertyPath"], property);
+        assert_eq!(queries.asked().len(), 0);
+    }
 }
 
 #[tokio::test]

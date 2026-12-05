@@ -1164,10 +1164,14 @@ type RatePolicyPage {
 
 "Input of the subgraph registration mutation."
 input RegisterSubgraphInput {
+  "The absolute path at which the upstream serves the subgraph: it starts with `/` and holds no query or fragment, at most 2,048 bytes; `/graphql` when null. It needs `upstreamId`."
+  path: String
   "The URL the federation router calls for the subgraph: `http` or `https`, with a host, without user information or a fragment, at most 2,048 bytes."
   routingUrl: String!
   "The registered service: a lower-case service name such as `billing`."
   service: String!
+  "The gateway upstream that serves the subgraph, so that the gateway can call it directly; it must be stored and serve the catalogue service of the subgraph. Null leaves the subgraph unbound."
+  upstreamId: ID
 }
 
 "Input of the trusted-document registration mutation."
@@ -1771,12 +1775,16 @@ type SpecRetirement {
 type Subgraph {
   "When the service was first registered, as an RFC 3339 UTC time."
   createdAt: String!
+  "The absolute path at which the upstream serves the subgraph; null for an unbound subgraph."
+  path: String
   "The URL the federation router calls for the subgraph."
   routingUrl: String!
   "The registered service."
   service: String!
-  "When the routing URL was last written, as an RFC 3339 UTC time."
+  "When the routing URL or the binding was last written, as an RFC 3339 UTC time."
   updatedAt: String!
+  "The gateway upstream that serves the subgraph; null for an unbound subgraph."
+  upstreamId: ID
 }
 
 "One page of subgraph registrations."

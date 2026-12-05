@@ -1,9 +1,9 @@
-use iam_domain::ServiceName;
+use iam_domain::{ServiceName, SubgraphBinding, SubgraphPath, UpstreamId};
 use validator::Validate as _;
 
 use super::{
     ListSubgraphsParams, RegisterSubgraphRequest, RemovedSubgraphResponse, SubgraphPageResponse,
-    SubgraphResponse, parse_service,
+    SubgraphResponse, parse_service, parse_upstream,
 };
 use crate::error::IamError;
 use crate::query::list_subgraphs::SubgraphPage;
@@ -78,14 +78,61 @@ fn a_registration_is_shown_with_its_times_and_a_last_page_has_no_cursor() {
 }
 
 #[test]
-fn the_body_holds_only_the_routing_url() {
+fn the_body_holds_the_routing_url_and_an_optional_binding() {
     let body: RegisterSubgraphRequest =
         serde_json::from_str(r#"{"routingUrl":"http://a:1/graphql"}"#).unwrap();
+    let bound: RegisterSubgraphRequest = serde_json::from_str(
+        r#"{"routingUrl":"http://a:1/graphql","upstreamId":"u","path":"/graphql"}"#,
+    )
+    .unwrap();
+    let nulls: RegisterSubgraphRequest = serde_json::from_str(
+        r#"{"routingUrl":"http://a:1/graphql","upstreamId":null,"path":null}"#,
+    )
+    .unwrap();
 
+    assert_eq!(
+        (body.upstream_id.as_deref(), body.path.as_deref()),
+        (None, None)
+    );
+    assert_eq!(bound.upstream_id.as_deref(), Some("u"));
+    assert_eq!(bound.path.as_deref(), Some("/graphql"));
+    assert_eq!((nulls.upstream_id, nulls.path), (None, None));
     assert_eq!(body.routing_url, "http://a:1/graphql");
     assert!(body.validate().is_ok());
     assert!(
         serde_json::from_str::<RegisterSubgraphRequest>(r#"{"routingUrl":"x","b":1}"#).is_err()
     );
     assert!(format!("{body:?}").contains("routing_url"));
+}
+
+const UPSTREAM: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ad";
+
+#[test]
+fn an_upstream_parses_and_a_malformed_one_is_a_violation_of_upstream_id() {
+    assert_eq!(
+        parse_upstream(UPSTREAM).unwrap(),
+        UpstreamId::parse(UPSTREAM).unwrap()
+    );
+    let Err(IamError::Invalid(violations)) = parse_upstream("core") else {
+        panic!("a violation");
+    };
+    assert_eq!(violations[0].property_path, "upstreamId");
+    assert_eq!(violations[0].code, "uuid");
+}
+
+#[test]
+fn an_unbound_registration_shows_a_null_upstream_and_path_and_a_bound_one_shows_both() {
+    let unbound = serde_json::to_value(SubgraphResponse::from(stored())).unwrap();
+    let mut parts = stored();
+    parts.binding = Some(SubgraphBinding {
+        upstream_id: UpstreamId::parse(UPSTREAM).unwrap(),
+        path: SubgraphPath::default_path(),
+    });
+    let bound = SubgraphResponse::from(parts);
+
+    assert_eq!(unbound["upstreamId"], serde_json::Value::Null);
+    assert_eq!(unbound["path"], serde_json::Value::Null);
+    assert!(unbound.as_object().unwrap().contains_key("upstreamId"));
+    assert_eq!(bound.upstream_id.as_deref(), Some(UPSTREAM));
+    assert_eq!(bound.path.as_deref(), Some("/graphql"));
 }

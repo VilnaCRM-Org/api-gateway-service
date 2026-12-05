@@ -537,6 +537,14 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_docs_hosts: Option<String>,
+    /// The file the gateway writes the supergraph of its snapshot to, for its router sidecar
+    /// (default none: no file is written).
+    #[arg(
+        long = "gateway-supergraph-file",
+        env = "GATEWAY_SUPERGRAPH_FILE",
+        hide_env_values = true
+    )]
+    pub gateway_supergraph_file: Option<String>,
     /// Whether requests prefer the endpoints of the gateway's own zone (default `true`).
     #[arg(
         long = "upstream-zone-aware",

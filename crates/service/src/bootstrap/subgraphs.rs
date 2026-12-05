@@ -34,6 +34,7 @@ pub(super) fn register_commands(
             hasher: Arc::new(Sha256ContentHasher),
         })),
         policy_epochs: Arc::clone(&adapters.policy_epochs),
+        upstreams: Arc::clone(&adapters.upstreams),
     };
     let register = RegisterSubgraphCommandHandler::new(
         ports.clone(),

@@ -669,6 +669,33 @@ fn the_docs_hosts_flag_is_bound_to_its_variable_and_hides_its_value() {
 }
 
 #[test]
+fn the_supergraph_file_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_supergraph_file")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_SUPERGRAPH_FILE");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&[
+        "gateway",
+        "--gateway-supergraph-file",
+        "/tmp/supergraph.graphql",
+    ])
+    .unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(
+        args.gateway_supergraph_file.as_deref(),
+        Some("/tmp/supergraph.graphql")
+    );
+}
+
+#[test]
 fn the_proxy_protocol_flag_is_bound_to_its_variable_and_hides_its_value() {
     let command = Cli::command();
     let gateway = command.find_subcommand("gateway").unwrap();

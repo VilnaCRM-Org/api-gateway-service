@@ -40,6 +40,7 @@ use crate::bootstrap::gateway::graphql_ws::SocketSettings;
 use crate::bootstrap::gateway::listener::{self, ReloadableCertificate, TlsListener};
 use crate::bootstrap::gateway::shedding::{self, ConnectionSignals};
 use crate::bootstrap::gateway::streams::{PodFence, StreamFence, StreamSettings, Streams};
+use crate::bootstrap::gateway::supergraph_file;
 use crate::bootstrap::gateway::upstream::HyperUpstreamForwarder;
 use crate::bootstrap::gateway::{self, GatewayAdapters, internal, pipeline, policy, probe};
 use crate::bootstrap::{TaskStop, TaskSupervisor};
@@ -609,6 +610,11 @@ async fn gateway(config: &GatewayConfig) -> Result<Shutdown, BoxError> {
     let (stop, stopping) = watch::channel(false);
     let mut tasks = gateway::start_tasks(&adapters, stopping.clone());
     let death = policy::start_policy(&adapters.policy, &mut tasks)?;
+    supergraph_file::spawn_for(
+        &mut tasks,
+        config.supergraph_file.as_deref(),
+        &adapters.policy,
+    );
     let sockets = bind_all(config).await?;
     let bound = sockets.addresses()?;
     let Started { servers, streams } =
