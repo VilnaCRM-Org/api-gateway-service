@@ -14,17 +14,21 @@ use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
-use iam_application::{EndpointDirectory, FreshnessState, RequestAuthorizer, ZoneSource};
+use iam_application::{
+    EndpointDirectory, FreshnessState, GraphQlRequestAnalyzer, ParseBudgetSettings,
+    RequestAuthorizer, ZoneSource,
+};
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
-    BootClock as _, EndpointConditions, EndpointParts, EndpointSlice, FreshnessRule, LogEpoch,
-    PolicyDigestValue, PolicyVersion, PolicyView, RelayEpoch, RevocationView, StateKey, TokenMemo,
-    TokenRepository, UpstreamEndpoint, VersionedRecord, WatchTarget,
+    BootClock as _, DocumentCache, EndpointConditions, EndpointParts, EndpointSlice, FreshnessRule,
+    LogEpoch, PolicyDigestValue, PolicyVersion, PolicyView, RelayEpoch, RevocationView, StateKey,
+    TokenMemo, TokenRepository, UpstreamEndpoint, VersionedRecord, WatchTarget,
 };
 use iam_infrastructure::{
-    ApplyOutcome, ArcSwapPolicySnapshot, CachingTokenRepository, JsonStateRecordCodec,
-    MatchitRouteTableCompiler, MokaTokenMemo, PUBLISH_INTERVAL, PolicySnapshotBuilder,
-    Sha256PolicyDigest, SnapshotPorts, SnapshotRevocationView, TokenMemoSettings,
+    ApplyOutcome, ArcSwapPolicySnapshot, CachingTokenRepository, DocumentCacheSettings,
+    JsonStateRecordCodec, MatchitRouteTableCompiler, MokaDocumentCache, MokaTokenMemo,
+    PUBLISH_INTERVAL, PolicySnapshotBuilder, Sha256PolicyDigest, SnapshotPorts,
+    SnapshotRevocationView, TokenMemoSettings,
 };
 use service::bootstrap::gateway::pipeline::{Forwarder, Pipeline, UnauditedCommands, router};
 use service::bootstrap::gateway::upstream::HyperUpstreamForwarder;
@@ -194,12 +198,20 @@ fn pipeline_over(
     ));
     let token_port: Arc<dyn TokenRepository> = Arc::<CachingTokenRepository>::clone(&tokens);
     let commands: Arc<dyn CommandBus> = Arc::new(UnauditedCommands);
+    let cache: Arc<dyn DocumentCache> = Arc::new(MokaDocumentCache::new(DocumentCacheSettings {
+        capacity_bytes: 1 << 20,
+        time_to_idle: Duration::from_mins(1),
+    }));
     let authorizer = RequestAuthorizer::new(
         token_port,
         clock,
         Arc::new(SequenceUuidGenerator::starting_at(1)),
         commands,
-    );
+    )
+    .with_graphql(Arc::new(GraphQlRequestAnalyzer::new(
+        cache,
+        ParseBudgetSettings::default(),
+    )));
     router(Pipeline::new(
         policy,
         freshness,

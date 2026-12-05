@@ -909,6 +909,8 @@ type Propagation {
 
 "Query root."
 type Query {
+  _entities(representations: [_Any!]!): [_Entity]!
+  _service: _Service!
   "Retrieves an access decision of the gateway by id from the log store and records the read in the audit log; null when the log store holds none. Needs `iam:audit:read`."
   accessDecision(id: ID!): AccessDecision
   "Retrieves one page of the access decisions of the gateway from the log store, newest first, and records the search in the audit log. The filter needs a time range (`from` and `until`, at most `ACCESS_LOG_QUERY_MAX_RANGE` long) and keeps the decisions that match every other field given. A query that exceeds `ACCESS_LOG_QUERY_TIMEOUT` fails with `QUERY_TIMEOUT` and no partial page; a log store that cannot be reached fails with `SERVICE_UNAVAILABLE`. Needs `iam:audit:read`."
@@ -1979,6 +1981,18 @@ type WildcardGain {
   pattern: String!
   "The identifier of the role that holds the grant."
   role: String!
+}
+
+"""
+The `_Any` scalar is used to pass representations of entities from external
+services into the root `_entities` field for execution.
+"""
+scalar _Any
+
+union _Entity = Role
+
+type _Service {
+  sdl: String
 }
 
 "Directs the executor to include this field or fragment only when the `if` argument is true."

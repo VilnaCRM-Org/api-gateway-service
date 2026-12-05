@@ -26,6 +26,7 @@ pub mod rest_activation;
 pub mod rest_permission;
 pub mod revocation_read;
 pub mod role_deletion;
+mod role_entity;
 pub mod role_permission;
 pub mod route;
 pub mod route_configuration;
@@ -723,6 +724,19 @@ impl IamQuery {
     /// Retrieves a role by id; null when it is unknown or deleted.
     async fn role(&self, ctx: &Context<'_>, id: ID) -> async_graphql::Result<Option<RoleObject>> {
         role_field(ctx, &id)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Resolves a `Role` representation of the federation router by its key `id`, with the rule of
+    /// `Query.role`; null when the role is unknown or deleted.
+    #[graphql(entity)]
+    async fn find_role_by_id(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+    ) -> async_graphql::Result<Option<RoleObject>> {
+        role_entity::role_entity_field(ctx, &id)
             .await
             .map_err(iam_problem_to_graphql_error)
     }

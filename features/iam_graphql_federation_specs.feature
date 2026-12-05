@@ -23,3 +23,19 @@ Feature: IAM GraphQL specifications of Federation v2 subgraphs
     And the response body should contain "gql:stub:Project.name"
     And the response body should contain "gql:stub:Project.id"
     And the response body should contain "gql:stub:Query.projects"
+
+  Scenario: IAM serves its own schema as a Federation v2 subgraph with Role keyed by id
+    Given a caller authenticated as the bootstrapped administrator
+    When the GraphQL operation is sent:
+      """
+      { _service { sdl } }
+      """
+    Then the GraphQL response should have no errors
+    And the response body should contain "https://specs.apollo.dev/federation/v2.5"
+    And the response body should contain "type Role @key(fields: "
+    When the GraphQL operation is sent:
+      """
+      { _entities(representations: [{__typename: "Role", id: "0190f2a8-7b3c-7d4e-8f10-1234567890cd"}]) { ... on Role { id } } }
+      """
+    Then the GraphQL response should have no errors
+    And the JSON pointer "/data/_entities/0" should be null

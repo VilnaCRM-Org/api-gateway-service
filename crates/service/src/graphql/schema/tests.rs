@@ -924,6 +924,8 @@ type Propagation {
 
 "Query root."
 type Query {
+  _entities(representations: [_Any!]!): [_Entity]!
+  _service: _Service!
   "Retrieves an access decision of the gateway by id from the log store and records the read in the audit log; null when the log store holds none. Needs `iam:audit:read`."
   accessDecision(id: ID!): AccessDecision
   "Retrieves one page of the access decisions of the gateway from the log store, newest first, and records the search in the audit log. The filter needs a time range (`from` and `until`, at most `ACCESS_LOG_QUERY_MAX_RANGE` long) and keeps the decisions that match every other field given. A query that exceeds `ACCESS_LOG_QUERY_TIMEOUT` fails with `QUERY_TIMEOUT` and no partial page; a log store that cannot be reached fails with `SERVICE_UNAVAILABLE`. Needs `iam:audit:read`."
@@ -1996,6 +1998,18 @@ type WildcardGain {
   role: String!
 }
 
+"""
+The `_Any` scalar is used to pass representations of entities from external
+services into the root `_entities` field for execution.
+"""
+scalar _Any
+
+union _Entity = Role
+
+type _Service {
+  sdl: String
+}
+
 "Directs the executor to include this field or fragment only when the `if` argument is true."
 directive @include(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
 "Directs the executor to skip this field or fragment when the `if` argument is true."
@@ -2480,4 +2494,72 @@ fn every_iam_root_field_has_an_authorization_row_and_every_row_a_field() {
         .collect();
 
     assert_eq!(rows, roots);
+}
+
+#[tokio::test]
+async fn the_service_field_of_the_served_schema_returns_the_federation_v2_sdl() {
+    let schema: ApiSchema = builder().finish();
+
+    let response = schema.execute(Request::new("{ _service { sdl } }")).await;
+
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    let text = data["_service"]["sdl"].as_str().unwrap();
+    assert!(
+        text.contains("@link(") && text.contains("https://specs.apollo.dev/federation/v2."),
+        "{text}"
+    );
+    assert!(text.contains("type Role @key(fields: \"id\")"), "{text}");
+}
+
+#[test]
+fn the_iam_sdl_is_a_federation_v2_subgraph_with_role_keyed_by_id() {
+    let sdl = iam_sdl();
+
+    assert!(sdl.contains("extend schema @link("), "{sdl}");
+    assert!(
+        sdl.contains("url: \"https://specs.apollo.dev/federation/v2.5\""),
+        "{sdl}"
+    );
+    assert!(sdl.contains("type Role @key(fields: \"id\")"), "{sdl}");
+}
+
+#[test]
+fn the_iam_sdl_parses_as_a_subgraph_whose_role_entity_is_resolvable_by_id() {
+    use iam_application::graphql::AsyncGraphQlSubgraphParser;
+    use iam_domain::{EntityKey, ServiceName, SubgraphName, SubgraphSchemaParser as _};
+
+    let subgraph = AsyncGraphQlSubgraphParser
+        .parse(SubgraphName::new(ServiceName::iam().clone()), &iam_sdl())
+        .unwrap();
+
+    assert_eq!(
+        subgraph.types["Role"].keys,
+        [EntityKey {
+            fields: "id".to_owned(),
+            resolvable: true,
+        }]
+    );
+    let query = &subgraph.types["Query"];
+    assert!(query.fields.iter().any(|field| field.name == "role"));
+}
+
+#[test]
+fn the_iam_catalogue_holds_neither_federation_field() {
+    use iam_application::graphql::AsyncGraphQlSchemaParser;
+    use iam_domain::GraphQlSchemaParser as _;
+
+    let graph = AsyncGraphQlSchemaParser.parse(&iam_sdl()).unwrap();
+    let coordinates: Vec<String> = graph
+        .coordinates()
+        .iter()
+        .map(|(coordinate, _flags)| coordinate.to_string())
+        .collect();
+
+    for federation_field in ["Query._entities", "Query._service"] {
+        assert!(
+            !coordinates.iter().any(|known| known == federation_field),
+            "{federation_field}"
+        );
+    }
 }
