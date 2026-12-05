@@ -114,6 +114,7 @@ fn first(default_value: Option<&str>) -> SubgraphInputValue {
 #[case::unresolvable_entity(CompositionCode::UnresolvableEntity, "UNRESOLVABLE_ENTITY")]
 #[case::external_not_key(CompositionCode::ExternalNotKey, "EXTERNAL_NOT_KEY")]
 #[case::graph_name_conflict(CompositionCode::GraphNameConflict, "GRAPH_NAME_CONFLICT")]
+#[case::supergraph_too_large(CompositionCode::SupergraphTooLarge, "SUPERGRAPH_TOO_LARGE")]
 fn every_code_prints_as_the_code_of_the_adr(#[case] code: CompositionCode, #[case] text: &str) {
     assert_eq!(code.as_str(), text);
 }
@@ -168,6 +169,11 @@ fn every_code_prints_as_the_code_of_the_adr(#[case] code: CompositionCode, #[cas
     CompositionCode::GraphNameConflict,
     "STUB",
     "The subgraphs billing, stub have the same graph name STUB."
+)]
+#[case::supergraph_too_large(
+    CompositionCode::SupergraphTooLarge,
+    "supergraph",
+    "The supergraph of the subgraphs billing, stub is larger than 8 MiB."
 )]
 fn the_message_names_the_rule_the_coordinate_and_the_sorted_subgraphs(
     #[case] code: CompositionCode,

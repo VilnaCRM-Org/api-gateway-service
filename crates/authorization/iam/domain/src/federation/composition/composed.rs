@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::types::TypesByName;
+use super::types::{self, TypesByName};
 use crate::federation::subgraph::{SubgraphName, SubgraphSchema};
 
 /// Subgraphs that compose, with the owner set of every field coordinate.
@@ -39,6 +39,12 @@ impl ComposedSupergraph {
     #[must_use]
     pub fn owners(&self, coordinate: &str) -> Option<&BTreeSet<SubgraphName>> {
         self.owners.get(coordinate)
+    }
+
+    /// Every type of the subgraphs by its name in the supergraph, with the definition of each
+    /// subgraph that defines it, in the order of the subgraphs.
+    pub(crate) fn types(&self) -> TypesByName<'_> {
+        types::by_name(&self.subgraphs)
     }
 
     /// The owner set of every field coordinate, sorted by coordinate.

@@ -52,6 +52,8 @@ pub enum CompositionCode {
     ExternalNotKey,
     /// Several subgraphs have the same `join__Graph` value.
     GraphNameConflict,
+    /// The printed supergraph is larger than 8 MiB.
+    SupergraphTooLarge,
 }
 
 impl CompositionCode {
@@ -69,6 +71,7 @@ impl CompositionCode {
             Self::UnresolvableEntity => "UNRESOLVABLE_ENTITY",
             Self::ExternalNotKey => "EXTERNAL_NOT_KEY",
             Self::GraphNameConflict => "GRAPH_NAME_CONFLICT",
+            Self::SupergraphTooLarge => "SUPERGRAPH_TOO_LARGE",
         }
     }
 }
@@ -106,7 +109,8 @@ impl CompositionError {
     }
 
     /// Where the rule is broken: a graph name such as `STUB`, a type such as `Status`, a field
-    /// such as `Project.name` or an argument such as `Project.tasks(first:)`.
+    /// such as `Project.name`, an argument such as `Project.tasks(first:)`, or `supergraph` for the
+    /// whole printed supergraph.
     #[must_use]
     pub fn coordinate(&self) -> &str {
         &self.coordinate
@@ -158,6 +162,9 @@ impl CompositionError {
             ),
             CompositionCode::GraphNameConflict => {
                 format!("The subgraphs {subgraphs} have the same graph name {coordinate}.")
+            }
+            CompositionCode::SupergraphTooLarge => {
+                format!("The {coordinate} of the subgraphs {subgraphs} is larger than 8 MiB.")
             }
         }
     }

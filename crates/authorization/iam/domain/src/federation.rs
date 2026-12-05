@@ -3,3 +3,4 @@
 
 pub mod composition;
 pub mod subgraph;
+pub mod supergraph;

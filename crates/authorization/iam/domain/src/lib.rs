@@ -99,6 +99,7 @@ pub use federation::subgraph::{
     EntityKey, RootTypes, SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema,
     SubgraphType, SubgraphTypeKind,
 };
+pub use federation::supergraph::{MAX_SUPERGRAPH_BYTES, Supergraph, SupergraphPrintError};
 pub use freshness::hysteresis::{
     RESTORE_AFTER, ReadinessHysteresis, ReadinessPressure, ReadinessTransition, SHED_AFTER,
 };
