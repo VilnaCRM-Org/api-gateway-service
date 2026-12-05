@@ -34,6 +34,8 @@ pub mod security_audit_log;
 pub mod startup_lock;
 pub mod state_writer;
 pub(crate) mod stored;
+pub mod subgraph_registration;
+pub mod supergraph;
 pub mod task_state;
 pub mod token_lifetime_floor;
 pub mod unit_of_work;

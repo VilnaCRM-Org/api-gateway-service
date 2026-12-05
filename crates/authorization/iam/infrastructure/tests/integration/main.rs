@@ -72,6 +72,8 @@ mod startup_lock;
 #[cfg(test)]
 mod state_rows;
 #[cfg(test)]
+mod subgraph_federation;
+#[cfg(test)]
 mod token_lifetime_floor;
 #[cfg(test)]
 mod token_resolution;

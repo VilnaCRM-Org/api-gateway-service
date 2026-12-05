@@ -1,0 +1,170 @@
+//! The registration of a service as a Federation v2 subgraph: the routing URL the federation router
+//! calls for it (ADR 0034).
+//!
+//! A service joins the supergraph when it holds a registration and an active Federation v2 SDL.
+//! Routing URLs are deployment data of the registration and never come from the SDL.
+
+use std::time::SystemTime;
+
+use crate::error::InvalidRoutingUrl;
+use crate::federation::subgraph::SubgraphName;
+use crate::value_object::service_name::ServiceName;
+
+/// The URL the federation router calls for a subgraph: `http` or `https`, with a host, without user
+/// information or a fragment, at most 2,048 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RoutingUrl(String);
+
+impl RoutingUrl {
+    /// The largest routing URL, in bytes.
+    pub const MAX_BYTES: usize = 2_048;
+
+    /// Validates a routing URL.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidRoutingUrl::Length`] above [`Self::MAX_BYTES`], [`InvalidRoutingUrl::Scheme`] for a
+    /// scheme other than `http` or `https`, [`InvalidRoutingUrl::Fragment`] for a `#`,
+    /// [`InvalidRoutingUrl::UserInfo`] for an `@` before the host and
+    /// [`InvalidRoutingUrl::Format`] for a missing host, a port that is not a number from 1 to
+    /// 65,535, a space or a control character.
+    pub fn new(value: &str) -> Result<Self, InvalidRoutingUrl> {
+        if value.len() > Self::MAX_BYTES {
+            return Err(InvalidRoutingUrl::Length);
+        }
+        let rest = value
+            .strip_prefix("https://")
+            .or_else(|| value.strip_prefix("http://"))
+            .ok_or(InvalidRoutingUrl::Scheme)?;
+        if value.contains('#') {
+            return Err(InvalidRoutingUrl::Fragment);
+        }
+        if value
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(InvalidRoutingUrl::Format);
+        }
+        check_authority(authority(rest))?;
+        Ok(Self(value.to_owned()))
+    }
+
+    /// The URL.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for RoutingUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The authority of the URL after its scheme: everything up to the first `/` or `?`.
+fn authority(rest: &str) -> &str {
+    rest.split(['/', '?']).next().unwrap_or_default()
+}
+
+/// Checks the authority: no user information, a host, and at most a valid port.
+fn check_authority(authority: &str) -> Result<(), InvalidRoutingUrl> {
+    if authority.contains('@') {
+        return Err(InvalidRoutingUrl::UserInfo);
+    }
+    let (host, port) = split_port(authority);
+    if host.is_empty() || !port.is_none_or(is_port) {
+        return Err(InvalidRoutingUrl::Format);
+    }
+    Ok(())
+}
+
+/// The host and the port of an authority; a bracketed IPv6 host keeps its colons.
+fn split_port(authority: &str) -> (&str, Option<&str>) {
+    let host_end = authority.rfind(']').unwrap_or_default();
+    let colon = authority
+        .get(host_end..)
+        .and_then(|tail| tail.find(':'))
+        .map(|offset| host_end.saturating_add(offset));
+    colon.map_or((authority, None), |at| {
+        (
+            authority.get(..at).unwrap_or_default(),
+            authority.get(at.saturating_add(1)..),
+        )
+    })
+}
+
+/// Whether the text is a port number from 1 to 65,535 written in digits only.
+fn is_port(port: &str) -> bool {
+    port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port > 0)
+}
+
+/// The stored state of a registration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubgraphRegistrationParts {
+    /// The registered service; one registration per service.
+    pub service: ServiceName,
+    /// The URL the federation router calls for the subgraph.
+    pub routing_url: RoutingUrl,
+    /// When the service was first registered.
+    pub created_at: SystemTime,
+    /// When the routing URL was last written.
+    pub updated_at: SystemTime,
+}
+
+/// The registration of a service as a subgraph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubgraphRegistration {
+    parts: SubgraphRegistrationParts,
+}
+
+impl SubgraphRegistration {
+    /// Registers `service` with its routing URL at `at` (from the `Clock` port).
+    ///
+    /// # Errors
+    ///
+    /// The [`InvalidRoutingUrl`] of [`RoutingUrl::new`]; its property path is
+    /// [`InvalidRoutingUrl::PROPERTY_PATH`], `routingUrl`.
+    pub fn register(
+        service: ServiceName,
+        routing_url: &str,
+        at: SystemTime,
+    ) -> Result<Self, InvalidRoutingUrl> {
+        Ok(Self::restore(SubgraphRegistrationParts {
+            service,
+            routing_url: RoutingUrl::new(routing_url)?,
+            created_at: at,
+            updated_at: at,
+        }))
+    }
+
+    /// Rebuilds a stored registration.
+    #[must_use]
+    pub const fn restore(parts: SubgraphRegistrationParts) -> Self {
+        Self { parts }
+    }
+
+    /// The same registration with `routing_url`, written at `at`; the time of the first
+    /// registration stays.
+    #[must_use]
+    pub fn with_routing_url(mut self, routing_url: RoutingUrl, at: SystemTime) -> Self {
+        self.parts.routing_url = routing_url;
+        self.parts.updated_at = at;
+        self
+    }
+
+    /// The state of the registration.
+    #[must_use]
+    pub const fn parts(&self) -> &SubgraphRegistrationParts {
+        &self.parts
+    }
+
+    /// The subgraph the registration names.
+    #[must_use]
+    pub fn subgraph(&self) -> SubgraphName {
+        SubgraphName::new(self.parts.service.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests;

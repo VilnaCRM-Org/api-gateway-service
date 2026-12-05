@@ -7,7 +7,7 @@ mod spec;
 mod state;
 
 pub use catalogue::{InvalidCatalogueEntry, RenameRefused};
-pub use federation::InvalidSubgraph;
+pub use federation::{InvalidRoutingUrl, InvalidSubgraph};
 pub use gateway::{
     ConfigChangeRefused, InvalidRatePolicy, InvalidRoute, InvalidUpstream, ReferencedByRoute,
     RouteConflict, UpstreamChangeRefused,

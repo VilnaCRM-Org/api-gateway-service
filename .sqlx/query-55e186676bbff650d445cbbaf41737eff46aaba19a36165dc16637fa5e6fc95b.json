@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO iam_subgraphs (service, routing_url, created_at, updated_at)\n        VALUES ($1, $2, $3, $4)\n        ON CONFLICT (service) DO UPDATE\n            SET routing_url = EXCLUDED.routing_url, updated_at = EXCLUDED.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "55e186676bbff650d445cbbaf41737eff46aaba19a36165dc16637fa5e6fc95b"
+}

@@ -7,9 +7,9 @@
 use std::time::SystemTime;
 
 use iam_domain::{
-    BatchOutcome, ChangeReceipt, ChangeStatement, EventEnvelope, IamChange, IamUnitOfWork,
-    IdempotencyRecord, InvalidEventEnvelope, InvalidIamValue, LogEpoch, PolicyVersion,
-    RepositoryError, StoredSecurityAuditEvent, WriteMode,
+    BatchOutcome, ChangeReceipt, ChangeStatement, EventEnvelope, FederationStatement, IamChange,
+    IamUnitOfWork, IdempotencyRecord, InvalidEventEnvelope, InvalidIamValue, LogEpoch,
+    PolicyVersion, RepositoryError, StoredSecurityAuditEvent, WriteMode,
 };
 use sqlx::types::Uuid as SqlUuid;
 use sqlx::types::time::OffsetDateTime;
@@ -28,6 +28,8 @@ use crate::persistence::revocation_statement;
 use crate::persistence::role::save_within;
 use crate::persistence::security_audit_log::{PgSecurityAuditLog, emit};
 use crate::persistence::state_writer::{POLICY_TOPIC, StateCapture, Versioned};
+use crate::persistence::subgraph_registration;
+use crate::persistence::supergraph;
 use crate::persistence::user_role;
 use crate::policy_snapshot::MatchitRouteTableCompiler;
 
@@ -207,7 +209,7 @@ async fn write(
     let locked = lock_and_begin(connection, &change.parts().statements).await?;
     let version = next_version(connection, change, &locked, changed_at).await?;
     let capture = capture_state(connection, change).await?;
-    run(connection, &change.parts().statements).await?;
+    run(connection, &change.parts().statements, version).await?;
     if let Some(capture) = capture {
         let target = Versioned {
             policy_topic: topics.policy,
@@ -365,20 +367,26 @@ fn check(statements: &[ChangeStatement], locked: PolicyVersion) -> Result<(), Re
 async fn run(
     connection: &mut PgConnection,
     statements: &[ChangeStatement],
+    policy_version: PolicyVersion,
 ) -> Result<(), RepositoryError> {
     for statement in statements {
-        run_statement(connection, statement).await?;
+        run_statement(connection, statement, policy_version).await?;
     }
     Ok(())
 }
 
-/// Runs the write of one statement: a specification write here, every other write in
+/// Runs the write of one statement: a specification write, or a federation write under
+/// `policy_version` (the policy version of the change), here; every other write in
 /// [`run_aggregate`].
 async fn run_statement(
     connection: &mut PgConnection,
     statement: &ChangeStatement,
+    policy_version: PolicyVersion,
 ) -> Result<(), RepositoryError> {
     match statement {
+        ChangeStatement::SaveFederation(statement) => {
+            run_federation(connection, statement, policy_version).await
+        }
         ChangeStatement::SaveGraphQlSpec(version) => {
             graphql_spec::save_within(connection, version).await
         }
@@ -433,7 +441,24 @@ async fn run_aggregate(
         | ChangeStatement::SaveGraphQlSpec(_)
         | ChangeStatement::SaveOpenApiSpec(_)
         | ChangeStatement::ApplyCatalogue(_)
-        | ChangeStatement::RepublishState(_) => Ok(()),
+        | ChangeStatement::RepublishState(_)
+        | ChangeStatement::SaveFederation(_) => Ok(()),
+    }
+}
+
+/// Runs one federation write under `policy_version`, the policy version of the change.
+async fn run_federation(
+    connection: &mut PgConnection,
+    statement: &FederationStatement,
+    policy_version: PolicyVersion,
+) -> Result<(), RepositoryError> {
+    match statement {
+        FederationStatement::SaveSubgraph(registration) => {
+            subgraph_registration::save_within(connection, registration).await
+        }
+        FederationStatement::ActivateSupergraph(activation) => {
+            supergraph::activate_within(connection, activation, policy_version).await
+        }
     }
 }
 

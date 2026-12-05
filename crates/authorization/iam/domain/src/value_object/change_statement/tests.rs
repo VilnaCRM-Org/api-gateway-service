@@ -527,3 +527,37 @@ fn a_decision_basis_is_checked_by_the_storage_and_changes_no_state() {
     assert_eq!(guard.republished_keys().len(), 0);
     assert_eq!(guard.epoch_change(), None);
 }
+
+#[test]
+fn a_subgraph_registration_or_a_supergraph_write_holds_and_names_no_state_record() {
+    use crate::federation::active_supergraph::SupergraphActivation;
+    use crate::federation::registration::SubgraphRegistration;
+    use crate::federation::statement::FederationStatement;
+    use crate::value_object::content_hash::ContentHash;
+
+    let registration = SubgraphRegistration::register(
+        ServiceName::new("stub").unwrap(),
+        "http://federation-stub:4001/graphql",
+        SystemTime::UNIX_EPOCH,
+    )
+    .unwrap();
+    let statements = [
+        ChangeStatement::SaveFederation(Box::new(FederationStatement::SaveSubgraph(registration))),
+        ChangeStatement::SaveFederation(Box::new(FederationStatement::ActivateSupergraph(
+            SupergraphActivation {
+                content_hash: ContentHash::new(&[0x22; 32]).unwrap(),
+                sdl: "schema { query: Query }".to_owned(),
+                created_at: SystemTime::UNIX_EPOCH,
+            },
+        ))),
+    ];
+
+    for statement in &statements {
+        assert!(statement.holds(PolicyVersion::new(7).unwrap()));
+        assert_eq!(statement.state_keys(), Vec::new());
+        assert_eq!(statement.catalogue_service(), None);
+        assert_eq!(statement.republished_services(), Vec::<ServiceName>::new());
+        assert_eq!(statement.epoch_change(), None);
+        assert_eq!(statement.republished_keys(), Vec::<StateKey>::new());
+    }
+}

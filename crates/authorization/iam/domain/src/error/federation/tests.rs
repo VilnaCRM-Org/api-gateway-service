@@ -40,3 +40,26 @@ fn a_document_fault_has_no_composition_code_and_keeps_its_message() {
     assert_eq!(error.code(), None);
     assert_eq!(error.to_string(), "The document must be at most 7 bytes.");
 }
+
+#[test]
+fn every_routing_url_violation_names_the_routing_url() {
+    use super::InvalidRoutingUrl;
+
+    let violations = [
+        InvalidRoutingUrl::Length,
+        InvalidRoutingUrl::Scheme,
+        InvalidRoutingUrl::UserInfo,
+        InvalidRoutingUrl::Fragment,
+        InvalidRoutingUrl::Format,
+    ];
+
+    assert_eq!(InvalidRoutingUrl::PROPERTY_PATH, "routingUrl");
+    assert_eq!(
+        violations.map(InvalidRoutingUrl::code),
+        ["length", "format", "format", "format", "format"]
+    );
+    assert_eq!(
+        InvalidRoutingUrl::Length.to_string(),
+        "This value must contain at most 2048 bytes."
+    );
+}

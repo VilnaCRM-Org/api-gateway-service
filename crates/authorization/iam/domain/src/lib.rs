@@ -81,7 +81,6 @@ pub use entity::idempotency_record::{IdempotencyRecord, IdempotencyRequest};
 pub use entity::security_audit_event::{
     SecurityAuditEvent, SecurityAuditEventParts, StoredSecurityAuditEvent,
 };
-pub use error::InvalidSubgraph;
 pub use error::{
     ConfigChangeRefused, InvalidRatePolicy, InvalidRoute, InvalidUpstream, ReferencedByRoute,
     RouteConflict, UpstreamChangeRefused,
@@ -91,10 +90,14 @@ pub use error::{
     InvalidUserRole, RoleChangeRefused, UserRoleChangeRefused, VersionConflict,
 };
 pub use error::{InvalidCatalogueEntry, InvalidStateRecord, RenameRefused};
+pub use error::{InvalidRoutingUrl, InvalidSubgraph};
 pub use error::{InvalidSpec, SpecPosition, SpecTransitionRefused};
+pub use federation::active_supergraph::{ActiveSupergraph, SupergraphActivation};
 pub use federation::composition::{
     ComposedSupergraph, CompositionCode, CompositionError, CompositionErrors, SupergraphComposer,
 };
+pub use federation::registration::{RoutingUrl, SubgraphRegistration, SubgraphRegistrationParts};
+pub use federation::statement::FederationStatement;
 pub use federation::subgraph::{
     EntityKey, RootTypes, SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema,
     SubgraphType, SubgraphTypeKind,
@@ -231,7 +234,9 @@ pub use port::startup_lock::{
     ADMINISTRATORS_LOCK, BOOTSTRAP_LOCK, LockGuard, OWN_SPECIFICATIONS_LOCK, StartupLock,
 };
 pub use port::state_record_codec::StateRecordCodec;
+pub use port::subgraph_registration_repository::SubgraphRegistrationRepository;
 pub use port::subgraph_schema_parser::SubgraphSchemaParser;
+pub use port::supergraph_repository::SupergraphRepository;
 pub use port::task_state_repository::{TaskState, TaskStateRepository};
 pub use port::token_lifetime_floor::TokenLifetimeFloor;
 pub use port::token_memo::{TokenMemo, Verification};

@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT content_hash, sdl, policy_version, created_at\n            FROM iam_supergraphs WHERE active",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "content_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "iam_supergraphs",
+            "name": "content_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sdl",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "iam_supergraphs",
+            "name": "sdl"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "policy_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "iam_supergraphs",
+            "name": "policy_version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "iam_supergraphs",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d2b6ef28dec8486aaa9b001b2490517a892b991c3ebe3c64c3a60473c0c62126"
+}

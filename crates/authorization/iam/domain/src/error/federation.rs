@@ -47,5 +47,40 @@ impl InvalidSubgraph {
     }
 }
 
+/// A routing URL of a subgraph registration that the federation router cannot call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidRoutingUrl {
+    /// The URL is longer than 2,048 bytes.
+    #[error("This value must contain at most 2048 bytes.")]
+    Length,
+    /// The scheme is not `http` or `https`.
+    #[error("This value must be an http or https URL.")]
+    Scheme,
+    /// The URL carries user information before its host.
+    #[error("This value must not carry user information.")]
+    UserInfo,
+    /// The URL carries a fragment.
+    #[error("This value must not carry a fragment.")]
+    Fragment,
+    /// The host is missing, the port is not a number from 1 to 65,535, or the URL holds a space or
+    /// a control character.
+    #[error("This value must be a URL with a host, such as http://billing:4001/graphql.")]
+    Format,
+}
+
+impl InvalidRoutingUrl {
+    /// The property that carries the invalid value, whatever the violation.
+    pub const PROPERTY_PATH: &'static str = "routingUrl";
+
+    /// The machine-readable violation code.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Length => "length",
+            Self::Scheme | Self::UserInfo | Self::Fragment | Self::Format => "format",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
