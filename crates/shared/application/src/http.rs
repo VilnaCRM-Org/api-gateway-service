@@ -8,6 +8,6 @@ pub mod problem;
 
 pub use extract::{ApiJson, ApiPath, ValidatedJson, ValidatedQuery};
 pub use problem::{
-    DependencyFailure, PROBLEM_CONTENT_TYPE, Problem, TYPE_BLANK, TYPE_DEPENDENCY_UNAVAILABLE,
-    TYPE_VALIDATION_FAILED, Violation,
+    CompositionFailure, CompositionFailures, DependencyFailure, PROBLEM_CONTENT_TYPE, Problem,
+    TYPE_BLANK, TYPE_DEPENDENCY_UNAVAILABLE, TYPE_VALIDATION_FAILED, Violation,
 };

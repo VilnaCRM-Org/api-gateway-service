@@ -12,9 +12,9 @@ use tracing::Level;
 use validator::Validate;
 
 use super::{
-    BEARER_CHALLENGE, DependencyFailure, PROBLEM_CONTENT_TYPE, Problem, TYPE_BLANK,
-    TYPE_DEPENDENCY_UNAVAILABLE, TYPE_VALIDATION_FAILED, Violation, camel_case,
-    deserialization_violation,
+    BEARER_CHALLENGE, CompositionFailure, CompositionFailures, DependencyFailure,
+    PROBLEM_CONTENT_TYPE, Problem, TYPE_BLANK, TYPE_DEPENDENCY_UNAVAILABLE, TYPE_VALIDATION_FAILED,
+    Violation, camel_case, deserialization_violation,
 };
 
 async fn body_of(problem: Problem) -> (StatusCode, String, Value) {
@@ -150,6 +150,37 @@ async fn dependency_unavailable_joins_the_messages() {
                 {"dependency": "database", "message": "Database is not working"},
                 {"dependency": "cache", "message": "Cache is not working"},
             ],
+        })
+    );
+}
+
+#[tokio::test]
+async fn composition_failures_are_serialized_as_the_errors_member() {
+    let problem = Problem {
+        r#type: "/problems/supergraph-composition-failed",
+        errors: Some(Box::new(CompositionFailures(vec![CompositionFailure {
+            code: "KEY_MISMATCH".to_owned(),
+            coordinate: "Role".to_owned(),
+            subgraphs: vec!["iam".to_owned(), "stub".to_owned()],
+            message: "The entity Role has different key field sets.".to_owned(),
+        }]))),
+        ..Problem::new(StatusCode::UNPROCESSABLE_ENTITY)
+    };
+
+    let (_status, _content_type, body) = body_of(problem).await;
+
+    assert_eq!(
+        body,
+        json!({
+            "type": "/problems/supergraph-composition-failed",
+            "title": "Unprocessable Entity",
+            "status": 422,
+            "errors": [{
+                "code": "KEY_MISMATCH",
+                "coordinate": "Role",
+                "subgraphs": ["iam", "stub"],
+                "message": "The entity Role has different key field sets.",
+            }],
         })
     );
 }

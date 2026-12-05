@@ -8,13 +8,15 @@ use iam_domain::{
     UpstreamChangeRefused, UserRoleChangeRefused, VersionConflict,
 };
 use rstest::rstest;
-use shared_application::http::{Problem, TYPE_BLANK, Violation};
+use shared_application::http::{
+    CompositionFailure, CompositionFailures, Problem, TYPE_BLANK, Violation,
+};
 use test_support::log::LogRecorder;
 
 use super::{
     Confirmation, IamError, TYPE_FLAG_DOWNGRADE_CONFIRMATION, TYPE_LAST_ADMINISTRATOR,
     TYPE_ORPHAN_CONFIRMATION, TYPE_REFERENCED_BY_ROUTE, TYPE_ROUTE_TABLE_CONFLICT,
-    TYPE_SYSTEM_ENTRY,
+    TYPE_SUPERGRAPH_COMPOSITION_FAILED, TYPE_SYSTEM_ENTRY,
 };
 
 #[test]
@@ -754,4 +756,49 @@ fn the_retirement_confirmation_speaks_of_a_retirement() {
             .unwrap()
             .starts_with("The retirement")
     );
+}
+
+#[test]
+fn a_composition_failure_is_the_422_problem_that_lists_its_errors_and_is_a_refusal() {
+    let (recorder, _guard) = LogRecorder::install();
+    let failure = CompositionFailure {
+        code: "KEY_MISMATCH".to_owned(),
+        coordinate: "Role".to_owned(),
+        subgraphs: vec!["iam".to_owned(), "stub".to_owned()],
+        message: "The entity Role has different key field sets.".to_owned(),
+    };
+    let error = IamError::CompositionFailed(vec![failure.clone()]);
+    assert!(error.is_refusal());
+
+    let problem = Problem::from(error);
+
+    assert_eq!(problem.status, 422);
+    assert_eq!(problem.r#type, TYPE_SUPERGRAPH_COMPOSITION_FAILED);
+    assert_eq!(problem.r#type, "/problems/supergraph-composition-failed");
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some("The subgraphs do not compose into a supergraph.")
+    );
+    assert_eq!(
+        problem.errors,
+        Some(Box::new(CompositionFailures(vec![failure])))
+    );
+    assert_eq!(problem.violations, Vec::<Violation>::new());
+    assert_eq!(recorder.lines().len(), 0);
+}
+
+#[test]
+fn a_trusted_document_beyond_the_limit_is_the_409_problem_of_its_own_type() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    let problem = Problem::from(IamError::TrustedDocumentLimit);
+
+    assert_eq!(problem.status, 409);
+    assert_eq!(problem.r#type, super::TYPE_TRUSTED_DOCUMENT_LIMIT);
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some("10000 trusted documents are registered; remove one before registering another.")
+    );
+    assert!(IamError::TrustedDocumentLimit.is_refusal());
+    assert_eq!(recorder.lines().len(), 0);
 }

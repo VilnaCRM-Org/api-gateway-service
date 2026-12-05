@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM iam_trusted_documents WHERE hash = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "afc7ea7bbcbc5790e6efb4c1b15ce24bdaa8c4d8f68fef943c6e02ac6db235c1"
+}

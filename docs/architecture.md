@@ -53,7 +53,7 @@ Errors have four levels, and each level converts to the next in exactly one plac
 - Bus errors wrap the application error, or report a missing handler.
 - The problem is the HTTP representation: `application/problem+json` with `type`, `title`, `status` and, where it helps, `detail` and an extension member. Every 5xx problem is created in one function that logs the error chain once and returns a body without internal detail.
 
-One table fixes the status codes (400, 404, 405, 413, 415, 422, 500 and 503) and the two problem types that carry extension members: a validation failure lists its `violations`, and a failed health check lists its `failures`. GraphQL operation errors are not problem documents; they are returned in `errors[]` with a stable `extensions.code`.
+One table fixes the status codes (400, 404, 405, 413, 415, 422, 500 and 503) and the problem types that carry extension members: a validation failure lists its `violations`, a failed health check lists its `failures`, and a supergraph composition that fails (`/problems/supergraph-composition-failed`, ADR 0034) lists its broken rules in `errors`. GraphQL operation errors are not problem documents; they are returned in `errors[]` with a stable `extensions.code`.
 
 ## Operational assumptions
 

@@ -230,7 +230,7 @@ fn retirement_headers(retirement: &SpecRetirement) -> WriteHeaders {
     operation_id = "api_graphql_specs_id_retirement_post",
     tag = "iam",
     summary = "Retires a GraphQL specification.",
-    description = "Retires the active version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the grants. With the confirmation the grants become inactive, `iam.permissions.orphaned` is recorded and a grant stays inactive when its key returns with a later version until an administrator grants it again. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.",
+    description = "Retires the active version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the grants. With the confirmation the grants become inactive, `iam.permissions.orphaned` is recorded and a grant stays inactive when its key returns with a later version until an administrator grants it again. When the service is registered as a subgraph, the supergraph is composed without the version and stored in the same change; a composition that fails answers 422 `/problems/supergraph-composition-failed` and changes nothing. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.",
     security(("bearerAuth" = [])),
     params(
         ("id" = String, Path, format = Uuid, description = "Version identifier"),
@@ -261,7 +261,7 @@ fn retirement_headers(retirement: &SpecRetirement) -> WriteHeaders {
         (status = 409, description = "The version is not active, another change got there first, or the retirement would orphan grants (`/problems/orphan-confirmation-required`) without confirmation.", body = Problem, content_type = "application/problem+json"),
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),
-        (status = 422, description = "Validation failed: an invalid idempotency key, or the idempotency key was used for another request.", body = Problem, content_type = "application/problem+json"),
+        (status = 422, description = "Validation failed: an invalid idempotency key, or the idempotency key was used for another request; or the service is registered as a subgraph and the supergraph does not compose without the version (`/problems/supergraph-composition-failed`, whose `errors` name each broken rule, coordinate and subgraph).", body = Problem, content_type = "application/problem+json"),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json"),
     )
 )]

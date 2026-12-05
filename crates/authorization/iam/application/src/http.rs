@@ -27,6 +27,7 @@ pub mod route_configuration;
 pub mod security_audit_event;
 pub mod session_revocation;
 pub mod spec_retirement;
+pub mod trusted_document;
 pub mod upstream;
 pub mod user_role;
 pub mod user_role_permission;
@@ -85,6 +86,7 @@ where
         .merge(route_configuration_router())
         .merge(security_audit_event_router())
         .merge(access_decision_router())
+        .merge(trusted_document_router())
 }
 
 /// The routes of the decision API, to be nested under `/api`.
@@ -342,6 +344,20 @@ where
     OpenApiRouter::new()
         .routes(routes!(access_decision::list))
         .routes(routes!(access_decision::get_one))
+}
+
+/// The routes of the trusted documents, merged into [`router`].
+fn trusted_document_router<S>() -> OpenApiRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+    IamState: FromRef<S>,
+{
+    OpenApiRouter::new()
+        .routes(routes!(trusted_document::list))
+        .routes(routes!(
+            trusted_document::register,
+            trusted_document::remove
+        ))
 }
 
 /// The routes that upload specification documents, to be nested under `/api`.

@@ -15,6 +15,7 @@ use crate::graphql_spec_fixtures::SPEC;
 use crate::http::spec_retirement::dto::RetireSpecRequest;
 use crate::http::{IamState, router};
 use crate::spec_retirement_fixtures::{Answers, Dispatched, receipt, recorded, scenario};
+use crate::supergraph_fixtures::composition_refused;
 
 fn app(answers: Answers) -> (Router, Dispatched) {
     let (state, dispatched) = scenario(answers);
@@ -270,6 +271,24 @@ async fn a_missing_orphan_confirmation_is_a_409_that_lists_the_grants(#[case] fo
         body["violations"][0]["propertyPath"],
         json!("gql:billing:Query.old")
     );
+}
+
+#[tokio::test]
+async fn a_retirement_whose_supergraph_does_not_compose_is_a_422_that_lists_the_broken_rules() {
+    let (app, _dispatched) = app(Answers {
+        command: Err(composition_refused),
+        ..Answers::default()
+    });
+
+    let (status, _headers, body) = answer(app, retire("graphql", SPEC, "{}", None)).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["type"],
+        json!("/problems/supergraph-composition-failed")
+    );
+    assert_eq!(body["errors"][0]["code"], json!("KEY_MISMATCH"));
+    assert_eq!(body["errors"][0]["coordinate"], json!("Role"));
 }
 
 #[tokio::test]

@@ -23,6 +23,8 @@ pub mod load_graphql_spec;
 pub mod load_openapi_spec;
 pub mod record_rejected_attempt;
 pub mod register_own_specs;
+pub mod register_trusted_document;
+pub mod remove_trusted_document;
 pub mod resync_policy;
 pub mod retire_graphql_spec;
 pub mod retire_openapi_spec;

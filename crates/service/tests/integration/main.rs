@@ -83,6 +83,8 @@ mod serve;
 #[cfg(test)]
 mod singleton_tasks;
 #[cfg(test)]
+mod supergraph_composition;
+#[cfg(test)]
 mod support;
 #[cfg(test)]
 mod sync_fence;

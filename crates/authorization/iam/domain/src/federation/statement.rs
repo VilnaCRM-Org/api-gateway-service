@@ -3,7 +3,7 @@
 
 use crate::federation::active_supergraph::SupergraphActivation;
 use crate::federation::registration::SubgraphRegistration;
-use crate::trusted_document::TrustedDocument;
+use crate::trusted_document::{DocumentHash, TrustedDocument};
 
 /// One write of a subgraph registration, of the active supergraph or of a trusted document,
 /// described for the unit of work to execute.
@@ -19,4 +19,8 @@ pub enum FederationStatement {
     /// Insert a trusted document; a stored document with the same hash, which is the sha256 of the
     /// same document, stays as it is.
     SaveTrustedDocument(TrustedDocument),
+    /// Delete the trusted document with the hash; a hash that no stored document has is
+    /// [`RepositoryError::NotFound`](crate::RepositoryError::NotFound), so the change writes
+    /// nothing.
+    RemoveTrustedDocument(DocumentHash),
 }

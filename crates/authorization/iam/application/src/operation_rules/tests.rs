@@ -140,7 +140,7 @@ fn a_row_with_fixed_keys_has_no_caller_rule() {
 fn every_other_operation_requires_its_catalogue_key() {
     let catalogue = rows_of(|requirement| requirement == Requirement::Catalogue);
 
-    assert_eq!(catalogue.len(), OperationRules::all().len() - 15);
+    assert_eq!(catalogue.len(), OperationRules::all().len() - 18);
     for rule in OperationRules::all() {
         if rule.requirement == Requirement::Catalogue {
             assert!(rule.requirement.needs_catalogue());
@@ -545,4 +545,31 @@ fn the_access_decision_reads_need_the_audit_key_and_no_catalogue_key_on_both_int
         assert!(!requirement.needs_catalogue());
         assert_eq!(requirement.reserved(), ["iam:audit:read"]);
     }
+}
+
+#[test]
+fn the_trusted_document_operations_need_their_reserved_keys_only() {
+    let rule =
+        |method: &str, template: &str| OperationRules::find(method, template).unwrap().requirement;
+
+    assert_eq!(
+        rule("GET", "/api/trusted-documents"),
+        Requirement::Reserved(&[super::TRUSTED_DOCUMENT_READ])
+    );
+    assert_eq!(
+        rule("PUT", "/api/trusted-documents/{hash}"),
+        Requirement::Reserved(&[super::TRUSTED_DOCUMENT_WRITE])
+    );
+    assert_eq!(
+        rule("DELETE", "/api/trusted-documents/{hash}"),
+        Requirement::Reserved(&[super::TRUSTED_DOCUMENT_WRITE])
+    );
+    assert_eq!(
+        ReservedPermission::parse(super::TRUSTED_DOCUMENT_READ),
+        Ok(ReservedPermission::TrustedDocumentRead)
+    );
+    assert_eq!(
+        ReservedPermission::parse(super::TRUSTED_DOCUMENT_WRITE),
+        Ok(ReservedPermission::TrustedDocumentWrite)
+    );
 }

@@ -721,7 +721,7 @@ type Mutation {
   assignUserRole(input: AssignUserRoleInput!): UserRole!
   "Creates an example API resource."
   createExampleApiResource(input: CreateExampleApiResourceInput!): ExampleApiResource!
-  "Activates a draft GraphQL specification version and makes its fields grantable permissions: the catalogue of the service becomes the union of its active versions, the next policy version is taken and `iam.graphql_permissions.created` is recorded. An activation that would remove the sensitive or always-audit flag from a key fails with `FLAG_DOWNGRADE_CONFIRMATION_REQUIRED` unless `confirmFlagDowngrade` is true, and one that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED` unless `confirmOrphans` is true. A version that is active already is a no-op."
+  "Activates a draft GraphQL specification version and makes its fields grantable permissions: the catalogue of the service becomes the union of its active versions, the next policy version is taken and `iam.graphql_permissions.created` is recorded. An activation that would remove the sensitive or always-audit flag from a key fails with `FLAG_DOWNGRADE_CONFIRMATION_REQUIRED` unless `confirmFlagDowngrade` is true, and one that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED` unless `confirmOrphans` is true. When the service is registered as a subgraph, the supergraph is composed with the version substituted and stored in the same change; a composition that fails is `VALIDATION_FAILED` with the broken rules in `extensions.errors` (`code`, `coordinate`, `subgraphs`, `message`) and changes nothing. A version that is active already is a no-op."
   createGraphqlPermissions(input: CreateGraphqlPermissionsInput!): GraphqlPermissionsActivation!
   "Creates a rate policy at version 1, takes the next policy version and records `iam.rate_policy.created`. The period `periodMs` is a multiple of 1,000."
   createRatePolicy(input: CreateRatePolicyInput!): RatePolicy!
@@ -745,9 +745,13 @@ type Mutation {
   loadGraphqlSpec(input: LoadGraphqlSpecInput!): GraphqlSpec!
   "Loads the `OpenAPI` document of a service as a draft version and returns it with its diff against the active versions; a document that the service already holds returns its version and changes nothing. The service `iam` is reserved."
   loadOpenapiSpec(input: LoadOpenapiSpecInput!): OpenApiSpec!
+  "Registers the GraphQL document under its sha256 `hash` for the client `clientName` and records an audit record that names the hash. The document must be an executable GraphQL document within the limits of the decision API: 65,536 bytes, depth 15 and 500 coordinates. A hash that is registered already returns the stored document and changes nothing; a new document beyond 10,000 fails with `CONFLICT`. Needs `iam:trusted-document:write`."
+  registerTrustedDocument(input: RegisterTrustedDocumentInput!): TrustedDocument!
+  "Removes the trusted document with the hash and records an audit record that names the hash; an unknown hash fails with `NOT_FOUND`. Needs `iam:trusted-document:write`."
+  removeTrustedDocument(input: RemoveTrustedDocumentInput!): RemovedTrustedDocument!
   "Resyncs the policy state: republishes the complete current policy as a new log epoch, with versions continuing above the highest version of the state topic, as a bulk operation of kind `resync`, and records `iam.policy.resynced`. `reason` is required. Needs `iam:policy:resync`. Returns the bulk operation; follow it with `bulkOperation(id)` until it is `completed`. A repeated `idempotencyKey` with the same input within 24 hours returns the original operation."
   resyncPolicy(input: ResyncPolicyInput!): BulkOperation!
-  "Retires an active GraphQL specification version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED` unless `confirmOrphans` is true; with the confirmation the grants become inactive and `iam.permissions.orphaned` is recorded."
+  "Retires an active GraphQL specification version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED` unless `confirmOrphans` is true; with the confirmation the grants become inactive and `iam.permissions.orphaned` is recorded. When the service is registered as a subgraph, the supergraph is composed without the version and stored in the same change; a composition that fails is `VALIDATION_FAILED` with the broken rules in `extensions.errors` and changes nothing."
   retireGraphqlSpec(input: RetireGraphqlSpecInput!): SpecRetirement!
   "Retires an active `OpenAPI` specification version: its operations leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.openapi_spec.retired` is recorded. A retirement that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED` unless `confirmOrphans` is true; with the confirmation the grants become inactive and `iam.permissions.orphaned` is recorded."
   retireOpenapiSpec(input: RetireOpenapiSpecInput!): SpecRetirement!
@@ -1052,6 +1056,13 @@ type Query {
     "Page size, from 1 to 100."
     first: Int = 30
   ): SessionRevocationPage!
+  "Retrieves one page of trusted documents in the order of their hashes. Needs `iam:trusted-document:read`."
+  trustedDocuments(
+    "The nextCursor of the previous page."
+    after: String,
+    "Page size, from 1 to 100."
+    first: Int = 30
+  ): TrustedDocumentPage!
   "Retrieves an upstream by id; null when it is unknown or deleted."
   upstream(id: ID!): Upstream
   "Retrieves one page of the upstreams that are not deleted, in a stable order."
@@ -1123,6 +1134,22 @@ type RatePolicyPage {
   nextCursor: String
 }
 
+"Input of the trusted-document registration mutation."
+input RegisterTrustedDocumentInput {
+  "The client that sends the document: 1 to 64 characters of `a` to `z`, `0` to `9` and `-`."
+  clientName: String!
+  "The GraphQL document: an executable document of at most 65,536 bytes, depth 15 and 500 coordinates."
+  document: String!
+  "The lower-case hexadecimal sha256 of the document: 64 characters."
+  hash: String!
+}
+
+"Input of the trusted-document removal mutation."
+input RemoveTrustedDocumentInput {
+  "The lower-case hexadecimal sha256 of the document: 64 characters."
+  hash: String!
+}
+
 "A removed coordinate that roles grant by its exact key."
 type RemovedGrant {
   "The removed coordinate, `Type.field`."
@@ -1137,6 +1164,12 @@ type RemovedOperationGrant {
   operation: String!
   "The identifiers of the roles that grant it."
   roles: [String!]!
+}
+
+"The result of a trusted-document removal."
+type RemovedTrustedDocument {
+  "The hash of the removed document."
+  hash: String!
 }
 
 "Input of the token-resolution query."
@@ -1696,6 +1729,28 @@ type TokenResolution {
   subjectId: String
   "`user` or `service`."
   subjectKind: String
+}
+
+"A trusted document."
+type TrustedDocument {
+  "The client that sends the document."
+  clientName: String!
+  "When the document was registered, as an RFC 3339 UTC time."
+  createdAt: String!
+  "Who registered the document: `user:{id}`, `service:{name}` or `system:{component}`."
+  createdBy: String!
+  "The GraphQL document."
+  document: String!
+  "The lower-case hexadecimal sha256 of the document."
+  hash: String!
+}
+
+"One page of trusted documents."
+type TrustedDocumentPage {
+  "The trusted documents of the page, in the order of their hashes."
+  items: [TrustedDocument!]!
+  "The `after` value of the next page; null on the last page."
+  nextCursor: String
 }
 
 "Input of the rate-policy update mutation."

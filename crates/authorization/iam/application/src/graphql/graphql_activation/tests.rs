@@ -11,6 +11,7 @@ use crate::graphql_activation_fixtures::{
 use crate::graphql_spec_fixtures::SPEC;
 use crate::http::IamState;
 use crate::principal::Principal;
+use crate::supergraph_fixtures::composition_refused;
 
 type IamSchema = Schema<IamQuery, IamMutation, EmptySubscription>;
 
@@ -203,6 +204,33 @@ async fn a_missing_orphan_confirmation_is_its_own_error_code() {
     assert_eq!(
         error_code(&response),
         Some(code_of("ORPHAN_CONFIRMATION_REQUIRED"))
+    );
+}
+
+#[tokio::test]
+async fn a_supergraph_that_does_not_compose_is_validation_failed_with_the_broken_rules() {
+    let (state, _commands) = scenario(Answers {
+        command: Err(composition_refused),
+        ..Answers::default()
+    });
+
+    let response = run(
+        &schema(Some(state)),
+        Caller::Data(Some(principal())),
+        json!({ "id": SPEC }),
+    )
+    .await;
+
+    assert_eq!(error_code(&response), Some(code_of("VALIDATION_FAILED")));
+    let errors = response.errors[0]
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get("errors"))
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        errors.into_json().unwrap()[0]["code"],
+        json!("KEY_MISMATCH")
     );
 }
 

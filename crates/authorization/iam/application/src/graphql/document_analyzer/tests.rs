@@ -415,3 +415,73 @@ fn accepts_a_short_fragment_chain_with_inline_fragments() {
         ["Query.me", "User.id"]
     );
 }
+
+fn check(document: &str) -> Result<(), DocumentRefusal> {
+    AsyncGraphQlDocumentAnalyzer.check_executable(document, &DocumentLimits::decision_api())
+}
+
+/// A query whose selection sets nest `levels` fields deep.
+fn nested_fields(levels: usize) -> String {
+    let mut document = String::new();
+    for level in 0..levels {
+        write!(document, "{{ f{level} ").unwrap();
+    }
+    document.push_str(&"}".repeat(levels));
+    document
+}
+
+#[rstest]
+#[case::a_query_of_fields_no_schema_declares("query Orders { orders { id total } }")]
+#[case::several_operations("query A { a } mutation B { b } subscription C { c }")]
+#[case::fragments_of_any_type(
+    "{ ...F } fragment F on Anything { x { ...G } } fragment G on Y { z }"
+)]
+#[case::depth_at_the_limit(&nested_fields(15))]
+fn an_executable_document_within_the_limits_passes_without_a_schema(#[case] document: &str) {
+    assert_eq!(check(document), Ok(()));
+}
+
+#[rstest]
+#[case::not_graphql("not a document")]
+#[case::a_type_definition("type Query { me: String }")]
+#[case::an_undefined_fragment("{ ...Missing }")]
+#[case::a_fragment_cycle("{ ...A } fragment A on Q { ...B } fragment B on Q { ...A }")]
+#[case::a_cycle_in_the_second_operation(
+    "query One { a } query Two { ...A } fragment A on Q { ...A }"
+)]
+fn a_document_that_is_not_executable_is_malformed(#[case] document: &str) {
+    assert_eq!(check(document), Err(DocumentRefusal::MalformedOperation));
+}
+
+#[test]
+fn a_document_over_a_limit_is_refused_with_the_limit() {
+    let bytes = format!("{{ a }}{}", " ".repeat(DocumentLimits::DECISION_API_BYTES));
+    let mut coordinates = String::from("{");
+    for field in 0..=500 {
+        write!(coordinates, " f{field}").unwrap();
+    }
+    coordinates.push_str(" }");
+
+    assert_eq!(
+        check(&bytes),
+        Err(DocumentRefusal::LimitsExceeded(LimitKind::Bytes))
+    );
+    assert_eq!(
+        check(&nested_fields(16)),
+        Err(DocumentRefusal::LimitsExceeded(LimitKind::Depth))
+    );
+    assert_eq!(
+        check(&coordinates),
+        Err(DocumentRefusal::LimitsExceeded(LimitKind::Coordinates))
+    );
+}
+
+#[test]
+fn the_depth_of_every_operation_is_checked() {
+    let document = format!("query Shallow {{ a }} query Deep {}", nested_fields(16));
+
+    assert_eq!(
+        check(&document),
+        Err(DocumentRefusal::LimitsExceeded(LimitKind::Depth))
+    );
+}

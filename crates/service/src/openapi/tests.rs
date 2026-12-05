@@ -154,6 +154,9 @@ fn documents_exactly_the_twenty_four_operations() {
             "post /api/session-revocations",
             "get /api/session-revocations/{id}",
             "post /api/token-resolutions",
+            "get /api/trusted-documents",
+            "put /api/trusted-documents/{hash}",
+            "delete /api/trusted-documents/{hash}",
             "get /api/upstreams",
             "post /api/upstreams",
             "get /api/upstreams/{id}",
@@ -432,6 +435,66 @@ fn documents_the_rate_policy_operations_with_the_bearer_requirement_and_the_iam_
             );
         }
     }
+}
+
+#[test]
+fn documents_the_trusted_document_operations_with_the_bearer_requirement_and_the_iam_tag() {
+    let json = json_document();
+    let cases = [
+        (
+            "/api/trusted-documents",
+            "get",
+            "api_trusted_documents_get",
+            ["200", "400", "401", "422", "default"].as_slice(),
+        ),
+        (
+            "/api/trusted-documents/{hash}",
+            "put",
+            "api_trusted_documents_hash_put",
+            [
+                "200", "201", "400", "401", "409", "413", "415", "422", "default",
+            ]
+            .as_slice(),
+        ),
+        (
+            "/api/trusted-documents/{hash}",
+            "delete",
+            "api_trusted_documents_hash_delete",
+            ["200", "400", "401", "404", "422", "default"].as_slice(),
+        ),
+    ];
+
+    for (path, method, operation_id, statuses) in cases {
+        let operation = &json["paths"][path][method];
+        assert_eq!(operation["operationId"], operation_id);
+        assert_eq!(operation["tags"], json!(["iam"]), "{operation_id}");
+        assert_eq!(
+            operation["security"],
+            json!([{ "bearerAuth": [] }]),
+            "{operation_id}"
+        );
+        let mut documented: Vec<&str> = operation["responses"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        documented.sort_unstable();
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
+    }
+    let schemas = &json["components"]["schemas"];
+    assert_eq!(
+        schemas["RegisterTrustedDocumentRequest"]["required"],
+        json!(["document", "clientName"])
+    );
+    assert_eq!(
+        schemas["RegisterTrustedDocumentRequest"]["additionalProperties"],
+        false
+    );
 }
 
 #[test]
@@ -1410,6 +1473,7 @@ fn defines_exactly_the_documented_schemas() {
             "BulkOperation",
             "BulkOperationPage",
             "BulkOperationPropagation",
+            "CompositionFailure",
             "CoordinateFlags",
             "CreateExampleApiResourceRequest",
             "CreateGraphQlPermissionsRequest",
@@ -1449,8 +1513,10 @@ fn defines_exactly_the_documented_schemas() {
             "Problem",
             "RatePolicy",
             "RatePolicyPage",
+            "RegisterTrustedDocumentRequest",
             "RemovedGrant",
             "RemovedOperationGrant",
+            "RemovedTrustedDocument",
             "RestPermission",
             "RestPermissionPage",
             "RestPermissionsActivation",
@@ -1484,6 +1550,8 @@ fn defines_exactly_the_documented_schemas() {
             "SpecRetirement",
             "TokenResolution",
             "TokenResolutionRequest",
+            "TrustedDocument",
+            "TrustedDocumentPage",
             "UpdateRatePolicyRequest",
             "UpdateRoleRequest",
             "UpdateRouteRequest",
@@ -2496,7 +2564,7 @@ fn every_iam_operation_documents_the_problem_responses() {
             );
         }
     }
-    assert_eq!(checked, 65);
+    assert_eq!(checked, 68);
 }
 
 #[test]
@@ -2578,7 +2646,7 @@ type CapabilityRow = (
     &'static [&'static str],
 );
 
-const CAPABILITIES: [CapabilityRow; 48] = [
+const CAPABILITIES: [CapabilityRow; 51] = [
     (
         "Validate access",
         &["post /api/access-validations"],
@@ -2786,6 +2854,21 @@ const CAPABILITIES: [CapabilityRow; 48] = [
         "Delete rate policy",
         &["delete /api/rate-policies/{id}"],
         &["Mutation.deleteRatePolicy"],
+    ),
+    (
+        "Register trusted document",
+        &["put /api/trusted-documents/{hash}"],
+        &["Mutation.registerTrustedDocument"],
+    ),
+    (
+        "List trusted documents",
+        &["get /api/trusted-documents"],
+        &["Query.trustedDocuments"],
+    ),
+    (
+        "Remove trusted document",
+        &["delete /api/trusted-documents/{hash}"],
+        &["Mutation.removeTrustedDocument"],
     ),
     (
         "Revoke sessions",

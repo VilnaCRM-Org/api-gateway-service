@@ -14,6 +14,7 @@ use super::create_graphql_permissions::ActivationReads;
 use super::spec_retirement::{
     Retirement, RetirementChange, StoredEntry, ensure_retirable, plan_retirement, retirement_change,
 };
+use crate::compose_supergraph::SupergraphCandidate;
 use crate::error::IamError;
 
 /// The audit action of a retirement.
@@ -49,7 +50,10 @@ impl Command for RetireGraphQlSpecCommand {
 /// confirmed the grants it orphans, commits the status change, the deactivated entries, the
 /// orphaned grants, the events and the audit record through the unit of work in one transaction.
 /// The change affects decisions, so it takes the next policy version; it is guarded by the policy
-/// version it was decided against. A version of the reserved service `iam` is refused unless
+/// version it was decided against. When the service is registered as a subgraph, the supergraph
+/// is composed without the version (with the latest other active version of the service, if any)
+/// and the new active supergraph joins the transaction; a composition that fails refuses the
+/// retirement. A version of the reserved service `iam` is refused unless
 /// `system:startup` retires it, and a version that is not active is refused.
 #[derive(Debug)]
 pub struct RetireGraphQlSpecCommandHandler {
@@ -113,6 +117,11 @@ impl RetireGraphQlSpecCommandHandler {
             .retirement(spec, &service, command.confirm_orphans, now)
             .await?;
         let plan = plan_retirement(retirement)?;
+        let supergraph = self
+            .reads
+            .supergraph
+            .statement(&service, SupergraphCandidate::Retired(command.spec_id), now)
+            .await?;
         let mode = plan.mode();
         retirement_change(RetirementChange {
             change_id: command.change_id,
@@ -128,7 +137,14 @@ impl RetireGraphQlSpecCommandHandler {
             at: now,
             uuid_generator: self.uuid_generator.as_ref(),
         })
-        .map(|change| (change, mode))
+        .map(|change| {
+            (
+                supergraph
+                    .into_iter()
+                    .fold(change, IamChange::with_statement),
+                mode,
+            )
+        })
     }
 
     /// What the retirement is decided against.

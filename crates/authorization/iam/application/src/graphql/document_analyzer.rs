@@ -42,6 +42,22 @@ impl GraphQlDocumentAnalyzer for AsyncGraphQlDocumentAnalyzer {
         limits::check_depth(&parsed, &operation.node, limits)?;
         resolution::resolve(&parsed, &operation.node, graph)
     }
+
+    fn check_executable(
+        &self,
+        document: &str,
+        limits: &DocumentLimits,
+    ) -> Result<(), DocumentRefusal> {
+        check_text(document, limits)?;
+        let Ok(parsed) = parse_query(document) else {
+            return Err(DocumentRefusal::MalformedOperation);
+        };
+        limits::check_counts(&parsed, limits)?;
+        parsed
+            .operations
+            .iter()
+            .try_for_each(|(_, operation)| limits::check_depth(&parsed, &operation.node, limits))
+    }
 }
 
 /// Refuses text over the byte limit or nested past [`MAX_NESTING`].

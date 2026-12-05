@@ -1,6 +1,6 @@
 //! PostgreSQL implementation of the trusted document repository port: reads
-//! `iam_trusted_documents`, and runs the insert statement that the unit of work contributes to a
-//! change.
+//! `iam_trusted_documents`, and runs the insert and delete statements that the unit of work
+//! contributes to a change.
 //!
 //! The table checks that the hash is the sha256 of the document, so a hash always names exactly one
 //! document and a second save of the same hash changes nothing.
@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use iam_domain::{
     ActorRef, ClientName, DocumentHash, InvalidIamValue, InvalidTrustedDocument, RepositoryError,
-    TrustedDocument, TrustedDocumentParts, TrustedDocumentRepository,
+    TrustedDocument, TrustedDocumentPageQuery, TrustedDocumentParts, TrustedDocumentRepository,
 };
 use sqlx::PgConnection;
 use sqlx::types::time::OffsetDateTime;
@@ -65,6 +65,36 @@ impl PgTrustedDocumentRepository {
         .map_err(translate)?;
         row.as_ref().map(restore).transpose()
     }
+
+    async fn select_page(
+        &self,
+        query: &TrustedDocumentPageQuery,
+    ) -> Result<Vec<TrustedDocument>, RepositoryError> {
+        let rows = sqlx::query_as!(
+            TrustedDocumentRow,
+            "SELECT hash, client_name, document, created_by, created_at
+            FROM iam_trusted_documents
+            WHERE $1::text IS NULL OR hash > $1
+            ORDER BY hash
+            LIMIT $2",
+            query.after.as_ref().map(DocumentHash::as_str),
+            i64::from(query.limit),
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(translate)?;
+        rows.iter().map(restore).collect()
+    }
+
+    async fn select_count(&self) -> Result<u64, RepositoryError> {
+        let count =
+            sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM iam_trusted_documents"#)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(translate)?;
+        // `count(*)` is never negative, so its magnitude is the count itself.
+        Ok(count.unsigned_abs())
+    }
 }
 
 /// Inserts the trusted document inside the caller's transaction; a stored row with the same hash
@@ -95,6 +125,31 @@ pub async fn save_within(
     .map_err(translate)
 }
 
+/// Deletes the trusted document with the hash inside the caller's transaction. A failure leaves
+/// the rollback to the caller.
+///
+/// # Errors
+///
+/// [`RepositoryError::NotFound`] when no stored document has the hash, so that the change writes
+/// nothing; [`RepositoryError::Unavailable`] when the storage fails.
+pub async fn remove_within(
+    connection: &mut PgConnection,
+    hash: &DocumentHash,
+) -> Result<(), RepositoryError> {
+    let removed = sqlx::query!(
+        "DELETE FROM iam_trusted_documents WHERE hash = $1",
+        hash.as_str(),
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(translate)?;
+    if removed.rows_affected() == 0 {
+        Err(RepositoryError::NotFound)
+    } else {
+        Ok(())
+    }
+}
+
 /// Rebuilds one stored trusted document; a value that breaks an invariant is unusable data.
 fn restore(row: &TrustedDocumentRow) -> Result<TrustedDocument, RepositoryError> {
     Ok(TrustedDocument::restore(TrustedDocumentParts {
@@ -121,6 +176,17 @@ fn unusable(error: UnusableTrustedDocumentRow) -> RepositoryError {
 impl TrustedDocumentRepository for PgTrustedDocumentRepository {
     async fn find(&self, hash: &DocumentHash) -> Result<Option<TrustedDocument>, RepositoryError> {
         self.select(hash).await
+    }
+
+    async fn find_page(
+        &self,
+        query: &TrustedDocumentPageQuery,
+    ) -> Result<Vec<TrustedDocument>, RepositoryError> {
+        self.select_page(query).await
+    }
+
+    async fn count(&self) -> Result<u64, RepositoryError> {
+        self.select_count().await
     }
 }
 

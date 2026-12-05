@@ -243,7 +243,7 @@ pub use port::task_state_repository::{TaskState, TaskStateRepository};
 pub use port::token_lifetime_floor::TokenLifetimeFloor;
 pub use port::token_memo::{TokenMemo, Verification};
 pub use port::token_repository::TokenRepository;
-pub use port::trusted_document_repository::TrustedDocumentRepository;
+pub use port::trusted_document_repository::{TrustedDocumentPageQuery, TrustedDocumentRepository};
 pub use port::upstream_forwarder::{ForwardError, UpstreamForwarder, UpstreamTarget};
 pub use port::upstream_repository::{UpstreamPageQuery, UpstreamRepository};
 pub use port::user_event_lag::{KafkaMetadataUnavailable, UserEventLagReader};

@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime};
 use iam_domain::{
     ActorRef, ChangeStatement, ContentHasher as _, DecisionEffect, DocumentHash,
     FederationStatement, IamChange, IamUnitOfWork as _, RepositoryError, ServiceName,
-    TrustedDocument, TrustedDocumentDraft, TrustedDocumentRepository as _, WriteMode,
+    TrustedDocument, TrustedDocumentDraft, TrustedDocumentPageQuery,
+    TrustedDocumentRepository as _, WriteMode,
 };
 use iam_infrastructure::{PgIamUnitOfWork, PgTrustedDocumentRepository, Sha256ContentHasher};
 use sqlx::PgPool;
@@ -41,6 +42,12 @@ fn registered(document: &str, client_name: &str, created: u64) -> TrustedDocumen
 
 fn save(document: TrustedDocument) -> ChangeStatement {
     ChangeStatement::SaveFederation(Box::new(FederationStatement::SaveTrustedDocument(document)))
+}
+
+fn remove(document: &str) -> ChangeStatement {
+    ChangeStatement::SaveFederation(Box::new(FederationStatement::RemoveTrustedDocument(
+        hash_of(document),
+    )))
 }
 
 /// A change that affects decisions and runs `statements`.
@@ -169,4 +176,89 @@ async fn the_table_refuses_a_client_name_outside_the_pattern_or_a_document_above
 
         assert!(error.to_string().contains(constraint), "{error}");
     }
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_removed_trusted_document_is_no_longer_found_and_others_stay(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    let other = registered("{ b }", "web-app", 20);
+    commit(
+        &pool,
+        change_with(
+            &mut rng,
+            vec![save(registered(QUERY, "web-app", 10)), save(other.clone())],
+        ),
+    )
+    .await
+    .unwrap();
+
+    commit(&pool, change_with(&mut rng, vec![remove(QUERY)]))
+        .await
+        .unwrap();
+
+    let repository = PgTrustedDocumentRepository::new(pool.clone());
+    assert_eq!(repository.find(&hash_of(QUERY)).await.unwrap(), None);
+    assert_eq!(
+        repository.find(&hash_of("{ b }")).await.unwrap(),
+        Some(other)
+    );
+    assert_eq!(repository.count().await.unwrap(), 1);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn removing_a_hash_that_no_document_has_is_not_found_and_commits_nothing(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    let change = change_with(&mut rng, vec![remove(QUERY)]);
+    let change_id = change.parts().change_id;
+
+    let outcome = commit(&pool, change).await;
+
+    assert!(
+        matches!(outcome, Err(RepositoryError::NotFound)),
+        "{outcome:?}"
+    );
+    let receipts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM iam_change_receipts WHERE change_id::text = $1")
+            .bind(change_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(receipts, 0);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn pages_follow_the_order_of_the_hashes_and_the_count_covers_every_document(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    let documents: Vec<TrustedDocument> = ["{ a }", "{ b }", "{ c }", "{ d }"]
+        .into_iter()
+        .map(|document| registered(document, "web-app", 10))
+        .collect();
+    commit(
+        &pool,
+        change_with(&mut rng, documents.iter().cloned().map(save).collect()),
+    )
+    .await
+    .unwrap();
+    let mut ordered = documents;
+    ordered.sort_by(|left, right| left.parts().hash.cmp(&right.parts().hash));
+    let repository = PgTrustedDocumentRepository::new(pool.clone());
+
+    let first = repository
+        .find_page(&TrustedDocumentPageQuery {
+            limit: 3,
+            after: None,
+        })
+        .await
+        .unwrap();
+    let rest = repository
+        .find_page(&TrustedDocumentPageQuery {
+            limit: 3,
+            after: first.last().map(|last| last.parts().hash.clone()),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(first, ordered[..3]);
+    assert_eq!(rest, ordered[3..]);
+    assert_eq!(repository.count().await.unwrap(), 4);
 }

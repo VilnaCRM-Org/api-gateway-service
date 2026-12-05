@@ -25,4 +25,21 @@ pub trait GraphQlDocumentAnalyzer: std::fmt::Debug + Send + Sync {
         graph: &GraphQlTypeGraph,
         limits: &DocumentLimits,
     ) -> Result<AnalyzedDocument, DocumentRefusal>;
+
+    /// Checks that the document is an executable GraphQL document within `limits`, without a
+    /// type graph: it parses, every fragment it spreads is defined and acyclic, and every
+    /// operation keeps the byte, nesting, fragment, alias, field and depth limits. A trusted
+    /// document is checked so before it is registered, because the supergraph it runs against
+    /// may change after the registration.
+    ///
+    /// # Errors
+    ///
+    /// [`DocumentRefusal::LimitsExceeded`] for a document over a limit and
+    /// [`DocumentRefusal::MalformedOperation`] for a document that does not parse or spreads an
+    /// undefined or cyclic fragment.
+    fn check_executable(
+        &self,
+        document: &str,
+        limits: &DocumentLimits,
+    ) -> Result<(), DocumentRefusal>;
 }

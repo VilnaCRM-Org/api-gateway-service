@@ -464,6 +464,9 @@ async fn run_federation(
         FederationStatement::SaveTrustedDocument(document) => {
             trusted_document::save_within(connection, document).await
         }
+        FederationStatement::RemoveTrustedDocument(hash) => {
+            trusted_document::remove_within(connection, hash).await
+        }
     }
 }
 

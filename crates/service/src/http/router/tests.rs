@@ -17,6 +17,7 @@ use test_support::bulk_operation::{FakeBulkOperationRepository, FakeBulkRoleTarg
 use test_support::change_receipt::FakeChangeReceiptRepository;
 use test_support::clock::FixedClock;
 use test_support::expired_revocation_store::FakeExpiredRevocationStore;
+use test_support::federation::FakeSubgraphRegistrationRepository;
 use test_support::graphql_permission::FakeGraphQlPermissionRepository;
 use test_support::graphql_spec::FakeGraphQlSpecRepository;
 use test_support::id::SequenceUuidGenerator;
@@ -40,6 +41,7 @@ use test_support::startup_lock::FakeStartupLock;
 use test_support::task_state::FakeTaskStateRepository;
 use test_support::token::FakeTokenRepository;
 use test_support::token_lifetime_floor::FakeTokenLifetimeFloor;
+use test_support::trusted_document::FakeTrustedDocumentRepository;
 use test_support::unit_of_work::FakeIamUnitOfWork;
 use test_support::upstream::FakeUpstreamRepository;
 use test_support::user_role::FakeUserRoleRepository;
@@ -115,6 +117,7 @@ fn adapters() -> Adapters {
         upstreams: Arc::new(FakeUpstreamRepository::new()),
         routes: Arc::new(FakeRouteRepository::new()),
         rate_policies: Arc::new(FakeRatePolicyRepository::new()),
+        trusted_documents: Arc::new(FakeTrustedDocumentRepository::new()),
         propagation: None,
         user_events: None,
         unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
@@ -122,6 +125,7 @@ fn adapters() -> Adapters {
         request_digester: Arc::new(FakeRequestDigester),
         user_roles: Arc::new(FakeUserRoleRepository::new()),
         graphql_specs: Arc::new(FakeGraphQlSpecRepository::new()),
+        subgraph_registrations: Arc::new(FakeSubgraphRegistrationRepository::new()),
         openapi_specs: Arc::new(FakeOpenApiSpecRepository::new()),
         graphql_permissions: Arc::new(FakeGraphQlPermissionRepository::new()),
         rest_permissions: Arc::new(FakeRestPermissionRepository::new()),

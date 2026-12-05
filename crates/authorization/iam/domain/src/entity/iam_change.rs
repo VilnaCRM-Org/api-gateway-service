@@ -112,6 +112,14 @@ impl IamChange {
         self
     }
 
+    /// The same change that also runs `statement` after its own statements, such as the new active
+    /// supergraph that an activation composes.
+    #[must_use]
+    pub fn with_statement(mut self, statement: ChangeStatement) -> Self {
+        self.parts.statements.push(statement);
+        self
+    }
+
     /// The same change that also holds when the stored state that its guard verdict read is
     /// unchanged: the transaction compares `basis` with the stored state under the lock of the
     /// policy epoch, so a concurrent change of the actor's own rights refuses the change while a

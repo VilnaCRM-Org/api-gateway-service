@@ -1451,7 +1451,7 @@ paths:
       tags:
       - iam
       summary: Activates a GraphQL specification.
-      description: 'Makes the draft version active and its fields grantable permissions: the catalogue of the service becomes the union of its active versions, the next policy version is taken and `iam.graphql_permissions.created` is recorded with `createdKeys`, `renamed` and `flagChanges`. An activation that would remove the sensitive or always-audit flag from a key is refused with 409 unless `confirmFlagDowngrade` is `true`, and one that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the keys or the grants. `renames` moves the grants of old keys to new keys before anything is orphaned. A version that is active already returns 200 and changes nothing. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.'
+      description: 'Makes the draft version active and its fields grantable permissions: the catalogue of the service becomes the union of its active versions, the next policy version is taken and `iam.graphql_permissions.created` is recorded with `createdKeys`, `renamed` and `flagChanges`. An activation that would remove the sensitive or always-audit flag from a key is refused with 409 unless `confirmFlagDowngrade` is `true`, and one that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the keys or the grants. `renames` moves the grants of old keys to new keys before anything is orphaned. When the service is registered as a subgraph, the supergraph is composed with the version substituted and stored in the same change; a composition that fails answers 422 `/problems/supergraph-composition-failed` and changes nothing. A version that is active already returns 200 and changes nothing. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.'
       operationId: api_graphql_specs_id_permissions_post
       parameters:
       - name: id
@@ -1558,7 +1558,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 'Validation failed: an invalid rename or idempotency key, or the idempotency key was used for another request.'
+          description: 'Validation failed: an invalid rename or idempotency key, or the idempotency key was used for another request; or the service is registered as a subgraph and the supergraph does not compose with the version (`/problems/supergraph-composition-failed`, whose `errors` name each broken rule, coordinate and subgraph).'
           content:
             application/problem+json:
               schema:
@@ -1576,7 +1576,7 @@ paths:
       tags:
       - iam
       summary: Retires a GraphQL specification.
-      description: 'Retires the active version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the grants. With the confirmation the grants become inactive, `iam.permissions.orphaned` is recorded and a grant stays inactive when its key returns with a later version until an administrator grants it again. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.'
+      description: 'Retires the active version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the grants. With the confirmation the grants become inactive, `iam.permissions.orphaned` is recorded and a grant stays inactive when its key returns with a later version until an administrator grants it again. When the service is registered as a subgraph, the supergraph is composed without the version and stored in the same change; a composition that fails answers 422 `/problems/supergraph-composition-failed` and changes nothing. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.'
       operationId: api_graphql_specs_id_retirement_post
       parameters:
       - name: id
@@ -1672,7 +1672,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 'Validation failed: an invalid idempotency key, or the idempotency key was used for another request.'
+          description: 'Validation failed: an invalid idempotency key, or the idempotency key was used for another request; or the service is registered as a subgraph and the supergraph does not compose without the version (`/problems/supergraph-composition-failed`, whose `errors` name each broken rule, coordinate and subgraph).'
           content:
             application/problem+json:
               schema:
@@ -5753,6 +5753,250 @@ paths:
                 $ref: '#/components/schemas/Problem'
       security:
       - bearerAuth: []
+  /api/trusted-documents:
+    get:
+      tags:
+      - iam
+      summary: Retrieves the collection of trusted documents.
+      description: Returns one page of trusted documents in the order of their hashes, with the `nextCursor` of the next page. Needs `iam:trusted-document:read`.
+      operationId: api_trusted_documents_get
+      parameters:
+      - name: limit
+        in: query
+        description: The largest number of trusted documents of the page.
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 30
+          maximum: 100
+          minimum: 1
+      - name: after
+        in: query
+        description: The `nextCursor` of the previous page; absent for the first page.
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      responses:
+        '200':
+          description: One page of trusted documents.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustedDocumentPage'
+        '400':
+          description: Invalid query parameter.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Validation failed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/trusted-documents/{hash}:
+    put:
+      tags:
+      - iam
+      summary: Registers a trusted document.
+      description: 'Registers the GraphQL document under its sha256 `hash` for the client `clientName`, so that a client of a federated route can send the hash instead of the document, and records an audit record that names the hash. The document must be an executable GraphQL document within the limits of the decision API: 65,536 bytes, depth 15 and 500 coordinates. A hash that is registered already answers 200 with the stored document and changes nothing. At most 10,000 documents are registered; a new one beyond answers 409. Needs `iam:trusted-document:write`.'
+      operationId: api_trusted_documents_hash_put
+      parameters:
+      - name: hash
+        in: path
+        description: 'The lower-case hexadecimal sha256 of the document: 64 characters.'
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterTrustedDocumentRequest'
+        required: true
+      responses:
+        '200':
+          description: The hash was registered already; the stored document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustedDocument'
+        '201':
+          description: The document was registered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustedDocument'
+        '400':
+          description: Invalid input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: 10,000 documents are registered already.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: 'Validation failed: the hash, the client name or the document breaks its rule, or the hash is not the sha256 of the document.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+    delete:
+      tags:
+      - iam
+      summary: Removes a trusted document.
+      description: Removes the trusted document with the hash and records an audit record that names the hash; a client can no longer send the hash instead of the document. Needs `iam:trusted-document:write`.
+      operationId: api_trusted_documents_hash_delete
+      parameters:
+      - name: hash
+        in: path
+        description: 'The lower-case hexadecimal sha256 of the document: 64 characters.'
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The document was removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedTrustedDocument'
+        '400':
+          description: Invalid input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No document has the hash.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The hash is not 64 lower-case hexadecimal characters.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
   /api/upstreams:
     get:
       tags:
@@ -7654,6 +7898,31 @@ components:
             `COMPLETE` when every gateway pod enforces the version, `BOUNDED` when the Sync-Fence bound
             passed with a pod that did not answer.
           example: COMPLETE
+    CompositionFailure:
+      type: object
+      description: One broken rule of a supergraph composition.
+      required:
+      - code
+      - coordinate
+      - subgraphs
+      - message
+      properties:
+        code:
+          type: string
+          description: The rule, such as `KEY_MISMATCH` or `NOT_FEDERATION_V2`.
+        coordinate:
+          type: string
+          description: |-
+            Where the rule is broken: a type such as `Role`, a field such as `Project.name`, a graph
+            name, `schema` or `supergraph`.
+        message:
+          type: string
+          description: Human-readable explanation.
+        subgraphs:
+          type: array
+          items:
+            type: string
+          description: The subgraphs that break the rule, sorted by name.
     CoordinateFlags:
       type: object
       description: The two flags of a coordinate.
@@ -8852,6 +9121,11 @@ components:
           - string
           - 'null'
           description: Explanation specific to this occurrence.
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/CompositionFailure'
+          description: Broken composition rules, for `/problems/supergraph-composition-failed`.
         failures:
           type: array
           items:
@@ -8953,6 +9227,28 @@ components:
           - 'null'
           format: uuid
           description: The `after` value of the next page; absent on the last page.
+    RegisterTrustedDocumentRequest:
+      type: object
+      description: Body of the trusted-document registration operation.
+      required:
+      - document
+      - clientName
+      properties:
+        clientName:
+          type: string
+          description: 'The client that sends the document: 1 to 64 characters of `a` to `z`, `0` to `9` and `-`.'
+          example: web-app
+          maxLength: 64
+          minLength: 1
+          pattern: ^[a-z0-9-]+$
+        document:
+          type: string
+          description: |-
+            The GraphQL document: an executable document of at most 65,536 bytes, depth 15 and 500
+            coordinates, whose sha256 is the hash of the path.
+          example: query Me { me { id } }
+          maxLength: 65536
+      additionalProperties: false
     RemovedGrant:
       type: object
       description: A removed coordinate that roles grant by its exact key.
@@ -8985,6 +9281,18 @@ components:
           items:
             type: string
           description: The identifiers of the roles that grant it, in order.
+    RemovedTrustedDocument:
+      type: object
+      description: The result of a trusted-document removal.
+      required:
+      - hash
+      properties:
+        hash:
+          type: string
+          description: The hash of the removed document.
+          maxLength: 64
+          minLength: 64
+          pattern: ^[0-9a-f]{64}$
     RestPermission:
       type: object
       description: A REST catalogue entry.
@@ -9988,6 +10296,55 @@ components:
           example: eyJhbGciOiJSUzI1NiJ9.e30.c2lnbmF0dXJl
           maxLength: 8192
       additionalProperties: false
+    TrustedDocument:
+      type: object
+      description: A trusted document.
+      required:
+      - hash
+      - clientName
+      - document
+      - createdBy
+      - createdAt
+      properties:
+        clientName:
+          type: string
+          description: The client that sends the document.
+          example: web-app
+        createdAt:
+          type: string
+          format: date-time
+          description: When the document was registered, as an RFC 3339 UTC time.
+          example: 2026-12-05T10:15:30.123456Z
+        createdBy:
+          type: string
+          description: 'Who registered the document: `user:{id}`, `service:{name}` or `system:{component}`.'
+          example: user:0190f2a8-7b3c-7d4e-8f10-1234567890ab
+        document:
+          type: string
+          description: The GraphQL document.
+        hash:
+          type: string
+          description: The lower-case hexadecimal sha256 of the document.
+          example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+          maxLength: 64
+          minLength: 64
+          pattern: ^[0-9a-f]{64}$
+    TrustedDocumentPage:
+      type: object
+      description: One page of trusted documents.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrustedDocument'
+          description: The trusted documents of the page, in the order of their hashes.
+        nextCursor:
+          type:
+          - string
+          - 'null'
+          description: The `after` value of the next page; absent on the last page.
     UpdateRatePolicyRequest:
       type: object
       description: |-

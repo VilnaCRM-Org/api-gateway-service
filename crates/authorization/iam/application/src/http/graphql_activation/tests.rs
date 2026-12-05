@@ -17,6 +17,7 @@ use crate::graphql_activation_fixtures::{
 use crate::graphql_spec_fixtures::SPEC;
 use crate::http::graphql_activation::dto::CreateGraphQlPermissionsRequest;
 use crate::http::{IamState, router};
+use crate::supergraph_fixtures::composition_refused;
 
 fn app(answers: Answers) -> (Router, Log<CreateGraphQlPermissionsCommand>) {
     let (state, commands) = scenario(answers);
@@ -286,6 +287,32 @@ async fn a_missing_orphan_confirmation_is_a_409_that_lists_the_grants() {
     assert_eq!(
         body["violations"][0]["propertyPath"],
         json!("gql:billing:Query.old")
+    );
+}
+
+#[tokio::test]
+async fn a_supergraph_that_does_not_compose_is_a_422_that_lists_the_broken_rules() {
+    let (app, _commands) = app(Answers {
+        command: Err(composition_refused),
+        ..Answers::default()
+    });
+
+    let (status, headers, body) = answer(app, activate(SPEC, "{}", None)).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(headers[CONTENT_TYPE], "application/problem+json");
+    assert_eq!(
+        body["type"],
+        json!("/problems/supergraph-composition-failed")
+    );
+    assert_eq!(
+        body["errors"],
+        json!([{
+            "code": "KEY_MISMATCH",
+            "coordinate": "Role",
+            "subgraphs": ["iam", "stub"],
+            "message": "The entity Role has different key field sets in the subgraphs iam, stub.",
+        }])
     );
 }
 

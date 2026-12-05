@@ -19,6 +19,7 @@ use iam_domain::{
 use shared_application::http::Violation;
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
+use crate::compose_supergraph::{ComposeSupergraph, SupergraphCandidate};
 use crate::error::{Confirmation, IamError};
 
 /// The audit action of an activation.
@@ -62,6 +63,9 @@ pub struct ActivationReads {
     pub roles: Arc<dyn RoleRepository>,
     /// The current policy epoch.
     pub policy_epochs: Arc<dyn PolicyEpochRepository>,
+    /// The composition of the supergraph that a change of a registered subgraph's active versions
+    /// runs (ADR 0034).
+    pub supergraph: Arc<ComposeSupergraph>,
 }
 
 /// Handles [`CreateGraphQlPermissionsCommand`].
@@ -69,7 +73,9 @@ pub struct ActivationReads {
 /// It reads the version, the active versions of its service, the stored entries and the grants of
 /// the service, computes what the activation does to the catalogue and, when the caller confirmed
 /// what needs confirming, commits the status change, the entries, the orphaned and renamed grants,
-/// the events and the audit record through the unit of work in one transaction. The change
+/// the events and the audit record through the unit of work in one transaction. When the service
+/// is registered as a subgraph, the supergraph is composed with the version substituted and the
+/// new active supergraph joins the transaction; a composition that fails refuses the activation. The change
 /// affects decisions, so it takes the next policy version; it is guarded by the policy version it
 /// was decided against. A version that is active already is a no-op that commits nothing.
 #[derive(Debug)]
@@ -112,10 +118,22 @@ impl CreateGraphQlPermissionsCommandHandler {
         }
         let epoch = self.reads.policy_epochs.current().await?;
         let plan = self.plan(&spec, &command).await?;
+        let supergraph = self
+            .reads
+            .supergraph
+            .statement(
+                &plan.service,
+                SupergraphCandidate::Activated(plan.spec_id),
+                now,
+            )
+            .await?;
         // An activation that orphans grants takes rights away, so it waits for Sync-Fence unless
         // the request names a mode (FR-32).
         let mode = iam_domain::WriteMode::revoking(!plan.activation.orphaned_grants.is_empty());
         let change = self.change_of(command, plan, epoch.version(), now)?;
+        let change = supergraph
+            .into_iter()
+            .fold(change, IamChange::with_statement);
         self.unit_of_work.commit(change, mode).await?;
         Ok(())
     }

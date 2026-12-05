@@ -60,6 +60,10 @@ impl Query {
     async fn example(&self) -> &str {
         "example"
     }
+
+    async fn trusted_documents(&self) -> &str {
+        "listed"
+    }
 }
 
 struct Mutation;
@@ -68,6 +72,14 @@ struct Mutation;
 impl Mutation {
     async fn create_role(&self) -> &str {
         "created"
+    }
+
+    async fn register_trusted_document(&self) -> &str {
+        "registered"
+    }
+
+    async fn remove_trusted_document(&self) -> &str {
+        "removed"
     }
 }
 
@@ -518,4 +530,68 @@ fn a_request_without_an_id_stays_as_it_is_and_one_with_an_id_carries_it() {
     assert_eq!(GraphQlRequestId::of(&named), Some("req-3"));
     let id = GraphQlRequestId("req-4".to_owned());
     assert_eq!(id.as_str(), "req-4");
+}
+
+#[rstest]
+#[case::list("{ trustedDocuments }", &["iam:trusted-document:write"], "trusted_document.list")]
+#[case::register("mutation { registerTrustedDocument }", &["iam:trusted-document:read"], "trusted_document.register")]
+#[case::remove("mutation { removeTrustedDocument }", &["iam:trusted-document:read"], "trusted_document.remove")]
+#[case::register_without_keys("mutation { registerTrustedDocument }", &[], "trusted_document.register")]
+#[case::catalogue_wildcard_is_not_enough("mutation { removeTrustedDocument }", &["gql:iam:*"], "trusted_document.remove")]
+#[tokio::test]
+async fn a_trusted_document_field_without_its_reserved_key_is_forbidden_and_does_not_run(
+    #[case] query: &str,
+    #[case] grants: &[&str],
+    #[case] action: &str,
+) {
+    let (schema, recorded) = schema(grants);
+
+    let response = schema.execute(request(query, Some(principal()))).await;
+
+    assert_eq!(code(&response).as_deref(), Some("FORBIDDEN"));
+    assert_eq!(response.data, Value::Null);
+    assert_eq!(recorded_actions(&recorded), [action]);
+}
+
+#[rstest]
+#[case::list("{ trustedDocuments }", "iam:trusted-document:read", "listed")]
+#[case::register(
+    "mutation { registerTrustedDocument }",
+    "iam:trusted-document:write",
+    "registered"
+)]
+#[case::remove(
+    "mutation { removeTrustedDocument }",
+    "iam:trusted-document:write",
+    "removed"
+)]
+#[tokio::test]
+async fn a_trusted_document_field_runs_for_a_holder_of_its_reserved_key(
+    #[case] query: &str,
+    #[case] grant: &str,
+    #[case] answer: &str,
+) {
+    let (schema, recorded) = schema(&[grant]);
+
+    let response = schema.execute(request(query, Some(principal()))).await;
+
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data.as_object().unwrap().values().next().unwrap(), answer);
+    assert_eq!(recorded_actions(&recorded), Vec::<String>::new());
+}
+
+#[rstest]
+#[case::list("{ trustedDocuments }")]
+#[case::register("mutation { registerTrustedDocument }")]
+#[case::remove("mutation { removeTrustedDocument }")]
+#[tokio::test]
+async fn a_trusted_document_field_without_a_principal_is_unauthenticated(#[case] query: &str) {
+    let (schema, recorded) = schema(&["iam:trusted-document:read", "iam:trusted-document:write"]);
+
+    let response = schema.execute(request(query, None)).await;
+
+    assert_eq!(code(&response).as_deref(), Some("UNAUTHENTICATED"));
+    assert_eq!(response.data, Value::Null);
+    assert_eq!(recorded_actions(&recorded), Vec::<String>::new());
 }

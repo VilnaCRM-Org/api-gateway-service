@@ -911,6 +911,54 @@ Content-Type: application/json
   "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1 } }
 }
 
+### Register a trusted document over REST: 201 with the stored document, 200 when the hash is registered already; the hash is the lower-case hexadecimal sha256 of the document; needs iam:trusted-document:write (403 otherwise); 422 naming document for a document that is not executable or exceeds 65,536 bytes, depth 15 or 500 coordinates, or naming hash for a hash that is not its sha256; 409 for a new document beyond 10,000; 401 without a valid bearer token
+PUT {{baseUrl}}/api/trusted-documents/2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "document": "query Me { me { id } }",
+  "clientName": "web-app"
+}
+
+### Register a trusted document over GraphQL: the same data as the REST operation; the error codes CONFLICT, VALIDATION_FAILED, FORBIDDEN and UNAUTHENTICATED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RegisterTrustedDocumentInput!) { registerTrustedDocument(input: $input) { hash clientName document createdBy createdAt } }",
+  "variables": { "input": { "hash": "2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab", "clientName": "web-app", "document": "query Me { me { id } }" } }
+}
+
+### List trusted documents over REST: a page of 1 to 100 trusted documents in the order of their hashes with the nextCursor of the next page; needs iam:trusted-document:read
+GET {{baseUrl}}/api/trusted-documents?limit=30
+Authorization: Bearer <caller token>
+
+### List trusted documents over GraphQL: the same page; pass the nextCursor as after for the next page
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String) { trustedDocuments(first: $first, after: $after) { items { hash clientName createdBy createdAt } nextCursor } }",
+  "variables": { "first": 30 }
+}
+
+### Remove a trusted document over REST: 200 with the hash and an audit record that names it; 404 for an unknown hash; needs iam:trusted-document:write
+DELETE {{baseUrl}}/api/trusted-documents/2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab
+Authorization: Bearer <caller token>
+
+### Remove a trusted document over GraphQL: the hash; the error codes NOT_FOUND, VALIDATION_FAILED and FORBIDDEN
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RemoveTrustedDocumentInput!) { removeTrustedDocument(input: $input) { hash } }",
+  "variables": { "input": { "hash": "2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab" } }
+}
+
 ### Create an upstream over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{catalogService} or iam:route:* (403 otherwise); 409 for a duplicate name or an upstream of the service iam (system-entry, audited); 422 for invalid fields; forwardCredentials defaults to false, connectTimeoutMs to 250, responseTimeoutMs to 10000, concurrencyLimit to 256, retryBudgetPercent to 10 and outlierConsecutiveErrors to 5
 POST {{baseUrl}}/api/upstreams
 Authorization: Bearer <caller token>
