@@ -1,0 +1,329 @@
+# Joining the merged API document and the federated graph
+
+This guide is for the Core, User and Notification teams. It states what a service must expose so that its REST operations appear in the merged OpenAPI document of the gateway and its GraphQL schema joins the federated graph, how the service registers both with IAM, and the rules that keep the federated graph fast. The decisions behind it are [ADR 0033](adr/0033-merged-openapi-document-served-by-the-gateway.md) (the merged document) and [ADR 0034](adr/0034-federation-router-composition-and-authorization-of-federated-requests.md) (composition, the router and the authorization of federated requests). Operator settings are in [`operations.md`](operations.md) and [`environment.md`](environment.md).
+
+## Contents
+
+- [What is available today](#what-is-available-today)
+- [What a service exposes](#what-a-service-exposes)
+- [Who sends the requests](#who-sends-the-requests)
+- [The requests, in order](#the-requests-in-order)
+- [The OpenAPI document](#the-openapi-document)
+- [The subgraph SDL](#the-subgraph-sdl)
+- [Composition and the 422 answer](#composition-and-the-422-answer)
+- [Authorization keys of a federated field](#authorization-keys-of-a-federated-field)
+- [Trusted documents](#trusted-documents)
+- [REST-only services](#rest-only-services)
+- [Performance rules](#performance-rules)
+- [Known limitations](#known-limitations)
+
+## What is available today
+
+Issue #27 delivers the federated graph in stories. The IAM side, which is everything a service team calls, is in place; the gateway's federated endpoint and its router sidecar follow in later stories of the same issue. This guide marks each planned part with its story in `specs/27-serve-one-merged-openapi-document-and-a/epics.md`.
+
+| Part | State |
+| --- | --- |
+| Upload and activation of OpenAPI documents and GraphQL SDL | available |
+| Merged OpenAPI document and its viewer on the docs hosts (`GATEWAY_DOCS_HOSTS`) | available |
+| Composition of the supergraph at activation, retirement and registration, with the 422 answer | available |
+| Subgraph registration (`PUT /api/subgraphs/{service}`, `registerSubgraph`) | available |
+| Publication of the supergraph and of trusted documents in the policy state | available |
+| Trusted-document registry (`PUT /api/trusted-documents/{hash}`) and the route flags `federated` and `trustedDocumentsOnly` | available as stored configuration |
+| Authorization of federated operations against the supergraph at the gateway | planned: Stories 5.2 and 5.3 |
+| Routing of federated requests to the Hive Router sidecar | planned: Stories 3.9, 5.4, 5.5 and 9.1 |
+| Persisted-query hashes and the refusal of inline documents on `trustedDocumentsOnly` routes | planned: Story 7.5 |
+| Authorization plan cache, router bypass and edge compression | planned: Epic 8 |
+| Router-to-subgraph pooling and `trafficDistribution: PreferClose` on IAM's own Service | planned: Story 9.3 |
+
+## What a service exposes
+
+| Artefact | Form | Where it goes |
+| --- | --- | --- |
+| OpenAPI document | one JSON document, OpenAPI 3.1 (3.0 is accepted, see [The OpenAPI document](#the-openapi-document)), whose paths are the paths the gateway routes | uploaded to IAM with `POST /api/openapi-specs` |
+| Subgraph SDL | Federation v2 SDL within the supported subset (see [The subgraph SDL](#the-subgraph-sdl)) | uploaded to IAM with `POST /api/graphql-specs` |
+| GraphQL endpoint | an HTTP endpoint that serves the subgraph: the schema of the SDL plus the subgraph protocol fields `_service` and `_entities` that a Federation v2 library adds | its URL is the routing URL of the subgraph registration |
+| Kubernetes Service | the Service in front of the subgraph's pods, with `trafficDistribution: PreferClose` | the service's own manifests |
+
+The routing URL is deployment data: IAM never reads it from the SDL. IAM's own GraphQL schema is an example of a subgraph: the IAM control plane serves it with `@link` to Federation v2.5 and `Role @key(fields: "id")`. The stub subgraph of the local stack, `config/federation/stub-subgraph.graphql`, is a minimal service subgraph that references IAM's `Role`.
+
+## Who sends the requests
+
+Every request below goes to IAM's management API with a bearer token, through the gateway on the IAM host or directly to the control plane. They are usually sent by a service's delivery pipeline under a service principal, or by a platform administrator. The caller needs, besides the catalogue key of each IAM operation (`rest:iam:POST /api/openapi-specs` and the others, or `gql:iam:Mutation.loadOpenapiSpec` and the others for the GraphQL twins):
+
+| Requests | Reserved keys, held at global scope |
+| --- | --- |
+| Load, activate or retire a specification of service `s` | `iam:spec:s` or `iam:spec:*` (`iam:spec:*` never covers `iam`); a confirmed flag downgrade also needs `iam:grant:sensitive` |
+| Create an upstream or a route of service `s` | `iam:route:s` or `iam:route:*`; an anonymous or audit-only route also needs `iam:route:anonymous`; an upstream with `forwardCredentials` also needs `iam:upstream:credentials` |
+| Register or remove a subgraph | `iam:subgraph:write` (`iam:subgraph:read` to list the registrations) |
+| Register or remove a trusted document | `iam:trusted-document:write` (`iam:trusted-document:read` to list them) |
+
+A request without a valid token answers 401 and one without a key answers 403, both `application/problem+json`. The bootstrapped role `iam-platform-admin` holds every reserved key (see [The first IAM administrator](operations.md#the-first-iam-administrator)). The services `iam` and `federation` are reserved: uploads under them answer 403.
+
+## The requests, in order
+
+The six steps below take a service `core` from nothing to a member of the merged document and of the supergraph. Each step has a GraphQL twin with an equal answer (ADR 0021): `loadOpenapiSpec`, `createRestPermissions`, `createUpstream` and `createRoute` (or `applyRouteConfiguration`), `loadGraphqlSpec`, `registerSubgraph` and `createGraphqlPermissions`.
+
+### 1. Upload the OpenAPI document
+
+```http
+POST /api/openapi-specs
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"service": "core", "document": "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Core\",\"version\":\"1\"},\"paths\":{\"/api/projects/{id}\":{\"get\":{\"operationId\":\"getProject\",\"parameters\":[{\"name\":\"id\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"200\":{\"description\":\"The project.\"}}}}}}"}
+```
+
+`document` is the JSON text of the document as a string. The answer is 201 with the draft version (`id`, `status: "draft"`, `operationCount` and the `diff` against the active versions) and a `Location` header; a document that the service already holds answers 200 with that version and changes nothing. An invalid service name or a document that does not parse answers 422 with the JSON pointer of the fault.
+
+### 2. Activate the OpenAPI document
+
+```http
+POST /api/openapi-specs/{id}/permissions
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{}
+```
+
+Activation makes the operations grantable keys (`rest:core:GET /api/projects/{id}`) and publishes the document in the policy state, in the same transaction. The answer is 201 with the created keys; a version that is active already answers 200. An activation that would orphan grants or remove a sensitive or always-audit flag answers 409 and names them; send it again with `confirmOrphans`, `confirmFlagDowngrade` or `renames` (an array of `{"from": "<old key>", "to": "<new key>"}`) once that is intended.
+
+### 3. Create the upstream and the routes
+
+The gateway exposes only what a route covers, and the merged document lists only those operations. Create the upstream once, then one route per path pattern, or the whole route set of a host at once with `PUT /api/route-configurations/{host}` (see [the User service reference configuration](operations.md#anonymous-routes-and-the-user-service-reference-configuration)).
+
+```http
+POST /api/upstreams
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"name": "core", "namespace": "platform", "service": "core", "catalogService": "core", "port": 8080, "protocol": "http1"}
+```
+
+```http
+POST /api/routes
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"host": "app.example.test", "methods": ["GET"], "pathPattern": "/api/projects/{id}", "service": "core", "upstreamId": "<id of the upstream>"}
+```
+
+The route's `service` must equal the upstream's `catalogService`. A route that overlaps another route of its host answers 409 `route-table-conflict`. Both answers are 201, or 202 when the change is committed but its policy version was not yet acknowledged by Kafka, so it may not be in force on the gateway yet.
+
+### 4. Upload the subgraph SDL
+
+```graphql
+extend schema @link(url: "https://specs.apollo.dev/federation/v2.5", import: ["@key", "@shareable", "@external"])
+
+type Query {
+  projects: [Project!]!
+}
+
+type Project @key(fields: "id") {
+  id: ID!
+  name: String!
+  ownerRole: Role
+}
+
+type Role @key(fields: "id", resolvable: false) {
+  id: ID!
+}
+```
+
+```http
+POST /api/graphql-specs
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"service": "core", "sdl": "extend schema @link(url: \"https://specs.apollo.dev/federation/v2.5\", import: [\"@key\", \"@shareable\", \"@external\"])\n\ntype Query {\n  projects: [Project!]!\n}\n\ntype Project @key(fields: \"id\") {\n  id: ID!\n  name: String!\n  ownerRole: Role\n}\n\ntype Role @key(fields: \"id\", resolvable: false) {\n  id: ID!\n}\n"}
+```
+
+The answer is 201 with the draft version (`id`, `coordinateCount`, `diff`). An invalid service name or an SDL that does not parse answers 422. The federation rules are checked at composition, in steps 5 and 6, not at upload.
+
+### 5. Register the subgraph
+
+```http
+PUT /api/subgraphs/core
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"routingUrl": "http://core.platform.svc.cluster.local:8080/graphql"}
+```
+
+The GraphQL twin is `mutation { registerSubgraph(input: {service: "core", routingUrl: "http://core.platform.svc.cluster.local:8080/graphql"}) { service routingUrl createdAt updatedAt } }`. The routing URL is `http` or `https`, has a host, carries no user information and no fragment, and is at most 2,048 bytes. The answer is 200 with `service`, `routingUrl`, `createdAt` and `updatedAt`; the same routing URL again changes nothing, and a new one replaces it. When the service already has an active GraphQL version, the registration recomposes the supergraph in the same change and can answer 422 (see [Composition and the 422 answer](#composition-and-the-422-answer)); a service without one is registered and composes nothing yet. `GET /api/subgraphs` (`subgraphs`) lists the registrations; `DELETE /api/subgraphs/{service}` (`removeSubgraph`) removes one and recomposes the supergraph without it.
+
+### 6. Activate the SDL
+
+```http
+POST /api/graphql-specs/{id}/permissions
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{}
+```
+
+Activation makes the fields grantable keys (`gql:core:Query.projects`, `gql:core:Project.name` and the others) and, because `core` is registered, composes the supergraph of every registered service with this version substituted. The catalogue, the supergraph and the policy version change together, or nothing changes. The answer is 201; the confirmations of step 2 apply here as well. From now on every later activation or retirement of a GraphQL version of `core` recomposes the supergraph the same way.
+
+The order of steps 5 and 6 can be swapped: activating first makes the fields grantable without composing, and the registration then composes. Either way, the step that composes is the one that can answer 422.
+
+## The OpenAPI document
+
+- Format: JSON text, OpenAPI 3.1 (3.0.x is accepted), at most 5 MiB and 5,000 operations, with internal `#/` references only. An operation marked `x-iam-sensitive: true` is never covered by a wildcard grant, and one marked `x-iam-audit: always` is always audited.
+- Paths: the gateway forwards the request path unchanged, so a path of the document must be the path the gateway exposes, for example `/api/projects/{id}`, with no prefix that the service adds behind the gateway. An operation is included in the merged document of a host only when a route of the service on that host covers its method and path template, matched with the same table the gateway routes with; an operation that no route exposes is left out.
+- Version: the merged document declares `openapi: 3.1.0`. In a 3.0 document, `nullable: true` becomes a type union with `"null"` and a boolean `exclusiveMinimum` or `exclusiveMaximum` becomes the numeric form; every other 3.0-only construct is copied unchanged and may not be valid 3.1. Publish 3.1.
+- Component names: every component is renamed `{service}.{Name}` (`core.Project`) and every internal `$ref` is rewritten, so generated clients of the merged document see the prefixed names. Only the components that the included operations reach are published; `callbacks`, `pathItems`, a root `webhooks` and the `callbacks` of every operation are dropped.
+- Tags, servers and security: each operation carries one tag, the service name; `servers` is the docs host; the service's own security schemes are replaced by one `bearerAuth` scheme (JWT), and an operation behind an anonymous route carries `security: []`.
+
+The gateway serves the merged document at `GET /api/docs/openapi.json` and the Swagger UI viewer at `GET /api/docs`, anonymously, only on the hosts listed in `GATEWAY_DOCS_HOSTS` (comma-separated, empty by default). On a docs host these paths no longer reach the service's own `/api/docs`; on every other host they route to the upstreams as before. The document follows every activation, retirement and route change without a restart. A stale policy snapshot answers 503 `iam_stale`, and a document still being built or above 32 MiB answers 503 `docs_unavailable`.
+
+## The subgraph SDL
+
+### The link
+
+The schema must link Federation v2: `@link(url: "https://specs.apollo.dev/federation/v2.x")` on `schema` or `extend schema`, any minor version. A schema without it cannot compose (`NOT_FEDERATION_V2`). The link may rename the namespace with `as` or rename an import; directives are recognised under their own name, their namespaced name (`@federation__key`) and an import's rename.
+
+### Supported directives
+
+| Directive | Use |
+| --- | --- |
+| `@key(fields: "...")` | marks an entity and its key field set; `resolvable: false` declares a reference to an entity that another subgraph resolves |
+| `@shareable` | on a field, or on a type for all its fields: several subgraphs may resolve the field |
+| `@external` | on a key field only |
+
+Every other federation directive is refused where it is used (on a type, field, argument, enum value or the schema), never where it is imported: `@requires`, `@provides`, `@override`, `@interfaceObject`, `@composeDirective`, `@inaccessible`, `@tag`, `@authenticated`, `@requiresScopes`, `@policy`, `@context`, `@fromContext`, `@cost`, `@listSize` and `@extends`. Importing them is harmless, because some libraries import a fixed list; async-graphql, for example, prints eleven imports whatever the schema uses. Directives that are not federation directives, such as `@iamSensitive` and `@iamAuditAlways`, are ignored by composition and keep their catalogue meaning.
+
+### Reserved names
+
+The definitions that a Federation v2 library prints for the subgraph protocol (`_Any`, `_Entity`, `_Service`, `FieldSet`, the `link__` definitions and the query root fields `_entities` and `_service`) are skipped. Beyond them, no type of the subgraph may be named or reference a type named with the prefix `join__` or `link__`, or `_Any`, `_Entity` or `_Service`, and the query root may not define another `_entities` or `_service` (`RESERVED_NAME`). Names are compared case-sensitively.
+
+### Types, entities and keys
+
+- One kind per name: a type name has the same kind (object, interface, union, enum, input, scalar) in every subgraph.
+- Shared definitions are identical: an enum, input, scalar, union or interface that several subgraphs define has the same values, members, fields and defaults everywhere.
+- Shared fields agree: a field that several subgraphs define has the same type and the same arguments everywhere.
+- `@shareable`: a field of an object that several subgraphs resolve must be `@shareable` in each of them, except a key field of an entity.
+- Root fields have one owner: a field of `Query`, `Mutation` or `Subscription` is resolved by one subgraph only, even when it is `@shareable`.
+- One key field set per entity: every subgraph that keys an entity uses the same `fields`, for example `id`.
+- Resolvable keys: a subgraph that adds fields to an entity beyond the key needs a resolvable `@key` for it; a subgraph that only references the entity declares the key fields with `resolvable: false`, as `Role` in step 4.
+- `@external` marks only fields of a key of that type in that subgraph.
+- Size: the SDL is at most 5 MiB and the composed supergraph at most 8 MiB.
+
+The subgraph's `_entities` resolver must apply the same access rule as the root query that returns the same entity: IAM's `Role` resolver applies the rule of `Query.role` and returns no data to a caller that lacks it. The subgraphs keep their own checks behind the gateway's.
+
+## Composition and the 422 answer
+
+IAM composes the supergraph in the transaction of the change, so a change that does not compose is refused and changes nothing: the stored supergraph, the catalogue and the policy version stay as they were. Composition runs only for a registered service, on:
+
+- the activation of a GraphQL version (`POST /api/graphql-specs/{id}/permissions`, `createGraphqlPermissions`);
+- its retirement (`POST /api/graphql-specs/{id}/retirement`, `retireGraphqlSpec`);
+- a registration that is added, changed or removed (`PUT` and `DELETE /api/subgraphs/{service}`, `registerSubgraph`, `removeSubgraph`).
+
+Every registered service takes part with the most recently activated of its active GraphQL versions; the service of the change takes part with the activated version substituted, or without the retired one. A change after which no registered service has an active SDL keeps the stored supergraph.
+
+A refusal answers 422 `application/problem+json` with the type `/problems/supergraph-composition-failed` and an `errors` array that names each broken rule (the `detail` text is shortened here):
+
+```json
+{
+  "type": "/problems/supergraph-composition-failed",
+  "title": "Unprocessable Entity",
+  "status": 422,
+  "detail": "The subgraphs do not compose. ...",
+  "errors": [
+    {
+      "code": "KEY_MISMATCH",
+      "coordinate": "Role",
+      "subgraphs": ["core", "iam"],
+      "message": "The entity Role has different key field sets in the subgraphs core, iam."
+    }
+  ]
+}
+```
+
+Each item holds `code`, `coordinate` (a type such as `Role`, a field such as `Project.name`, an argument such as `Project.tasks(first:)`, a graph name, `schema` for a subgraph that does not link Federation v2, or `supergraph` for the size limit), `subgraphs` (the services that break the rule, sorted) and `message`; the items are sorted by coordinate, then code. Over GraphQL the same refusal is the error code `VALIDATION_FAILED` with the items in `extensions.errors`. Read the 422 by fixing every item, not only the first: composition reports every broken rule at once. A 409 from `PUT` or `DELETE /api/subgraphs/{service}` means the policy version changed while the supergraph was composed; send the request again.
+
+| Code | Broken rule | Fix |
+| --- | --- | --- |
+| `NOT_FEDERATION_V2` | the SDL has no `@link` to `https://specs.apollo.dev/federation/v2.x` (coordinate `schema`) | add the link to `schema` or `extend schema` and upload a new version |
+| `UNSUPPORTED_DIRECTIVE` | a federation directive outside `@key`, `@shareable` and `@external` is used at the coordinate | remove the directive; move the field to the subgraph that resolves it instead of `@requires`, `@provides` or `@override` |
+| `RESERVED_NAME` | a type or root field uses a `join__` or `link__` name, `_Any`, `_Entity`, `_Service`, `_entities` or `_service` | rename the type or field |
+| `GRAPH_NAME_CONFLICT` | two services have the same graph name (the service name in upper case with `-` as `_`) | register the subgraph under a distinct service name |
+| `TYPE_KIND_MISMATCH` | one type name has different kinds in the named subgraphs | rename one of the types, or give it the same kind |
+| `DEFINITION_MISMATCH` | a shared enum, input, scalar, union or interface differs | make the definitions identical, or rename the type in one subgraph |
+| `FIELD_TYPE_MISMATCH` | a field defined by several subgraphs has different types | use the same type, nullability and list wrapping everywhere |
+| `ARGUMENT_MISMATCH` | a field defined by several subgraphs has different arguments | use the same arguments, types and defaults everywhere |
+| `INVALID_FIELD_SHARING` | a field that is no key field is resolved by several subgraphs without `@shareable` in each | mark it `@shareable` in every subgraph that resolves it, or resolve it in one subgraph only |
+| `ROOT_FIELD_CONFLICT` | a root field is resolved by several subgraphs | keep the root field in one subgraph; rename the other |
+| `KEY_MISMATCH` | an entity has different key field sets | use the same `@key(fields: ...)` in every subgraph, normally `id` |
+| `UNRESOLVABLE_ENTITY` | a subgraph adds fields beyond the key to an entity without a resolvable key | give that subgraph a resolvable `@key`, or keep only the key fields with `resolvable: false` |
+| `EXTERNAL_NOT_KEY` | `@external` marks a field that is no key field of its type in that subgraph | remove `@external`, or make the field part of the key |
+| `SUPERGRAPH_TOO_LARGE` | the printed supergraph is larger than 8 MiB (coordinate `supergraph`) | shrink the schemas; split rarely used parts out of the federated graph |
+
+## Authorization keys of a federated field
+
+Activation creates the keys `gql:{service}:{Type}.{field}` of every field of the SDL; roles grant them with `PUT /api/roles/{id}/permissions` like any other key. On a federated route the gateway will decide the whole request before any subgraph is called (Stories 5.2 and 5.3, ADR 0034):
+
+- Every selected coordinate needs `gql:{owner}:{Type}.{field}` of every subgraph that owns it. A `@shareable` field or an entity key field owned by several subgraphs needs the key of each of them, so a role that reads `Project.id` from `core` and `reporting` holds `gql:core:Project.id` and `gql:reporting:Project.id`.
+- Root fields owned by `iam` are decided by IAM's access guard, as on IAM's own GraphQL route.
+- Introspection needs `gql:{service}:__introspection` for every subgraph service.
+- `_entities` and `_service` are not part of the federated API schema and are refused.
+- A deny answers 403 `application/problem+json` `/problems/permission_missing` for the whole request, and no subgraph is called. A stale snapshot answers 503 `iam_stale`.
+
+Keep the sensitive and always-audit marks of the catalogue (`@iamSensitive`, `@iamAuditAlways`) on the fields that need them: they mark the same `gql:` keys that the federated check requires.
+
+## Trusted documents
+
+A trusted document is a GraphQL operation that an administrator registers under the sha256 of its text, so that a client of a federated route can send the hash instead of the document. The registry is available; the gateway's acceptance of hashes is planned in Story 7.5.
+
+```http
+PUT /api/trusted-documents/1feab0f9e47aee651d9cf9ecc650e4ba83d3179a6fc33b1607227927e5525741
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"document": "query Projects { projects { id name ownerRole { id } } }", "clientName": "web-app"}
+```
+
+- The hash is the lower-case hexadecimal sha256 of `document`, exactly as sent; a hash that is not the sha256 of the document answers 422. Compute it with `printf '%s' "$DOCUMENT" | sha256sum`.
+- The document is an executable GraphQL document of at most 65,536 bytes, depth 15 and 500 coordinates; `clientName` is 1 to 64 characters of `a` to `z`, `0` to `9` and `-`.
+- The answer is 201, or 200 with the stored document when the hash is registered already. At most 10,000 documents are registered; a new one beyond answers 409. `GET /api/trusted-documents` lists them and `DELETE /api/trusted-documents/{hash}` removes one; the GraphQL twins are `trustedDocuments`, `registerTrustedDocument` and `removeTrustedDocument`.
+- A federated route created with `trustedDocumentsOnly: true` (it needs `federated: true`) will accept only registered documents. With Story 7.5, a client sends `{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"<hash>"}}}`, an unknown hash answers 400 `/problems/persisted_query_not_found`, and an inline document on a `trustedDocumentsOnly` route answers 403 `/problems/trusted_document_required`. Clients never register documents themselves, and per-service GraphQL routes keep refusing persisted queries.
+
+Register a new version of an operation before the client that sends it is released, and remove the old one after no client sends it any more.
+
+## REST-only services
+
+A service without a GraphQL API joins the federated graph through a thin subgraph layer that it owns: a GraphQL endpoint whose resolvers call the same use cases as its REST handlers, with its own SDL, registration and keys. Connector mappings that would turn REST operations into subgraph fields without code are not supported. A REST-only service that does not join the graph still appears in the merged OpenAPI document through steps 1 to 3.
+
+## Performance rules
+
+These rules are the owner's decision D8 for the federated graph. The router plans every operation into subgraph fetches, so the cost of an operation is the cost of its slowest chain of fetches.
+
+- Batch entity resolution. Resolve all the representations of one `_entities` call with one query to the data source, DataLoader style, never one query per representation.
+- Keep entity chains to at most two levels. An operation should reach every field with at most two successive entity fetches after the root fetch; design the schema so that a common query does not hop from subgraph to subgraph and back.
+- Put `@key` on ids. Key entities by their identifier (`@key(fields: "id")`), a field the data source looks up directly, not by a compound or computed field set.
+- Use persisted operations. Register the frontend's operations as trusted documents and send their hashes (Story 7.5), so that the set of plans is small, known in advance and precomputed (Story 8.2).
+- Keep subgraph calls in the zone. Set `trafficDistribution: PreferClose` on the subgraph's Kubernetes Service, so that the router's calls go to subgraph pods in its own zone:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: core
+  namespace: platform
+spec:
+  selector:
+    app: core
+  ports:
+    - port: 8080
+      targetPort: 8080
+  trafficDistribution: PreferClose
+```
+
+## Known limitations
+
+- OpenAPI 3.0 constructs other than `nullable` and the boolean exclusive bounds are copied unchanged into the 3.1 merged document and may not be valid there.
+- Component names in the merged document carry the service prefix, and callbacks, path items and webhooks are not published.
+- Only `@key`, `@shareable` and `@external` are supported. Without `@override`, a root field moves between subgraphs in two changes: retire or replace the version that holds it in the old subgraph, then activate the version that adds it in the new one. A non-root field can move through a period where both subgraphs mark it `@shareable`.
+- A definition that several subgraphs share (an enum, input, scalar, union or interface) must be identical in every subgraph at every composition, and each activation composes against the other subgraphs' active SDL. Keep such types in one subgraph where possible.
+- Per service, only the most recently activated active GraphQL version takes part in the supergraph.
+- The SDL is limited to 5 MiB and the supergraph to 8 MiB; the OpenAPI document to 5 MiB and 5,000 operations; the merged document of a host to 32 MiB.
+- REST-only services need their own subgraph layer; connector mappings are not supported.
+- The federated endpoint of the gateway, its router sidecar and the persisted-query path are not served yet; see [What is available today](#what-is-available-today).

@@ -87,6 +87,7 @@ The k6 scenarios live in `tests/Load/`. `make load-tests` runs them locally, and
 - [`docs/make-targets.md`](docs/make-targets.md) — Make targets
 - [`docs/operations.md`](docs/operations.md) — migrations, probes, logs and shutdown
 - [`docs/troubleshooting.md`](docs/troubleshooting.md) — common failures
+- [`docs/federation-for-service-teams.md`](docs/federation-for-service-teams.md) — what a service exposes to join the merged API document and the federated graph
 - [`docs/extension-seams.md`](docs/extension-seams.md) — where a service extends the template
 - [`docs/load-testing.md`](docs/load-testing.md) — load tests
 - [`docs/repository-settings.md`](docs/repository-settings.md) — repository settings
