@@ -167,3 +167,18 @@ fn the_inputs_describe_their_hash() {
     assert!(format!("{register:?}").contains(HASH));
     assert!(format!("{remove:?}").contains(HASH));
 }
+
+#[test]
+fn the_inputs_show_their_fields_in_debug_output() {
+    let register = RegisterTrustedDocumentInput {
+        hash: HASH.to_owned(),
+        client_name: "web".to_owned(),
+        document: DOCUMENT.to_owned(),
+    };
+    let remove = RemoveTrustedDocumentInput {
+        hash: HASH.to_owned(),
+    };
+
+    assert!(format!("{register:?}").contains("client_name: \"web\""));
+    assert!(format!("{remove:?}").contains(HASH));
+}
