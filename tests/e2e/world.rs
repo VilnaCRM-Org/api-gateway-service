@@ -1375,6 +1375,19 @@ impl AppWorld {
         self.remember_gateway_reply(answer);
     }
 
+    /// Sends `GET path` to the docs host `host` of an in-process public gateway whose snapshot is
+    /// rebuilt from the state rows of the scenario database at this step, and keeps the answer as
+    /// the last reply.
+    ///
+    /// # Panics
+    ///
+    /// When the scenario database holds no policy state.
+    pub(crate) async fn get_from_docs_host(&mut self, host: &str, path: &str) {
+        let config = self.config().await;
+        let answer = crate::gateway_state::docs_reply(&config, host, path).await;
+        self.remember_gateway_reply(answer);
+    }
+
     /// The in-process gateway of the scenario, started on first use.
     async fn started_gateway(&mut self) -> &GatewayHarness {
         if self.gateway.is_none() {
