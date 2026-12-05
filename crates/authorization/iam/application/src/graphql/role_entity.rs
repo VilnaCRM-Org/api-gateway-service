@@ -16,6 +16,9 @@ const ROLE_READ: &str = "Query.role";
 ///
 /// `_entities` is no IAM root field, so the authorization extension lets it through, and this
 /// resolver enforces the row of `Query.role` itself, as the nested `Role.permissions` field does.
+/// The rule is decided once per request, whatever the number of representations, so that a
+/// refused caller costs one decision and one audit record; the schema caps the representations of
+/// a request as well.
 pub(super) async fn role_entity_field(
     ctx: &Context<'_>,
     id: &ID,
@@ -23,15 +26,13 @@ pub(super) async fn role_entity_field(
     let principal = super::require_caller(ctx)?;
     ctx.data_opt::<CallerRuleCheck>()
         .ok_or_else(|| Problem::from(IamError::PermissionDenied))?
-        .enforce(
+        .enforce_entity_read(
             principal,
             ROLE_READ,
-            &[],
             ctx.data_opt::<GraphQlRequestId>()
                 .map(GraphQlRequestId::as_str),
         )
-        .await
-        .map_err(Problem::from)?;
+        .await?;
     role_field(ctx, id).await
 }
 

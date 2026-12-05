@@ -1,7 +1,9 @@
 use async_graphql::{EmptySubscription, Request, Schema, Value, Variables};
 use serde_json::json;
 
-use crate::access_guard_fixtures::caller_check_over;
+use std::sync::atomic::Ordering;
+
+use crate::access_guard_fixtures::{caller_check_over, counted_caller_check_over, refused_actions};
 use crate::fixtures::{ROLE, principal};
 use crate::graphql::{IamMutation, IamQuery};
 use crate::role_permission_fixtures::{Answers, scenario};
@@ -22,9 +24,13 @@ fn schema(answers: Answers) -> IamSchema {
 }
 
 fn representations() -> Variables {
-    Variables::from_json(json!({
-        "representations": [{ "__typename": "Role", "id": ROLE }],
-    }))
+    representations_of(1)
+}
+
+/// `count` representations of the role.
+fn representations_of(count: usize) -> Variables {
+    let role = json!({ "__typename": "Role", "id": ROLE });
+    Variables::from_json(json!({ "representations": vec![role; count] }))
 }
 
 /// The `_entities` request for the role, by a caller holding `grants` when `grants` is given.
@@ -108,4 +114,40 @@ async fn an_unknown_role_resolves_to_null() {
         response.data.into_json().unwrap(),
         json!({ "_entities": [null] })
     );
+}
+
+#[tokio::test]
+async fn a_refused_caller_is_decided_and_audited_once_for_every_representation() {
+    let (check, recorded, reads) = counted_caller_check_over(&[IAM_SDL], &["gql:iam:Query.roles"]);
+    let request = Request::new(ENTITIES)
+        .variables(representations_of(5))
+        .data(Some(principal()))
+        .data(check);
+
+    let response = schema(Answers::default()).execute(request).await;
+
+    assert_eq!(error_code(&response), Some(code_of("FORBIDDEN")));
+    assert_eq!(response.data.into_json().unwrap(), json!(null));
+    assert_eq!(refused_actions(&recorded).len(), 1);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_admitted_caller_resolves_every_representation_of_one_request() {
+    let (check, recorded, reads) = counted_caller_check_over(&[IAM_SDL], &["gql:iam:Query.role"]);
+    let request = Request::new(ENTITIES)
+        .variables(representations_of(3))
+        .data(Some(principal()))
+        .data(check);
+
+    let response = schema(Answers::default()).execute(request).await;
+
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let role = json!({ "id": ROLE, "name": "Billing" });
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({ "_entities": [role.clone(), role.clone(), role] })
+    );
+    assert_eq!(refused_actions(&recorded), Vec::<String>::new());
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
 }

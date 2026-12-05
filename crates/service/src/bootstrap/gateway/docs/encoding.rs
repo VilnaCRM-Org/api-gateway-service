@@ -150,7 +150,7 @@ pub fn gzip(body: &[u8]) -> Option<Vec<u8>> {
     encoder.finish().ok()
 }
 
-/// The br encoding of `body`, at [`BR_QUALITY`] with a window of [`BR_WINDOW`].
+/// The br encoding of `body`, at quality 9 with a window of 22 (`BR_QUALITY`, `BR_WINDOW`).
 #[must_use]
 pub fn br(body: &[u8]) -> Option<Vec<u8>> {
     let params = BrotliEncoderParams {
