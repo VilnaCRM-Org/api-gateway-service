@@ -34,6 +34,14 @@ pub enum InvalidStateRecord {
     /// The document of a trusted-document record does not hash to the hash its key carries.
     #[error("The document of a trusted-document record does not match its hash.")]
     TrustedDocumentDigest,
+    /// The supergraph that the chunks of a supergraph manifest hold does not hash to the hash the
+    /// manifest carries.
+    #[error("The supergraph of the policy state does not match its hash.")]
+    SupergraphDigest,
+    /// The supergraph that the chunks of a supergraph manifest hold is larger than a supergraph may
+    /// be.
+    #[error("The supergraph of the policy state is larger than a supergraph may be.")]
+    SupergraphTooLarge,
     /// One catalogue entry is larger than a chunk can hold.
     #[error("A catalogue entry is larger than a chunk of the policy state.")]
     EntryTooLarge,

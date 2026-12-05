@@ -20,7 +20,8 @@ const APPLY: &str = "mutation($input: ApplyRouteConfigurationInput!) \
     added { methods pathPattern changedFields } changed { methods pathPattern changedFields } \
     removed { methods pathPattern changedFields } policyVersion propagation { status policyVersion } } }";
 const READ: &str = "query($host: String!) { routeConfiguration(host: $host) { host version \
-    routes { methods pathPattern service upstreamId graphql streaming federated anonymous enforcement \
+    routes { methods pathPattern service upstreamId graphql streaming federated trustedDocumentsOnly \
+    anonymous enforcement \
     bodyLimitBytes requestTimeoutMs idleTimeoutMs retryPolicy ratePolicyIds \
     cors { origins methods headers allowCredentials maxAgeSeconds } } } }";
 
@@ -136,6 +137,7 @@ async fn the_configuration_of_a_host_lists_its_routes_and_its_version() {
     assert_eq!(read["routes"][0]["retryPolicy"], json!("none"));
     assert_eq!(read["routes"][0]["cors"], json!(null));
     assert_eq!(read["routes"][0]["federated"], json!(false));
+    assert_eq!(read["routes"][0]["trustedDocumentsOnly"], json!(false));
     assert_eq!(read["routes"][1]["pathPattern"], json!("/b"));
     assert_eq!(queries.asked(), ["GetRouteConfigurationQuery"]);
     assert_eq!(recorded(&asked.configurations)[0].host, HOST);
@@ -258,6 +260,7 @@ async fn a_declaration_with_every_member_is_read() {
         "streaming": true,
         "anonymous": true,
         "federated": true,
+        "trustedDocumentsOnly": true,
         "enforcement": "audit",
         "bodyLimitBytes": 2048,
         "requestTimeoutMs": 5000,
@@ -285,6 +288,7 @@ async fn a_declaration_with_every_member_is_read() {
     let draft = &sent[0].routes[0];
     assert!(draft.flags.graphql() && draft.flags.streaming() && draft.flags.anonymous());
     assert!(draft.flags.federated());
+    assert!(draft.flags.trusted_documents_only());
     assert_eq!(draft.body_limit, 2048);
     assert_eq!(draft.request_timeout_ms, 5000);
     assert_eq!(draft.idle_timeout_ms, 6000);
@@ -447,6 +451,24 @@ fn the_inputs_are_read_from_graphql_objects_and_reject_other_values() {
 }
 
 #[test]
+fn the_trusted_documents_only_flag_of_a_declaration_is_read_and_written() {
+    use async_graphql::InputType as _;
+
+    use crate::graphql::route_configuration::RouteDeclarationInput;
+
+    let mut declared = declaration("/a");
+    declared["trustedDocumentsOnly"] = json!(true);
+    let parsed = RouteDeclarationInput::parse(Some(Value::from_json(declared).unwrap())).unwrap();
+
+    assert_eq!(parsed.trusted_documents_only, Some(true));
+    let written = parsed.to_value().into_json().unwrap();
+    assert_eq!(written["trustedDocumentsOnly"], json!(true));
+    let mut wrong = declaration("/a");
+    wrong["trustedDocumentsOnly"] = json!("yes");
+    assert!(RouteDeclarationInput::parse(Some(Value::from_json(wrong).unwrap())).is_err());
+}
+
+#[test]
 fn a_federated_declaration_is_shown_federated() {
     use crate::graphql::route_configuration::RouteDeclarationObject;
     use crate::http::route_configuration::dto::RouteDeclarationDto;
@@ -458,11 +480,13 @@ fn a_federated_declaration_is_shown_federated() {
         "upstreamId": UPSTREAM,
         "graphql": true,
         "federated": true,
+        "trustedDocumentsOnly": true,
     }))
     .unwrap();
 
     let object = RouteDeclarationObject::from(declaration);
 
     assert!(object.federation.federated);
+    assert!(object.federation.trusted_documents_only);
     assert!(object.traffic.graphql);
 }

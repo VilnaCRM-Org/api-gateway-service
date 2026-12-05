@@ -34,6 +34,13 @@ const TOMBSTONES: &str = "SELECT count(*) FROM (SELECT payload FROM iam_outbox \
     WHERE kind = 'state' AND record_key = 'route/' || $1 \
     ORDER BY position DESC LIMIT 1) AS newest WHERE payload IS NULL";
 
+/// The route, `|` and a flag name, when the newest of the state records of the route has the flag
+/// on.
+const FLAGGED_RECORDS: &str = "SELECT count(*) FROM (SELECT payload FROM iam_outbox \
+    WHERE kind = 'state' AND record_key = 'route/' || split_part($1, '|', 1) \
+    ORDER BY position DESC LIMIT 1) AS newest \
+    WHERE payload::jsonb -> 'flags' ->> split_part($1, '|', 2) = 'true'";
+
 /// The rejected audit records of the action that the route-scope guard refused.
 const ROUTE_SCOPE_RECORDS: &str = "SELECT count(*) FROM iam_security_audit_events \
     WHERE outcome = 'rejected' AND action = $1 AND reason = 'route_scope.denied'";
@@ -146,6 +153,12 @@ async fn routes_of_the_host(world: &mut AppWorld, host: String, count: i64) {
 async fn state_record_holds_the_configuration(world: &mut AppWorld) {
     let id = world.remembered_id().to_owned();
     assert_eq!(world.count(HOLDING_RECORDS, &id).await, 1);
+}
+
+#[then(expr = "the state record of the remembered route should carry the flag {string}")]
+async fn state_record_carries_the_flag(world: &mut AppWorld, flag: String) {
+    let key = format!("{}|{flag}", world.remembered_id());
+    assert_eq!(world.count(FLAGGED_RECORDS, &key).await, 1);
 }
 
 #[then("the state record of the remembered route should be a tombstone")]

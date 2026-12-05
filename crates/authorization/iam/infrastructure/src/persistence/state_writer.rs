@@ -46,6 +46,7 @@ const NANOS_PER_MICRO: i128 = 1_000;
 
 mod openapi_document;
 mod rebuild;
+mod supergraph;
 
 type States = BTreeMap<StateKey, PolicyState>;
 
@@ -105,17 +106,23 @@ impl Republished {
         }
     }
 
-    /// The keys of the republished entities among the entities of `after`: the listed keys and
-    /// every catalogue record of a listed service.
+    /// The keys of the republished entities among the entities of `after`: the listed keys, every
+    /// catalogue record of a listed service and every chunk of a listed supergraph.
     fn among(&self, after: &States) -> BTreeSet<StateKey> {
         after
             .keys()
-            .filter(|key| {
-                self.keys.contains(*key)
-                    || catalogue_service(key).is_some_and(|service| self.services.contains(service))
-            })
+            .filter(|key| self.names(key))
             .cloned()
             .collect()
+    }
+
+    /// Whether the record of `key` is republished: a listed key, a catalogue record of a listed
+    /// service, or a chunk of the supergraph whose manifest is listed.
+    fn names(&self, key: &StateKey) -> bool {
+        self.keys.contains(key)
+            || catalogue_service(key).is_some_and(|service| self.services.contains(service))
+            || (matches!(key, StateKey::SupergraphChunk { .. })
+                && self.keys.contains(&StateKey::SupergraphManifest))
     }
 }
 
@@ -136,6 +143,8 @@ const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
         | StateKey::TrustedDocument(_)
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
         | StateKey::Head => None,
     }
 }
@@ -294,6 +303,8 @@ async fn store_published(
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
         | StateKey::TrustedDocument(_)
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
         | StateKey::Head => Ok(()),
     }
 }
@@ -363,8 +374,9 @@ async fn read_published_epoch(
     })
 }
 
-/// The state of the entities of `keys` that exist, and the catalogue records of `services`, as the
-/// tables hold them now; the manifests embed the catalogue epoch that `epochs` names.
+/// The state of the entities of `keys` that exist, with the chunks of the active supergraph when
+/// `keys` names its manifest, and the catalogue records of `services`, as the tables hold them now;
+/// the manifests embed the catalogue epoch that `epochs` names.
 async fn read_all(
     connection: &mut PgConnection,
     keys: &BTreeSet<StateKey>,
@@ -379,6 +391,9 @@ async fn read_all(
         if let Some(state) = read_entity(connection, entity).await? {
             states.insert(key.clone(), state);
         }
+    }
+    if keys.contains(&StateKey::SupergraphManifest) {
+        states.extend(supergraph::read_supergraph(connection).await?);
     }
     states.extend(read_catalogues(connection, services, epochs).await?);
     Ok(states)
@@ -474,6 +489,8 @@ const fn entity(key: &StateKey) -> Option<Entity<'_>> {
         | StateKey::CatalogueChunk { .. }
         | StateKey::OpenApiManifest(_)
         | StateKey::OpenApiChunk { .. }
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
         | StateKey::Head => None,
     }
 }

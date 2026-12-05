@@ -157,6 +157,53 @@ fn a_route_of_the_service_federation_need_not_be_federated() {
 }
 
 #[test]
+fn a_federated_route_may_accept_only_trusted_documents() {
+    let draft = RouteDraft {
+        flags: federated_draft()
+            .flags
+            .with(RouteFlag::TrustedDocumentsOnly, true),
+        ..federated_draft()
+    };
+
+    let fields = RouteFields::new(&draft).unwrap();
+
+    assert!(fields.flags().trusted_documents_only());
+    assert!(fields.flags().federated());
+}
+
+#[rstest]
+#[case::graphql_route(RouteFlags::default().with(RouteFlag::Graphql, true))]
+#[case::rest_route(RouteFlags::default())]
+fn a_route_that_is_not_federated_cannot_accept_only_trusted_documents(#[case] flags: RouteFlags) {
+    let draft = RouteDraft {
+        flags: flags.with(RouteFlag::TrustedDocumentsOnly, true),
+        ..federated_draft()
+    };
+    let expected = vec![InvalidRoute::TrustedDocumentsNeedFederated];
+
+    assert_eq!(RouteFields::new(&draft).unwrap_err(), expected);
+    assert_eq!(RouteFields::restored(&draft).unwrap_err(), expected);
+    assert_eq!(RouteFields::revised(&draft, None).unwrap_err(), expected);
+}
+
+#[test]
+fn trusted_documents_only_is_reported_after_the_other_violations() {
+    let draft = RouteDraft {
+        body_limit: 0,
+        flags: RouteFlags::default().with(RouteFlag::TrustedDocumentsOnly, true),
+        ..federated_draft()
+    };
+
+    assert_eq!(
+        RouteFields::new(&draft).unwrap_err(),
+        vec![
+            InvalidRoute::BodyLimitRange,
+            InvalidRoute::TrustedDocumentsNeedFederated
+        ]
+    );
+}
+
+#[test]
 fn an_invalid_cors_policy_is_reported_with_its_violations() {
     let mut invalid = draft(HOST, PATH, &[HttpMethod::Get]);
     invalid.cors = Some(super::cors::CorsDraft {
@@ -374,6 +421,32 @@ fn clearing_federated_is_named_and_takes_no_access_away() {
     assert_eq!(class, RouteChangeClass::Standard);
     let updated: RouteUpdated = single_event(&mut route);
     assert_eq!(updated.changed_fields, vec!["federated"]);
+}
+
+#[test]
+fn switching_trusted_documents_only_is_named_and_takes_no_access_away() {
+    let mut route = Route::restore(RouteParts {
+        version: version(1),
+        ..parts(1, RouteFields::new(&federated_draft()).unwrap())
+    });
+    let trusted = RouteDraft {
+        flags: federated_draft()
+            .flags
+            .with(RouteFlag::TrustedDocumentsOnly, true),
+        ..federated_draft()
+    };
+
+    let class = route
+        .update(
+            Some(version(1)),
+            RouteFields::new(&trusted).unwrap(),
+            stamp(200),
+        )
+        .unwrap();
+
+    assert_eq!(class, RouteChangeClass::Standard);
+    let updated: RouteUpdated = single_event(&mut route);
+    assert_eq!(updated.changed_fields, vec!["trustedDocumentsOnly"]);
 }
 
 #[test]

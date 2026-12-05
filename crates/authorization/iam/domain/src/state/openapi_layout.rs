@@ -7,6 +7,7 @@ use crate::port::state_record_codec::StateRecordCodec;
 use crate::state::key::{ChunkId, StateKey};
 use crate::state::layout::MAX_CHUNK_BYTES;
 use crate::state::model::{OpenApiDocumentChunk, OpenApiDocumentManifest, PolicyState};
+use crate::state::text_chunks;
 use crate::value_object::service_name::ServiceName;
 
 /// The manifest and the chunks of the `OpenAPI` document a service publishes.
@@ -54,35 +55,33 @@ impl OpenApiDocumentLayout {
         ports: (&dyn StateRecordCodec, &dyn PolicyDigest),
         max_chunk_bytes: usize,
     ) -> Result<Self, InvalidStateRecord> {
-        let (codec, digest) = ports;
-        let mut states = Vec::new();
-        let mut chunks = Vec::new();
-        let mut rest = source.text;
-        while !rest.is_empty() {
-            let (state, encoded, remainder) = next_chunk(source, rest, codec, max_chunk_bytes)?;
-            let id = digest.content_id(&encoded);
-            states.push((
-                StateKey::OpenApiChunk {
-                    service: source.service.clone(),
-                    document: source.document.clone(),
-                    chunk: id.clone(),
-                },
-                state,
-            ));
-            chunks.push(id);
-            rest = remainder;
-        }
-        states.insert(
-            0,
-            (
-                StateKey::OpenApiManifest(source.service.clone()),
-                PolicyState::OpenApiManifest(OpenApiDocumentManifest {
-                    service: source.service.clone(),
-                    document: source.document.clone(),
-                    chunks,
-                }),
-            ),
+        let chunk = |piece: &str| {
+            PolicyState::OpenApiChunk(OpenApiDocumentChunk {
+                service: source.service.clone(),
+                document: source.document.clone(),
+                text: piece.to_owned(),
+            })
+        };
+        let pieces = text_chunks::split(source.text, ports, max_chunk_bytes, &chunk)?;
+        let chunks = pieces.iter().map(|(id, _state)| id.clone()).collect();
+        let manifest = (
+            StateKey::OpenApiManifest(source.service.clone()),
+            PolicyState::OpenApiManifest(OpenApiDocumentManifest {
+                service: source.service.clone(),
+                document: source.document.clone(),
+                chunks,
+            }),
         );
+        let states = std::iter::once(manifest)
+            .chain(pieces.into_iter().map(|(id, state)| {
+                let key = StateKey::OpenApiChunk {
+                    service: source.service.clone(),
+                    document: source.document.clone(),
+                    chunk: id,
+                };
+                (key, state)
+            }))
+            .collect();
         Ok(Self { states })
     }
 
@@ -90,42 +89,6 @@ impl OpenApiDocumentLayout {
     #[must_use]
     pub fn states(&self) -> &[(StateKey, PolicyState)] {
         &self.states
-    }
-}
-
-/// The longest piece at the start of `rest` whose encoded chunk fits `max_chunk_bytes`: its state,
-/// its encoding and the text after it.
-///
-/// A piece starts at the largest character boundary within the limit and shrinks in proportion to
-/// how far its encoding exceeds the limit; it gets strictly shorter every round, so the search ends.
-fn next_chunk<'text>(
-    source: OpenApiDocumentSource<'_>,
-    rest: &'text str,
-    codec: &dyn StateRecordCodec,
-    max_chunk_bytes: usize,
-) -> Result<(PolicyState, String, &'text str), InvalidStateRecord> {
-    let mut take = rest.floor_char_boundary(max_chunk_bytes);
-    loop {
-        let (piece, remainder) = rest
-            .split_at_checked(take)
-            .ok_or(InvalidStateRecord::EntryTooLarge)?;
-        if piece.is_empty() {
-            return Err(InvalidStateRecord::EntryTooLarge);
-        }
-        let state = PolicyState::OpenApiChunk(OpenApiDocumentChunk {
-            service: source.service.clone(),
-            document: source.document.clone(),
-            text: piece.to_owned(),
-        });
-        let encoded = codec.encode(&state)?;
-        if encoded.len() <= max_chunk_bytes {
-            return Ok((state, encoded, remainder));
-        }
-        let estimate = take
-            .saturating_mul(max_chunk_bytes)
-            .checked_div(encoded.len())
-            .unwrap_or_default();
-        take = rest.floor_char_boundary(estimate);
     }
 }
 

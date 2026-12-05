@@ -48,6 +48,8 @@ pub struct RouteDeclarationInput {
     pub anonymous: Option<bool>,
     /// Whether the route is the federated GraphQL endpoint; needs `graphql` and the reserved service `federation`; default `false`.
     pub federated: Option<bool>,
+    /// Whether the federated route accepts only registered trusted documents; needs `federated`; default `false`.
+    pub trusted_documents_only: Option<bool>,
     /// The enforcement mode: `enforce` (the default) or `audit`, which needs `iam:route:anonymous`.
     pub enforcement: Option<String>,
     /// The largest request body in bytes; default 65,536 on a GraphQL route and 1,048,576 otherwise.
@@ -130,6 +132,7 @@ impl From<RouteDeclarationDto> for RouteDeclarationObject {
             },
             federation: RouteFederationObject {
                 federated: route.federated.unwrap_or(false),
+                trusted_documents_only: route.trusted_documents_only.unwrap_or(false),
             },
             anonymous: route.anonymous.unwrap_or(false),
             enforcement: EnforcementMode::from(route.enforcement).as_str().to_owned(),
@@ -262,6 +265,7 @@ fn declaration_of(input: RouteDeclarationInput) -> Result<RouteDeclarationDto, I
         streaming: input.streaming,
         anonymous: input.anonymous,
         federated: input.federated,
+        trusted_documents_only: input.trusted_documents_only,
         enforcement: input
             .enforcement
             .as_deref()

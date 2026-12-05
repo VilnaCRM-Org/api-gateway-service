@@ -309,6 +309,9 @@ pub use state::model::{
 };
 pub use state::openapi_layout::{OpenApiDocumentLayout, OpenApiDocumentSource};
 pub use state::shadow::{ShadowState, ShadowVerdict};
+pub use state::supergraph::{
+    PublishedSupergraph, SupergraphChunk, SupergraphLayout, SupergraphManifest,
+};
 pub use sync_fence::{ContainerState, FenceOutcome, FencePlan, FenceStatus, GatewayPod};
 pub use trusted_document::{
     ClientName, DocumentHash, TrustedDocument, TrustedDocumentDraft, TrustedDocumentParts,

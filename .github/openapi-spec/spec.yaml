@@ -8416,6 +8416,14 @@ components:
           - 'null'
           description: Whether the route streams its response; `false` when absent.
           default: false
+        trustedDocumentsOnly:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the federated route accepts only registered trusted documents and refuses an
+            inline document; it needs `federated`; `false` when absent.
+          default: false
         upstreamId:
           type: string
           format: uuid
@@ -10177,6 +10185,14 @@ components:
           - 'null'
           description: Whether the route streams its response; `false` when absent.
           default: false
+        trustedDocumentsOnly:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the federated route accepts only registered trusted documents; it needs
+            `federated`; `false` when absent.
+          default: false
         upstreamId:
           type: string
           format: uuid
@@ -10190,13 +10206,19 @@ components:
       - audit
     RouteFederation:
       type: object
-      description: Whether a route is the federated GraphQL endpoint (ADR 0034).
+      description: |-
+        Whether a route is the federated GraphQL endpoint and whether it accepts only trusted
+        documents (ADR 0034).
       required:
       - federated
+      - trustedDocumentsOnly
       properties:
         federated:
           type: boolean
           description: Whether the route is the federated GraphQL endpoint, authorized against the supergraph.
+        trustedDocumentsOnly:
+          type: boolean
+          description: Whether the federated route accepts only registered trusted documents.
     RouteMethod:
       type: string
       description: An HTTP method that a route serves.
@@ -10837,6 +10859,13 @@ components:
           - boolean
           - 'null'
           description: Whether the route streams its response.
+        trustedDocumentsOnly:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the federated route accepts only registered trusted documents; it needs
+            `federated`.
         upstreamId:
           type:
           - string

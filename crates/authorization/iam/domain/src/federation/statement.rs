@@ -33,8 +33,8 @@ pub enum FederationStatement {
 
 impl FederationStatement {
     /// The key of the policy state record the statement changes: the trusted document it saves or
-    /// removes (Story 7.3). A subgraph registration, its removal and the active supergraph have
-    /// no record.
+    /// removes (Story 7.3), or the manifest of the supergraph it activates, which names its chunks
+    /// (Story 3.8). A subgraph registration and its removal have no record.
     #[must_use]
     pub fn state_key(&self) -> Option<StateKey> {
         match self {
@@ -42,7 +42,8 @@ impl FederationStatement {
                 Some(StateKey::TrustedDocument(document.parts().hash.clone()))
             }
             Self::RemoveTrustedDocument(hash) => Some(StateKey::TrustedDocument(hash.clone())),
-            Self::SaveSubgraph(_) | Self::RemoveSubgraph(_) | Self::ActivateSupergraph(_) => None,
+            Self::ActivateSupergraph(_) => Some(StateKey::SupergraphManifest),
+            Self::SaveSubgraph(_) | Self::RemoveSubgraph(_) => None,
         }
     }
 }

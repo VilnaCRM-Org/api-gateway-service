@@ -53,6 +53,8 @@ pub struct RoutePatch {
     pub anonymous: Option<bool>,
     /// Whether the route is the federated GraphQL endpoint.
     pub federated: Option<bool>,
+    /// Whether the federated route accepts only registered trusted documents.
+    pub trusted_documents_only: Option<bool>,
     /// The enforcement mode.
     pub enforcement: Option<EnforcementMode>,
     /// The largest request body, in bytes.
@@ -79,6 +81,7 @@ impl RoutePatch {
             (RouteFlag::Streaming, self.streaming),
             (RouteFlag::Anonymous, self.anonymous),
             (RouteFlag::Federated, self.federated),
+            (RouteFlag::TrustedDocumentsOnly, self.trusted_documents_only),
         ]
         .into_iter()
         .fold(flags, |flags, (flag, value)| {

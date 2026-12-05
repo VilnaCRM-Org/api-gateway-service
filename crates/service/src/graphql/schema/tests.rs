@@ -394,6 +394,8 @@ input CreateRouteInput {
   service: String!
   "Whether the route streams its response; default `false`."
   streaming: Boolean
+  "Whether the federated route accepts only registered trusted documents; needs `federated`; default `false`."
+  trustedDocumentsOnly: Boolean
   "The upstream the route forwards to."
   upstreamId: ID!
 }
@@ -1456,6 +1458,8 @@ type Route {
   streaming: Boolean!
   "Whether IAM manages the route itself; the API refuses every change of a system route."
   system: Boolean!
+  "Whether the federated route accepts only registered trusted documents."
+  trustedDocumentsOnly: Boolean!
   "When the route was last changed, as an RFC 3339 UTC time."
   updatedAt: String!
   "The upstream the route forwards to."
@@ -1542,6 +1546,8 @@ type RouteDeclaration {
   service: String!
   "Whether the route streams its response."
   streaming: Boolean!
+  "Whether the federated route accepts only registered trusted documents."
+  trustedDocumentsOnly: Boolean!
   "The upstream the route forwards to."
   upstreamId: ID!
 }
@@ -1576,6 +1582,8 @@ input RouteDeclarationInput {
   service: String!
   "Whether the route streams its response; default `false`."
   streaming: Boolean
+  "Whether the federated route accepts only registered trusted documents; needs `federated`; default `false`."
+  trustedDocumentsOnly: Boolean
   "The upstream the route forwards to."
   upstreamId: ID!
 }
@@ -1902,6 +1910,8 @@ input UpdateRouteInput {
   service: String
   "Whether the route streams its response."
   streaming: Boolean
+  "Whether the federated route accepts only registered trusted documents; needs `federated`."
+  trustedDocumentsOnly: Boolean
   "The upstream the route forwards to."
   upstreamId: ID
 }

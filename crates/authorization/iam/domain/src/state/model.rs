@@ -18,6 +18,7 @@ use crate::revocation::user_token_cutoff::UserTokenCutoff;
 use crate::route::RouteParts;
 use crate::route::fields::RouteFields;
 use crate::state::key::{ChunkId, StateKey};
+use crate::state::supergraph::{SupergraphChunk, SupergraphManifest};
 use crate::trusted_document::{ClientName, DocumentHash, TrustedDocumentParts};
 use crate::upstream::UpstreamParts;
 use crate::upstream::settings::UpstreamSettings;
@@ -435,6 +436,10 @@ pub enum PolicyState {
     GlobalRevocation(GlobalRevocationState),
     /// A trusted document.
     TrustedDocument(TrustedDocumentState),
+    /// The manifest of the active supergraph.
+    SupergraphManifest(SupergraphManifest),
+    /// A chunk of the active supergraph.
+    SupergraphChunk(SupergraphChunk),
     /// The head of a version.
     Head(PolicyHead),
 }
@@ -469,7 +474,11 @@ impl PolicyState {
             }
             (Self::UserRevocation(state), StateKey::UserRevocation(user)) => state.user == *user,
             (Self::TrustedDocument(state), StateKey::TrustedDocument(hash)) => state.hash == *hash,
+            (Self::SupergraphChunk(chunk), StateKey::SupergraphChunk { supergraph, .. }) => {
+                chunk.supergraph == *supergraph
+            }
             (Self::GlobalRevocation(_), StateKey::GlobalRevocation)
+            | (Self::SupergraphManifest(_), StateKey::SupergraphManifest)
             | (Self::Head(_), StateKey::Head) => true,
             _ => false,
         }

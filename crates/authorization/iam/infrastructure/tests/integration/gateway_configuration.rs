@@ -348,6 +348,65 @@ async fn a_federated_route_is_read_back_and_its_state_record_carries_the_flag(po
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_trusted_documents_only_route_is_read_back_and_its_state_record_carries_the_flag(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let router = upstream(&mut rng, "router", "federation");
+    let mut draft = route_draft(
+        "api.example.com",
+        "/graphql",
+        &[HttpMethod::Post],
+        "federation",
+        router.parts().id,
+    );
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true)
+        .with(RouteFlag::TrustedDocumentsOnly, true);
+    let created = route(&mut rng, &draft);
+    let route_key = StateKey::Route(created.parts().id);
+
+    commit(
+        &pool,
+        gateway_change(
+            &mut rng,
+            vec![insert_upstream(&router), insert_route(&created)],
+        ),
+    )
+    .await
+    .unwrap();
+
+    let found = stored_route(&pool, created.parts().id).await.unwrap();
+    assert_eq!(&found, created.parts());
+    assert!(found.fields.flags().trusted_documents_only());
+    assert_state(
+        &pool,
+        &route_key,
+        Some(PolicyState::Route(RouteState::of(created.parts()))),
+    )
+    .await;
+
+    draft.flags = draft.flags.with(RouteFlag::TrustedDocumentsOnly, false);
+    let cleared = Route::restore(RouteParts {
+        fields: RouteFields::new(&draft).unwrap(),
+        version: version(2),
+        updated_at: later(created.parts().updated_at),
+        ..created.parts().clone()
+    });
+    commit(
+        &pool,
+        route_change(&mut rng, vec![RouteStatement::update(&cleared, version(1))]),
+    )
+    .await
+    .unwrap();
+
+    let updated = stored_route(&pool, created.parts().id).await.unwrap();
+    assert!(!updated.fields.flags().trusted_documents_only());
+    assert!(updated.fields.flags().federated());
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_rate_policy_name_is_unique_among_rate_policies_that_are_not_deleted(pool: PgPool) {
     let mut rng = TestRng::from_env();
     let first = rate_policy(&mut rng, "per-ip");

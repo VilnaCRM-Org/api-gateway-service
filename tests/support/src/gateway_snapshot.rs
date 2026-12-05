@@ -251,6 +251,10 @@ impl PolicySnapshot for GatewaySnapshot {
         None
     }
 
+    fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
+        None
+    }
+
     fn session_revoked(&self, session: &SessionId) -> bool {
         self.revoked_sessions.contains(session)
     }

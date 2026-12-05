@@ -14,6 +14,7 @@ mod openapi_document;
 mod revocation_tombstone;
 mod route_table_version;
 mod size;
+mod supergraph;
 mod support;
 mod touch;
 mod trusted_document;

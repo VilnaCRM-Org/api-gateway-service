@@ -106,6 +106,10 @@ impl PolicySnapshot for EmptySnapshot {
         None
     }
 
+    fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
+        None
+    }
+
     fn session_revoked(&self, _session: &SessionId) -> bool {
         false
     }
@@ -231,6 +235,10 @@ impl PolicySnapshot for RevocationSnapshot {
     }
 
     fn trusted_document(&self, _hash: &iam_domain::DocumentHash) -> Option<&str> {
+        None
+    }
+
+    fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
         None
     }
 

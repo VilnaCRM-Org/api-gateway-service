@@ -34,6 +34,7 @@ fn a_declaration_has_the_defaults_of_a_created_route() {
     assert_eq!(declaration.streaming, None);
     assert_eq!(declaration.anonymous, None);
     assert_eq!(declaration.federated, None);
+    assert_eq!(declaration.trusted_documents_only, None);
     assert_eq!(declaration.enforcement, EnforcementDto::Enforce);
     assert_eq!(declaration.body_limit_bytes, None);
     assert_eq!(declaration.request_timeout_ms, 30_000);
@@ -65,6 +66,7 @@ fn a_declaration_becomes_a_draft_with_every_member() {
         "streaming": true,
         "anonymous": true,
         "federated": true,
+        "trustedDocumentsOnly": true,
         "enforcement": "audit",
         "bodyLimitBytes": 2048,
         "requestTimeoutMs": 5000,
@@ -85,6 +87,7 @@ fn a_declaration_becomes_a_draft_with_every_member() {
     assert!(draft.flags.streaming());
     assert!(draft.flags.anonymous());
     assert!(draft.flags.federated());
+    assert!(draft.flags.trusted_documents_only());
     assert_eq!(draft.enforcement, EnforcementMode::Audit);
     assert_eq!(draft.body_limit, 2048);
     assert_eq!(draft.request_timeout_ms, 5000);
@@ -105,14 +108,17 @@ fn a_stored_federated_route_is_declared_federated() {
     );
     draft.flags = RouteFlags::default()
         .with(RouteFlag::Graphql, true)
-        .with(RouteFlag::Federated, true);
+        .with(RouteFlag::Federated, true)
+        .with(RouteFlag::TrustedDocumentsOnly, true);
     let mut stored = route_at(numbered_id(1), "/graphql", &[HttpMethod::Post], 3);
     stored.fields = RouteFields::new(&draft).unwrap();
 
     let declaration = RouteDeclarationDto::from(stored);
 
     assert_eq!(declaration.federated, Some(true));
-    assert!(declaration.into_draft().unwrap().flags.federated());
+    assert_eq!(declaration.trusted_documents_only, Some(true));
+    let flags = declaration.into_draft().unwrap().flags;
+    assert!(flags.federated() && flags.trusted_documents_only());
 }
 
 #[test]
@@ -132,6 +138,7 @@ fn a_stored_route_becomes_the_declaration_that_the_operation_accepts() {
     assert_eq!(declaration.graphql, Some(false));
     assert_eq!(declaration.anonymous, Some(false));
     assert_eq!(declaration.federated, Some(false));
+    assert_eq!(declaration.trusted_documents_only, Some(false));
     assert_eq!(declaration.rate_policy_ids, [POLICY]);
     assert_eq!(declaration.body_limit_bytes, Some(1_048_576));
     let round_trip = declaration.clone().into_draft().unwrap();

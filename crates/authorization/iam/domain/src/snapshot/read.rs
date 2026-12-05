@@ -8,6 +8,7 @@ use crate::state::model::{
     AssignmentState, CatalogueEntryState, GlobalRevocationState, OpenApiDocument, RatePolicyState,
     RouteState, UpstreamState, UserRevocationState,
 };
+use crate::state::supergraph::PublishedSupergraph;
 use crate::trusted_document::DocumentHash;
 use crate::value_object::boot_instant::BootInstant;
 use crate::value_object::http_method::HttpMethod;
@@ -97,6 +98,10 @@ pub trait PolicySnapshot: std::fmt::Debug + Send + Sync {
     /// The trusted document registered under `hash`, once its record is applied (ADR 0034): a
     /// gateway resolves a persisted-query hash without a database read.
     fn trusted_document(&self, hash: &DocumentHash) -> Option<&str>;
+
+    /// The active supergraph, once its manifest and every chunk are applied and it hashes to the
+    /// hash of its manifest (ADR 0034); none before IAM composed one.
+    fn supergraph(&self) -> Option<&PublishedSupergraph>;
 
     /// Whether `session` has a revocation record in the revocation sets.
     fn session_revoked(&self, session: &SessionId) -> bool;

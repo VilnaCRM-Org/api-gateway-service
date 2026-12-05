@@ -11,8 +11,9 @@ use iam_domain::{
     RateFallback, RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId, RatePolicyState,
     RetryPolicy, RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag, RouteFlags,
     RouteId, RouteState, ServiceName, SessionId, SessionRevocationState, StateKey,
-    StateRecordCodec, SubjectKind, SubjectRef, SubjectState, TrustedDocumentState, UpstreamFields,
-    UpstreamId, UpstreamProtocol, UpstreamSettingsDraft, UpstreamState, UserRevocationState,
+    StateRecordCodec, SubjectKind, SubjectRef, SubjectState, SupergraphChunk, SupergraphManifest,
+    TrustedDocumentState, UpstreamFields, UpstreamId, UpstreamProtocol, UpstreamSettingsDraft,
+    UpstreamState, UserRevocationState,
 };
 use serde_json::{Map, Value};
 use shared_domain::Uuid;
@@ -176,6 +177,22 @@ fn encode_openapi_chunk(chunk: &OpenApiDocumentChunk) -> Value {
     ])
 }
 
+fn encode_supergraph_manifest(manifest: &SupergraphManifest) -> Value {
+    object([
+        ("chunks", chunk_list(&manifest.chunks)),
+        ("schemaVersion", Value::from(SCHEMA_VERSION)),
+        ("supergraph", Value::String(manifest.supergraph.to_string())),
+    ])
+}
+
+fn encode_supergraph_chunk(chunk: &SupergraphChunk) -> Value {
+    object([
+        ("schemaVersion", Value::from(SCHEMA_VERSION)),
+        ("supergraph", Value::String(chunk.supergraph.to_string())),
+        ("text", Value::String(chunk.text.to_string())),
+    ])
+}
+
 fn encode_upstream(upstream: &UpstreamState) -> Value {
     let settings = &upstream.settings;
     object([
@@ -248,8 +265,9 @@ fn encode_cors(cors: &CorsPolicy) -> Value {
     ])
 }
 
-/// The flags of a route; `federated` is written only when it is on, so that the record of every
-/// other route keeps the encoding it had before the flag existed (ADR 0034).
+/// The flags of a route; `federated` and `trustedDocumentsOnly` are written only when they are on,
+/// so that the record of every other route keeps the encoding it had before the flags existed
+/// (ADR 0034).
 fn encode_flags(flags: RouteFlags) -> Value {
     let mut members = Map::new();
     members.insert("anonymous".to_owned(), Value::Bool(flags.anonymous()));
@@ -258,6 +276,9 @@ fn encode_flags(flags: RouteFlags) -> Value {
     }
     members.insert("graphql".to_owned(), Value::Bool(flags.graphql()));
     members.insert("streaming".to_owned(), Value::Bool(flags.streaming()));
+    if flags.trusted_documents_only() {
+        members.insert("trustedDocumentsOnly".to_owned(), Value::Bool(true));
+    }
     Value::Object(members)
 }
 
@@ -551,6 +572,24 @@ fn decode_openapi_chunk(fields: &Fields) -> Result<PolicyState, InvalidStateReco
     }))
 }
 
+fn supergraph_hash(fields: &Fields) -> Result<ChunkId, InvalidStateRecord> {
+    ChunkId::new(&text(fields, "supergraph")?).map_err(|_error| field_error("supergraph"))
+}
+
+fn decode_supergraph_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::SupergraphManifest(SupergraphManifest {
+        supergraph: supergraph_hash(fields)?,
+        chunks: chunk_ids(fields)?,
+    }))
+}
+
+fn decode_supergraph_chunk(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::SupergraphChunk(SupergraphChunk {
+        supergraph: supergraph_hash(fields)?,
+        text: text(fields, "text")?.into(),
+    }))
+}
+
 fn decode_chunk(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
     let entries = members(fields, "entries")?
         .into_iter()
@@ -674,7 +713,11 @@ fn decode_flags(fields: &Fields) -> Result<RouteFlags, InvalidStateRecord> {
         .with(RouteFlag::Graphql, flag(flags, "graphql")?)
         .with(RouteFlag::Streaming, flag(flags, "streaming")?)
         .with(RouteFlag::Anonymous, flag(flags, "anonymous")?)
-        .with(RouteFlag::Federated, optional_flag(flags, "federated")?))
+        .with(RouteFlag::Federated, optional_flag(flags, "federated")?)
+        .with(
+            RouteFlag::TrustedDocumentsOnly,
+            optional_flag(flags, "trustedDocumentsOnly")?,
+        ))
 }
 
 fn decode_route(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
@@ -782,6 +825,8 @@ impl StateRecordCodec for JsonStateRecordCodec {
             PolicyState::UserRevocation(state) => encode_user_revocation(state),
             PolicyState::GlobalRevocation(state) => encode_global_revocation(state),
             PolicyState::TrustedDocument(state) => encode_trusted_document(state),
+            PolicyState::SupergraphManifest(manifest) => encode_supergraph_manifest(manifest),
+            PolicyState::SupergraphChunk(chunk) => encode_supergraph_chunk(chunk),
             PolicyState::Head(head) => encode_head(head),
         };
         Ok(value.to_string())
@@ -810,6 +855,8 @@ impl StateRecordCodec for JsonStateRecordCodec {
             StateKey::UserRevocation(_) => decode_user_revocation(fields),
             StateKey::GlobalRevocation => decode_global_revocation(fields),
             StateKey::TrustedDocument(_) => decode_trusted_document(fields),
+            StateKey::SupergraphManifest => decode_supergraph_manifest(fields),
+            StateKey::SupergraphChunk { .. } => decode_supergraph_chunk(fields),
         }?;
         if state.belongs_to(key) {
             Ok(state)

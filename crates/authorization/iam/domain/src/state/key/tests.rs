@@ -24,6 +24,8 @@ const OPENAPI_CHUNK: &str = "openapi/user-service/0a0b/00ff00ff00ff00ff00ff00ff0
 #[case::trusted_document(
     "trusted-document/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )]
+#[case::supergraph_manifest("supergraph/manifest")]
+#[case::supergraph_chunk("supergraph/0a0b/00ff00ff00ff00ff00ff00ff00ff00ff")]
 #[case::head("__head")]
 fn a_key_prints_the_text_it_was_parsed_from(#[case] text: &str) {
     let key = StateKey::parse(text).unwrap();
@@ -49,6 +51,11 @@ fn a_key_prints_the_text_it_was_parsed_from(#[case] text: &str) {
 #[case::global_with_tail("revocation/global/1")]
 #[case::empty_session("revocation/session/")]
 #[case::trusted_document_short_hash("trusted-document/0a0b")]
+#[case::supergraph_without_tail("supergraph")]
+#[case::supergraph_other_record("supergraph/other")]
+#[case::supergraph_bad_hash("supergraph/XY/00ff")]
+#[case::supergraph_bad_chunk("supergraph/0a0b/XY")]
+#[case::supergraph_chunk_with_tail("supergraph/0a0b/00ff/1")]
 #[case::trusted_document_upper_case(
     "trusted-document/0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
 )]

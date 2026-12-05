@@ -2421,7 +2421,14 @@ fn the_route_schemas_name_the_members_of_fr_57() {
         schemas["RouteFederation"]["properties"]["federated"]["type"],
         json!("boolean")
     );
-    assert_eq!(schemas["RouteFederation"]["required"], json!(["federated"]));
+    assert_eq!(
+        schemas["RouteFederation"]["properties"]["trustedDocumentsOnly"]["type"],
+        json!("boolean")
+    );
+    assert_eq!(
+        schemas["RouteFederation"]["required"],
+        json!(["federated", "trustedDocumentsOnly"])
+    );
     assert_eq!(
         json["paths"]["/api/routes/{id}"]["get"]["responses"]["200"]["content"]["application/json"]
             ["schema"]["$ref"],

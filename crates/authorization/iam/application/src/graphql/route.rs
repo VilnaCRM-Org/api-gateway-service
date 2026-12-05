@@ -60,6 +60,8 @@ pub struct CreateRouteInput {
     pub anonymous: Option<bool>,
     /// Whether the route is the federated GraphQL endpoint; needs `graphql` and the reserved service `federation`; default `false`.
     pub federated: Option<bool>,
+    /// Whether the federated route accepts only registered trusted documents; needs `federated`; default `false`.
+    pub trusted_documents_only: Option<bool>,
     /// The enforcement mode: `enforce` (the default) or `audit`, which needs `iam:route:anonymous`.
     pub enforcement: Option<String>,
     /// The largest request body in bytes; default 65,536 on a GraphQL route and 1,048,576 otherwise.
@@ -107,6 +109,8 @@ pub struct UpdateRouteInput {
     pub anonymous: Option<bool>,
     /// Whether the route is the federated GraphQL endpoint; needs `graphql` and the reserved service `federation`.
     pub federated: Option<bool>,
+    /// Whether the federated route accepts only registered trusted documents; needs `federated`.
+    pub trusted_documents_only: Option<bool>,
     /// The enforcement mode: `enforce` or `audit`; changing it needs `iam:route:anonymous`.
     pub enforcement: Option<String>,
     /// The largest request body in bytes.
@@ -201,12 +205,15 @@ pub struct RouteTrafficObject {
     pub streaming: bool,
 }
 
-/// Whether a route is the federated GraphQL endpoint (ADR 0034).
+/// Whether a route is the federated GraphQL endpoint and whether it accepts only trusted documents
+/// (ADR 0034).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, SimpleObject)]
 #[graphql(name = "RouteFederation")]
 pub struct RouteFederationObject {
     /// Whether the route is the federated GraphQL endpoint, authorized against the supergraph.
     pub federated: bool,
+    /// Whether the federated route accepts only registered trusted documents.
+    pub trusted_documents_only: bool,
 }
 
 /// A route of the gateway configuration.
@@ -274,6 +281,7 @@ impl From<RouteResponse> for RouteObject {
             },
             federation: RouteFederationObject {
                 federated: response.federation.federated,
+                trusted_documents_only: response.federation.trusted_documents_only,
             },
             anonymous: response.anonymous,
             enforcement: EnforcementMode::from(response.enforcement)
@@ -383,6 +391,7 @@ fn create_request_of(input: CreateRouteInput) -> Result<CreateRouteRequest, IamE
         streaming: input.streaming,
         anonymous: input.anonymous,
         federated: input.federated,
+        trusted_documents_only: input.trusted_documents_only,
         enforcement: input
             .enforcement
             .as_deref()
@@ -417,6 +426,7 @@ fn update_request_of(input: UpdateRouteInput) -> Result<UpdateRouteRequest, IamE
         streaming: input.streaming,
         anonymous: input.anonymous,
         federated: input.federated,
+        trusted_documents_only: input.trusted_documents_only,
         enforcement: input
             .enforcement
             .as_deref()

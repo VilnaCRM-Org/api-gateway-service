@@ -7,9 +7,9 @@ use std::sync::Arc;
 use iam_domain::{
     AssignmentState, CatalogueEntryState, CompiledRoleSet, DocumentHash, GlobalRevocationState,
     HttpMethod, LogEpoch, OpenApiDocument, PolicyDigestValue, PolicyState, PolicyVersion,
-    RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteId, RouteMatcher, RouteState,
-    ServiceName, SessionId, StateKey, SubjectRef, UpstreamId, UpstreamName, UpstreamState,
-    UserRevocationState,
+    PublishedSupergraph, RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteId, RouteMatcher,
+    RouteState, ServiceName, SessionId, StateKey, SubjectRef, SupergraphChunk, SupergraphManifest,
+    UpstreamId, UpstreamName, UpstreamState, UserRevocationState,
 };
 use shared_domain::Uuid;
 
@@ -46,6 +46,9 @@ pub(super) struct Working {
     pub(super) openapi_documents: Arc<BTreeMap<ServiceName, Arc<OpenApiDocument>>>,
     /// The trusted documents by hash; each text is shared with the raw record it comes from.
     pub(super) trusted_documents: Arc<BTreeMap<DocumentHash, Arc<str>>>,
+    /// The active supergraph, verified against its hash; a supergraph of one chunk shares the text
+    /// of its raw record.
+    pub(super) supergraph: Option<PublishedSupergraph>,
 }
 
 impl Working {
@@ -64,6 +67,7 @@ impl Working {
             catalogues: Arc::default(),
             openapi_documents: Arc::default(),
             trusted_documents: Arc::default(),
+            supergraph: None,
         }
     }
 
@@ -188,7 +192,14 @@ impl Working {
             .values()
             .map(|document| document.len())
             .fold(0_usize, usize::saturating_add);
-        entries.saturating_add(index).saturating_add(documents)
+        let supergraph = self
+            .supergraph
+            .as_ref()
+            .map_or(0, |supergraph| supergraph.text.len());
+        entries
+            .saturating_add(index)
+            .saturating_add(documents)
+            .saturating_add(supergraph)
     }
 
     pub(super) fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]> {
@@ -234,12 +245,52 @@ impl Working {
         self.trusted_documents.get(hash).map(AsRef::as_ref)
     }
 
+    pub(super) const fn supergraph(&self) -> Option<&PublishedSupergraph> {
+        self.supergraph.as_ref()
+    }
+
+    /// The manifest of the supergraph and its chunks in order, from the raw records alone, when the
+    /// manifest and every chunk of it are present.
+    pub(super) fn raw_supergraph(&self) -> Option<SupergraphRecords<'_>> {
+        supergraph_records(&|key| self.shards.get(key).map(|entry| &entry.state))
+    }
+
     pub(super) fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)> {
         self.openapi_documents
             .iter()
             .map(|(service, document)| (service, document.as_ref()))
             .collect()
     }
+}
+
+/// The manifest of a supergraph and its chunks, in the order of the manifest.
+pub(super) type SupergraphRecords<'a> = (&'a SupergraphManifest, Vec<&'a SupergraphChunk>);
+
+/// The manifest of the supergraph and its chunks in order, as `state_of` gives the state of a key,
+/// when the manifest and every chunk of it are present.
+pub(super) fn supergraph_records<'a>(
+    state_of: &dyn Fn(&StateKey) -> Option<&'a PolicyState>,
+) -> Option<SupergraphRecords<'a>> {
+    let Some(PolicyState::SupergraphManifest(manifest)) = state_of(&StateKey::SupergraphManifest)
+    else {
+        return None;
+    };
+    let chunks = manifest
+        .chunks
+        .iter()
+        .map(|chunk| {
+            let key = StateKey::SupergraphChunk {
+                supergraph: manifest.supergraph.clone(),
+                chunk: chunk.clone(),
+            };
+            if let PolicyState::SupergraphChunk(stored) = state_of(&key)? {
+                Some(stored)
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((manifest, chunks))
 }
 
 #[cfg(test)]

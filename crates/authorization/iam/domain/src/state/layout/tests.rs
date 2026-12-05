@@ -94,6 +94,8 @@ fn entries_fill_chunks_up_to_the_limit_and_each_one_lands_in_exactly_one_chunk()
             | PolicyState::UserRevocation(_)
             | PolicyState::GlobalRevocation(_)
             | PolicyState::TrustedDocument(_)
+            | PolicyState::SupergraphManifest(_)
+            | PolicyState::SupergraphChunk(_)
             | PolicyState::Head(_) => None,
         })
         .collect();

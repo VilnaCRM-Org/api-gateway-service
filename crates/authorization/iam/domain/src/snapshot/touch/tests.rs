@@ -71,6 +71,8 @@ fn an_upstream_a_rate_policy_and_the_head_touch_nothing() {
         "openapi/core/manifest",
         "openapi/core/0a0b/00ff",
         "trusted-document/0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+        "supergraph/manifest",
+        "supergraph/0a0b/00ff",
         "__head",
     ]);
 

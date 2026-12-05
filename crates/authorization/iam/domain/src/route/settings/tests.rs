@@ -40,11 +40,27 @@ fn the_federated_flag_switches_on_its_own() {
     assert!(!only.graphql() && !only.streaming() && !only.anonymous());
 }
 
+#[test]
+fn the_trusted_documents_only_flag_switches_on_its_own() {
+    let flags = RouteFlags::default();
+    assert!(!flags.trusted_documents_only());
+
+    let flags = flags
+        .with(RouteFlag::Federated, true)
+        .with(RouteFlag::TrustedDocumentsOnly, true);
+    assert!(flags.trusted_documents_only() && flags.federated());
+    assert!(!flags.graphql() && !flags.streaming() && !flags.anonymous());
+
+    let flags = flags.with(RouteFlag::TrustedDocumentsOnly, false);
+    assert!(!flags.trusted_documents_only() && flags.federated());
+}
+
 #[rstest]
 #[case(RouteFlag::Graphql, "graphql")]
 #[case(RouteFlag::Streaming, "streaming")]
 #[case(RouteFlag::Anonymous, "anonymous")]
 #[case(RouteFlag::Federated, "federated")]
+#[case(RouteFlag::TrustedDocumentsOnly, "trustedDocumentsOnly")]
 fn flags_have_names(#[case] flag: RouteFlag, #[case] name: &str) {
     assert_eq!(flag.as_str(), name);
 }

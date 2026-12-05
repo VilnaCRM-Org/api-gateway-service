@@ -6,15 +6,17 @@ use std::time::SystemTime;
 
 use iam_domain::{
     ApplyRules, CatalogueEntryState, ContentHasher, HttpMethod, InvalidStateRecord, LogEpoch,
-    PolicyDigest, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, RoleId, RouteHost,
-    RouteId, RouteMatcher, RouteParts, RouteState, RouteTableCompiler, ServiceName, StateKey,
-    StateRecordCodec, SubjectRef,
+    PolicyDigest, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, PublishedSupergraph,
+    RoleId, RouteHost, RouteId, RouteMatcher, RouteParts, RouteState, RouteTableCompiler,
+    ServiceName, StateKey, StateRecordCodec, SubjectRef,
 };
 
-use super::{HostRoutes, Working};
+use super::{HostRoutes, Working, supergraph_records};
 use crate::content_hasher::Sha256ContentHasher;
 use crate::policy_snapshot::builder::SnapshotBuildError;
-use crate::policy_snapshot::derived::{Interner, derive, document_line, items, roles_of};
+use crate::policy_snapshot::derived::{
+    Interner, derive, document_line, items, roles_of, supergraph_line,
+};
 use crate::policy_snapshot::shards::{Derived, Entry};
 
 /// One record of a version, decoded and hashed.
@@ -40,6 +42,9 @@ pub(in crate::policy_snapshot) struct Applier {
 }
 
 type StagedHosts = Vec<(RouteHost, Option<HostRoutes>)>;
+
+/// The supergraph a version leads to: `None` when the version leaves it as it is.
+type StagedSupergraph = Option<Option<PublishedSupergraph>>;
 
 impl Applier {
     pub(in crate::policy_snapshot) fn new(
@@ -76,7 +81,7 @@ impl Applier {
                 derived: Derived::Nothing,
             });
         };
-        if let StateKey::OpenApiChunk { chunk, .. } = key
+        if let StateKey::OpenApiChunk { chunk, .. } | StateKey::SupergraphChunk { chunk, .. } = key
             && self.digest.content_id(payload) != *chunk
         {
             return Err(InvalidStateRecord::ChunkDigest.into());
@@ -138,6 +143,7 @@ impl Applier {
                 computed: digest,
             });
         }
+        let supergraph = self.stage_supergraph(working, &changes)?;
         let hosts = self.stage_hosts(working, &changes);
         if changes
             .iter()
@@ -146,6 +152,7 @@ impl Applier {
             working.route_table_version = target.0;
         }
         self.commit(working, changes, hosts);
+        self.replace_supergraph(working, supergraph);
         working.digest = digest;
         working.version = target.0;
         working.log_epoch = working.log_epoch.max(target.1);
@@ -199,6 +206,54 @@ impl Applier {
                 )
             })
             .collect()
+    }
+
+    /// The supergraph that the changes lead to, assembled and verified before anything is written:
+    /// `None` when no change touches a record of the supergraph, otherwise the supergraph its
+    /// manifest and every chunk give after the changes, or none when one of them is missing.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`iam_domain::SupergraphManifest::assemble`]: a supergraph that does not hash to its
+    /// manifest or is too large rejects the whole version.
+    fn stage_supergraph(
+        &self,
+        working: &Working,
+        changes: &[Change],
+    ) -> Result<StagedSupergraph, InvalidStateRecord> {
+        let touched: BTreeMap<&StateKey, Option<&PolicyState>> = changes
+            .iter()
+            .filter(|change| is_supergraph(&change.key))
+            .map(|change| (&change.key, change.state.as_ref()))
+            .collect();
+        if touched.is_empty() {
+            return Ok(None);
+        }
+        let state_of = |key: &StateKey| {
+            touched
+                .get(key)
+                .copied()
+                .unwrap_or_else(|| working.shards.get(key).map(|entry| &entry.state))
+        };
+        let Some((manifest, chunks)) = supergraph_records(&state_of) else {
+            return Ok(Some(None));
+        };
+        manifest
+            .assemble(&chunks, self.hasher.as_ref())
+            .map(|supergraph| Some(Some(supergraph)))
+    }
+
+    /// Replaces the supergraph of `working` by the staged one, if any, and moves the derived hash
+    /// from the old supergraph to the new one.
+    fn replace_supergraph(&self, working: &mut Working, staged: StagedSupergraph) {
+        let Some(supergraph) = staged else {
+            return;
+        };
+        for held in working.supergraph.iter().chain(supergraph.iter()) {
+            let line = supergraph_line(&held.hash, held.text.len());
+            working.derived_hash = working.derived_hash.combined(self.item_hash(&line));
+        }
+        working.supergraph = supergraph;
     }
 
     fn commit(&self, working: &mut Working, changes: Vec<Change>, hosts: StagedHosts) {
@@ -415,6 +470,14 @@ fn apply_hosts(working: &mut Working, hosts: StagedHosts) {
     }
 }
 
+/// Whether `key` is a record of the supergraph.
+const fn is_supergraph(key: &StateKey) -> bool {
+    matches!(
+        key,
+        StateKey::SupergraphManifest | StateKey::SupergraphChunk { .. }
+    )
+}
+
 const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
     match key {
         StateKey::CatalogueManifest(service) | StateKey::CatalogueChunk { service, .. } => {
@@ -431,6 +494,8 @@ const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
         | StateKey::TrustedDocument(_)
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
         | StateKey::Head => None,
     }
 }
@@ -451,6 +516,8 @@ const fn document_service(key: &StateKey) -> Option<&ServiceName> {
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
         | StateKey::TrustedDocument(_)
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
         | StateKey::Head => None,
     }
 }

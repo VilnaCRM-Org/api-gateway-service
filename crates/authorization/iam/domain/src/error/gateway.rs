@@ -143,6 +143,9 @@ pub enum InvalidRoute {
     /// The route is federated but belongs to a service other than `federation`.
     #[error("A federated route must belong to the service federation.")]
     FederatedService,
+    /// The route accepts only trusted documents but is not federated.
+    #[error("A route that accepts only trusted documents must be federated.")]
+    TrustedDocumentsNeedFederated,
 }
 
 impl InvalidRoute {
@@ -162,6 +165,7 @@ impl InvalidRoute {
             Self::CorsHeaderFormat => "cors.headers",
             Self::CorsMaxAgeRange => "cors.maxAgeSeconds",
             Self::FederatedNeedsGraphql => "federated",
+            Self::TrustedDocumentsNeedFederated => "trustedDocumentsOnly",
         }
     }
 
@@ -185,6 +189,7 @@ impl InvalidRoute {
             Self::RatePolicyDuplicate => "duplicate",
             Self::FederatedNeedsGraphql => "graphql_required",
             Self::FederatedService => "federation_required",
+            Self::TrustedDocumentsNeedFederated => "federated_required",
         }
     }
 }

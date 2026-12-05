@@ -70,6 +70,8 @@ impl PolicyTouch {
             | StateKey::OpenApiManifest(_)
             | StateKey::OpenApiChunk { .. }
             | StateKey::TrustedDocument(_)
+            | StateKey::SupergraphManifest
+            | StateKey::SupergraphChunk { .. }
             | StateKey::Head => {}
         }
     }

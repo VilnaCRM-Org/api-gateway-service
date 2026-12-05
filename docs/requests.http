@@ -1095,7 +1095,7 @@ Content-Type: application/json
   "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1 } }
 }
 
-### Create a route over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{service} or iam:route:* (403 otherwise) and iam:route:anonymous for an anonymous or audit-only route (403 otherwise, audited); the service must equal the catalogService of the upstream (422); 409 for a route that overlaps another route of its host, for a candidate route table that the gateway could not build (route-table-conflict) and for a route of the service iam (system-entry, audited); 422 for an unknown upstream or rate policy, an invalid pattern or an origin that is not an exact https origin; the flag federated needs graphql and the reserved service federation (422 naming federated or service); the flags default to false, enforcement to enforce, bodyLimitBytes to 65536 on a GraphQL route and 1048576 otherwise, requestTimeoutMs to 30000, idleTimeoutMs to 60000 and retryPolicy to none
+### Create a route over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{service} or iam:route:* (403 otherwise) and iam:route:anonymous for an anonymous or audit-only route (403 otherwise, audited); the service must equal the catalogService of the upstream (422); 409 for a route that overlaps another route of its host, for a candidate route table that the gateway could not build (route-table-conflict) and for a route of the service iam (system-entry, audited); 422 for an unknown upstream or rate policy, an invalid pattern or an origin that is not an exact https origin; the flag federated needs graphql and the reserved service federation (422 naming federated or service); the flag trustedDocumentsOnly needs federated (422 naming trustedDocumentsOnly); the flags default to false, enforcement to enforce, bodyLimitBytes to 65536 on a GraphQL route and 1048576 otherwise, requestTimeoutMs to 30000, idleTimeoutMs to 60000 and retryPolicy to none
 POST {{baseUrl}}/api/routes
 Authorization: Bearer <caller token>
 Idempotency-Key: create-orders-route
@@ -1122,7 +1122,7 @@ Authorization: Bearer <caller token>
 Content-Type: application/json
 
 {
-  "query": "mutation ($input: CreateRouteInput!) { createRoute(input: $input) { id host methods pathPattern service upstreamId graphql streaming federated anonymous enforcement bodyLimitBytes requestTimeoutMs idleTimeoutMs retryPolicy ratePolicyIds cors { origins methods headers allowCredentials maxAgeSeconds } system version createdAt updatedAt propagation { status policyVersion } } }",
+  "query": "mutation ($input: CreateRouteInput!) { createRoute(input: $input) { id host methods pathPattern service upstreamId graphql streaming federated trustedDocumentsOnly anonymous enforcement bodyLimitBytes requestTimeoutMs idleTimeoutMs retryPolicy ratePolicyIds cors { origins methods headers allowCredentials maxAgeSeconds } system version createdAt updatedAt propagation { status policyVersion } } }",
   "variables": { "input": { "host": "app.example.test", "methods": ["GET"], "pathPattern": "/api/orders/{id}", "service": "core", "upstreamId": "01a1c6b5-cb86-7134-868a-7608036facfe", "idempotencyKey": "create-orders-route-gql" } }
 }
 

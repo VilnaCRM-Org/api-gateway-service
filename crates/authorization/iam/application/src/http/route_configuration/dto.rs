@@ -55,6 +55,11 @@ pub struct RouteDeclarationDto {
     #[serde(default)]
     #[schema(default = false)]
     pub federated: Option<bool>,
+    /// Whether the federated route accepts only registered trusted documents; it needs
+    /// `federated`; `false` when absent.
+    #[serde(default)]
+    #[schema(default = false)]
+    pub trusted_documents_only: Option<bool>,
     /// The enforcement mode; `audit` needs `iam:route:anonymous`.
     #[serde(default = "default_enforcement")]
     pub enforcement: EnforcementDto,
@@ -102,6 +107,7 @@ impl RouteDeclarationDto {
             streaming: self.streaming,
             anonymous: self.anonymous,
             federated: self.federated,
+            trusted_documents_only: self.trusted_documents_only,
             enforcement: self.enforcement,
             body_limit_bytes: self.body_limit_bytes,
             request_timeout_ms: self.request_timeout_ms,
@@ -126,6 +132,7 @@ impl From<RouteParts> for RouteDeclarationDto {
             streaming: Some(response.traffic.streaming),
             anonymous: Some(response.anonymous),
             federated: Some(response.federation.federated),
+            trusted_documents_only: Some(response.federation.trusted_documents_only),
             enforcement: response.enforcement,
             body_limit_bytes: Some(i64::try_from(response.body_limit_bytes).unwrap_or(i64::MAX)),
             request_timeout_ms: i64::from(response.request_timeout_ms),

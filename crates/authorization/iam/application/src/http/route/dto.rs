@@ -298,6 +298,11 @@ pub struct CreateRouteRequest {
     #[serde(default)]
     #[schema(default = false)]
     pub federated: Option<bool>,
+    /// Whether the federated route accepts only registered trusted documents and refuses an
+    /// inline document; it needs `federated`; `false` when absent.
+    #[serde(default)]
+    #[schema(default = false)]
+    pub trusted_documents_only: Option<bool>,
     /// The enforcement mode; `audit` needs `iam:route:anonymous`.
     #[serde(default = "default_enforcement")]
     pub enforcement: EnforcementDto,
@@ -361,6 +366,10 @@ impl CreateRouteRequest {
                 .with(
                     iam_domain::RouteFlag::Federated,
                     self.federated.unwrap_or(false),
+                )
+                .with(
+                    iam_domain::RouteFlag::TrustedDocumentsOnly,
+                    self.trusted_documents_only.unwrap_or(false),
                 ),
             enforcement: self.enforcement.into(),
             body_limit: self
@@ -439,6 +448,9 @@ pub struct UpdateRouteRequest {
     /// Whether the route is the federated GraphQL endpoint; it needs `graphql` and the reserved
     /// service `federation`.
     pub federated: Option<bool>,
+    /// Whether the federated route accepts only registered trusted documents; it needs
+    /// `federated`.
+    pub trusted_documents_only: Option<bool>,
     /// The enforcement mode; changing it needs `iam:route:anonymous`.
     pub enforcement: Option<EnforcementDto>,
     /// The largest request body, in bytes.
@@ -491,6 +503,7 @@ impl UpdateRouteRequest {
             streaming: self.streaming,
             anonymous: self.anonymous,
             federated: self.federated,
+            trusted_documents_only: self.trusted_documents_only,
             enforcement: self.enforcement.map(EnforcementMode::from),
             body_limit: self.body_limit_bytes,
             request_timeout_ms: self.request_timeout_ms,
@@ -528,13 +541,16 @@ pub struct RouteTrafficDto {
     pub streaming: bool,
 }
 
-/// Whether a route is the federated GraphQL endpoint (ADR 0034).
+/// Whether a route is the federated GraphQL endpoint and whether it accepts only trusted
+/// documents (ADR 0034).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(as = RouteFederation)]
 pub struct RouteFederationDto {
     /// Whether the route is the federated GraphQL endpoint, authorized against the supergraph.
     pub federated: bool,
+    /// Whether the federated route accepts only registered trusted documents.
+    pub trusted_documents_only: bool,
 }
 
 /// A route.
@@ -617,6 +633,7 @@ impl From<RouteParts> for RouteResponse {
             },
             federation: RouteFederationDto {
                 federated: flags.federated(),
+                trusted_documents_only: flags.trusted_documents_only(),
             },
             anonymous: flags.anonymous(),
             enforcement: EnforcementDto::from(fields.enforcement()),

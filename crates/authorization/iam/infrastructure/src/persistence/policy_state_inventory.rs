@@ -38,7 +38,9 @@ macro_rules! entries {
         SELECT service FROM iam_openapi_published
     ) AS services
     UNION ALL
-    SELECT 7, 'trusted-document', hash, '' FROM iam_trusted_documents"
+    SELECT 7, 'trusted-document', hash, '' FROM iam_trusted_documents
+    UNION ALL
+    SELECT 8, 'supergraph', 'manifest', '' FROM iam_supergraphs WHERE active"
     };
 }
 

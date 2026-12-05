@@ -27,7 +27,7 @@ fn saving_and_removing_a_trusted_document_name_its_state_record() {
 }
 
 #[test]
-fn a_subgraph_write_and_a_supergraph_activation_have_no_state_record() {
+fn a_subgraph_write_has_no_state_record_and_an_activation_changes_the_supergraph_manifest() {
     let registration = FederationStatement::SaveSubgraph(
         SubgraphRegistration::register(
             ServiceName::new("stub").unwrap(),
@@ -45,5 +45,5 @@ fn a_subgraph_write_and_a_supergraph_activation_have_no_state_record() {
 
     assert_eq!(registration.state_key(), None);
     assert_eq!(removal.state_key(), None);
-    assert_eq!(activation.state_key(), None);
+    assert_eq!(activation.state_key(), Some(StateKey::SupergraphManifest));
 }

@@ -106,6 +106,15 @@ pub enum StateKey {
     /// `trusted-document/<hash>`: one trusted document of the fast path, named by its sha256
     /// (ADR 0034).
     TrustedDocument(DocumentHash),
+    /// `supergraph/manifest`: the active supergraph and the chunks that hold it (ADR 0034).
+    SupergraphManifest,
+    /// `supergraph/<hash>/<chunk>`: one content-addressed chunk of that supergraph.
+    SupergraphChunk {
+        /// The sha256 of the whole supergraph SDL.
+        supergraph: ChunkId,
+        /// The content address of the chunk.
+        chunk: ChunkId,
+    },
     /// `__head`: the version and the digest the transaction ended with.
     Head,
 }
@@ -142,6 +151,11 @@ impl StateKey {
             ["revocation", "user", user] => Uuid::parse(user).ok().map(Self::UserRevocation),
             ["revocation", "global"] => Some(Self::GlobalRevocation),
             ["trusted-document", hash] => DocumentHash::new(hash).ok().map(Self::TrustedDocument),
+            ["supergraph", "manifest"] => Some(Self::SupergraphManifest),
+            ["supergraph", supergraph, chunk] => Some(Self::SupergraphChunk {
+                supergraph: ChunkId::new(supergraph).ok()?,
+                chunk: ChunkId::new(chunk).ok()?,
+            }),
             _ => None,
         }
     }
@@ -209,6 +223,10 @@ impl fmt::Display for StateKey {
             Self::UserRevocation(user) => write!(f, "revocation/user/{user}"),
             Self::GlobalRevocation => f.write_str("revocation/global"),
             Self::TrustedDocument(hash) => write!(f, "trusted-document/{hash}"),
+            Self::SupergraphManifest => f.write_str("supergraph/manifest"),
+            Self::SupergraphChunk { supergraph, chunk } => {
+                write!(f, "supergraph/{supergraph}/{chunk}")
+            }
             Self::Head => f.write_str(HEAD),
         }
     }

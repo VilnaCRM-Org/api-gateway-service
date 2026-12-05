@@ -19,7 +19,8 @@ use crate::route_fixtures::{
 
 type IamSchema = Schema<IamQuery, IamMutation, EmptySubscription>;
 
-const FIELDS: &str = "id host methods pathPattern service upstreamId graphql streaming federated anonymous \
+const FIELDS: &str = "id host methods pathPattern service upstreamId graphql streaming federated \
+    trustedDocumentsOnly anonymous \
     enforcement bodyLimitBytes requestTimeoutMs idleTimeoutMs retryPolicy ratePolicyIds \
     cors { origins methods headers allowCredentials maxAgeSeconds } system version createdAt \
     updatedAt";
@@ -129,6 +130,7 @@ fn route_json(version: i64) -> serde_json::Value {
         "graphql": false,
         "streaming": false,
         "federated": false,
+        "trustedDocumentsOnly": false,
         "anonymous": false,
         "enforcement": "enforce",
         "bodyLimitBytes": 1_048_576,
@@ -186,6 +188,7 @@ async fn every_optional_member_of_the_input_reaches_the_command() {
         "streaming": true,
         "anonymous": true,
         "federated": true,
+        "trustedDocumentsOnly": true,
         "enforcement": "audit",
         "bodyLimitBytes": 2048,
         "requestTimeoutMs": 1000,
@@ -218,6 +221,7 @@ async fn every_optional_member_of_the_input_reaches_the_command() {
     assert!(draft.flags.has(RouteFlag::Streaming));
     assert!(draft.flags.has(RouteFlag::Anonymous));
     assert!(draft.flags.has(RouteFlag::Federated));
+    assert!(draft.flags.has(RouteFlag::TrustedDocumentsOnly));
     assert_eq!(draft.enforcement, EnforcementMode::Audit);
     assert_eq!(draft.body_limit, 2048);
     assert_eq!(draft.retry, RetryPolicy::Idempotent);
@@ -528,6 +532,7 @@ async fn every_member_of_an_update_reaches_the_patch() {
         "streaming": true,
         "anonymous": true,
         "federated": true,
+        "trustedDocumentsOnly": true,
         "enforcement": "audit",
         "bodyLimitBytes": 10,
         "requestTimeoutMs": 11,
@@ -553,6 +558,7 @@ async fn every_member_of_an_update_reaches_the_patch() {
     assert_eq!(patch.methods, Some(vec![HttpMethod::Post]));
     assert_eq!(patch.service.as_deref(), Some("payment"));
     assert_eq!(patch.federated, Some(true));
+    assert_eq!(patch.trusted_documents_only, Some(true));
     assert_eq!(patch.enforcement, Some(EnforcementMode::Audit));
     assert_eq!(patch.retry, Some(RetryPolicy::Idempotent));
     assert_eq!(patch.rate_policies.as_ref().map(Vec::len), Some(1));
@@ -871,8 +877,34 @@ fn a_federated_route_is_shown_federated_as_over_rest() {
 
     let mut response = RouteResponse::from(route(1));
     response.federation.federated = true;
+    response.federation.trusted_documents_only = true;
 
     let object = RouteObject::from(response);
 
     assert!(object.federation.federated);
+    assert!(object.federation.trusted_documents_only);
+}
+
+#[test]
+fn the_trusted_documents_only_flag_is_read_from_and_written_to_graphql_values() {
+    use async_graphql::InputType as _;
+
+    use crate::graphql::route::{CreateRouteInput, UpdateRouteInput};
+
+    let mut created = created()["input"].clone();
+    created["trustedDocumentsOnly"] = json!(true);
+    let create = CreateRouteInput::parse(Some(Value::from_json(created).unwrap())).unwrap();
+    let update = UpdateRouteInput::parse(Some(
+        Value::from_json(json!({ "id": ROUTE, "trustedDocumentsOnly": false })).unwrap(),
+    ))
+    .unwrap();
+
+    assert_eq!(create.trusted_documents_only, Some(true));
+    assert_eq!(update.trusted_documents_only, Some(false));
+    let written = create.to_value().into_json().unwrap();
+    assert_eq!(written["trustedDocumentsOnly"], json!(true));
+    let written = update.to_value().into_json().unwrap();
+    assert_eq!(written["trustedDocumentsOnly"], json!(false));
+    let wrong = json!({ "id": ROUTE, "trustedDocumentsOnly": "yes" });
+    assert!(UpdateRouteInput::parse(Some(Value::from_json(wrong).unwrap())).is_err());
 }

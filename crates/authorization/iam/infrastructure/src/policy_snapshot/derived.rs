@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use iam_domain::{
-    AssignmentState, CompiledRoleSet, DocumentHash, GrantStatus, InvalidStateRecord,
+    AssignmentState, ChunkId, CompiledRoleSet, DocumentHash, GrantStatus, InvalidStateRecord,
     OpenApiDocument, PermissionGrant, PolicyState, RoleId, ServiceName, StateKey,
 };
 
@@ -82,6 +82,8 @@ pub(super) fn derive(
         | PolicyState::UserRevocation(_)
         | PolicyState::GlobalRevocation(_)
         | PolicyState::TrustedDocument(_)
+        | PolicyState::SupergraphManifest(_)
+        | PolicyState::SupergraphChunk(_)
         | PolicyState::Head(_) => Ok(Derived::Nothing),
     }
 }
@@ -97,6 +99,13 @@ pub(super) fn document_line(service: &ServiceName, document: &OpenApiDocument) -
 /// these items and by the identity of the shared text.
 pub(super) fn trusted_line(hash: &DocumentHash, document: &str) -> String {
     format!("trusted-document|{hash}|{}", document.len())
+}
+
+/// The text of the derived item that the supergraph of `hash` stands for: its hash and its length.
+/// The snapshot verified the text against its hash when it assembled it, so the text itself is not
+/// hashed again; the derived-state check compares the supergraph with its records by this item.
+pub(super) fn supergraph_line(hash: &ChunkId, length: usize) -> String {
+    format!("supergraph|{hash}|{length}")
 }
 
 /// The distinct roles of an assignment list.

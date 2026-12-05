@@ -573,6 +573,117 @@ async fn a_federated_route_reads_back_federated_over_rest_and_graphql_and_in_its
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_route_that_is_not_federated_cannot_accept_only_trusted_documents(pool: PgPool) {
+    let (app, token) = app(&pool, "iam-request-validation-trusted-refused").await;
+    let router = upstream_of(&app, &token, "federation").await;
+
+    let refused = send(
+        &app,
+        Method::POST,
+        "/api/routes",
+        &token,
+        Some(route(
+            &router,
+            "/graphql",
+            &json!({"service": "federation", "graphql": true, "federated": false,
+                "trustedDocumentsOnly": true}),
+        )),
+    )
+    .await;
+    let over_graphql = send(
+        &app,
+        Method::POST,
+        "/api/graphql",
+        &token,
+        Some(json!({
+            "query": format!(
+                "mutation {{ createRoute(input: {{host: \"app.example.test\", methods: [\"POST\"], \
+                 pathPattern: \"/graphql\", service: \"federation\", upstreamId: \"{router}\", \
+                 graphql: true, trustedDocumentsOnly: true}}) {{ trustedDocumentsOnly }} }}"
+            ),
+        })),
+    )
+    .await;
+
+    assert_refused_origin(&refused, "trustedDocumentsOnly");
+    assert_eq!(
+        refused.content_type.as_deref(),
+        Some("application/problem+json")
+    );
+    assert_eq!(
+        refused.body["violations"][0]["code"],
+        json!("federated_required")
+    );
+    assert_eq!(
+        over_graphql.body["errors"][0]["extensions"]["code"],
+        json!("VALIDATION_FAILED"),
+        "{:?}",
+        over_graphql.body
+    );
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_trusted_documents_only_route_reads_back_over_rest_and_graphql_and_in_its_state_record(
+    pool: PgPool,
+) {
+    let (app, token) = app(&pool, "iam-request-validation-trusted").await;
+    let router = upstream_of(&app, &token, "federation").await;
+
+    let created = send(
+        &app,
+        Method::POST,
+        "/api/routes",
+        &token,
+        Some(route(
+            &router,
+            "/graphql",
+            &json!({"service": "federation", "graphql": true, "federated": true,
+                "trustedDocumentsOnly": true}),
+        )),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let id = created.body["id"].as_str().unwrap().to_owned();
+    let read = send(
+        &app,
+        Method::GET,
+        &format!("/api/routes/{id}"),
+        &token,
+        None,
+    )
+    .await;
+    let over_graphql = send(
+        &app,
+        Method::POST,
+        "/api/graphql",
+        &token,
+        Some(json!({
+            "query": format!(
+                "{{ route(id: \"{id}\") {{ id federated trustedDocumentsOnly }} }}"
+            ),
+        })),
+    )
+    .await;
+
+    assert_eq!(created.body["trustedDocumentsOnly"], json!(true));
+    assert_eq!(
+        read.body["trustedDocumentsOnly"],
+        json!(true),
+        "{:?}",
+        read.body
+    );
+    assert_eq!(
+        over_graphql.body["data"]["route"],
+        json!({"id": id, "federated": true, "trustedDocumentsOnly": true}),
+        "{:?}",
+        over_graphql.body
+    );
+    let state = route_state(&pool, &id).await;
+    assert_eq!(state["flags"]["trustedDocumentsOnly"], json!(true));
+    assert_eq!(state["flags"]["federated"], json!(true));
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_specification_of_the_reserved_service_federation_is_refused(pool: PgPool) {
     let (app, token) = app(&pool, "iam-request-validation-federation-specs").await;
 

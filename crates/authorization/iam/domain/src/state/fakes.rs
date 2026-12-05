@@ -61,6 +61,13 @@ impl StateRecordCodec for TextCodec {
             PolicyState::TrustedDocument(state) => {
                 format!("trusted document {} {}", state.client_name, state.document)
             }
+            PolicyState::SupergraphManifest(manifest) => {
+                format!(
+                    "supergraph manifest {} {:?}",
+                    manifest.supergraph, manifest.chunks
+                )
+            }
+            PolicyState::SupergraphChunk(chunk) => format!("supergraph chunk {:?}", chunk.text),
             PolicyState::Head(head) => {
                 format!("head {} {:?}", head.version.value(), head.digest.as_bytes())
             }

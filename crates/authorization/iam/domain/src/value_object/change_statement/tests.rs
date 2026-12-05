@@ -529,7 +529,7 @@ fn a_decision_basis_is_checked_by_the_storage_and_changes_no_state() {
 }
 
 #[test]
-fn a_federation_write_holds_and_only_a_trusted_document_names_its_state_record() {
+fn a_federation_write_holds_and_names_the_record_of_a_trusted_document_or_the_supergraph() {
     use crate::federation::active_supergraph::SupergraphActivation;
     use crate::federation::registration::SubgraphRegistration;
     use crate::federation::statement::FederationStatement;
@@ -569,7 +569,12 @@ fn a_federation_write_holds_and_only_a_trusted_document_names_its_state_record()
         ))),
     ];
     let trusted = vec![StateKey::TrustedDocument(hash)];
-    let expected = [Vec::new(), Vec::new(), trusted.clone(), trusted];
+    let expected = [
+        Vec::new(),
+        vec![StateKey::SupergraphManifest],
+        trusted.clone(),
+        trusted,
+    ];
 
     for (statement, keys) in statements.iter().zip(expected) {
         assert!(statement.holds(PolicyVersion::new(7).unwrap()));

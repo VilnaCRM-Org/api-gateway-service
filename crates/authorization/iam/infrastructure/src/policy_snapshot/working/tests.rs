@@ -117,3 +117,26 @@ fn a_cutoff_entry_that_is_not_a_cutoff_is_not_found() {
             .is_none()
     );
 }
+
+#[test]
+fn a_supergraph_whose_chunk_key_holds_another_state_is_not_assembled() {
+    let supergraph = iam_domain::ChunkId::new("0a0b").unwrap();
+    let manifest = PolicyState::SupergraphManifest(iam_domain::SupergraphManifest {
+        supergraph,
+        chunks: vec![iam_domain::ChunkId::new("01").unwrap()],
+    });
+    let head = PolicyState::Head(PolicyHead {
+        version: PolicyVersion::ZERO,
+        digest: PolicyDigestValue::ZERO,
+    });
+    let state_of = |key: &StateKey| {
+        if *key == StateKey::SupergraphManifest {
+            Some(&manifest)
+        } else {
+            Some(&head)
+        }
+    };
+
+    assert!(super::supergraph_records(&state_of).is_none());
+    assert!(super::supergraph_records(&|_key: &StateKey| Some(&head)).is_none());
+}

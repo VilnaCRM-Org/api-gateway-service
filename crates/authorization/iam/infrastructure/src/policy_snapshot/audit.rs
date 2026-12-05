@@ -3,9 +3,9 @@
 //! For one group of shards it rebuilds, from the raw records alone, the texts of the derived items
 //! that decisions read, and reads the same texts from the incremental structures: the compiled role
 //! sets and the interned assignment lists of the entries, the role-to-subject reverse index, the
-//! route tables of the hosts, the published `OpenAPI` documents and the index of the trusted
-//! documents. Each side is folded into one hash per shard, the same way the derived hash of the
-//! snapshot is, and the two hashes must be equal.
+//! route tables of the hosts, the published `OpenAPI` documents, the index of the trusted
+//! documents and the active supergraph. Each side is folded into one hash per shard, the same way
+//! the derived hash of the snapshot is, and the two hashes must be equal.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use iam_domain::{
     CHECK_GROUPS, DerivedMismatch, PolicyDigestValue, PolicyState, RouteHost, StateKey, in_group,
 };
 
-use super::derived::{Interner, derive, document_line, items, trusted_line};
+use super::derived::{Interner, derive, document_line, items, supergraph_line, trusted_line};
 use super::fnv::{SHARD_COUNT, shard_of};
 use super::shards::{Derived, Entry};
 use super::working::{Applier, Working};
@@ -36,6 +36,7 @@ pub(super) fn audit_group(
         for (key, entry) in working.shards.shard(shard) {
             rebuilt.extend(rebuilt_lines(key, entry));
             rebuilt.extend(rebuilt_document(working, key));
+            rebuilt.extend(rebuilt_supergraph(working, key));
             held.extend(held_lines(key, entry));
         }
         let (rebuilt, held) = (fold(applier, &rebuilt), fold(applier, &held));
@@ -77,6 +78,20 @@ fn rebuilt_document(working: &Working, key: &StateKey) -> Option<String> {
         .map(|document| document_line(service, &document))
 }
 
+/// The text of the supergraph that the raw records give when `key` is its manifest: its hash and
+/// the length of the text of its chunks.
+fn rebuilt_supergraph(working: &Working, key: &StateKey) -> Option<String> {
+    if *key != StateKey::SupergraphManifest {
+        return None;
+    }
+    let (manifest, chunks) = working.raw_supergraph()?;
+    let length = chunks
+        .iter()
+        .map(|chunk| chunk.text.len())
+        .fold(0_usize, usize::saturating_add);
+    Some(supergraph_line(&manifest.supergraph, length))
+}
+
 /// The texts of the structures an entry holds itself: its compiled role set or assignment list.
 /// The reverse index, the route tables and the index of the trusted documents are read from their
 /// own structures.
@@ -91,8 +106,8 @@ fn held_lines(key: &StateKey, entry: &Entry) -> Vec<String> {
         .collect()
 }
 
-/// The texts of the reverse index, of the route tables, of the published `OpenAPI` documents and of
-/// the index of the trusted documents, for the shards of `group`.
+/// The texts of the reverse index, of the route tables, of the published `OpenAPI` documents, of the
+/// active supergraph and of the index of the trusted documents, for the shards of `group`.
 fn index_lines(working: &Working, group: usize) -> IndexLines {
     let mut lines = IndexLines::new();
     for (role, subjects) in working.role_subjects.iter() {
@@ -104,6 +119,10 @@ fn index_lines(working: &Working, group: usize) -> IndexLines {
     for (service, document) in working.openapi_documents.iter() {
         let key = StateKey::OpenApiManifest(service.clone());
         keep(&mut lines, &key, group, document_line(service, document));
+    }
+    if let Some(supergraph) = working.supergraph() {
+        let line = supergraph_line(&supergraph.hash, supergraph.text.len());
+        keep(&mut lines, &StateKey::SupergraphManifest, group, line);
     }
     for (hash, document) in working.trusted_documents.iter() {
         let key = StateKey::TrustedDocument(hash.clone());

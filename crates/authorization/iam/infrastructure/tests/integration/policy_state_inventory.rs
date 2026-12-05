@@ -193,3 +193,27 @@ async fn every_trusted_document_is_one_entry_in_hash_order(pool: PgPool) {
     assert_eq!(inventory.count().await.unwrap(), 2);
     assert_eq!(all, expected);
 }
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_active_supergraph_is_one_entry_and_an_inactive_one_none(pool: PgPool) {
+    for (sdl, active) in [
+        ("schema { query: Query }", false),
+        ("type Query { a: Int }", true),
+    ] {
+        sqlx::query(
+            "INSERT INTO iam_supergraphs (content_hash, sdl, policy_version, created_at, active)
+            VALUES (sha256(convert_to($1, 'UTF8')), $1, 1, now(), $2)",
+        )
+        .bind(sdl)
+        .bind(active)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let inventory = PgPolicyStateInventory::new(pool);
+
+    let all = inventory.page(0, 100).await.unwrap();
+
+    assert_eq!(inventory.count().await.unwrap(), 1);
+    assert_eq!(all, [InventoryEntry::State(StateKey::SupergraphManifest)]);
+}

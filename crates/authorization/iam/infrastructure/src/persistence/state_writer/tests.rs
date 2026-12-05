@@ -202,3 +202,33 @@ fn a_trusted_document_is_read_from_its_table_and_belongs_to_no_catalogue() {
     assert_eq!(entity(&key), Some(Entity::TrustedDocument(&hash)));
     assert_eq!(catalogue_service(&key), None);
 }
+
+#[test]
+fn the_records_of_the_supergraph_are_read_with_its_manifest_and_belong_to_no_catalogue() {
+    let chunk = StateKey::SupergraphChunk {
+        supergraph: iam_domain::ChunkId::new("0a0b").unwrap(),
+        chunk: iam_domain::ChunkId::new("00ff").unwrap(),
+    };
+
+    for key in [&StateKey::SupergraphManifest, &chunk] {
+        assert_eq!(entity(key), None);
+        assert_eq!(catalogue_service(key), None);
+    }
+}
+
+#[test]
+fn republishing_the_supergraph_manifest_republishes_its_chunks() {
+    let chunk = StateKey::SupergraphChunk {
+        supergraph: iam_domain::ChunkId::new("0a0b").unwrap(),
+        chunk: iam_domain::ChunkId::new("00ff").unwrap(),
+    };
+    let listed = Republished {
+        keys: BTreeSet::from([StateKey::SupergraphManifest]),
+        services: BTreeSet::new(),
+    };
+
+    assert!(listed.names(&StateKey::SupergraphManifest));
+    assert!(listed.names(&chunk));
+    assert!(!listed.names(&StateKey::Head));
+    assert!(!Republished::default().names(&chunk));
+}

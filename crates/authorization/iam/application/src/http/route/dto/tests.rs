@@ -74,6 +74,7 @@ fn a_creation_without_the_optional_members_takes_the_defaults() {
     assert!(!draft.flags.graphql());
     assert!(!draft.flags.streaming());
     assert!(!draft.flags.federated());
+    assert!(!draft.flags.trusted_documents_only());
     assert_eq!(draft.enforcement, EnforcementMode::Enforce);
     assert_eq!(draft.body_limit, 1_048_576);
     assert_eq!(draft.request_timeout_ms, 30_000);
@@ -127,6 +128,7 @@ fn a_creation_with_every_member_becomes_a_draft_with_every_member() {
         "streaming": true,
         "anonymous": true,
         "federated": true,
+        "trustedDocumentsOnly": true,
         "enforcement": "audit",
         "bodyLimitBytes": 2048,
         "requestTimeoutMs": 1000,
@@ -144,6 +146,7 @@ fn a_creation_with_every_member_becomes_a_draft_with_every_member() {
     assert!(draft.flags.has(RouteFlag::Streaming));
     assert!(draft.flags.has(RouteFlag::Anonymous));
     assert!(draft.flags.has(RouteFlag::Federated));
+    assert!(draft.flags.has(RouteFlag::TrustedDocumentsOnly));
     assert_eq!(draft.enforcement, EnforcementMode::Audit);
     assert_eq!(draft.retry, RetryPolicy::Idempotent);
     assert_eq!(draft.rate_policies, [RatePolicyId::parse(POLICY).unwrap()]);
@@ -239,6 +242,7 @@ fn an_update_with_every_member_becomes_a_patch_with_every_member() {
         "streaming": false,
         "anonymous": true,
         "federated": false,
+        "trustedDocumentsOnly": true,
         "enforcement": "audit",
         "bodyLimitBytes": 10,
         "requestTimeoutMs": 11,
@@ -260,6 +264,7 @@ fn an_update_with_every_member_becomes_a_patch_with_every_member() {
     assert_eq!(patch.streaming, Some(false));
     assert_eq!(patch.anonymous, Some(true));
     assert_eq!(patch.federated, Some(false));
+    assert_eq!(patch.trusted_documents_only, Some(true));
     assert_eq!(patch.enforcement, Some(EnforcementMode::Audit));
     assert_eq!(patch.body_limit, Some(10));
     assert_eq!(patch.request_timeout_ms, Some(11));
@@ -320,6 +325,7 @@ fn a_stored_route_is_shown_with_every_field_in_the_names_of_the_wire() {
             "graphql": false,
             "streaming": false,
             "federated": false,
+            "trustedDocumentsOnly": false,
             "anonymous": false,
             "enforcement": "enforce",
             "bodyLimitBytes": 1_048_576,
@@ -342,7 +348,8 @@ fn a_federated_route_is_shown_federated() {
         service: "federation".to_owned(),
         flags: RouteFlags::default()
             .with(RouteFlag::Graphql, true)
-            .with(RouteFlag::Federated, true),
+            .with(RouteFlag::Federated, true)
+            .with(RouteFlag::TrustedDocumentsOnly, true),
         ..route_draft(
             "app.example.test",
             "/graphql",
@@ -356,9 +363,11 @@ fn a_federated_route_is_shown_federated() {
     let response = RouteResponse::from(stored);
 
     assert!(response.federation.federated);
+    assert!(response.federation.trusted_documents_only);
     assert!(response.traffic.graphql);
     let wire = serde_json::to_value(&response).unwrap();
     assert_eq!(wire["federated"], json!(true));
+    assert_eq!(wire["trustedDocumentsOnly"], json!(true));
     assert_eq!(wire["graphql"], json!(true));
 }
 

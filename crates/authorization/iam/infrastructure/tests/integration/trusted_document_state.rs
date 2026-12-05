@@ -64,13 +64,13 @@ fn registered(document: &str) -> TrustedDocument {
     .unwrap()
 }
 
-fn change(rng: &mut TestRng, statement: FederationStatement) -> IamChange {
+pub(crate) fn change(rng: &mut TestRng, statement: FederationStatement) -> IamChange {
     rebuilt(&iam_change(rng, DecisionEffect::Affected, 1), |parts| {
         parts.statements = vec![ChangeStatement::SaveFederation(Box::new(statement))];
     })
 }
 
-async fn commit(pool: &PgPool, change: IamChange) -> i64 {
+pub(crate) async fn commit(pool: &PgPool, change: IamChange) -> i64 {
     let receipt = PgIamUnitOfWork::new(pool.clone())
         .commit(change, WriteMode::Published)
         .await
@@ -89,7 +89,7 @@ async fn remove(pool: &PgPool, rng: &mut TestRng, document: &str) -> i64 {
 }
 
 /// The state rows of the version `version`: key and payload, in the order of the outbox.
-async fn rows_of(pool: &PgPool, version: i64) -> Vec<(String, Option<String>)> {
+pub(crate) async fn rows_of(pool: &PgPool, version: i64) -> Vec<(String, Option<String>)> {
     sqlx::query_as(
         "SELECT record_key, payload FROM iam_outbox
         WHERE kind = 'state' AND policy_version = $1 ORDER BY position",
@@ -102,7 +102,7 @@ async fn rows_of(pool: &PgPool, version: i64) -> Vec<(String, Option<String>)> {
 
 /// The live entries of the policy state, the last row of each key that is not a tombstone, as a
 /// gateway bootstrap reads them, with the version, the log epoch and the digest of the head.
-async fn live_entries(
+pub(crate) async fn live_entries(
     pool: &PgPool,
 ) -> (Vec<RawEntry>, PolicyVersion, LogEpoch, PolicyDigestValue) {
     let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as(
@@ -141,7 +141,7 @@ async fn live_entries(
     )
 }
 
-fn builder() -> (PolicySnapshotBuilder, Arc<ArcSwapPolicySnapshot>) {
+pub(crate) fn builder() -> (PolicySnapshotBuilder, Arc<ArcSwapPolicySnapshot>) {
     let cell = Arc::new(ArcSwapPolicySnapshot::new());
     let builder = PolicySnapshotBuilder::new(
         SnapshotPorts {

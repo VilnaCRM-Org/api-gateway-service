@@ -140,6 +140,10 @@ impl PolicySnapshot for DecisionSnapshot {
         None
     }
 
+    fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
+        None
+    }
+
     fn session_revoked(&self, _session: &SessionId) -> bool {
         false
     }
