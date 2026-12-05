@@ -195,3 +195,21 @@ fn a_chunk_belongs_to_the_key_of_its_supergraph_only() {
     assert!(manifest.belongs_to(&StateKey::SupergraphManifest));
     assert!(!manifest.belongs_to(&own));
 }
+
+#[test]
+fn the_test_codec_names_the_supergraph_and_the_chunks_of_the_manifest() {
+    let layout = SupergraphLayout::build(&hash(), "schema { query: Query }", PORTS).unwrap();
+    let manifest = manifest(&layout).clone();
+
+    let encoded = TextCodec
+        .encode(&PolicyState::SupergraphManifest(manifest.clone()))
+        .unwrap();
+
+    assert_eq!(
+        encoded,
+        format!(
+            "supergraph manifest {} {:?}",
+            manifest.supergraph, manifest.chunks
+        )
+    );
+}
