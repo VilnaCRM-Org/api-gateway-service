@@ -112,3 +112,16 @@ fn the_key_of_a_supergraph_analysis_is_its_hash_and_nothing_of_the_snapshot() {
     assert_ne!(key, DocumentKey::of("{ a }", Some("A"), version(3)));
     assert_ne!(key, DocumentKey::in_epoch("{ a }", Some("A"), &epoch(1, 0)));
 }
+
+#[test]
+fn two_halves_join_high_then_low() {
+    assert_eq!(
+        super::joined(0x0102_0304_0506_0708, 0x090a_0b0c_0d0e_0f10),
+        0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10
+    );
+}
+
+#[test]
+fn a_key_gives_back_its_digest() {
+    assert_eq!(DocumentKey::from_digest(42).digest(), 42);
+}

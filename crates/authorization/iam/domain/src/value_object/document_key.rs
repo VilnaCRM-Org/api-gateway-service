@@ -68,7 +68,7 @@ impl DocumentKey {
             supergraph.as_str().hash(&mut hasher);
             hasher.finish()
         };
-        Self((u128::from(half(0)) << 64) | u128::from(half(1)))
+        Self(joined(half(0), half(1)))
     }
 
     fn stamped(
@@ -78,7 +78,7 @@ impl DocumentKey {
         stamp: Stamp,
     ) -> Self {
         let half = |seed| Self::half(seed, (document, operation_name), catalogue_version, stamp);
-        Self((u128::from(half(0)) << 64) | u128::from(half(1)))
+        Self(joined(half(0), half(1)))
     }
 
     /// A key with a given digest; a test hook that forces two documents to one hash.
@@ -114,6 +114,15 @@ impl DocumentKey {
         stamp.hash(&mut hasher);
         hasher.finish()
     }
+}
+
+/// The 128-bit value whose high 64 bits are `high` and whose low 64 bits are `low`, joined as bytes
+/// so that the two halves cannot overlap.
+fn joined(high: u64, low: u64) -> u128 {
+    let mut bytes = [0_u8; 16];
+    bytes[..8].copy_from_slice(&high.to_be_bytes());
+    bytes[8..].copy_from_slice(&low.to_be_bytes());
+    u128::from_be_bytes(bytes)
 }
 
 #[cfg(test)]
