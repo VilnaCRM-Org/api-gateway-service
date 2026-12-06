@@ -18,8 +18,8 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use http_body_util::BodyExt as _;
 use iam_application::{
-    EndpointDirectory, FederatedPlanCache, FreshnessState, GraphQlRequestAnalyzer,
-    ParseBudgetSettings, RequestAuthorizer, ZoneSource,
+    EndpointDirectory, FederatedPlanCache, FederatedRequestAuthorizer, FreshnessState,
+    GraphQlRequestAnalyzer, ParseBudgetSettings, RequestAuthorizer, ZoneSource,
 };
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
@@ -34,6 +34,9 @@ use iam_infrastructure::{
     SnapshotRevocationView, TokenMemoSettings,
 };
 use service::bootstrap::gateway::federated_plan_cache::MokaFederatedPlanCache;
+use service::bootstrap::gateway::federated_plan_cache::precompute::{
+    PlanPrecompute, Refresh, Summary,
+};
 use service::bootstrap::gateway::pipeline::{
     Forwarder, Pipeline, TYPE_PERMISSION_MISSING, TYPE_UNKNOWN_OPERATION, TYPE_UNKNOWN_SERVICE,
     UnauditedCommands, router,
@@ -50,6 +53,7 @@ use test_support::route::{route, route_draft};
 use test_support::seed::TestRng;
 use test_support::upstream::upstream_forwarding;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tower::ServiceExt as _;
 
 use super::{GOOD, HARD_BOUND, HOST, NOW, OTHER, REVOKED, ROLE, USER, at, verifier};
@@ -260,10 +264,13 @@ fn forwarder(router: Option<SocketAddr>) -> Arc<HyperUpstreamForwarder> {
     )
 }
 
-/// The gateway under test with the boot clock its freshness runs on.
+/// The gateway under test with the boot clock its freshness runs on, the published snapshot and
+/// the authorizer of its federated routes.
 struct Gateway {
     router: Router,
     boot: Arc<FakeBootClock>,
+    view: Arc<dyn PolicyView>,
+    federated: Arc<FederatedRequestAuthorizer>,
 }
 
 /// The tokens of the gateway: the verifier double of the pipeline tests over `policy`.
@@ -320,6 +327,7 @@ fn gateway_with(
     );
     let clock: Arc<dyn Clock> = Arc::new(FixedClock::at(at(NOW)));
     let policy: Arc<dyn PolicyView> = view;
+    let published = Arc::clone(&policy);
     let tokens = tokens(&policy, &clock);
     let token_port: Arc<dyn TokenRepository> = Arc::<CachingTokenRepository>::clone(&tokens);
     let commands: Arc<dyn CommandBus> = Arc::new(UnauditedCommands);
@@ -343,8 +351,10 @@ fn gateway_with(
         pipeline = pipeline.with_federated_plans(plans);
     }
     Gateway {
+        federated: pipeline.federated_authorizer(),
         router: router(pipeline),
         boot,
+        view: published,
     }
 }
 
@@ -963,4 +973,46 @@ async fn a_registered_hash_and_its_inline_document_share_one_plan() {
     );
     assert_eq!(plans.entry_count(), 1);
     assert_eq!(calls.all().len(), 2);
+}
+
+// The plans of trusted documents (Story 8.2 of issue #27)
+
+#[tokio::test]
+async fn the_first_hash_request_after_a_new_supergraph_reads_the_precomputed_plan_without_a_parse()
+{
+    let (address, calls) = fake_router().await;
+    let plans = Arc::new(MokaFederatedPlanCache::new(100));
+    let (old, _old_documents) = planned("a1", address, &plans);
+    let (new, new_documents) = planned("a2", address, &plans);
+    let mut precompute = PlanPrecompute::new(Arc::clone(&new.federated), 100);
+    let (_stop, stopping) = watch::channel(false);
+    let one = Refresh::Precomputed(Summary {
+        planned: 1,
+        cached: 0,
+        unplanned: 0,
+        skipped: 0,
+    });
+
+    let before = precompute.refresh(old.view.as_ref(), &stopping).await;
+    let after = precompute.refresh(new.view.as_ref(), &stopping).await;
+    let again = precompute.refresh(new.view.as_ref(), &stopping).await;
+    let hashed = send(
+        &new,
+        post_json(
+            "/graphql",
+            GOOD,
+            &persisted(QUERY_HASH, &serde_json::json!({})),
+        ),
+    )
+    .await;
+
+    assert_eq!((before, after, again), (one, one, Refresh::Unchanged));
+    assert_eq!(hashed.status(), StatusCode::OK);
+    assert_eq!(
+        new_documents.lookups(),
+        0,
+        "the request reads the precomputed plan and parses nothing"
+    );
+    assert_eq!(plans.entry_count(), 2);
+    assert_eq!(calls.all().len(), 1);
 }

@@ -225,7 +225,8 @@ pub use gateway::rate_limit::{
 };
 pub use gateway::request_authorizer::{
     Authorization, FederatedAuthorizationPlan, FederatedPlanCache, FederatedRequestAuthorizer,
-    GraphQlAuthorization, RequestAuthorizer, RouteRequest, TracedAuthorization,
+    GraphQlAuthorization, Precomputed, RequestAuthorizer, RouteRequest, TracedAuthorization,
+    operation_names,
 };
 pub use gateway::snapshot_reads::{
     CatalogueCache, FederatedField, FederatedTypeGraph, FederatedTypeGraphCache,

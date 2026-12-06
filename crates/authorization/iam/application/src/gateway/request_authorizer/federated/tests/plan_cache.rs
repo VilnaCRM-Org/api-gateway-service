@@ -54,22 +54,26 @@ fn key(operations: &[GraphQlOperation], hash: &str) -> PlanKey {
 
 /// The plans of every operation, for ever, with the lookups that found one and the inserts.
 #[derive(Debug, Default)]
-struct MapPlanCache {
+pub(super) struct MapPlanCache {
     plans: Mutex<HashMap<PlanKey, Arc<FederatedAuthorizationPlan>>>,
     hits: AtomicUsize,
     inserts: AtomicUsize,
 }
 
 impl MapPlanCache {
-    fn hits(&self) -> usize {
+    pub(super) fn hits(&self) -> usize {
         self.hits.load(Ordering::SeqCst)
     }
 
-    fn inserts(&self) -> usize {
+    pub(super) fn inserts(&self) -> usize {
         self.inserts.load(Ordering::SeqCst)
     }
 
-    fn plan(&self, operations: &[GraphQlOperation], hash: &str) -> Arc<FederatedAuthorizationPlan> {
+    pub(super) fn plan(
+        &self,
+        operations: &[GraphQlOperation],
+        hash: &str,
+    ) -> Arc<FederatedAuthorizationPlan> {
         let plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(&plans[&key(operations, hash)])
     }
@@ -90,6 +94,13 @@ impl FederatedPlanCache for MapPlanCache {
         self.hits
             .fetch_add(usize::from(found.is_some()), Ordering::SeqCst);
         found
+    }
+
+    fn contains(&self, operations: &[GraphQlOperation], supergraph: &ChunkId) -> bool {
+        self.plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&key(operations, supergraph.as_str()))
     }
 
     fn insert(
@@ -132,10 +143,10 @@ impl DocumentCache for Forgetful {
 
 /// Counts the parses.
 #[derive(Debug, Default)]
-struct Parses(AtomicUsize);
+pub(super) struct Parses(AtomicUsize);
 
 impl Parses {
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.0.load(Ordering::SeqCst)
     }
 }
@@ -161,7 +172,7 @@ fn planning(plans: &Arc<MapPlanCache>) -> (FederatedRequestAuthorizer, Arc<Parse
 }
 
 /// The principal of [`OTHER`].
-fn other() -> Principal {
+pub(super) fn other() -> Principal {
     Principal::from(TokenIdentity::from(&AccessToken::new(AccessTokenParts {
         subject: SubjectId::User(Uuid::parse(OTHER).unwrap()),
         session: Some(SessionId::new("session-2").unwrap()),
@@ -176,7 +187,10 @@ fn other() -> Principal {
 
 /// The golden supergraph under `hash`: the first user holds `gql:stub:*` and [`OTHER`] every stub
 /// key of [`PROJECTS`] but `Project.name`; `edit` changes the catalogues.
-fn two_subjects(hash: &str, edit: impl FnOnce(&mut Catalogues)) -> Arc<dyn PolicySnapshot> {
+pub(super) fn two_subjects(
+    hash: &str,
+    edit: impl FnOnce(&mut Catalogues),
+) -> Arc<dyn PolicySnapshot> {
     let role = RoleId::parse(OTHER_ROLE).unwrap();
     let set = CompiledRoleSet::compile(
         WITHOUT_PROJECT_NAME
@@ -197,7 +211,7 @@ fn two_subjects(hash: &str, edit: impl FnOnce(&mut Catalogues)) -> Arc<dyn Polic
 }
 
 /// The decision of `principal` on `operations` in enforce mode, with the keys the log names.
-async fn decide_as(
+pub(super) async fn decide_as(
     authorizer: &FederatedRequestAuthorizer,
     snapshot: &Arc<dyn PolicySnapshot>,
     principal: &Principal,

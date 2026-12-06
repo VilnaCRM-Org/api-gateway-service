@@ -91,7 +91,12 @@ services:
       # The supergraph file of the router sidecar `federation-router` (ADR 0034, Story 5.5) on the volume both share.
       GATEWAY_SUPERGRAPH_FILE: /supergraph/supergraph.graphql
       # The router sidecar, which listens on the loopback of this container's network namespace (ADR 0034, Story 5.5).
-      GATEWAY_ROUTER_URL: http://127.0.0.1:4000
+      # An explicitly empty IAM_GATEWAY_ROUTER_URL names no router: federated requests answer 502 and readiness does not
+      # wait for a router (a stack without the sidecar, such as the gateway load tests until Story 6.2). It is not
+      # GATEWAY_ROUTER_URL itself, because compose interpolates from .env, where that variable is empty for `serve`.
+      GATEWAY_ROUTER_URL: ${IAM_GATEWAY_ROUTER_URL-http://127.0.0.1:4000}
+      # The readiness route of the router, which startup and readiness of the gateway also require (Story 5.7).
+      GATEWAY_ROUTER_READY_PATH: /readiness
       # The gateway smoke load tests (Story 16.6) shorten it so that idle streams end with 1001.
       STREAM_IDLE_TIMEOUT: ${STREAM_IDLE_TIMEOUT:-5m}
       POD_NAME: iam-gateway
@@ -122,8 +127,12 @@ services:
       - iam-gateway-supergraph:/supergraph
     ports:
       - '127.0.0.1:${GATEWAY_PORT:-8443}:8443'
+    # Follows readiness by default (Story 5.7 of issue #27): `--probe ready` requests /internal/ready on the probe
+    # listener, which also requires the router sidecar `federation-router` to answer GET /readiness
+    # (GATEWAY_ROUTER_READY_PATH) with 2xx; the router image has no shell, so this check is the gate of both.
+    # IAM_GATEWAY_HEALTHCHECK_PROBE=live requests /ping instead, for a stack that starts no control plane.
     healthcheck:
-      test: ['CMD', '/app/service', 'healthcheck', '--mode', 'gateway'] # exec form: the image has no shell
+      test: ['CMD', '/app/service', 'healthcheck', '--mode', 'gateway', '--probe', '${IAM_GATEWAY_HEALTHCHECK_PROBE:-ready}'] # exec form: the image has no shell
       interval: 10s
       timeout: 3s
       retries: 3
@@ -137,8 +146,9 @@ services:
   # reaches it, at GATEWAY_ROUTER_URL; it publishes no port. It reads the supergraph that the gateway writes to the
   # shared volume and reloads it within its poll interval. Each further gateway service gets its own router service,
   # volume and init service. The image has no shell or HTTP client, so there is no healthcheck: its readiness is
-  # `GET /readiness` on the loopback, 503 until a supergraph is loaded. The image is the binary of the pinned upstream
-  # release rebuilt on the service's distroless base (deploy/federation-router/Dockerfile, ADR 0034, Story 5.6).
+  # `GET /readiness` on the loopback, 503 until a supergraph is loaded, and the healthcheck of `iam-gateway` requires
+  # it (Story 5.7). The image is the binary of the pinned upstream release rebuilt on the service's distroless base
+  # (deploy/federation-router/Dockerfile, ADR 0034, Story 5.6).
   federation-router:
     <<: *hardening
     build:

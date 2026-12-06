@@ -230,6 +230,17 @@ pub enum Analysis {
     Unavailable,
 }
 
+/// Who pays for parsing a document that the cache does not hold.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Charge<'subject> {
+    /// The subject of a request: the parse is charged to its budget and the analysis is cached.
+    Subject(&'subject str),
+    /// The background precompute of the plans of trusted documents (Story 8.2 of issue #27): no
+    /// subject caused it, so no budget is charged, and the analysis bypasses the document cache,
+    /// whose entries stay those of requests; the plan cache keeps what the analysis was for.
+    Background,
+}
+
 /// Analyses the documents of a request, caches the result and bounds the work a subject may cause.
 #[derive(Debug)]
 pub struct GraphQlRequestAnalyzer {
@@ -283,12 +294,24 @@ impl GraphQlRequestAnalyzer {
         subject: &str,
         operations: &[GraphQlOperation],
     ) -> Analysis {
+        self.analyze_charged(schema, Charge::Subject(subject), operations)
+            .await
+    }
+
+    /// Analyses `operations` against the type graphs of `schema`, with the parses paid as `charge`
+    /// tells.
+    pub(crate) async fn analyze_charged(
+        &self,
+        schema: &AnalysisSchema,
+        charge: Charge<'_>,
+        operations: &[GraphQlOperation],
+    ) -> Analysis {
         if operations.is_empty() {
             return Analysis::Refused(DecisionReason::MalformedOperation);
         }
         let mut merged = AnalyzedDocument::default();
         for operation in operations {
-            match self.analyze_one(schema, subject, operation).await {
+            match self.analyze_one(schema, charge, operation).await {
                 Analysis::Analyzed(analyzed) => merged = merge(&merged, &analyzed),
                 refused
                 @ (Analysis::Refused(_) | Analysis::RateLimited | Analysis::Unavailable) => {
@@ -305,9 +328,15 @@ impl GraphQlRequestAnalyzer {
     async fn analyze_one(
         &self,
         schema: &AnalysisSchema,
-        subject: &str,
+        charge: Charge<'_>,
         operation: &GraphQlOperation,
     ) -> Analysis {
+        let Charge::Subject(subject) = charge else {
+            return self
+                .parsed(schema, operation)
+                .await
+                .map_or_else(std::convert::identity, Analysis::Analyzed);
+        };
         let service = schema.service();
         let key = schema.key(operation);
         if let Some(found) = self.cache.get(service, key, &operation.document) {
@@ -318,15 +347,27 @@ impl GraphQlRequestAnalyzer {
         if !self.budget.charge(subject, operation.document.len()) {
             return Analysis::RateLimited;
         }
-        match self.parse(schema, operation).await {
-            Some(Ok(analyzed)) if usable(&analyzed) => {
+        match self.parsed(schema, operation).await {
+            Ok(analyzed) => {
                 self.cache
                     .insert(service, key, &operation.document, analyzed.clone());
                 Analysis::Analyzed(analyzed)
             }
-            Some(Ok(_empty)) => Analysis::Refused(DecisionReason::MalformedOperation),
-            Some(Err(reason)) => Analysis::Refused(reason),
-            None => Analysis::Unavailable,
+            Err(stopped) => stopped,
+        }
+    }
+
+    /// The analysis of a fresh parse of `operation`, or the answer that stops the request.
+    async fn parsed(
+        &self,
+        schema: &AnalysisSchema,
+        operation: &GraphQlOperation,
+    ) -> Result<AnalyzedDocument, Analysis> {
+        match self.parse(schema, operation).await {
+            Some(Ok(analyzed)) if usable(&analyzed) => Ok(analyzed),
+            Some(Ok(_empty)) => Err(Analysis::Refused(DecisionReason::MalformedOperation)),
+            Some(Err(reason)) => Err(Analysis::Refused(reason)),
+            None => Err(Analysis::Unavailable),
         }
     }
 

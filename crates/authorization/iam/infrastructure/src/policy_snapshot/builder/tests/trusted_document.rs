@@ -72,6 +72,24 @@ fn a_registered_document_is_resolved_by_its_hash_and_a_tombstone_removes_it() {
 }
 
 #[test]
+fn every_applied_document_is_listed_with_its_hash_in_hash_order() {
+    let mut rig = Rig::new();
+    rig.apply(vec![registered(ME), registered(ROLES)]);
+    rig.builder.flush();
+    let mut expected = vec![(hash_of(ME), ME), (hash_of(ROLES), ROLES)];
+    expected.sort();
+
+    let snapshot = rig.snapshot();
+    let listed: Vec<(DocumentHash, &str)> = snapshot
+        .trusted_documents()
+        .into_iter()
+        .map(|(hash, document)| (hash.clone(), document))
+        .collect();
+
+    assert_eq!(listed, expected);
+}
+
+#[test]
 fn the_index_shares_the_text_of_the_record_so_a_document_is_held_once() {
     let mut rig = Rig::new();
     rig.apply(vec![registered(ME)]);

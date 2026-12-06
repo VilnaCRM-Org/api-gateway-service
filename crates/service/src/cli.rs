@@ -53,6 +53,16 @@ pub enum Mode {
     Gateway,
 }
 
+/// The probe that `service healthcheck --mode gateway` requests on the probe listener.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum Probe {
+    /// `/ping`: the process runs (the default).
+    #[default]
+    Live,
+    /// `/internal/ready`: the pod, and its router sidecar when it has one, may receive traffic.
+    Ready,
+}
+
 /// What `service migrate` does besides applying the pending migrations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
 pub enum MigrateAction {
@@ -554,6 +564,14 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_router_url: Option<String>,
+    /// The path of the readiness endpoint of the router sidecar, which startup and readiness also
+    /// require to answer 2xx when `GATEWAY_ROUTER_URL` is set (default `/readiness`).
+    #[arg(
+        long = "gateway-router-ready-path",
+        env = "GATEWAY_ROUTER_READY_PATH",
+        hide_env_values = true
+    )]
+    pub gateway_router_ready_path: Option<String>,
     /// The most authorization plans of federated operations the gateway keeps, from 1 to 1000000
     /// (default 10000).
     #[arg(
@@ -1042,6 +1060,11 @@ pub struct HealthcheckArgs {
     /// probes `/ping` on the probe listener.
     #[arg(long, value_enum, default_value_t = Mode::Control)]
     pub mode: Mode,
+    /// With `--mode gateway`, the probe to request: `live` requests `/ping` (the default), `ready`
+    /// requests `/internal/ready`, which follows the readiness of the pod, its router sidecar
+    /// included (Story 5.7 of issue #27).
+    #[arg(long, value_enum, default_value_t = Probe::Live)]
+    pub probe: Probe,
     /// Address of the probe listener of the gateway (default `0.0.0.0:9092`).
     #[arg(
         long = "gateway-probe-listen",

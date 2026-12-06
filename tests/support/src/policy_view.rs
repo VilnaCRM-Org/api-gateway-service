@@ -106,6 +106,10 @@ impl PolicySnapshot for EmptySnapshot {
         None
     }
 
+    fn trusted_documents(&self) -> Vec<(&iam_domain::DocumentHash, &str)> {
+        Vec::new()
+    }
+
     fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
         None
     }
@@ -240,6 +244,10 @@ impl PolicySnapshot for RevocationSnapshot {
 
     fn trusted_document(&self, _hash: &iam_domain::DocumentHash) -> Option<&str> {
         None
+    }
+
+    fn trusted_documents(&self) -> Vec<(&iam_domain::DocumentHash, &str)> {
+        Vec::new()
     }
 
     fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {

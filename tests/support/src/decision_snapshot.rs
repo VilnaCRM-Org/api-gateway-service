@@ -140,6 +140,10 @@ impl PolicySnapshot for DecisionSnapshot {
         None
     }
 
+    fn trusted_documents(&self) -> Vec<(&iam_domain::DocumentHash, &str)> {
+        Vec::new()
+    }
+
     fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
         None
     }

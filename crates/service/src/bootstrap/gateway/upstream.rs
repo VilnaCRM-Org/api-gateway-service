@@ -41,6 +41,11 @@
 //!   accepts, so the router spends no CPU on compression and the gateway compresses the response
 //!   once, at the edge.
 //!
+//! What it adds in Story 5.7 of issue #27:
+//!
+//! - [`HyperUpstreamForwarder::router_ready`] asks the router for its readiness over the same
+//!   pooled HTTP/1.1 client, for the readiness of the pod.
+//!
 //! What it adds in Story 11.1 (FR-61):
 //!
 //! - [`HyperUpstreamForwarder::forward_upgrade`] sends the WebSocket upgrade of a request that
@@ -95,6 +100,7 @@ use crate::bootstrap::gateway::streams::StreamHandle;
 mod failure;
 mod observe;
 mod payload;
+mod readiness;
 mod registry;
 mod relay;
 mod shared;
@@ -357,6 +363,13 @@ impl HyperUpstreamForwarder {
             })
         });
         self
+    }
+
+    /// Whether the router of `GATEWAY_ROUTER_URL` answers `GET path` with a 2xx status, asked over
+    /// the pooled HTTP/1.1 client of the federated routes; `false` without a router, when the
+    /// request cannot be sent or when any other status comes back (Story 5.7 of issue #27).
+    pub async fn router_ready(&self, path: &PathAndQuery) -> bool {
+        readiness::router_ready(self, path).await
     }
 
     /// The endpoints offered to the requests of `target`: the router for a federated route, the

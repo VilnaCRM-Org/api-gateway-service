@@ -43,6 +43,11 @@ pub trait FederatedPlanCache: std::fmt::Debug + Send + Sync {
         supergraph: &ChunkId,
     ) -> Option<Arc<FederatedAuthorizationPlan>>;
 
+    /// Whether a plan is stored for `operations` under the supergraph `supergraph`, without
+    /// counting as a lookup or making the plan more recently used: the precompute of the plans of
+    /// trusted documents asks it, never a request (Story 8.2 of issue #27).
+    fn contains(&self, operations: &[GraphQlOperation], supergraph: &ChunkId) -> bool;
+
     /// Stores the plan of `operations` under the supergraph `supergraph`.
     fn insert(
         &self,

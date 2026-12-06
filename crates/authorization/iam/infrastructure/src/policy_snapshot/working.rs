@@ -250,6 +250,13 @@ impl Working {
         self.trusted_documents.get(hash).map(AsRef::as_ref)
     }
 
+    pub(super) fn trusted_documents(&self) -> Vec<(&DocumentHash, &str)> {
+        self.trusted_documents
+            .iter()
+            .map(|(hash, document)| (hash, document.as_ref()))
+            .collect()
+    }
+
     pub(super) const fn supergraph(&self) -> Option<&PublishedSupergraph> {
         self.supergraph.as_ref()
     }

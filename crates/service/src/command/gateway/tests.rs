@@ -173,6 +173,7 @@ async fn a_gateway_without_a_freshness_state_wires_the_stale_router_and_the_bare
     );
     let clock: Arc<dyn Clock> = Arc::new(shared_infrastructure::clock::SystemClock);
 
+    let (_stop, mut tasks) = stopped_supervisor();
     let routers = proxy_routers(
         &config_on(loopback()),
         &policy,
@@ -184,8 +185,10 @@ async fn a_gateway_without_a_freshness_state_wires_the_stale_router_and_the_bare
             streams: streams_over(&clock),
             docs: Arc::new(DocsCatalog::new(Vec::new())),
         },
+        &mut tasks,
     )
     .unwrap();
+    assert!(tasks.is_empty(), "no pipeline, no precompute of plans");
     let _internal = internal_router(&config_on(loopback()), &policy);
     let answer = routers
         .public
@@ -262,6 +265,7 @@ async fn a_gateway_with_a_freshness_state_serves_the_freshness_endpoint_and_the_
             .proving(freshness);
 
     let clock: Arc<dyn Clock> = Arc::new(shared_infrastructure::clock::SystemClock);
+    let (_stop, mut tasks) = stopped_supervisor();
     let routers = proxy_routers(
         &config_on(loopback()),
         &policy,
@@ -273,8 +277,14 @@ async fn a_gateway_with_a_freshness_state_serves_the_freshness_endpoint_and_the_
             streams: streams_over(&clock),
             docs: Arc::new(DocsCatalog::new(Vec::new())),
         },
+        &mut tasks,
     )
     .unwrap();
+    assert_eq!(
+        tasks.len(),
+        1,
+        "the precompute of the plans of trusted documents"
+    );
     let internal = internal_router(&config_on(loopback()), &policy);
     let gated = routers
         .public
@@ -313,11 +323,11 @@ async fn a_gateway_without_a_freshness_state_serves_only_ping_on_the_probe_liste
         Arc::new(FakeBootClock::new()),
     );
 
-    let ping = probe_router(&policy)
+    let ping = probe_router(&policy, None)
         .oneshot(Request::get("/ping").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    let ready = probe_router(&policy)
+    let ready = probe_router(&policy, None)
         .oneshot(Request::get("/internal/ready").body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -385,7 +395,7 @@ async fn a_gateway_with_a_freshness_state_serves_the_three_probes_over_the_statu
 
     let mut statuses = Vec::new();
     for path in ["/ping", "/internal/startup", "/internal/ready"] {
-        let response = probe_router(&policy)
+        let response = probe_router(&policy, None)
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -551,7 +561,7 @@ async fn a_gateway_with_peer_readiness_serves_the_probes_over_the_gate_of_the_co
             .proving(freshness)
             .comparing(readiness);
 
-    let ready = probe_router(&policy)
+    let ready = probe_router(&policy, None)
         .oneshot(Request::get("/internal/ready").body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -742,4 +752,35 @@ async fn the_shutdown_retires_the_open_streams_while_the_servers_drain() {
 
     assert_eq!(reason, CloseReason::GoingAway);
     assert!(streams.registry().is_empty());
+}
+
+#[tokio::test]
+async fn the_probes_require_the_router_sidecar_only_when_a_router_is_named() {
+    use test_support::rng::FakeRng;
+
+    let directory = iam_application::EndpointDirectory::new(iam_application::ZoneSource {
+        peers: iam_domain::WatchTarget {
+            namespace: "vilnacrm".to_owned(),
+            service: "iam-gateway-peers".to_owned(),
+        },
+        pod: None,
+        explicit: None,
+    });
+    let forwarder = Arc::new(HyperUpstreamForwarder::new(
+        directory.view(),
+        true,
+        Arc::new(FakeRng::seeded(1)),
+    ));
+    let without = config_on(loopback());
+    let mut with = config_on(loopback());
+    with.federated.router_address = Some("127.0.0.1:9".parse().unwrap());
+
+    let unnamed = sidecar_readiness(&without, &forwarder);
+    let named = sidecar_readiness(&with, &forwarder).unwrap();
+
+    assert!(unnamed.is_none());
+    assert!(
+        !named.is_ready().await,
+        "the forwarder has no router to ask"
+    );
 }

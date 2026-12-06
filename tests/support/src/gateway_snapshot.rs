@@ -269,6 +269,13 @@ impl PolicySnapshot for GatewaySnapshot {
         self.trusted_documents.get(hash).map(String::as_str)
     }
 
+    fn trusted_documents(&self) -> Vec<(&iam_domain::DocumentHash, &str)> {
+        self.trusted_documents
+            .iter()
+            .map(|(hash, document)| (hash, document.as_str()))
+            .collect()
+    }
+
     fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
         self.supergraph.as_ref()
     }

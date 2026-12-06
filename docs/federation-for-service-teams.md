@@ -306,6 +306,7 @@ A client of a federated route sends the hash in place of the document:
 - `persistedQuery` must be an object with `version` 1 and a `sha256Hash` string, otherwise the answer is 400 `/problems/malformed_graphql_request`. A request may also carry `query`, but only the registered document itself: a different `query` beside a known hash answers 400 `/problems/malformed_graphql_request`.
 - On a `trustedDocumentsOnly` route, a request with an inline `query` and no hash answers 403 `/problems/trusted_document_required` and nothing is forwarded. In a batch, every operation follows these rules on its own.
 - Per-service GraphQL routes (not flagged `federated`) and GraphQL sockets keep refusing a persisted query with 400 `/problems/malformed_graphql_request`.
+- After a policy change that brings a new supergraph or adds or removes a trusted document, every gateway plans each registered document in the background (Story 8.2), so the first request of a hash is authorized without parsing the document. A document of one operation is planned for a request without `operationName` and for its operation name; a document of several operations is planned for each operation name. The plans go up to `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`; a document beyond it, or a batch of several hashes, is planned on its first request.
 
 Register a new version of an operation before the client that sends it is released, and remove the old one after no client sends it any more.
 
@@ -344,7 +345,7 @@ The compose profile `gateway` runs the federated graph end to end ([ADR 0034](ad
 
 | Service | Role |
 | --- | --- |
-| `iam-gateway` | authenticates, limits and authorizes `POST /graphql`, writes the supergraph it applied to `GATEWAY_SUPERGRAPH_FILE` (`/supergraph/supergraph.graphql`) and forwards allowed requests to `GATEWAY_ROUTER_URL` (`http://127.0.0.1:4000`) |
+| `iam-gateway` | authenticates, limits and authorizes `POST /graphql`, writes the supergraph it applied to `GATEWAY_SUPERGRAPH_FILE` (`/supergraph/supergraph.graphql`) and forwards allowed requests to `GATEWAY_ROUTER_URL` (`http://127.0.0.1:4000`); its readiness, and so its healthcheck, also requires the router to answer `GET /readiness` (`GATEWAY_ROUTER_READY_PATH`) with 2xx |
 | `federation-router` | Hive Router, built from `deploy/federation-router/Dockerfile` (the binary of the pinned upstream release on the service's distroless base, ADR 0034), configured by `deploy/federation-router/router.config.yaml`; it joins the network namespace of `iam-gateway` (`network_mode: service:iam-gateway`) and listens on `127.0.0.1:4000` there, publishes no port, and no other service reaches it |
 | `federation-supergraph-init` | a one-shot step that writes a placeholder file when none exists, because the router exits without a file; with the placeholder it starts unready (`GET /readiness` 503) and serves the first supergraph the gateway renames over it |
 | `federation-stub` | the stub subgraph `stub` (`config/federation/stub-subgraph.graphql`) at `http://federation-stub:8080/graphql` |
@@ -354,9 +355,11 @@ The volume `iam-gateway-supergraph` holds the supergraph file: read-write in `ia
 Start the services, then seed the graph as a platform administrator:
 
 ```bash
-make start-deps DEPS="iam-gateway federation-stub federation-router"
+docker compose --profile gateway up --detach iam-gateway federation-stub federation-router
 IAM_ADMIN_TOKEN=<administrator token> scripts/federation-seed.sh
 ```
+
+The healthcheck of `iam-gateway` follows its readiness, which also requires the router to answer `GET /readiness` with 2xx, and the router answers 503 until it has loaded a supergraph (Story 5.7 of issue #27). The gateway therefore turns healthy only once the seed has composed a supergraph and the router has loaded it, so start the services without waiting for their health: `make start-deps` waits for it and would stop before the seed. (`IAM_GATEWAY_HEALTHCHECK_PROBE=live` would let it wait for liveness only, but the plain `up --detach` keeps the default readiness check.)
 
 `scripts/federation-seed.sh` writes, through IAM's management API, the steps of [The requests, in order](#the-requests-in-order) for the local graph: the stub's SDL as the active GraphQL version of the service `stub`; the subgraph registrations of `iam` (`http://app:8081/api/graphql`) and `stub`, which compose the supergraph; the upstream `federation-router` of the reserved service `federation` with `forwardCredentials`, so that IAM receives the caller's token from the router and authenticates it again; the federated route `POST /graphql` of the host `localhost`; and the role `federation-reader` with `gql:stub:*`, assigned to the subject of the token. Each step that exists already is kept, so the script can run again. It reads:
 

@@ -45,6 +45,8 @@ mod gateway_rate_limit;
 #[cfg(test)]
 mod gateway_resilience;
 #[cfg(test)]
+mod gateway_router_readiness;
+#[cfg(test)]
 mod gateway_streams;
 #[cfg(test)]
 mod gateway_supergraph_file;

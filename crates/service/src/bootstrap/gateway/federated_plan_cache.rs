@@ -20,6 +20,10 @@
 //! A plan carries no decision, no grant and no catalogue mark that the key does not cover: the
 //! marks are resolved against the snapshot of each request (see
 //! [`FederatedAuthorizationPlan`]), so a change of policy or of a catalogue needs no invalidation.
+//!
+//! After a snapshot that changes the supergraph or the set of trusted documents, the task of
+//! [`precompute`] fills the cache with the plans of the trusted documents (Story 8.2), so that the
+//! first request of a registered hash finds its plan.
 
 use std::sync::Arc;
 
@@ -112,6 +116,11 @@ impl FederatedPlanCache for MokaFederatedPlanCache {
         found
     }
 
+    fn contains(&self, operations: &[GraphQlOperation], supergraph: &ChunkId) -> bool {
+        self.plans
+            .contains_key(&PlanKey::of(operations, supergraph))
+    }
+
     fn insert(
         &self,
         operations: &[GraphQlOperation],
@@ -170,6 +179,8 @@ fn operation_hash(operations: &[GraphQlOperation]) -> [u8; 32] {
 fn length(count: usize) -> [u8; 8] {
     u64::try_from(count).unwrap_or(u64::MAX).to_be_bytes()
 }
+
+pub mod precompute;
 
 #[cfg(test)]
 mod tests;

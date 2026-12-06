@@ -127,6 +127,10 @@ impl PolicySnapshot for SnapshotData {
         self.working.trusted_document(hash)
     }
 
+    fn trusted_documents(&self) -> Vec<(&DocumentHash, &str)> {
+        self.working.trusted_documents()
+    }
+
     fn supergraph(&self) -> Option<&PublishedSupergraph> {
         self.working.supergraph()
     }

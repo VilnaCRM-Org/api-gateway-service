@@ -185,3 +185,35 @@ fn an_unparsable_probe_address_fails_the_gateway_check_silently() {
     assert_eq!(output.stdout, Vec::<u8>::new());
     assert_eq!(output.stderr, Vec::<u8>::new());
 }
+
+#[test]
+fn the_ready_probe_of_the_gateway_mode_follows_readiness_not_liveness() {
+    let scratch = Scratch::new();
+    let (server, ports) = gateway(&scratch, &[]);
+    let listen = format!("127.0.0.1:{}", ports.probe);
+
+    let live = gateway_probe(&scratch, ports.probe);
+    let probe = |choice: &str| {
+        scratch
+            .run(
+                &["healthcheck", "--mode", "gateway", "--probe", choice],
+                &[("GATEWAY_PROBE_LISTEN", listen.as_str())],
+            )
+            .status
+            .code()
+    };
+    let ready = probe("ready");
+    let explicit_live = probe("live");
+    let unknown = probe("startup");
+    let finished = server.terminate();
+
+    assert_eq!(live, Some(0));
+    assert_eq!(explicit_live, Some(0));
+    assert_eq!(unknown, Some(2), "clap refuses an unknown probe");
+    assert_eq!(
+        ready,
+        Some(1),
+        "a gateway before its bootstrap is not ready"
+    );
+    assert_eq!(finished.code, Some(0));
+}

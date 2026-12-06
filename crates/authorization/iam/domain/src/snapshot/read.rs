@@ -100,6 +100,10 @@ pub trait PolicySnapshot: std::fmt::Debug + Send + Sync {
     /// gateway resolves a persisted-query hash without a database read.
     fn trusted_document(&self, hash: &DocumentHash) -> Option<&str>;
 
+    /// Every applied trusted document with its hash, in hash order: what a gateway precomputes
+    /// the plans of after a new supergraph or a new set of documents (Story 8.2 of issue #27).
+    fn trusted_documents(&self) -> Vec<(&DocumentHash, &str)>;
+
     /// The active supergraph, once its manifest and every chunk are applied and it hashes to the
     /// hash of its manifest (ADR 0034); none before IAM composed one.
     fn supergraph(&self) -> Option<&PublishedSupergraph>;

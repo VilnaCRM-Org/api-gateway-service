@@ -39,6 +39,7 @@ pub mod pipeline;
 pub mod policy;
 pub mod probe;
 pub mod readiness;
+pub mod router_readiness;
 pub mod shedding;
 pub mod streams;
 pub mod supergraph_file;

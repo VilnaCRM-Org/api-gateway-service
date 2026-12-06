@@ -18,22 +18,24 @@
 
 use std::sync::Arc;
 
-use iam_domain::DecisionReason;
+use iam_domain::{DecisionReason, PolicySnapshot, ServiceName};
 
 pub use self::plan::{FederatedAuthorizationPlan, FederatedPlanCache};
+pub use self::precompute::{Precomputed, operation_names};
 use super::{
     Authorization, GraphQlAuthorization, RequestAuthorizer, RouteRequest, TracedAuthorization,
     subject_of,
 };
 use crate::access_decision_service::AccessDecisionService;
 use crate::gateway::graphql_request::{
-    Analysis, AnalysisSchema, GraphQlOperation, GraphQlRequestAnalyzer,
+    Analysis, AnalysisSchema, Charge, GraphQlOperation, GraphQlRequestAnalyzer,
 };
 use crate::gateway::snapshot_reads::{FederatedTypeGraph, FederatedTypeGraphCache};
 use crate::iam_access_guard::{GraphQlOperationRequest, IamAccessGuard};
 use crate::principal::Principal;
 
 mod plan;
+mod precompute;
 
 /// Decides the requests of federated routes from the supergraph of the loaded snapshot.
 ///
@@ -46,7 +48,8 @@ mod plan;
 /// A request whose plan is cached skips the parse budget of its subject: it is neither analysed
 /// nor charged. That is intended, since the budget bounds the parsing a subject causes and a hit
 /// parses nothing; the plan was charged to the subject that missed. The grants are still checked
-/// on every request.
+/// on every request. A plan precomputed for a trusted document ([`Self::precompute`]) was charged
+/// to no subject at all.
 #[derive(Debug)]
 pub struct FederatedRequestAuthorizer {
     authorizer: Arc<RequestAuthorizer>,
@@ -137,17 +140,63 @@ impl FederatedRequestAuthorizer {
         if let Some(plan) = plans.and_then(|plans| plans.get(operations, graph.hash())) {
             return Ok(plan);
         }
-        let document = match analyzer.analyze_in(schema, subject, operations).await {
+        self.planned(
+            analyzer,
+            (schema, graph),
+            Charge::Subject(subject),
+            operations,
+        )
+        .await
+    }
+
+    /// The plan of the analysis of `operations` over `graph`, paid as `charge` tells, which is
+    /// then cached; a refused plan is cached too, a refused analysis never is.
+    async fn planned(
+        &self,
+        analyzer: &GraphQlRequestAnalyzer,
+        (schema, graph): (&AnalysisSchema, &FederatedTypeGraph),
+        charge: Charge<'_>,
+        operations: &[GraphQlOperation],
+    ) -> Planning {
+        let document = match analyzer.analyze_charged(schema, charge, operations).await {
             Analysis::Analyzed(document) => document,
             Analysis::Refused(reason) => return Err(Some(Authorization::Denied(reason).into())),
             Analysis::Unavailable => return Err(Some(Authorization::Unavailable.into())),
             Analysis::RateLimited => return Err(None),
         };
         let plan = Arc::new(FederatedAuthorizationPlan::of(graph, &document));
-        if let Some(plans) = plans {
+        if let Some(plans) = self.plans.as_deref() {
             plans.insert(operations, graph.hash(), Arc::clone(&plan));
         }
         Ok(plan)
+    }
+
+    /// Plans `operations` against the supergraph of `snapshot` and caches the plan, unless the
+    /// cache holds it already; the parse is charged to no subject and bypasses the document
+    /// cache.
+    pub async fn precompute(
+        &self,
+        snapshot: &Arc<dyn PolicySnapshot>,
+        operations: &[GraphQlOperation],
+    ) -> Precomputed {
+        let (Some(analyzer), Some(plans)) = (self.authorizer.graphql.get(), self.plans.as_deref())
+        else {
+            return Precomputed::Skipped;
+        };
+        let Some(graph) = self.graphs.read(snapshot.as_ref()) else {
+            return Precomputed::Skipped;
+        };
+        if plans.contains(operations, graph.hash()) {
+            return Precomputed::Cached;
+        }
+        let schema = AnalysisSchema::Supergraph {
+            service: ServiceName::federation().clone(),
+            graph: Arc::clone(&graph),
+        };
+        let planned = self
+            .planned(analyzer, (&schema, &graph), Charge::Background, operations)
+            .await;
+        planned.map_or(Precomputed::Refused, |_plan| Precomputed::Planned)
     }
 
     /// The schema the documents are analysed against, and the graph of the snapshot's supergraph;

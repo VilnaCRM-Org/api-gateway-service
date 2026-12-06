@@ -361,7 +361,10 @@ fn subject_of(principal: &Principal) -> SubjectRef {
 mod federated;
 mod graphql;
 
-pub use federated::{FederatedAuthorizationPlan, FederatedPlanCache, FederatedRequestAuthorizer};
+pub use federated::{
+    FederatedAuthorizationPlan, FederatedPlanCache, FederatedRequestAuthorizer, Precomputed,
+    operation_names,
+};
 pub use graphql::GraphQlAuthorization;
 
 #[cfg(test)]

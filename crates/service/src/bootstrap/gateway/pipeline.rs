@@ -408,6 +408,13 @@ impl Pipeline {
         self
     }
 
+    /// The authorizer of the federated routes, with the plan cache it keeps: the precompute of the
+    /// plans of trusted documents fills that cache (Story 8.2 of issue #27).
+    #[must_use]
+    pub fn federated_authorizer(&self) -> Arc<FederatedRequestAuthorizer> {
+        Arc::clone(&self.federated)
+    }
+
     /// The same pipeline that answers `GET` and `HEAD` of the merged `OpenAPI` document on the
     /// docs hosts of `docs` itself, after the freshness check and the per-IP guard and before the
     /// route lookup (ADR 0033). Only the public listener has one.

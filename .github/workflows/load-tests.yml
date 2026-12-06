@@ -84,6 +84,9 @@ jobs:
       STREAM_IDLE_TIMEOUT: 2s
       # The gateway reaches the stub upstream `load-stub` (service gateway-stub of the profile gateway) through this file.
       UPSTREAM_ENDPOINTS_HOST_FILE: ./config/upstream/gateway-load-endpoints.json
+      # No router sidecar in this stack until Story 6.2 adds it: the empty value names no router, so the readiness of
+      # the gateway (its compose healthcheck) needs only a fresh snapshot, as before Story 5.7 of issue #27.
+      IAM_GATEWAY_ROUTER_URL: ''
       # Without the development override (it would replace the image of `app` with the development build): every
       # compose call of the job runs the image under test from docker-compose.yml alone.
       COMPOSE_FILE: docker-compose.yml

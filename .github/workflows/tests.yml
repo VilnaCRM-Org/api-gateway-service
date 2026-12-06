@@ -132,6 +132,9 @@ jobs:
     timeout-minutes: 25
     env:
       GATEWAY_URL: http://localhost:8443
+      # The job starts no control plane, so the gateway has no snapshot and is never ready (Story 5.7 of issue #27):
+      # its compose healthcheck requests liveness (/ping) instead of readiness, which is all the e2e steps need.
+      IAM_GATEWAY_HEALTHCHECK_PROBE: live
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

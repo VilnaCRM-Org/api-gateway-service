@@ -15,6 +15,7 @@ mod endpoints;
 mod federated_plan_cache;
 mod proxy_protocol;
 mod rate_limit;
+mod router_ready_path;
 mod router_url;
 mod supergraph_file;
 
