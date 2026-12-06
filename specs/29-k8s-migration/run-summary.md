@@ -119,6 +119,14 @@ Counts after the round: 71 criteria (was 68), 76 tasks (was 76).
 | --- | --- | --- | --- |
 | 4818324619 (reply 4818346797) | `epics.md` (Story 5.4), `architecture.md`, `prd.md` | VALID | `MAX_ANCHORS` is 100 (`verify_security_audit_chain.rs`, `parse_anchors` in `dto.rs`), so the drill verifies in batches of at most 100. No on-demand anchoring exists, only the maintenance pass every `MAINTENANCE_INTERVAL`, so a planned restore waits for a pass and starts only when the pipeline holds an anchor of the chain head; an unplanned loss with unanchored growth ends 1 with `unanchored_gap` and an escalation for a signed-off risk decision. Head seq read through `recordsChecked` or the newest listed record; the drill's own audit-read records (`security_audit.list`, `read`, `verify`, each of which appends a chain record) are excluded from the gap. Four criteria extended or added |
 
+## Review round 5 (PR #31)
+
+Counts after the round: 72 criteria (was 71), 76 tasks (was 76).
+
+| Comment id | File | Verdict | What changed |
+| --- | --- | --- | --- |
+| 4818379729 (thread 4818324619) | `epics.md` (Story 5.4), `architecture.md`, `prd.md` | VALID | A rewrite that deletes the records after the newest anchor and resets the head verifies, so the drill never reports no gap on its own observation. It compares the restored head, without its own audit reads, with independent evidence of the pre-loss head: the pipeline anchors and the head recorded at a planned drill is new in this story and is stored with the external anchors. Missing records end the drill with `unanchored_gap`; no evidence records coverage `unknown`; both escalate for a signed-off risk decision. A recorded drill head confirms only a loss inside that drill's freeze; the debug-level `anchored_seq` line is not evidence. Criteria: no-evidence case added, no-gap case limited to a loss inside the recording drill's freeze An anchor never confirms a pre-loss head on its own, so after any write window coverage is `unknown`. |
+
 ## Artifact sha256 and sizes
 
 Recorded after the independent review. This file's own hash is not listed because it would change it.
@@ -127,7 +135,7 @@ Recorded after the independent review. This file's own hash is not listed becaus
 | --- | --- | --- |
 | `research.md` | a27e5ca6fc25739926f613d6ee14a9884ba937c82c580d9abd2d4f91a6e4a52c | 118 |
 | `product-brief.md` | 53433089c6d561517a2aec7065b5c500378eca8c44d87c02616757a2aa8e645c | 51 |
-| `prd.md` | 6a40bdbffa6c0cba644997df3cc527247873775a8ddb0810190d9dbea4a1562f | 79 |
-| `architecture.md` | 9777270062a3a6695e53283a40f7891c19b03742d442acf82670e4e2ae94a418 | 173 |
-| `epics.md` | 11abf898de20c08e77845772ca2074339558a0158b3b3e6a9efd2ee1c3a53cf5 | 522 |
-| `implementation-readiness.md` | 0fc3a39067e6c63210504d04b664f74cc8eecc3055f9026dbb71f5c0edfd6c6b | 126 |
+| `prd.md` | f22c9bb02a79bf1f0dc8b06ec18226136a7d51d1823b1321ac5b71e046c6366a | 79 |
+| `architecture.md` | 6a4238e9deb678ece575d91161e12527b1ad7f6ac5357cba73dc52c907b305d9 | 173 |
+| `epics.md` | 9fd20583a489b87024cfe19e977c86869ec6773fed685b7ce5c1cbd50d13d6f2 | 523 |
+| `implementation-readiness.md` | f2de95264731509074a77ed67041bc30865f031f3c2ef0afda040b0cef975e23 | 126 |
