@@ -4,7 +4,7 @@ Bundle: `specs/29-k8s-migration/`. Org source: `specs/issue-307-k8s-native-platf
 
 ## Reviewer
 
-Independent readiness review, 2026-12-06, by a Claude Opus 5.5 subagent that did not write the bundle. Inputs: the seven bundle files at commit `f48ca2d`, the code of `api-gateway-service` at that commit (Cargo manifests, `crates/`, `deploy/`, `docs/`, ADRs 0019 and 0028, `migrations/`, `protected-config.toml`, `.claude/rust-sdlc.yml`, the Makefile), the org bundle, the plugin planning contract (`rust-backend-sdlc` command `rs-sdlc-plan` and skill `bmad-autonomous-planning`) and the repository skill `bmad-autonomous-planning`. The review replaces the self-check of the worker session; the worker's earlier findings stay fixed and are not repeated here.
+Independent readiness review, 2026-12-06, by a reviewer subagent that did not write the bundle. Inputs: the seven bundle files at commit `f48ca2d`, the code of `api-gateway-service` at that commit (Cargo manifests, `crates/`, `deploy/`, `docs/`, ADRs 0019 and 0028, `migrations/`, `protected-config.toml`, `.claude/rust-sdlc.yml`, the Makefile), the org bundle, the plugin planning contract (`rust-backend-sdlc` command `rs-sdlc-plan` and skill `bmad-autonomous-planning`) and the repository skill `bmad-autonomous-planning`. The review replaces the self-check of the worker session; the worker's earlier findings stay fixed and are not repeated here.
 
 ## Claims verified against the code
 

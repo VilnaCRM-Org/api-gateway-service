@@ -13,7 +13,7 @@
 2. Evidence read from code: SQS use, TLS listener, PROXY v2, certificate reload, config gates, `iam-bootstrap`, metrics, migrations, deploy manifests, ADRs 0019, 0027 to 0031, Bats suites, `protected-config.toml`; the issue body through `gh api`.
 3. Wrote `research.md`, `product-brief.md`, `prd.md` (27 FR, 11 NFR), `architecture.md`, `epics.md` (4 epics, 23 stories, 72 tasks, 57 criteria at the worker's commit, 64 after the independent review), `implementation-readiness.md`, this file.
 4. Self-check loop of the plugin skill (round 1 found nothing structural; the content cross-check found the findings listed in `implementation-readiness.md`, fixed in round 2).
-5. Independent readiness review: done on 2026-12-06 by a Claude Opus 5.5 subagent that did not write the bundle. It verified the code claims, found 2 BLOCKING, 9 MAJOR and 7 MINOR findings, fixed all but two accepted MINOR ones in the bundle files, auto-answered Q-2 (decision D-1, overridable) and listed 14 findings for the org epics (`implementation-readiness.md`). Verdict: ready.
+5. Independent readiness review: done on 2026-12-06 by a reviewer subagent that did not write the bundle. It verified the code claims, found 2 BLOCKING, 9 MAJOR and 7 MINOR findings, fixed all but two accepted MINOR ones in the bundle files, auto-answered Q-2 (decision D-1, overridable) and listed 14 findings for the org epics (`implementation-readiness.md`). Verdict: ready.
 
 ## Assumptions
 
@@ -25,7 +25,7 @@
 > Assumption: dead letters stay in PostgreSQL (Q-5); route files move to the user-service repository (Q-4).
 > Assumption: Epic 5 stories stay repo-local and independent, because ids ascend and cannot depend on later 16.x stories.
 > Assumption: where the gateway's cost differs from the org estimate (org E16 37 days, plan Epic 16 48, plus 11 days of E5, E25 and E26 slices) the delta is recorded per story and escalated to the org plan.
-> Assumption: the commit message trailer follows the brief (Claude Opus 5.5) over the generic attribution reminder.
+> Assumption: the commit message carries the session's attribution trailers.
 
 ## Skill triage
 
@@ -86,4 +86,4 @@ Recorded after the independent review. This file's own hash is not listed becaus
 | `prd.md` | 5983f14d48801e57653345ce9f84ed341878ef5dc25f0dc18141fde64d93e590 | 79 |
 | `architecture.md` | dff531839f61896398ad836e130e470e795d25e65c082edfa90522777de31429 | 173 |
 | `epics.md` | 4ec9cea5e15d23990a674cf45ce6e11238380907312c7b59297830aadaafa614 | 512 |
-| `implementation-readiness.md` | 6aa2908167aedafee44a82f25b1f4be332a46cef4bcc20713a8b2dc7d438c746 | 126 |
+| `implementation-readiness.md` | c532cd4e493dc4343d919271c8cb88df0e1c835d0c49135ed13b6b5272995c12 | 126 |
