@@ -35,6 +35,7 @@ pub struct GatewaySnapshot {
     user_cutoffs: Vec<UserRevocationState>,
     global_cutoff: Option<GlobalRevocationState>,
     supergraph: Option<iam_domain::PublishedSupergraph>,
+    subgraph_bindings: BTreeMap<String, iam_domain::SubgraphBinding>,
     trusted_documents: BTreeMap<iam_domain::DocumentHash, String>,
 }
 
@@ -57,6 +58,7 @@ impl GatewaySnapshot {
             user_cutoffs: Vec::new(),
             global_cutoff: None,
             supergraph: None,
+            subgraph_bindings: BTreeMap::new(),
             trusted_documents: BTreeMap::new(),
         }
     }
@@ -129,6 +131,18 @@ impl GatewaySnapshot {
     #[must_use]
     pub fn with_supergraph(mut self, supergraph: iam_domain::PublishedSupergraph) -> Self {
         self.supergraph = Some(supergraph);
+        self
+    }
+
+    /// The same snapshot whose supergraph manifest also binds the graph whose `join__Graph` value
+    /// is `graph` to `binding`; like a real snapshot, it reads as unbound without a supergraph.
+    #[must_use]
+    pub fn with_subgraph_binding(
+        mut self,
+        graph: &str,
+        binding: iam_domain::SubgraphBinding,
+    ) -> Self {
+        self.subgraph_bindings.insert(graph.to_owned(), binding);
         self
     }
 
@@ -280,8 +294,9 @@ impl PolicySnapshot for GatewaySnapshot {
         self.supergraph.as_ref()
     }
 
-    fn subgraph_binding(&self, _graph: &str) -> Option<&iam_domain::SubgraphBinding> {
-        None
+    fn subgraph_binding(&self, graph: &str) -> Option<&iam_domain::SubgraphBinding> {
+        self.supergraph.as_ref()?;
+        self.subgraph_bindings.get(graph)
     }
 
     fn session_revoked(&self, session: &SessionId) -> bool {

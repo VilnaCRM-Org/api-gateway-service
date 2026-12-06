@@ -58,6 +58,7 @@ use tower::ServiceExt as _;
 
 use super::{GOOD, HARD_BOUND, HOST, NOW, OTHER, REVOKED, ROLE, USER, at, verifier};
 
+mod bypass;
 mod compression;
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
@@ -298,17 +299,17 @@ fn gateway_over(
         capacity_bytes: 1 << 20,
         time_to_idle: Duration::from_mins(1),
     }));
-    gateway_with(state, forwarder, budget, cache, None)
+    gateway_with(state, forwarder, budget, cache, |pipeline| pipeline)
 }
 
-/// [`gateway_over`] analysing through `cache` and keeping the plans of federated operations in
-/// `plans`, when given.
+/// [`gateway_over`] analysing through `cache`, with the pipeline changed by `configure`: to keep
+/// the plans of federated operations, or to turn the router bypass off.
 fn gateway_with(
     state: GatewaySnapshot,
     forwarder: Arc<Forwarder>,
     budget: ParseBudgetSettings,
     cache: Arc<dyn DocumentCache>,
-    plans: Option<Arc<dyn FederatedPlanCache>>,
+    configure: impl FnOnce(Pipeline) -> Pipeline,
 ) -> Gateway {
     let view = Arc::new(CountingPolicyView::serving(state));
     let boot = Arc::new(FakeBootClock::starting_at(BootInstant::from_elapsed(
@@ -345,11 +346,10 @@ fn gateway_with(
         },
         Arc::clone(&clock),
     );
-    let mut pipeline = Pipeline::new(policy, freshness, tokens, Arc::new(authorizer), forwarder)
-        .with_streams(streams);
-    if let Some(plans) = plans {
-        pipeline = pipeline.with_federated_plans(plans);
-    }
+    let pipeline = configure(
+        Pipeline::new(policy, freshness, tokens, Arc::new(authorizer), forwarder)
+            .with_streams(streams),
+    );
     Gateway {
         federated: pipeline.federated_authorizer(),
         router: router(pipeline),
@@ -709,12 +709,13 @@ fn planned(
     plans: &Arc<MokaFederatedPlanCache>,
 ) -> (Gateway, Arc<CountedDocuments>) {
     let documents = Arc::new(CountedDocuments::new());
+    let plans: Arc<dyn FederatedPlanCache> = Arc::<MokaFederatedPlanCache>::clone(plans);
     let gateway = gateway_with(
         snapshot(Some((hash, STUB_AND_IAM))),
         forwarder(Some(router)),
         ParseBudgetSettings::default(),
         Arc::<CountedDocuments>::clone(&documents),
-        Some(Arc::<MokaFederatedPlanCache>::clone(plans)),
+        |pipeline| pipeline.with_federated_plans(plans),
     );
     (gateway, documents)
 }

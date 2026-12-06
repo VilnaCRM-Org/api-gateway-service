@@ -54,6 +54,7 @@ pub struct UpstreamTarget {
     concurrency_limit: u32,
     retry_budget_percent: u8,
     outlier_threshold: u32,
+    bypass: bool,
 }
 
 impl UpstreamTarget {
@@ -79,6 +80,7 @@ impl UpstreamTarget {
             concurrency_limit: DEFAULT_CONCURRENCY_LIMIT,
             retry_budget_percent: DEFAULT_RETRY_BUDGET_PERCENT,
             outlier_threshold: DEFAULT_OUTLIER_THRESHOLD,
+            bypass: false,
         }
     }
 
@@ -172,10 +174,34 @@ impl UpstreamTarget {
     }
 
     /// Whether the route is the federated GraphQL endpoint, whose requests go to the local router
-    /// instead of the endpoints of the upstream's Service (Story 5.4 of issue #27).
+    /// instead of the endpoints of the upstream's Service (Story 5.4 of issue #27), unless they
+    /// bypass it ([`Self::bypasses_router`]).
     #[must_use]
     pub const fn federated(&self) -> bool {
         self.flags.federated()
+    }
+
+    /// The same target sent to the endpoints of its upstream's Service although its route is
+    /// federated: the operation is one that a single subgraph answers alone, and the upstream is
+    /// the one the subgraph is bound to (Story 8.6 of issue #27). It keeps the flags of its route,
+    /// so it is still a federated request in every other respect.
+    #[must_use]
+    pub const fn bypassing_router(mut self) -> Self {
+        self.bypass = true;
+        self
+    }
+
+    /// Whether the target is a federated request that goes to the subgraph bound upstream instead
+    /// of the router (Story 8.6 of issue #27).
+    #[must_use]
+    pub const fn bypasses_router(&self) -> bool {
+        self.flags.federated() && self.bypass
+    }
+
+    /// Whether the target goes to the local router: a federated request that does not bypass it.
+    #[must_use]
+    pub const fn via_router(&self) -> bool {
+        self.flags.federated() && !self.bypass
     }
 
     /// Which failed requests the route retries.

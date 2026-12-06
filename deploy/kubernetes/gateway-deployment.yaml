@@ -150,6 +150,15 @@ spec:
                 secretKeyRef:
                   name: iam-valkey
                   key: url
+            # The federation router sidecar (ADR 0034, Story 9.1 of issue #27): the gateway writes the supergraph it
+            # applied to the shared volume, forwards authorized federated requests to the router over the loopback,
+            # and its startup and readiness probes also require the router's readiness route (Story 5.7).
+            - name: GATEWAY_SUPERGRAPH_FILE
+              value: /supergraph/supergraph.graphql
+            - name: GATEWAY_ROUTER_URL
+              value: http://127.0.0.1:4000
+            - name: GATEWAY_ROUTER_READY_PATH
+              value: /readiness
           resources:
             requests:
               cpu: '1'
@@ -193,6 +202,87 @@ spec:
             - name: kafka-ca
               mountPath: /etc/service/kafka-ca
               readOnly: true
+            # Read-write: the gateway writes GATEWAY_SUPERGRAPH_FILE here (a temporary file renamed over it).
+            - name: supergraph
+              mountPath: /supergraph
+      # The Hive Router sidecar of this gateway (ADR 0034, Story 9.1 of issue #27). Init containers run in order:
+      # supergraph-placeholder writes a placeholder once, because the router exits when its supergraph file does not
+      # exist at start; federation-router is a native sidecar (restartPolicy: Always, Kubernetes 1.29 or later), so it
+      # starts before the gateway container, is restarted whenever it exits and stops after the gateway. It listens
+      # on 127.0.0.1:4000 only (ConfigMap federation-router): no container port, no Service and no NetworkPolicy
+      # ingress reaches it. The kubelet probes the pod IP, which a loopback listener never answers, so the router has
+      # no probes of its own: the gateway's startupProbe and readinessProbe require the router's GET /readiness over
+      # the loopback (GATEWAY_ROUTER_READY_PATH, Story 5.7), which keeps a pod whose router has no supergraph, or is
+      # down, out of rotation; an exited router is restarted by restartPolicy: Always (docs/operations.md).
+      initContainers:
+        - name: supergraph-placeholder
+          image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+          imagePullPolicy: IfNotPresent
+          # A placeholder that is not a supergraph, written only when no file exists: the router starts unready (503)
+          # and serves the first supergraph that the gateway renames over it. The same step as the compose service
+          # federation-supergraph-init.
+          command:
+            - python
+            - -c
+            - |
+              import os
+              try:
+                  fd = os.open('/supergraph/supergraph.graphql', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+              except FileExistsError:
+                  raise SystemExit(0)
+              os.write(fd, b'# placeholder: the gateway has not written a supergraph yet\n')
+              os.close(fd)
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: supergraph
+              mountPath: /supergraph
+        - name: federation-router
+          # deploy/federation-router/Dockerfile (the pinned upstream router binary on the service's distroless base,
+          # Story 5.6), published with the release version of the service image above and pinned to the digest that
+          # the publication reports, like the service image (docs/operations.md).
+          image: ghcr.io/vilnacrm-org/api-gateway-service-federation-router:0.1.0
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          # Provisional (spike: 8 to 23 MiB with a small supergraph); Stories 9.4 and 9.5 measure and size it. The CPU
+          # limit bounds the router's HTTP workers (`http.workers: container`), one per CPU of the limit, as the
+          # compose service's `cpus: 1`.
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+            limits:
+              cpu: '1'
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: federation-router-config
+              mountPath: /app/router.config.yaml
+              subPath: router.config.yaml
+              readOnly: true
+            # Read-only: the router only polls the file that the gateway writes.
+            - name: supergraph
+              mountPath: /supergraph
+              readOnly: true
       volumes:
         - name: tls
           secret:
@@ -203,3 +293,13 @@ spec:
         - name: kafka-ca
           secret:
             secretName: iam-cluster-ca-cert
+        - name: federation-router-config
+          configMap:
+            name: federation-router
+        # The supergraph file the gateway writes and its router polls; in memory, like the compose tmpfs volume, and
+        # counted against the pod's memory. ADR 0034 bounds a supergraph to 8 MiB, so 32Mi leaves room for the
+        # temporary file of a rename.
+        - name: supergraph
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi

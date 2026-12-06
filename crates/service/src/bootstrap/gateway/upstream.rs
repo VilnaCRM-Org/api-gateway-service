@@ -41,6 +41,13 @@
 //!   accepts, so the router spends no CPU on compression and the gateway compresses the response
 //!   once, at the edge.
 //!
+//! What it adds in Story 8.6 of issue #27:
+//!
+//! - a request of a federated route that bypasses the router (an operation that one subgraph
+//!   answers alone) goes to the endpoints of the Service of the upstream that subgraph is bound
+//!   to, over that upstream's protocol, like the request of any other route; it still asks for
+//!   `Accept-Encoding: identity`.
+//!
 //! What it adds in Story 5.7 of issue #27:
 //!
 //! - [`HyperUpstreamForwarder::router_ready`] asks the router for its readiness over the same
@@ -372,10 +379,10 @@ impl HyperUpstreamForwarder {
         readiness::router_ready(self, path).await
     }
 
-    /// The endpoints offered to the requests of `target`: the router for a federated route, the
-    /// endpoints of the upstream's Service for any other.
+    /// The endpoints offered to the requests of `target`: the router for a federated route that
+    /// does not bypass it, the endpoints of the upstream's Service for any other.
     fn offered(&self, target: &UpstreamTarget) -> Vec<UpstreamEndpoint> {
-        if target.federated() {
+        if target.via_router() {
             return self.router.iter().cloned().collect();
         }
         self.endpoints.offered(target.service())
@@ -658,9 +665,10 @@ fn build_client(key: ClientKey) -> UpstreamClient {
 }
 
 /// The protocol spoken to the endpoints of `target`: HTTP/1.1 with keep-alive to the router of a
-/// federated route, whatever its upstream names, and the upstream's protocol otherwise.
+/// federated route, whatever its upstream names, and the upstream's protocol otherwise, also to
+/// the subgraph upstream of a request that bypasses the router.
 const fn protocol_of(target: &UpstreamTarget) -> UpstreamProtocol {
-    if target.federated() {
+    if target.via_router() {
         UpstreamProtocol::Http1
     } else {
         target.protocol()
@@ -684,7 +692,8 @@ fn declared_above(headers: &HeaderMap, limit: u64) -> bool {
 
 impl Template {
     /// The request of `parts` as the attempts send it: the protocol version of the upstream and no
-    /// hop-by-hop headers; a federated request asks for an uncompressed response.
+    /// hop-by-hop headers; a federated request, also one that bypasses the router, asks for an
+    /// uncompressed response.
     fn of(parts: Parts, target: &UpstreamTarget) -> Self {
         let mut headers = parts.headers;
         strip_fixed_hop_by_hop(&mut headers);

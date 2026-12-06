@@ -11,6 +11,7 @@ mod iam_bootstrap;
 mod iam_bulk_operations;
 mod iam_gateway_docs;
 mod iam_gateway_federation;
+mod iam_gateway_federation_stack;
 mod iam_gateway_proxy;
 mod iam_gateway_streams;
 mod iam_graphql_activation;

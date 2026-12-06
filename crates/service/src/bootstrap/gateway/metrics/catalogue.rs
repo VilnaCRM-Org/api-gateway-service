@@ -139,7 +139,7 @@ pub const BUCKETS: [f64; 17] = [
 /// Those of NFR-27, the compression counter of the merged `OpenAPI` document (FR-27 of issue #27),
 /// the supergraph file of the router sidecar and the federated plan cache (Stories 3.9 and 8.1 of
 /// issue #27).
-pub static CATALOGUE: [Spec; 32] = [
+pub static CATALOGUE: [Spec; 33] = [
     histogram(
         "gateway_residence_seconds",
         "Time a request spends in the gateway itself: accept to upstream write, plus upstream first byte to last client byte.",
@@ -284,6 +284,13 @@ pub static CATALOGUE: [Spec; 32] = [
         Plane::Gateway,
         None,
         &[],
+    ),
+    counter(
+        "iam_gateway_federated_requests_total",
+        "Forwarded requests of the federated routes, by the path they took: router or bypass.",
+        Plane::Gateway,
+        None,
+        &["path"],
     ),
     gauge(
         "outbox_oldest_unpublished_seconds",

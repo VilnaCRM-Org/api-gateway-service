@@ -740,6 +740,25 @@ fn the_compression_min_bytes_flag_is_bound_to_its_variable_and_hides_its_value()
 }
 
 #[test]
+fn the_federation_bypass_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_federation_bypass")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_FEDERATION_BYPASS");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-federation-bypass", "false"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(args.gateway_federation_bypass.as_deref(), Some("false"));
+}
+
+#[test]
 fn the_router_url_flag_is_bound_to_its_variable_and_hides_its_value() {
     let command = Cli::command();
     let gateway = command.find_subcommand("gateway").unwrap();

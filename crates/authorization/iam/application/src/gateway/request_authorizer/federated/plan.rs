@@ -16,6 +16,10 @@
 //! and the first request on a newer snapshot resolves the marks again. A held snapshot is never
 //! kept alive, and its allocation is never reused while the plan points at it, so a newer snapshot
 //! can never be taken for the held one.
+//!
+//! A plan also says whether one subgraph can answer the operation without the router (Story 8.5):
+//! the owner is decided with the plan, and its binding to a gateway upstream is read from the
+//! snapshot of each request, because a binding can change without a new supergraph ([`bypass`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLock, Weak};
@@ -25,9 +29,13 @@ use iam_domain::{
     PermissionFlags, PermissionKey, PolicySnapshot, RequiredKey, ServiceName,
 };
 
+use self::bypass::BypassOwner;
+pub use self::bypass::BypassTarget;
 use super::super::graphql::ROOT_TYPES;
 use crate::gateway::graphql_request::GraphQlOperation;
 use crate::gateway::snapshot_reads::{FederatedField, FederatedTypeGraph, entry_flags};
+
+mod bypass;
 
 /// The plans of the federated operations, by operation and supergraph hash.
 ///
@@ -65,6 +73,7 @@ pub trait FederatedPlanCache: std::fmt::Debug + Send + Sync {
 #[derive(Debug)]
 pub struct FederatedAuthorizationPlan {
     planned: Option<Planned>,
+    bypass: Option<BypassOwner>,
     resolved: RwLock<Option<Resolved>>,
 }
 
@@ -145,8 +154,13 @@ impl FederatedAuthorizationPlan {
     /// The plan of `document`, analysed against `graph`.
     #[must_use]
     pub fn of(graph: &FederatedTypeGraph, document: &AnalyzedDocument) -> Self {
+        let planned = Planned::of(graph, document);
+        let bypass = planned
+            .as_ref()
+            .and_then(|_planned| BypassOwner::of(graph, document));
         Self {
-            planned: Planned::of(graph, document),
+            planned,
+            bypass,
             resolved: RwLock::new(None),
         }
     }
@@ -171,6 +185,23 @@ impl FederatedAuthorizationPlan {
         self.planned
             .as_ref()
             .map_or(&[], |planned| planned.iam_roots.as_slice())
+    }
+
+    /// The subgraph that can answer every request with this plan alone, without the router; none
+    /// for a refused plan and whenever the router is needed. It depends on the supergraph alone.
+    #[must_use]
+    pub fn bypass_owner(&self) -> Option<&ServiceName> {
+        self.bypass.as_ref().map(BypassOwner::owner)
+    }
+
+    /// The bypass target of a request on `snapshot`: the [`Self::bypass_owner`] with the upstream
+    /// and the path that the supergraph manifest of `snapshot` binds it to; none when the plan has
+    /// no bypass owner, the owner is unbound or `snapshot` holds another supergraph. The binding
+    /// is read on every call and never kept, because a binding can change without a new
+    /// supergraph hash and so without a new plan. Deciding only: forwarding is Story 8.6.
+    #[must_use]
+    pub fn bypass_target(&self, snapshot: &dyn PolicySnapshot) -> Option<BypassTarget> {
+        self.bypass.as_ref()?.target(snapshot)
     }
 
     /// The number of catalogue entries the plan reads the marks of: per selected coordinate, one
@@ -198,6 +229,7 @@ impl FederatedAuthorizationPlan {
         self.planned
             .as_ref()
             .map_or(0, Planned::weight)
+            .saturating_add(self.bypass.as_ref().map_or(0, BypassOwner::weight))
             .saturating_add(size_of::<Self>())
     }
 

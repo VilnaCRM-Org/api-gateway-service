@@ -154,6 +154,65 @@ jobs:
       - if: ${{ failure() }}
         run: docker compose --profile gateway logs --no-color
 
+  # Story 6.1 of issue #27: the federated endpoint end to end. The stack runs the image under test: the control plane
+  # `app`, the gateway with its Hive Router sidecar and the stub subgraph, seeded by scripts/federation-seed.sh; the
+  # suite runs only the features tagged @federation (the job End-to-end tests leaves them out) and talks to the stack
+  # over HTTP.
+  federation-e2e-tests:
+    name: Federation end-to-end tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      APP_IMAGE: service-under-test:prod
+      BUILD_IMAGE: '0'
+      # PLAINTEXT Kafka of the compose broker is accepted only with APP_ENV dev or test (the gateway service sets dev).
+      APP_ENV: test
+      GATEWAY_URL: http://localhost:8443
+      IAM_URL: http://localhost:8081
+      # The host of the seeded IAM routes; the federated route of the seed lives on the host localhost.
+      FEDERATION_IAM_HOST: iam.federation.test
+      # Without the development override (it would replace the image of `app` with the development build): every
+      # compose call of the job, those of the seed and of the scenarios included, runs docker-compose.yml alone.
+      COMPOSE_FILE: docker-compose.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No Rust cache: this job builds the image under test, and a restored cache could poison it (zizmor
+      # cache-poisoning), so the suite is compiled from scratch.
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: sqlx-cli@0.9.0
+          fallback: cargo-binstall
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: prod
+          load: true
+          tags: ${{ env.APP_IMAGE }}
+          cache-from: type=gha,scope=prod-image
+      # The suite is built before the tokens are made: a token lives 15 minutes.
+      - run: make e2e-tests E2E_CMD="cargo test --locked -p e2e-tests --test e2e --no-run"
+      - run: scripts/ci/federation-e2e-env.sh >> "$GITHUB_ENV"
+      # The control plane and the stub first: the gateway bootstraps its snapshot from the state topic, and its
+      # readiness (the compose healthcheck, Story 5.7) needs the supergraph that the seed composes and the router loads.
+      - run: make start-deps DEPS="app valkey loki federation-stub"
+      - run: docker compose exec -T app /app/service iam-bootstrap --admin-service "$IAM_BOOTSTRAP_ADMIN" --iam-host "$FEDERATION_IAM_HOST"
+      - run: scripts/federation-seed.sh
+      # Waits until the gateway is ready: a fresh snapshot, the supergraph written and loaded by its router.
+      - run: make start-deps DEPS="iam-gateway federation-router"
+      # Fresh tokens with the same key, then only the features tagged @federation.
+      - run: scripts/ci/federation-e2e-env.sh >> "$GITHUB_ENV"
+      - run: make e2e-tests E2E_CMD="cargo test --locked -p e2e-tests --test e2e -- --tags @federation"
+      - if: ${{ failure() }}
+        run: docker compose --profile gateway logs --no-color
+
   mutation-plan:
     name: Mutation plan
     needs: changes

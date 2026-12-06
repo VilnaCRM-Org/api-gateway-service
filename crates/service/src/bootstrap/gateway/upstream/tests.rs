@@ -716,3 +716,24 @@ fn a_request_of_another_route_keeps_the_encodings_of_the_client() {
 
     assert_eq!(template.headers[ACCEPT_ENCODING], "br");
 }
+
+// Story 8.6 of issue #27: a request that bypasses the router goes to its upstream like any other.
+
+#[test]
+fn a_request_that_bypasses_the_router_is_offered_its_service_in_its_protocol_and_asks_for_identity()
+{
+    let router: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+    let forwarder = forwarder_over(vec![endpoint("10.0.0.7", 8080)]).with_router(Some(router));
+    let bypassing = federated_target(UpstreamProtocol::H2c).bypassing_router();
+    let request = axum::http::Request::post("/graphql")
+        .header(ACCEPT_ENCODING, "br")
+        .body(Body::empty())
+        .unwrap();
+
+    let template = template_of(request, &bypassing);
+
+    assert_eq!(forwarder.offered(&bypassing), [endpoint("10.0.0.7", 8080)]);
+    assert_eq!(protocol_of(&bypassing), UpstreamProtocol::H2c);
+    assert_eq!(template.version, Version::HTTP_2);
+    assert_eq!(template.headers[ACCEPT_ENCODING], "identity");
+}

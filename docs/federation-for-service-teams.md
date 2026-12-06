@@ -35,7 +35,7 @@ Issue #27 delivers the federated graph in stories. The IAM side, which is everyt
 | Federated subscriptions | not served: refused 403 `unknown_operation` (Story 5.4) |
 | Persisted-query hashes and the refusal of inline documents on `trustedDocumentsOnly` routes | available on federated routes (Story 7.5; see [Trusted documents](#trusted-documents)) |
 | Authorization plan cache and edge compression of federated responses | available (Stories 8.1 and 8.8) |
-| Router bypass | planned: Story 8.6 |
+| Router bypass | available (Stories 8.5 and 8.6): single-operation requests that one bound subgraph answers alone go straight to its upstream; `GATEWAY_FEDERATION_BYPASS=false` turns it off |
 | Router-to-subgraph pooling and `trafficDistribution: PreferClose` on IAM's own Service | planned: Story 9.3 |
 
 ## What a service exposes
@@ -322,6 +322,7 @@ These rules are the owner's decision D8 for the federated graph. The router plan
 - Keep entity chains to at most two levels. An operation should reach every field with at most two successive entity fetches after the root fetch; design the schema so that a common query does not hop from subgraph to subgraph and back.
 - Put `@key` on ids. Key entities by their identifier (`@key(fields: "id")`), a field the data source looks up directly, not by a compound or computed field set.
 - Use persisted operations. Register the frontend's operations as trusted documents and send their hashes (Story 7.5), so that the set of plans is small, known in advance and precomputed (Story 8.2).
+- Let one subgraph answer what it can alone. An operation whose every selected field belongs to one subgraph alone, on types that no other subgraph defines, without `@requires`, `@provides`, `@external` or `@override`, and that is neither introspection nor a subscription, can skip the router once the registration binds the subgraph to a gateway upstream (`upstreamId` and `path`): the gateway decides it with the plan of the operation (Story 8.5) and forwards it directly (Story 8.6): your upstream receives the authorized body at the bound `path` with the principal headers `x-iam-*`, `x-request-id`, `Accept-Encoding: identity` and, only when the upstream has `forwardCredentials`, the caller's `Authorization`, and its answer reaches the client unchanged. A batch always goes through the router, and so does every operation while `GATEWAY_FEDERATION_BYPASS` is `false` or when the binding names an upstream the gateway does not know. A field that returns an entity another subgraph also defines keeps the operation on the router.
 - Keep subgraph calls in the zone. Set `trafficDistribution: PreferClose` on the subgraph's Kubernetes Service, so that the router's calls go to subgraph pods in its own zone:
 
 ```yaml
@@ -378,6 +379,26 @@ Then a federated query that joins both subgraphs answers 200:
 curl -s http://localhost:${GATEWAY_PORT:-8443}/graphql -H 'Content-Type: application/json' \
   -H "Authorization: Bearer <administrator token>" --data '{"query": "{ projects { name ownerRole { name } } }"}'
 ```
+
+The feature `features/iam_gateway_federation_stack.feature` proves this flow end to end against the seeded stack (Story 6.1 of issue #27): the joined query answers 200 without errors; a request without a token, or with a token whose session IAM revoked, is refused 401 `application/problem+json` and never reaches the stub (its call counter `GET /calls` stays unchanged); a token without `gql:stub:Project.name` is refused 403 with no data; an SDL of the stub that does not compose is refused 422 with the composition error and the hash of `iam_gateway_supergraph_info` on the gateway's `/metrics` stays as it was; and `GET /ping` answers 200. Its scenarios are tagged `@federation`, which the default end-to-end run leaves out because it starts no stack; select them with `--tags @federation`:
+
+```bash
+make e2e-tests E2E_CMD="cargo test --locked -p e2e-tests --test e2e -- --tags @federation"
+```
+
+The suite then sends every request over the network and reads:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `IAM_URL` | `http://localhost:8081` | the management API of `app` |
+| `GATEWAY_URL` | `http://localhost:8443` | the public listener of `iam-gateway` |
+| `FEDERATION_STUB_EXEC` | `docker compose exec -T federation-stub` | the command, split at spaces and run from the repository root, that runs a program in the stub's container; the stub's counter and the gateway's probe listener (`/ping`, `/metrics`) publish no port, so they are read from there |
+| `IAM_ADMIN_TOKEN` | none (required) | a platform administrator, for the revocation and the activation |
+| `FEDERATION_READER_TOKEN` | none (required) | a `ROLE_USER` token of the user of `FEDERATION_READER_SUBJECT` that the seed made the reader |
+| `FEDERATION_REVOCABLE_TOKEN` | none (required) | a token of the same user in a session of its own, which a scenario revokes, so it is minted again for every run |
+| `FEDERATION_NO_KEYS_TOKEN` | none (required) | a subject that holds none of the stub's keys |
+
+The job `federation-e2e-tests` of `tests.yml` runs them on the image under test: it builds the suite, makes a key pair and the tokens with `scripts/ci/federation-e2e-env.sh`, starts `app`, `valkey`, `loki` and `federation-stub`, bootstraps the administrator, runs the seed with `FEDERATION_READER_SUBJECT` set to the reader, starts `iam-gateway` and `federation-router` and waits for the readiness of the gateway, then mints the tokens again with the same key (a token lives 15 minutes) and runs the scenarios.
 
 ## Known limitations
 

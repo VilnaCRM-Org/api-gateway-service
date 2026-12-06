@@ -17,14 +17,15 @@ use iam_domain::{
 
 mod supergraph_reader;
 
-/// What the supergraph says about one field: the type it returns, as written (`[Project!]!`), and
-/// the subgraphs that resolve it, in name order.
+/// What the supergraph says about one field: the type it returns, as written (`[Project!]!`), the
+/// subgraphs that resolve it, in name order, and whether the router plans it across graphs.
 ///
 /// Fields share the text of equal return types and the list of equal owner sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FederatedField {
     return_type: Arc<str>,
     owners: Arc<[ServiceName]>,
+    federation_hints: bool,
 }
 
 impl FederatedField {
@@ -40,6 +41,14 @@ impl FederatedField {
     #[must_use]
     pub fn owners(&self) -> &[ServiceName] {
         &self.owners
+    }
+
+    /// Whether one of its `@join__field` directives carries `requires`, `provides`, `external`,
+    /// `override`, `overrideLabel` or `usedOverridden`: the router may then fetch from, or for,
+    /// another graph than its owners (Story 8.5 of issue #27).
+    #[must_use]
+    pub const fn has_federation_hints(&self) -> bool {
+        self.federation_hints
     }
 }
 

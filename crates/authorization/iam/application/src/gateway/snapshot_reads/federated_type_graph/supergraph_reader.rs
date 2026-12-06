@@ -33,6 +33,18 @@ const FIELD_DIRECTIVE: &str = "join__field";
 /// The arguments of [`FIELD_DIRECTIVE`] that mark a graph that does not resolve the field.
 const NOT_RESOLVED_HERE: [&str; 2] = ["external", "usedOverridden"];
 
+/// The arguments of [`FIELD_DIRECTIVE`] that make the router plan a field across graphs: a field
+/// that needs fields of another graph, provides or overrides fields of another graph, or that a
+/// graph declares without resolving it.
+const FEDERATION_HINTS: [&str; 6] = [
+    "requires",
+    "provides",
+    "external",
+    "override",
+    "overrideLabel",
+    "usedOverridden",
+];
+
 /// A shared list of subgraphs in name order.
 type Owners = Arc<[ServiceName]>;
 
@@ -183,6 +195,18 @@ fn names_field_graphs(directives: &[Positioned<ConstDirective>]) -> bool {
     })
 }
 
+/// Whether one of the directives is a `@join__field` with an argument of [`FEDERATION_HINTS`].
+fn carries_federation_hints(directives: &[Positioned<ConstDirective>]) -> bool {
+    directives
+        .iter()
+        .filter(|directive| directive.node.name.node.as_str() == FIELD_DIRECTIVE)
+        .any(|directive| {
+            FEDERATION_HINTS
+                .iter()
+                .any(|name| directive.node.get_argument(name).is_some())
+        })
+}
+
 /// Shares equal owner sets and equal return-type texts.
 #[derive(Default)]
 struct Interner {
@@ -279,6 +303,7 @@ impl<'a> Reader<'a> {
         let federated = FederatedField {
             return_type: self.interner.text(node.ty.node.to_string()),
             owners,
+            federation_hints: carries_federation_hints(&node.directives),
         };
         self.federated.insert(coordinate.clone(), federated);
         self.fields.push((

@@ -52,7 +52,9 @@
 //! `anonymous` does not lift authentication on it. It opens no stream, because no open federated
 //! operation could be decided again after a revocation: a federated subscription and a route also
 //! flagged `streaming` are refused 403 `unknown_operation`, and no subscription socket is opened on
-//! it (its upgrade is a `GET`, answered 405).
+//! it (its upgrade is a `GET`, answered 405). A request of one operation that one subgraph answers
+//! alone goes to the upstream that subgraph is bound to instead of the router while
+//! `GATEWAY_FEDERATION_BYPASS` is on (Story 8.6 of issue #27, module `bypass`).
 //!
 //! One snapshot answers the whole request: the freshness check, the route, the revocation check and
 //! the decision read the same version, and the request drops its `Arc` before it awaits the
@@ -72,7 +74,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::from_fn;
 use axum::response::{IntoResponse as _, Response};
 use iam_application::{
-    Authorization, BarrierVerdict, FederatedPlanCache, FederatedRequestAuthorizer,
+    Authorization, BarrierVerdict, BypassTarget, FederatedPlanCache, FederatedRequestAuthorizer,
     FederatedTypeGraphCache, FreshnessState, GraphQlOperation, Principal, RateLimitGate,
     ReadYourWritesBarrier, RequestAuthorizer, RouteRequest, TracedAuthorization,
 };
@@ -104,6 +106,7 @@ use crate::http::authentication::credential;
 use crate::http::request_id::{REQUEST_ID_HEADER, sanitize_request_id};
 
 mod access;
+mod bypass;
 mod connection_limit;
 mod cors;
 mod graphql;
@@ -115,6 +118,7 @@ mod stream;
 mod wiring;
 
 pub use access::PipelineAccessLog;
+pub use bypass::FEDERATED_REQUESTS_METRIC;
 pub use connection_limit::TYPE_CONNECTION_LIMIT;
 pub use cors::{TYPE_CORS_REJECTED, TYPE_CSRF_REJECTED};
 pub use graphql::decode_operation;
@@ -164,6 +168,7 @@ pub struct Pipeline {
     sockets: SocketSettings,
     docs: Option<Arc<DocsCatalog>>,
     compression: EdgeCompression,
+    federation_bypass: bool,
 }
 
 /// What the admission of a request leads to: a forward to the upstream, or an answer of the
@@ -333,13 +338,16 @@ struct Admitted {
     socket: Option<Handshake>,
 }
 
-/// What the identification of a request leaves: the caller, the body to forward and, on a GraphQL
-/// route flagged `streaming`, the one operation the request opens its stream with (Story 11.4).
+/// What the identification of a request leaves: the caller, the body to forward, on a GraphQL
+/// route flagged `streaming` the one operation the request opens its stream with (Story 11.4),
+/// and on a federated route the subgraph upstream that answers it instead of the router
+/// (Story 8.6 of issue #27).
 #[derive(Debug)]
 struct Identified {
     principal: Option<Principal>,
     body: Body,
     operation: Option<Arc<GraphQlOperation>>,
+    bypass: Option<BypassTarget>,
 }
 
 /// What a request matched: its parts, its route and the request the decision reads.
@@ -382,7 +390,17 @@ impl Pipeline {
             sockets: SocketSettings::DEFAULT,
             docs: None,
             compression: EdgeCompression::DEFAULT,
+            federation_bypass: true,
         }
+    }
+
+    /// The same pipeline that sends an operation of a federated route that one subgraph answers
+    /// alone to the upstream that subgraph is bound to when `enabled`, and every operation to the
+    /// router otherwise (`GATEWAY_FEDERATION_BYPASS`, Story 8.6 of issue #27); enabled without it.
+    #[must_use]
+    pub const fn with_federation_bypass(mut self, enabled: bool) -> Self {
+        self.federation_bypass = enabled;
+        self
     }
 
     /// The same pipeline compressing the federated responses of at least `min_bytes`
@@ -638,6 +656,7 @@ impl Pipeline {
             principal,
             body,
             operation,
+            bypass,
         } = identified;
         let Matched {
             parts,
@@ -645,9 +664,7 @@ impl Pipeline {
             request,
         } = *matched;
         let snapshot = request.snapshot;
-        let upstream = snapshot
-            .upstream_by_id(route.fields.upstream_id())
-            .ok_or(Refusal::Failed(ForwardError::NoEndpoint))?;
+        let (target, uri) = destination(matched, path, bypass)?;
         let stream = stream::register(
             self.streams.as_ref(),
             &stream::Opening {
@@ -660,9 +677,8 @@ impl Pipeline {
             },
         )?;
         Ok(Admitted {
-            target: target_of(upstream, route),
-            uri: forwarded_uri(path, upstream_query(route.fields.flags().graphql(), parts))
-                .ok_or(Refusal::MalformedPath)?,
+            target,
+            uri,
             principal,
             version: snapshot.version().value(),
             body,
@@ -691,6 +707,7 @@ impl Pipeline {
             principal,
             body,
             operation: None,
+            bypass: None,
         })
     }
 
@@ -803,6 +820,7 @@ impl Pipeline {
     /// Hands the request to the forwarder; a federated response is compressed at the edge.
     async fn forward(&self, target: UpstreamTarget, request: Request) -> Response {
         let coding = EdgeCompression::coding(target.federated(), request.headers());
+        bypass::count(&target);
         let response = answer(self.forwarder.forward(target, request).await);
         self.compression.apply(coding, response).await
     }
@@ -831,6 +849,31 @@ fn principal_of(resolved: Result<TokenIdentity, TokenRejection>) -> Result<Princ
         Err(TokenRejection::Unavailable) => Err(Refusal::Stale),
         Err(_refused) => Err(Refusal::Unauthorized),
     }
+}
+
+/// Where an admitted request goes and the target it is sent to: the upstream that the decision
+/// lets a federated request bypass the router for, at the path of its binding, or else the
+/// upstream of the route at the authorized path.
+fn destination(
+    matched: &Matched<'_>,
+    path: &NormalizedPath,
+    bypass: Option<BypassTarget>,
+) -> Result<(UpstreamTarget, Uri), Refusal> {
+    let Matched {
+        parts,
+        route,
+        request,
+    } = *matched;
+    let snapshot = request.snapshot;
+    let upstream = snapshot
+        .upstream_by_id(route.fields.upstream_id())
+        .ok_or(Refusal::Failed(ForwardError::NoEndpoint))?;
+    if let Some(bypassed) = bypass::bypassed(snapshot.as_ref(), route, bypass) {
+        return Ok(bypassed);
+    }
+    let uri = forwarded_uri(path, upstream_query(route.fields.flags().graphql(), parts))
+        .ok_or(Refusal::MalformedPath)?;
+    Ok((target_of(upstream, route), uri))
 }
 
 /// What the decision of the authorizer means for the request.

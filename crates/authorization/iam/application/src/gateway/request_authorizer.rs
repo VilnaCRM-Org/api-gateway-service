@@ -362,8 +362,8 @@ mod federated;
 mod graphql;
 
 pub use federated::{
-    FederatedAuthorizationPlan, FederatedPlanCache, FederatedRequestAuthorizer, Precomputed,
-    operation_names,
+    BypassTarget, FederatedAuthorization, FederatedAuthorizationPlan, FederatedPlanCache,
+    FederatedRequestAuthorizer, Precomputed, operation_names,
 };
 pub use graphql::GraphQlAuthorization;
 

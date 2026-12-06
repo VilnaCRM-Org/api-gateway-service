@@ -430,10 +430,10 @@ pub struct GatewayConfig {
     /// gateway writes the supergraph of its snapshot to; `None` when empty or unset, which writes
     /// no file (Story 3.9 of issue #27).
     pub supergraph_file: Option<PathBuf>,
-    /// `GATEWAY_ROUTER_URL`, `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY` and
-    /// `GATEWAY_COMPRESSION_MIN_BYTES`: where the requests of federated routes go, how many of
-    /// their authorization plans the gateway keeps and from what size it compresses their
-    /// responses.
+    /// `GATEWAY_ROUTER_URL`, `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`,
+    /// `GATEWAY_COMPRESSION_MIN_BYTES` and `GATEWAY_FEDERATION_BYPASS`: where the requests of
+    /// federated routes go, how many of their authorization plans the gateway keeps, from what
+    /// size it compresses their responses and whether single-subgraph operations skip the router.
     pub federated: FederatedRouteSettings,
 }
 
@@ -454,6 +454,9 @@ pub struct FederatedRouteSettings {
     /// that the gateway compresses for a client that accepts zstd, br or gzip (Story 8.8 of
     /// issue #27).
     pub compression_min_bytes: u64,
+    /// `GATEWAY_FEDERATION_BYPASS`: whether an operation that one subgraph answers alone goes to
+    /// the upstream that subgraph is bound to instead of the router (Story 8.6 of issue #27).
+    pub bypass: bool,
 }
 
 /// How the gateway discovers the endpoints of its upstreams (`UPSTREAM_DISCOVERY`).
@@ -1348,7 +1351,8 @@ fn public_options(collector: &mut Collector, args: &GatewayArgs) -> PublicOption
 
 /// `GATEWAY_ROUTER_URL`, where the public listener forwards the requests of federated routes,
 /// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`, how many of their plans it keeps, and
-/// `GATEWAY_COMPRESSION_MIN_BYTES`, from what size it compresses their responses; `None` when a
+/// `GATEWAY_COMPRESSION_MIN_BYTES`, from what size it compresses their responses, and
+/// `GATEWAY_FEDERATION_BYPASS`, whether single-subgraph operations skip the router; `None` when a
 /// problem was reported for any of them.
 fn federated_routes(
     collector: &mut Collector,
@@ -1370,11 +1374,20 @@ fn federated_routes(
         "GATEWAY_COMPRESSION_MIN_BYTES",
         compression_min_bytes(args.gateway_compression_min_bytes.as_deref()),
     );
+    let bypass = collector.collect(
+        "GATEWAY_FEDERATION_BYPASS",
+        parsed(
+            args.gateway_federation_bypass.as_deref(),
+            true,
+            "must be true or false",
+        ),
+    );
     Some(FederatedRouteSettings {
         router_address: router_address?,
         router_ready_path: router_ready_path?,
         plan_cache_capacity: plan_cache_capacity?,
         compression_min_bytes: compression_min_bytes?,
+        bypass: bypass?,
     })
 }
 

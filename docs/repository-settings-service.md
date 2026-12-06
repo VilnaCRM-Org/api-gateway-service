@@ -9,6 +9,7 @@ None of these jobs is a required check yet: the required checks are protected co
 | Job | Check name | Gate | Required |
 | --- | --- | --- | --- |
 | `gateway-e2e-tests` | Gateway end-to-end tests | G13 (`make e2e-tests` with the data plane running) | no |
+| `federation-e2e-tests` | Federation end-to-end tests | G13 (`make e2e-tests` with `--tags @federation` against the seeded federated stack) | no |
 
 ## `load-tests.yml` (Load tests)
 

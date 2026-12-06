@@ -132,7 +132,15 @@ services:
     # (GATEWAY_ROUTER_READY_PATH) with 2xx; the router image has no shell, so this check is the gate of both.
     # IAM_GATEWAY_HEALTHCHECK_PROBE=live requests /ping instead, for a stack that starts no control plane.
     healthcheck:
-      test: ['CMD', '/app/service', 'healthcheck', '--mode', 'gateway', '--probe', '${IAM_GATEWAY_HEALTHCHECK_PROBE:-ready}'] # exec form: the image has no shell
+      # Exec form: the image has no shell.
+      test:
+        - CMD
+        - /app/service
+        - healthcheck
+        - --mode
+        - gateway
+        - --probe
+        - '${IAM_GATEWAY_HEALTHCHECK_PROBE:-ready}'
       interval: 10s
       timeout: 3s
       retries: 3

@@ -153,6 +153,8 @@ pub(crate) struct AppWorld {
     relay_stopped: bool,
     /// The address of the second gateway pod of the scenario when it never answers.
     paused_pod: Option<std::net::SocketAddr>,
+    /// What a scenario against the compose stack remembered (Story 6.1 of issue #27).
+    pub(crate) stack: crate::federation_stack::StackMemory,
 }
 
 /// The configuration as the binary reads it from the environment.
@@ -1445,11 +1447,15 @@ impl AppWorld {
     }
 
     fn remember_gateway_reply(&mut self, answer: crate::gateway_proxy::GatewayReply) {
-        let reply = Reply {
+        self.remember_reply(Reply {
             status: answer.status,
             headers: answer.headers,
             body: answer.body,
-        };
+        });
+    }
+
+    /// Makes `reply` the last response, as a request through the application does.
+    pub(crate) fn remember_reply(&mut self, reply: Reply) {
         self.history.push(reply.clone());
         self.reply = Some(reply);
     }

@@ -29,6 +29,7 @@ use crate::gateway::request_authorizer::{
 };
 use crate::gateway::snapshot_reads::{FederatedTypeGraph, FederatedTypeGraphCache};
 
+mod bypass;
 mod plan_cache;
 mod plan_weight;
 mod precompute;

@@ -56,6 +56,44 @@ fn a_graph_that_marks_the_field_external_or_overridden_does_not_own_it() {
     assert_eq!(owners(&parts, "T.gone"), Vec::<&str>::new());
 }
 
+fn hinted(parts: &SupergraphParts, at: &str) -> bool {
+    parts.fields[&GraphQlCoordinate::parse(at).unwrap()].has_federation_hints()
+}
+
+#[rstest]
+#[case::requires("@join__field(graph: A, requires: \"id\")")]
+#[case::provides("@join__field(graph: A, provides: \"id\")")]
+#[case::external("@join__field(graph: B, external: true) @join__field(graph: A)")]
+#[case::external_false("@join__field(graph: A, external: false)")]
+#[case::overridden(
+    "@join__field(graph: A, override: \"beta\") @join__field(graph: B, usedOverridden: true)"
+)]
+#[case::progressive_override(
+    "@join__field(graph: A, override: \"beta\", overrideLabel: \"percent(5)\")"
+)]
+fn a_field_planned_across_graphs_carries_federation_hints(#[case] directives: &str) {
+    let parts = parts(&format!(
+        "type T @join__type(graph: A) @join__type(graph: B) {{ hinted: Int {directives} }}"
+    ));
+
+    assert!(hinted(&parts, "T.hinted"));
+}
+
+#[test]
+fn a_field_of_its_graphs_alone_carries_no_federation_hint() {
+    let parts = parts(
+        "type T @join__type(graph: A) @join__type(graph: B, key: \"id\") {
+          plain: Int
+          typed: Int @join__field(graph: A, type: \"Int\")
+          other: Int @join__other(requires: \"id\")
+        }",
+    );
+
+    assert!(!hinted(&parts, "T.plain"));
+    assert!(!hinted(&parts, "T.typed"));
+    assert!(!hinted(&parts, "T.other"));
+}
+
 #[test]
 fn a_join_directive_without_a_graph_adds_no_owner() {
     let parts = parts(

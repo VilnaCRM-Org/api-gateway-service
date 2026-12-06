@@ -18,6 +18,10 @@
 //! inline document on a route flagged `trustedDocumentsOnly` 403 `trusted_document_required`. A top-level member given
 //! twice is refused, because two parsers could read the two values differently. A JSON array is a
 //! batch of at most [`MAX_BATCH_OPERATIONS`] operations.
+//!
+//! The decision of a federated request of one operation may name the subgraph upstream that
+//! answers it alone (Story 8.6 of issue #27); it is kept for the target of the request while
+//! `GATEWAY_FEDERATION_BYPASS` is on, and the body forwarded there is the same authorized body.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,8 +35,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 use iam_application::{
-    Authorization, GraphQlAuthorization, GraphQlOperation, MAX_BATCH_OPERATIONS, Principal,
-    TracedAuthorization,
+    Authorization, FederatedAuthorization, GraphQlAuthorization, GraphQlOperation,
+    MAX_BATCH_OPERATIONS, Principal, TracedAuthorization,
 };
 use iam_domain::{
     DecisionReason, DocumentHash, ForwardError, HttpMethod, NormalizedPath, PolicySnapshot,
@@ -82,21 +86,23 @@ pub(super) async fn identify(
         &principal,
     )
     .await?;
-    let (body, operation) = authorize(pipeline, matched, &principal, body, seen).await?;
+    let authorized = authorize(pipeline, matched, &principal, body, seen).await?;
     Ok(Identified {
         principal: Some(principal),
-        body,
-        operation,
+        ..authorized
     })
 }
 
+/// The body, the stream operation and the bypass target of an authorized request, without its
+/// principal, which the caller adds; the bypass target is dropped while
+/// `GATEWAY_FEDERATION_BYPASS` is off.
 async fn authorize(
     pipeline: &Pipeline,
     matched: &Matched<'_>,
     principal: &Principal,
     body: Body,
     seen: &mut Observed,
-) -> Result<(Body, Option<Arc<GraphQlOperation>>), Refusal> {
+) -> Result<Identified, Refusal> {
     no_federated_stream(matched.route)?;
     content_type(&matched.parts.headers)?;
     let bytes = buffer(
@@ -107,35 +113,47 @@ async fn authorize(
     .await?;
     let (operations, bytes) = decode(bytes, documents_of(matched))?;
     one_operation_per_stream(matched.route.fields.flags().streaming(), operations.len())?;
-    let decided = decide(pipeline, matched, principal, &operations).await;
-    match decided {
+    let FederatedAuthorization {
+        authorization,
+        bypass,
+    } = decide(pipeline, matched, principal, &operations).await;
+    match authorization {
         GraphQlAuthorization::RateLimited => Err(Refusal::RateLimited(BUDGET_RETRY_SECONDS)),
         GraphQlAuthorization::Decided(traced) => {
             admit(traced, seen)?;
-            let operation = streamed(matched.route, operations);
-            Ok((Body::from(bytes), operation))
+            Ok(Identified {
+                principal: None,
+                body: Body::from(bytes),
+                operation: streamed(matched.route, operations),
+                bypass: bypass.filter(|_target| pipeline.federation_bypass),
+            })
         }
     }
 }
 
 /// The decision on `operations`: against the supergraph of the snapshot on a federated route
-/// (Story 5.4 of issue #27), against the catalogue of the route's service on any other.
+/// (Story 5.4 of issue #27), with the bypass target of its plan (Story 8.6), and against the
+/// catalogue of the route's service on any other, which never bypasses anything.
 async fn decide(
     pipeline: &Pipeline,
     matched: &Matched<'_>,
     principal: &Principal,
     operations: &[GraphQlOperation],
-) -> GraphQlAuthorization {
+) -> FederatedAuthorization {
     if matched.route.fields.flags().federated() {
         return pipeline
             .federated
-            .authorize(matched.request, principal, operations)
+            .authorize_routed(matched.request, principal, operations)
             .await;
     }
-    pipeline
+    let authorization = pipeline
         .authorizer
         .authorize_graphql(matched.request, principal, operations)
-        .await
+        .await;
+    FederatedAuthorization {
+        authorization,
+        bypass: None,
+    }
 }
 
 /// A federated route opens no stream: its requests are forwarded to the router as they are, and

@@ -205,3 +205,34 @@ fn only_a_target_of_a_federated_route_goes_to_the_router() {
     assert!(!plain.federated());
     assert!(!target().federated());
 }
+
+fn federated_target() -> UpstreamTarget {
+    let mut draft = fixtures::draft("api.example.test", "/graphql", &[HttpMethod::Post]);
+    draft.service = "federation".to_owned();
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
+    target().with_route(&RouteFields::new(&draft).unwrap())
+}
+
+#[test]
+fn a_federated_target_goes_to_the_router_until_it_bypasses_it() {
+    let routed = federated_target();
+    let bypassed = federated_target().bypassing_router();
+
+    assert!(routed.via_router());
+    assert!(!routed.bypasses_router());
+    assert!(!bypassed.via_router());
+    assert!(bypassed.bypasses_router());
+    assert!(bypassed.federated());
+}
+
+#[test]
+fn a_target_of_a_route_that_is_not_federated_never_goes_to_the_router() {
+    let bypassed = target().bypassing_router();
+
+    assert!(!target().via_router());
+    assert!(!target().bypasses_router());
+    assert!(!bypassed.via_router());
+    assert!(!bypassed.bypasses_router());
+}

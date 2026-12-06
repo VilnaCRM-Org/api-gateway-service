@@ -588,6 +588,14 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_compression_min_bytes: Option<String>,
+    /// Whether an operation that one subgraph answers alone goes straight to the upstream that
+    /// subgraph is bound to instead of the router (default `true`).
+    #[arg(
+        long = "gateway-federation-bypass",
+        env = "GATEWAY_FEDERATION_BYPASS",
+        hide_env_values = true
+    )]
+    pub gateway_federation_bypass: Option<String>,
     /// Whether requests prefer the endpoints of the gateway's own zone (default `true`).
     #[arg(
         long = "upstream-zone-aware",

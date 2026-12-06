@@ -15,12 +15,18 @@
 //! owner's own route; a key without a catalogue entry refuses the request as an unknown operation.
 //! The decision is all or nothing, and the keys that are missing go to the access-decision log,
 //! never to the answer, also when the guard denies an IAM root field.
+//!
+//! A request of one operation that the decision lets through also carries the bypass target of
+//! its plan, when it has one ([`FederatedAuthorization`], Story 8.6 of issue #27): the pipeline
+//! reads it from the decision, so the plan is looked up once per request. A batch never carries
+//! one, because the owner of its plan is found over the merged analysis of all its operations and
+//! the router is the only target that answers a batch.
 
 use std::sync::Arc;
 
 use iam_domain::{DecisionReason, PolicySnapshot, ServiceName};
 
-pub use self::plan::{FederatedAuthorizationPlan, FederatedPlanCache};
+pub use self::plan::{BypassTarget, FederatedAuthorizationPlan, FederatedPlanCache};
 pub use self::precompute::{Precomputed, operation_names};
 use super::{
     Authorization, GraphQlAuthorization, RequestAuthorizer, RouteRequest, TracedAuthorization,
@@ -61,6 +67,22 @@ pub struct FederatedRequestAuthorizer {
 /// `None` inside when the subject is over its parse budget.
 type Planning = Result<Arc<FederatedAuthorizationPlan>, Option<TracedAuthorization>>;
 
+/// What authorizing a federated request found: the decision, and where a request it lets through
+/// may go instead of the router.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FederatedAuthorization {
+    /// The decision, as [`FederatedRequestAuthorizer::authorize`] returns it.
+    pub authorization: GraphQlAuthorization,
+    /// The subgraph that answers the request alone, with the upstream and the path the snapshot of
+    /// the request binds it to; `None` for a batch, a request the decision stops, and whenever the
+    /// router is needed (Story 8.6 of issue #27).
+    pub bypass: Option<BypassTarget>,
+}
+
+/// The decision before the enforcement mode applies, with the plan it was made with when there is
+/// one.
+type Decided = (TracedAuthorization, Option<Arc<FederatedAuthorizationPlan>>);
+
 impl FederatedRequestAuthorizer {
     /// An authorizer that decides through `authorizer` and reads supergraphs through `graphs`; it
     /// plans every request anew until [`Self::with_plans`] gives it a cache.
@@ -92,38 +114,64 @@ impl FederatedRequestAuthorizer {
         principal: &Principal,
         operations: &[GraphQlOperation],
     ) -> GraphQlAuthorization {
-        self.decided(request, principal, operations).await.map_or(
-            GraphQlAuthorization::RateLimited,
-            |traced| {
-                GraphQlAuthorization::Decided(RequestAuthorizer::enforced(
-                    request.enforcement,
-                    traced,
-                ))
-            },
-        )
+        self.authorize_routed(request, principal, operations)
+            .await
+            .authorization
     }
 
-    /// The decision before the enforcement mode of the route applies; `None` when the subject is
-    /// over its parse budget.
+    /// Decides like [`Self::authorize`] and also names the bypass target of a request of one
+    /// operation that the decision lets through, read from the plan the decision was made with
+    /// against the snapshot of the request (Story 8.6 of issue #27).
+    pub async fn authorize_routed(
+        &self,
+        request: &RouteRequest<'_>,
+        principal: &Principal,
+        operations: &[GraphQlOperation],
+    ) -> FederatedAuthorization {
+        let Some((traced, plan)) = self.decided(request, principal, operations).await else {
+            return FederatedAuthorization {
+                authorization: GraphQlAuthorization::RateLimited,
+                bypass: None,
+            };
+        };
+        let traced = RequestAuthorizer::enforced(request.enforcement, traced);
+        let passes = matches!(
+            traced.authorization,
+            Authorization::Allowed(_) | Authorization::WouldDeny(_)
+        );
+        let bypass = plan
+            .filter(|_plan| passes && operations.len() == 1)
+            .and_then(|plan| plan.bypass_target(request.snapshot.as_ref()));
+        FederatedAuthorization {
+            authorization: GraphQlAuthorization::Decided(traced),
+            bypass,
+        }
+    }
+
+    /// The decision before the enforcement mode of the route applies, with the plan it was made
+    /// with; `None` when the subject is over its parse budget.
     async fn decided(
         &self,
         request: &RouteRequest<'_>,
         principal: &Principal,
         operations: &[GraphQlOperation],
-    ) -> Option<TracedAuthorization> {
+    ) -> Option<Decided> {
         let Some(analyzer) = self.authorizer.graphql.get() else {
-            return Some(Authorization::Unavailable.into());
+            return Some((Authorization::Unavailable.into(), None));
         };
         let Some((schema, graph)) = self.schema(request) else {
-            return Some(Authorization::Denied(DecisionReason::UnknownService).into());
+            return Some((
+                Authorization::Denied(DecisionReason::UnknownService).into(),
+                None,
+            ));
         };
         let subject = principal.subject().to_string();
         match self
             .plan(analyzer, (&schema, &graph), &subject, operations)
             .await
         {
-            Ok(plan) => Some(self.authorized(request, principal, &plan).await),
-            Err(stopped) => stopped,
+            Ok(plan) => Some((self.authorized(request, principal, &plan).await, Some(plan))),
+            Err(stopped) => stopped.map(|traced| (traced, None)),
         }
     }
 
