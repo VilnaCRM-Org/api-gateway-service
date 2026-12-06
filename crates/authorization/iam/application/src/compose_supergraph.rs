@@ -218,6 +218,9 @@ impl ComposeSupergraph {
 
     /// The SDL that `registered` takes part with: the candidate for the service of the change,
     /// otherwise its latest active version.
+    ///
+    /// A retired version is left out for every service: its identifier names a version of the
+    /// service of the change only, so leaving it out of another service changes nothing.
     async fn sdl_of(
         &self,
         registered: &ServiceName,
@@ -227,7 +230,7 @@ impl ComposeSupergraph {
             Some((service, SupergraphCandidate::Activated(id))) if registered == service => {
                 Ok(self.ports.specs.find_sdl(id).await?)
             }
-            Some((service, SupergraphCandidate::Retired(id))) if registered == service => {
+            Some((_service, SupergraphCandidate::Retired(id))) => {
                 self.latest_active_sdl(registered, Some(id)).await
             }
             Some(_) | None => self.latest_active_sdl(registered, None).await,
