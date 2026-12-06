@@ -90,6 +90,14 @@ Seven bot review comments (eight findings) were checked against the bundle and t
 | 4818058241 (finding 1) | `prd.md` (GW-FR-9) | VALID | The current policy admits `vilnacrm.io/iam-role: decision-caller` namespaces to 9091; GW-FR-9 and Story 16.4 keep that rule and gain a positive criterion |
 | 4818058241 (finding 2) | `prd.md` (GW-FR-9) | VALID | The current `iam-jobs-egress` policy lets the Jobs reach 5432, the new list did not; GW-FR-9 and Story 16.4 allow the `migrate` and `iam-bootstrap` hook Job pods to PostgreSQL and test it under an installed policy |
 
+## Review round 2 (PR #31)
+
+| Comment id | File | Verdict | What changed |
+| --- | --- | --- | --- |
+| 4818058241 (reply 4818090789) | `architecture.md` | VALID | The diagram egress line now reads `pg-rw:5432 (iam-control, hooks migrate and iam-bootstrap)`; no other text in the bundle says "iam-control only" for PostgreSQL |
+| 4818058228 (reply 4818091431) | `epics.md`, `architecture.md`, `prd.md` | VALID | A pooler sidecar shares the pod IP: the schema allows no extra container in the `iam-control` pod, a render test asserts the exact container list, the guard also compares `client_port` with the lease socket's local port, and a criterion covers a same-pod pooler |
+| Reviewer note | `epics.md`, `architecture.md`, `prd.md` | VALID | The 16.8 guard skips the client-address check with a warning when `POD_IP` is unset (local Compose, CI); the chart always sets it and the schema requires it; the integration test sets it; `docs/environment.md` documents it |
+
 ## Artifact sha256 and sizes
 
 Recorded after the independent review. This file's own hash is not listed because it would change it.
@@ -98,7 +106,7 @@ Recorded after the independent review. This file's own hash is not listed becaus
 | --- | --- | --- |
 | `research.md` | a27e5ca6fc25739926f613d6ee14a9884ba937c82c580d9abd2d4f91a6e4a52c | 118 |
 | `product-brief.md` | 53433089c6d561517a2aec7065b5c500378eca8c44d87c02616757a2aa8e645c | 51 |
-| `prd.md` | 9a26669a91535efc416533bae4b2d416887fcb4c4e9aa9e6d0bb360f51a51407 | 79 |
-| `architecture.md` | 429a973f76c9bed0841cec4284ca1d13948a3667e2655c634ee093fbcd4fee03 | 173 |
-| `epics.md` | fe084fb9e2069075607ddb144596224d41ee618e1abb47b3879d0b1f8f08506d | 517 |
+| `prd.md` | 54abf8b8f107d843e3139b02e32da7eb4ece5797ef293b2915d004951dcd1880 | 79 |
+| `architecture.md` | 382285b2f9c845f2bac69e60fccfdee69251168feca9a51d565719d2b87e0ffb | 173 |
+| `epics.md` | 9e8c4afa24cb721148de7811fc175fa1de3d4fcb775eed1c9ab58ef787a4b632 | 517 |
 | `implementation-readiness.md` | 293c807deb98dfc8e7f51bee031b47530894a3f920f65608943574e070b9bc40 | 126 |
