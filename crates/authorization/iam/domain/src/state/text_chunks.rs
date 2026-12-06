@@ -63,3 +63,6 @@ fn next_chunk<'text>(
         take = rest.floor_char_boundary(estimate);
     }
 }
+
+#[cfg(test)]
+mod tests;
