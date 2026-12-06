@@ -1,0 +1,43 @@
+# The configuration of the Hive Router sidecar of a gateway (ADR 0034, Story 5.5 of issue #27; the keys were checked
+# against the pinned router in docs/spikes/27-federation-router.md). The compose service `federation-router` mounts it
+# read-only as /app/router.config.yaml, the file the router reads from its working directory.
+supergraph:
+  # The supergraph the gateway applied, written by the gateway to GATEWAY_SUPERGRAPH_FILE on the volume it shares
+  # with the router (a temporary file renamed over this one). The router polls the file, so a new supergraph is
+  # served within one interval without a restart; an invalid or deleted file keeps the last good supergraph.
+  source: file
+  path: /supergraph/supergraph.graphql
+  poll_interval: 1s
+http:
+  # Loopback only: the router shares the network namespace of its gateway (`network_mode: service:iam-gateway`), so
+  # only that gateway reaches it, at GATEWAY_ROUTER_URL http://127.0.0.1:4000.
+  host: 127.0.0.1
+  port: 4000
+  # One worker per CPU of the container's limit, not per CPU of the host.
+  workers: container
+traffic_shaping:
+  router:
+    # Above the 60 s idle timeout of the gateway's pooled connections to the router: the router's default of 5 s
+    # closed idle connections that the gateway then reused.
+    keep_alive: 75s
+  all:
+    # The bound of one subgraph request; the gateway's route timeout (30 s by default) bounds the whole request.
+    request_timeout: 10s
+    pool_idle_timeout: 50s
+headers:
+  all:
+    request:
+      # The router forwards no header that a rule does not name: the caller's credentials, which the gateway passes
+      # on only to an upstream with `forwardCredentials`, the request id and the principal headers the gateway set.
+      - propagate:
+          named: authorization
+      - propagate:
+          named: x-request-id
+      - propagate:
+          named: x-iam-subject
+      - propagate:
+          named: x-iam-subject-kind
+      - propagate:
+          named: x-iam-session
+      - propagate:
+          named: x-iam-policy-version

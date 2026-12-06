@@ -15,6 +15,7 @@ This guide is for the Core, User and Notification teams. It states what a servic
 - [Trusted documents](#trusted-documents)
 - [REST-only services](#rest-only-services)
 - [Performance rules](#performance-rules)
+- [The federated graph on the local stack](#the-federated-graph-on-the-local-stack)
 - [Known limitations](#known-limitations)
 
 ## What is available today
@@ -30,7 +31,7 @@ Issue #27 delivers the federated graph in stories. The IAM side, which is everyt
 | Publication of the supergraph and of trusted documents in the policy state | available |
 | Trusted-document registry (`PUT /api/trusted-documents/{hash}`) and the route flags `federated` and `trustedDocumentsOnly` | available as stored configuration |
 | Authorization of federated operations against the supergraph at the gateway | available on federated routes (Stories 5.2 to 5.4) |
-| Routing of federated requests to the Hive Router sidecar | gateway side available (`GATEWAY_ROUTER_URL`, Stories 3.9 and 5.4); the router sidecar in the stack is planned: Stories 5.5 and 9.1 |
+| Routing of federated requests to the Hive Router sidecar | available in the compose stack (`federation-router`, Stories 3.9, 5.4 and 5.5; see [The federated graph on the local stack](#the-federated-graph-on-the-local-stack)); the sidecar in the Kubernetes manifests is planned: Story 9.1 |
 | Federated subscriptions | not served: refused 403 `unknown_operation` (Story 5.4) |
 | Persisted-query hashes and the refusal of inline documents on `trustedDocumentsOnly` routes | planned: Story 7.5 |
 | Authorization plan cache, router bypass and edge compression | planned: Epic 8 |
@@ -323,6 +324,44 @@ spec:
   trafficDistribution: PreferClose
 ```
 
+## The federated graph on the local stack
+
+The compose profile `gateway` runs the federated graph end to end ([ADR 0034](adr/0034-federation-router-composition-and-authorization-of-federated-requests.md), Story 5.5 of issue #27):
+
+| Service | Role |
+| --- | --- |
+| `iam-gateway` | authenticates, limits and authorizes `POST /graphql`, writes the supergraph it applied to `GATEWAY_SUPERGRAPH_FILE` (`/supergraph/supergraph.graphql`) and forwards allowed requests to `GATEWAY_ROUTER_URL` (`http://127.0.0.1:4000`) |
+| `federation-router` | Hive Router, pinned by tag and digest, configured by `deploy/federation-router/router.config.yaml`; it joins the network namespace of `iam-gateway` (`network_mode: service:iam-gateway`) and listens on `127.0.0.1:4000` there, publishes no port, and no other service reaches it |
+| `federation-supergraph-init` | a one-shot step that writes a placeholder file when none exists, because the router exits without a file; with the placeholder it starts unready (`GET /readiness` 503) and serves the first supergraph the gateway renames over it |
+| `federation-stub` | the stub subgraph `stub` (`config/federation/stub-subgraph.graphql`) at `http://federation-stub:8080/graphql` |
+
+The volume `iam-gateway-supergraph` holds the supergraph file: read-write in `iam-gateway`, read-only in the router. It is a tmpfs owned by the non-root user of both images; the gateway writes the file again from its snapshot after a restart. The router polls the file every second (`poll_interval: 1s`), so a newly applied supergraph is served within about a second without a restart. It forwards to the subgraphs only the headers its configuration names: `authorization`, `x-request-id` and the principal headers `x-iam-subject`, `x-iam-subject-kind`, `x-iam-session` and `x-iam-policy-version`. Each further gateway service in compose needs its own router, init step and volume.
+
+Start the services, then seed the graph as a platform administrator:
+
+```bash
+make start-deps DEPS="iam-gateway federation-stub federation-router"
+IAM_ADMIN_TOKEN=<administrator token> scripts/federation-seed.sh
+```
+
+`scripts/federation-seed.sh` writes, through IAM's management API, the steps of [The requests, in order](#the-requests-in-order) for the local graph: the stub's SDL as the active GraphQL version of the service `stub`; the subgraph registrations of `iam` (`http://app:8081/api/graphql`) and `stub`, which compose the supergraph; the upstream `federation-router` of the reserved service `federation` with `forwardCredentials`, so that IAM receives the caller's token from the router and authenticates it again; the federated route `POST /graphql` of the host `localhost`; and the role `federation-reader` with `gql:stub:*`, assigned to the subject of the token. Each step that exists already is kept, so the script can run again. It reads:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `IAM_ADMIN_TOKEN` | none (required) | the bearer token of a platform administrator (the role `iam-platform-admin`) |
+| `IAM_URL` | `http://localhost:${APP_PORT:-8081}` | the IAM control plane |
+| `FEDERATION_SEED_HOST` | `localhost` | the host of the federated route |
+| `FEDERATION_SEED_NAMESPACE` | `local` | the namespace of the upstream, the `POD_NAMESPACE` of the compose gateway |
+| `FEDERATION_IAM_ROUTING_URL` | `http://app:8081/api/graphql` | the URL the router calls for IAM's subgraph |
+| `FEDERATION_STUB_ROUTING_URL` | `http://federation-stub:8080/graphql` | the URL the router calls for the stub subgraph |
+
+Then a federated query that joins both subgraphs answers 200:
+
+```bash
+curl -s http://localhost:${GATEWAY_PORT:-8443}/graphql -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer <administrator token>" --data '{"query": "{ projects { name ownerRole { name } } }"}'
+```
+
 ## Known limitations
 
 - OpenAPI 3.0 constructs other than `nullable` and the boolean exclusive bounds are copied unchanged into the 3.1 merged document and may not be valid there.
@@ -332,4 +371,4 @@ spec:
 - Per service, only the most recently activated active GraphQL version takes part in the supergraph.
 - The SDL is limited to 5 MiB and the supergraph to 8 MiB; the OpenAPI document to 5 MiB and 5,000 operations; the merged document of a host to 32 MiB.
 - REST-only services need their own subgraph layer; connector mappings are not supported.
-- The federated endpoint of the gateway, its router sidecar and the persisted-query path are not served yet; see [What is available today](#what-is-available-today).
+- The router sidecar runs in the compose stack only, and the persisted-query path is not served yet; see [What is available today](#what-is-available-today).
