@@ -4,7 +4,7 @@
 
 - Rust toolchain 1.99.1 (`rust-toolchain.toml`), edition 2024.
 - Crates of `[workspace.dependencies]` that the change uses: `axum`, `hyper`, `hyper-util`, `hyper-rustls`, `rustls`, `rustls-pki-types`, `tokio`, `tokio-rustls`, `sqlx` (postgres, migrate), `krafka`, `redis`, `arc-swap`, `serde`, `serde_json`, `clap`, `tracing`, `tracing-subscriber`, `moka`, `thiserror`, `rstest`.
-- Crates removed: `aws-config`, `aws-sdk-sqs` and the dev dependency `aws-smithy-mocks`.
+- Crates removed: `aws-config`, `aws-sdk-sqs` and the dev dependency `aws-smithy-mocks`; `aws-lc-rs` (the TLS and token provider) stays.
 - Crates added: none. The trusted-source list of the PROXY header is parsed with `std::net`; the TokenReview call reuses the hand-written Kubernetes client of `iam-infrastructure`.
 
 ## Constraints
@@ -67,7 +67,7 @@ egress: kafka:9093 (SCRAM over TLS) | valkey:6379 | pg-rw:5432 (iam-control only
 | TLS reload visibility | `bootstrap/gateway/listener.rs` (`apply`, `log_rejected`) emits metric events; catalogue gets `tls_reload_failures_total` and `proxy_header_refused_total` |
 | ServiceAccount token | `iam-infrastructure/src/kubernetes/token_review.rs` (adapter over the existing client), composite verifier in `iam-infrastructure/src/token.rs` (the client sends only `get`, `list` and `watch` today; TokenReview adds one `create` POST), wiring in `crates/service/src/bootstrap.rs`; no domain change beyond the principal mapping value object |
 | `iam-bootstrap` | `crates/service/src/command/iam_bootstrap.rs`, `crates/service/src/cli.rs` (`IamBootstrapArgs`) |
-| Session guard | `iam-infrastructure` relay leadership adapter (probe that two statements of one lease connection share `pg_backend_pid()`), `crates/service/src/bootstrap/outbox_relay.rs` |
+| Session guard | `iam-infrastructure` relay leadership adapter (refuses leadership unless session affinity is established for the lease lifetime: session-level marker, advisory lock visible in `pg_locks` under the connection's pid and a stable pid across statements and a transaction boundary, rechecked at every renewal; `pg_stat_activity.client_addr` for that pid must equal the pod IP from the downward API, which a pooler cannot satisfy; equal pids alone are not evidence), `crates/service/src/bootstrap/outbox_relay.rs` |
 | Mesh removal | `command/gateway.rs` (`Sockets`, `bind_all`, `ProxyRouters`, `start_proxy`), `config.rs` (five different addresses become four), `pipeline` (`with_service_callers` stays for the management API only if its caller rule is still needed) |
 | Chart | `deploy/chart/**` |
 | Chart targets | `make/service.mk` (unprotected) |
@@ -114,7 +114,7 @@ A pod that starts draining flips `/internal/ready` to 503 at once, so the Endpoi
 ## Kafka and Valkey contracts (ADR 0035)
 
 - `single-broker` gate: accepts RF 1 and min ISR 1; still requires `cleanup.policy=compact`, the compaction lags, `message.timestamp.type=LogAppendTime`, `unclean.leader.election.enable=false`, one partition, and the ACL checks (authorizer present, the gateway principals refused on the state topic). Selection is explicit, so a mis-sized production cluster with RF 3 declared still runs `enforce`.
-- Provisioning (org FR-31) from values: topics `iam.policy.state.v1` (1 partition, compact, RF 1, min ISR 1, same config keys as today) and `iam.events.v1` (delete, 7 days); SCRAM-SHA-512 users and ACLs as in the retired `kafkausers.yaml`; the byte-rate quota of `iam-gateway-bootstrap` has no counterpart in the provision Job and is raised to org S7.6 (accepted loss of the quota if refused). Transactional id and group ACLs are required by the relay and the consumer.
+- Provisioning (org FR-31) from values: topics `iam.policy.state.v1` (1 partition, compact, RF 1, min ISR 1, same config keys as today) and `iam.events.v1` (delete, 7 days); SCRAM-SHA-512 users and ACLs as in the retired `kafkausers.yaml`; the byte-rate quota of `iam-gateway-bootstrap` has no counterpart in the provision Job and is raised to org S7.6 (accepted loss of the quota if refused). Transactional id and group ACLs are required by the relay and the consumer. A restore that loses `iam.events.v1` is not repaired: no procedure republishes published event rows after the 7-day outbox pruning, so the loss of unread events is accepted and recorded by the restore drill (Story 5.4); the state topic is the only topic rebuilt, by the resync.
 - Valkey: ACL user `rl` with `~rl:*` and the scripting commands the GCRA scripts use; the exact command set is derived by the S5.1 test, not guessed. URL by SealedSecret key `url`. TLS only when the platform's standalone instance offers it (`rediss://` already supported).
 
 ## Observability and the access-decision store (ADR 0036)
@@ -149,7 +149,7 @@ A pod that starts draining flips `/internal/ready` to 503 at once, so the Endpoi
 
 | Id | Files | Change | Story |
 | --- | --- | --- | --- |
-| PC-1 | `architecture.toml`, `deny.toml` | remove `aws-config`, `aws-sdk-sqs`, `aws-smithy-mocks` from the allow-lists and ban `aws-*` | 16.1 |
+| PC-1 | `architecture.toml`, `deny.toml` | remove `aws-config`, `aws-sdk-sqs`, `aws-smithy-mocks` from the allow-lists and ban the AWS SDK family (`aws-config`, `aws-sdk-*`, `aws-smithy-*`, `aws-runtime`, `aws-sigv4`, `aws-types`, `aws-credential-types`), keeping `aws-lc-rs` and `aws-lc-sys` (the rustls provider) allowed | 16.1 |
 | PC-2 | `make/tool-versions.mk` | pin the chart renderer, the unit-test plugin and the manifest validator, and the k3d tooling | 16.3 |
 | PC-3 | `.yamllint.yml`, `.prettierignore` | ignore `deploy/chart/templates/**` (template syntax is not YAML) | 16.3 |
 | PC-4 | `make/gates.mk` and `AGENTS.md` (verification list) | add the chart and migration-check targets to `make ci` and the list | 16.3, 16.8 |

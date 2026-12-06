@@ -75,15 +75,30 @@ Verdicts are for this planning run; the "Used in" column gives the stories where
 
 Self-check rounds used: 2/5 by the worker, plus 1 round after the independent review (plugin verification block silent, staging dry run exit 0: 6 files would be staged).
 
+## Review round 1 (PR #31)
+
+Seven bot review comments (eight findings) were checked against the bundle and the code. Counts after the round: 67 criteria (was 64), 75 tasks (was 73), 23 stories, 27 FR, 11 NFR.
+
+| Comment id | File | Verdict | What changed |
+| --- | --- | --- | --- |
+| 4818058207 | `epics.md` (Story 5.4) | VALID | The drill reads the `Location` of the 202 answer and polls `GET /api/bulk-operations/{id}` until `completed` before the version checks, and exits 1 on timeout; one criterion added; `prd.md` GW-FR-22 says so |
+| 4818058212 | `epics.md` (Story 5.4) | VALID | Loss of unread `iam.events.v1` events in a restore is stated as accepted and recorded in the evidence template (task, criterion, `architecture.md` Kafka contracts, GW-FR-22); the choice is open to the product owner |
+| 4818058216 | `epics.md` (Story 16.2) | VALID | Chart push, release pull request, chart digest references and promotion moved from Story 16.2 to Story 16.3 (one task, two criteria); 16.3 now depends on 16.2 and lists org S8.8; 16.2 keeps the image side; coverage rows for GW-FR-5 and GW-NFR-5 and SC-9 name both stories |
+| 4818058222 | `epics.md` (Story 16.5) | VALID | `Depends on:` is now 16.1, 16.3, 16.4; the Delivery order already put 16.4 before 16.5, so no ordering or critical-path change |
+| 4818058228 | `epics.md` (Story 16.8) and `architecture.md` | VALID | The guard needs established session affinity for the lease lifetime (marker, advisory lock under the pid, repeated at every renewal) and `pg_stat_activity.client_addr` for the pid equal to the pod IP (`POD_IP`, downward API), which a pooler cannot fake; equal pids are not enough; criterion extended, GW-FR-16 and the placement row aligned |
+| 4818058235 | `prd.md` (GW-FR-2) | VALID | `Cargo.toml` enables `aws_lc_rs` for `rustls` and `jsonwebtoken` and `krafka`, and `crates/service` imports `aws-lc-rs`; the ban now names the AWS SDK family and keeps `aws-lc-rs` and `aws-lc-sys` allowed (GW-FR-2, PC-1, Story 16.1, SC-1, `research.md`, `architecture.md`) |
+| 4818058241 (finding 1) | `prd.md` (GW-FR-9) | VALID | The current policy admits `vilnacrm.io/iam-role: decision-caller` namespaces to 9091; GW-FR-9 and Story 16.4 keep that rule and gain a positive criterion |
+| 4818058241 (finding 2) | `prd.md` (GW-FR-9) | VALID | The current `iam-jobs-egress` policy lets the Jobs reach 5432, the new list did not; GW-FR-9 and Story 16.4 allow the `migrate` and `iam-bootstrap` hook Job pods to PostgreSQL and test it under an installed policy |
+
 ## Artifact sha256 and sizes
 
 Recorded after the independent review. This file's own hash is not listed because it would change it.
 
 | File | sha256 | Lines |
 | --- | --- | --- |
-| `research.md` | 1a30f13b5f060fda747143bcfe61fd05348cf267d963892c174bfa3277b466fc | 118 |
-| `product-brief.md` | c36c9f0868b84b1342809d69bf0638a44f5c2bf9a2170e9dfb82f303368f182b | 51 |
-| `prd.md` | 5983f14d48801e57653345ce9f84ed341878ef5dc25f0dc18141fde64d93e590 | 79 |
-| `architecture.md` | 9f4d7dbf3e7c5357fc2f0b57902a582c97f268c65148cd120ad5bd2074e6f935 | 173 |
-| `epics.md` | 4ec9cea5e15d23990a674cf45ce6e11238380907312c7b59297830aadaafa614 | 512 |
-| `implementation-readiness.md` | c532cd4e493dc4343d919271c8cb88df0e1c835d0c49135ed13b6b5272995c12 | 126 |
+| `research.md` | a27e5ca6fc25739926f613d6ee14a9884ba937c82c580d9abd2d4f91a6e4a52c | 118 |
+| `product-brief.md` | 53433089c6d561517a2aec7065b5c500378eca8c44d87c02616757a2aa8e645c | 51 |
+| `prd.md` | 9a26669a91535efc416533bae4b2d416887fcb4c4e9aa9e6d0bb360f51a51407 | 79 |
+| `architecture.md` | 429a973f76c9bed0841cec4284ca1d13948a3667e2655c634ee093fbcd4fee03 | 173 |
+| `epics.md` | fe084fb9e2069075607ddb144596224d41ee618e1abb47b3879d0b1f8f08506d | 517 |
+| `implementation-readiness.md` | 293c807deb98dfc8e7f51bee031b47530894a3f920f65608943574e070b9bc40 | 126 |

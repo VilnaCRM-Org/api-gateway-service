@@ -33,7 +33,7 @@ Out: the library chart, the edge, Kafka and Valkey charts, PostgreSQL cluster, A
 
 | Id | Measure | Source |
 | --- | --- | --- |
-| SC-1 | `service check-config` and `service serve` start with an empty AWS environment; `cargo tree` shows no `aws-*` crate | issue scope 1 |
+| SC-1 | `service check-config` and `service serve` start with an empty AWS environment; `cargo tree` shows no AWS SDK crate (`aws-lc-rs`, the TLS provider, stays) | issue scope 1 |
 | SC-2 | `helm unittest` passes with prod values (2 replicas, hostname spread `ScheduleAnyway`, `READINESS_AZ_FLOOR=1`, no node-pool selector) and fails with `minDomains: 3` | issue scope 3, 4 |
 | SC-3 | No Strimzi, Valkey, Loki or Alloy manifest and no mesh listener in the repository (grep gate) | exit criterion 4 |
 | SC-4 | On prod, `api.<domain>` serves the gateway's own certificate and the access record shows the real client address; a renewed certificate is served without restart | exit criterion 2 |
@@ -41,7 +41,7 @@ Out: the library chart, the edge, Kafka and Valkey charts, PostgreSQL cluster, A
 | SC-6 | Capacity table for test and prod, requests set from it, p95 budget stored in the chart's alert rules | exit criterion 3 |
 | SC-7 | A second `iam-bootstrap` run changes nothing; a ServiceAccount outside the allowed list is refused by the management API | FR-49 |
 | SC-8 | ADR 0033 (amendment of 0028) accepted with the measured values | exit criterion 3 |
-| SC-9 | Promoted test then prod only through git, with abort, rollback and hold exercised (Story 16.2; machinery of org E8, S8.8) | exit criterion 1 |
+| SC-9 | Promoted test then prod only through git, with abort, rollback and hold exercised (Stories 16.2 and 16.3; machinery of org E8, S8.8) | exit criterion 1 |
 
 ## Constraints that shape the plan
 
