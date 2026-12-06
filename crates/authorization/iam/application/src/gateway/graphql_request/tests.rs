@@ -342,11 +342,11 @@ async fn the_windows_that_have_ended_are_dropped_once_there_are_too_many() {
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
 const STUB_AND_IAM: &str =
-    include_str!("../../../../domain/src/federation/supergraph/fixtures/stub-and-iam.graphql");
+    include_str!("../../../../domain/src/federation/supergraph/fixtures/stub-and-iam.graphql.txt");
 
 /// A supergraph of every kind of type, with a subscription root.
 const EVERY_KIND: &str =
-    include_str!("../../../../domain/src/federation/supergraph/fixtures/every-kind.graphql");
+    include_str!("../../../../domain/src/federation/supergraph/fixtures/every-kind.graphql.txt");
 
 /// The analysis schema of a federated route over the golden supergraph with the hash `hash`.
 fn supergraph(hash: &str) -> super::AnalysisSchema {

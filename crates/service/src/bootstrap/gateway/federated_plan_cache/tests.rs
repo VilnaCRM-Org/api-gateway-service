@@ -18,7 +18,7 @@ use crate::bootstrap::gateway::metrics::{Metrics, Plane};
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
 const STUB_AND_IAM: &str = include_str!(
-    "../../../../../authorization/iam/domain/src/federation/supergraph/fixtures/stub-and-iam.graphql"
+    "../../../../../authorization/iam/domain/src/federation/supergraph/fixtures/stub-and-iam.graphql.txt"
 );
 
 fn hash(value: &str) -> ChunkId {

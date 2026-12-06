@@ -51,7 +51,7 @@ use crate::gateway_proxy::{
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
 const STUB_AND_IAM: &str = include_str!(
-    "../../crates/authorization/iam/domain/src/federation/supergraph/fixtures/stub-and-iam.graphql"
+    "../../crates/authorization/iam/domain/src/federation/supergraph/fixtures/stub-and-iam.graphql.txt"
 );
 
 /// The host of the federated route.

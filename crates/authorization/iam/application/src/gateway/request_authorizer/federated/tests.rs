@@ -33,8 +33,9 @@ mod plan_cache;
 mod plan_weight;
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
-const STUB_AND_IAM: &str =
-    include_str!("../../../../../domain/src/federation/supergraph/fixtures/stub-and-iam.graphql");
+const STUB_AND_IAM: &str = include_str!(
+    "../../../../../domain/src/federation/supergraph/fixtures/stub-and-iam.graphql.txt"
+);
 
 /// A supergraph of two services that share the entity `Project` and the interface `Node`, with a
 /// union, a mutation and a type that no subgraph owns.

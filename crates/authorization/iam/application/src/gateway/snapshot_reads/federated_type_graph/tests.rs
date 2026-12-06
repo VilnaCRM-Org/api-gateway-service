@@ -8,12 +8,13 @@ use test_support::gateway_snapshot::GatewaySnapshot;
 use super::{FederatedTypeGraph, FederatedTypeGraphCache};
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
-const STUB_AND_IAM: &str =
-    include_str!("../../../../../domain/src/federation/supergraph/fixtures/stub-and-iam.graphql");
+const STUB_AND_IAM: &str = include_str!(
+    "../../../../../domain/src/federation/supergraph/fixtures/stub-and-iam.graphql.txt"
+);
 
 /// The golden supergraph of Story 3.4 that holds every kind of definition.
 const EVERY_KIND: &str =
-    include_str!("../../../../../domain/src/federation/supergraph/fixtures/every-kind.graphql");
+    include_str!("../../../../../domain/src/federation/supergraph/fixtures/every-kind.graphql.txt");
 
 const FIRST: &str = "a1";
 const SECOND: &str = "b2";

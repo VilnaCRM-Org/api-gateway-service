@@ -15,10 +15,10 @@ use crate::value_object::service_name::ServiceName;
 
 /// The supergraph of the stub subgraph of `config/federation/stub-subgraph.graphql` and the IAM
 /// subgraph below.
-const STUB_AND_IAM: &str = include_str!("fixtures/stub-and-iam.graphql");
+const STUB_AND_IAM: &str = include_str!("fixtures/stub-and-iam.graphql.txt");
 
 /// The supergraph of the billing and stub subgraphs below, with a type of every kind.
-const EVERY_KIND: &str = include_str!("fixtures/every-kind.graphql");
+const EVERY_KIND: &str = include_str!("fixtures/every-kind.graphql.txt");
 
 fn name(service: &str) -> SubgraphName {
     SubgraphName::new(ServiceName::new(service).unwrap())

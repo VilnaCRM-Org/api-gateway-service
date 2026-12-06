@@ -56,12 +56,12 @@ use super::{GOOD, HARD_BOUND, HOST, NOW, OTHER, REVOKED, ROLE, USER, at, verifie
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
 const STUB_AND_IAM: &str = include_str!(
-    "../../../../authorization/iam/domain/src/federation/supergraph/fixtures/stub-and-iam.graphql"
+    "../../../../authorization/iam/domain/src/federation/supergraph/fixtures/stub-and-iam.graphql.txt"
 );
 
 /// A supergraph with a subscription root.
 const EVERY_KIND: &str = include_str!(
-    "../../../../authorization/iam/domain/src/federation/supergraph/fixtures/every-kind.graphql"
+    "../../../../authorization/iam/domain/src/federation/supergraph/fixtures/every-kind.graphql.txt"
 );
 
 /// The body limit of the federated routes: 64 KiB.
