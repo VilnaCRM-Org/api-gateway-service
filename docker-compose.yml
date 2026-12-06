@@ -137,12 +137,14 @@ services:
   # reaches it, at GATEWAY_ROUTER_URL; it publishes no port. It reads the supergraph that the gateway writes to the
   # shared volume and reloads it within its poll interval. Each further gateway service gets its own router service,
   # volume and init service. The image has no shell or HTTP client, so there is no healthcheck: its readiness is
-  # `GET /readiness` on the loopback, 503 until a supergraph is loaded.
+  # `GET /readiness` on the loopback, 503 until a supergraph is loaded. The image is the binary of the pinned upstream
+  # release rebuilt on the service's distroless base (deploy/federation-router/Dockerfile, ADR 0034, Story 5.6).
   federation-router:
     <<: *hardening
-    image: ghcr.io/graphql-hive/router:0.3.25@sha256:47fdbbf138595958e7a785c94e15356bd95b8082f16d3d95c5a764afd5639014
+    build:
+      context: deploy/federation-router
     profiles: [gateway]
-    user: '65532:65532' # the image defaults to root
+    user: '65532:65532'
     network_mode: service:iam-gateway
     depends_on:
       iam-gateway:

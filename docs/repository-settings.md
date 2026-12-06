@@ -93,6 +93,8 @@ The matrix jobs have an aggregator job with a fixed name. The aggregator is the 
 | `image-scan` | Production-image scan | G10 | yes |
 | `codeql` | CodeQL | none (publication) | no |
 
+The `image-scan` job scans the production image, then builds the image of the gateway's `federation-router` sidecar from `deploy/federation-router/Dockerfile` (ADR 0034) and scans it, both with `make image-scan` against the same zero HIGH and CRITICAL bar.
+
 ### `repository.yml` (Repository)
 
 | Job | Check name | Gate | Required |

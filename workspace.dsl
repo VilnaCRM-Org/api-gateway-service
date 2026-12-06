@@ -21,6 +21,9 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
         system = softwareSystem "IAM API gateway" "VilnaCRM's API gateway and authorization service: authenticates, authorizes and proxies REST, GraphQL and streaming traffic; manages roles, permissions and routes; keeps security and access logs." {
             loadBalancer = container "AWS NLB" "Layer 4 entry point: balances connections, not requests; forwards TCP with Proxy Protocol v2 to gateway pod IPs, TLS ends in the pod." "AWS Network Load Balancer"
             gateway = container "iam-gateway" "Data plane: terminates TLS, verifies tokens offline, authorizes from the in-process policy snapshot, rate-limits, proxies REST, GraphQL and streams, and logs decisions. Runs as service gateway from the image that also runs the control plane; it opens no PostgreSQL pool." "Rust, hyper, tokio"
+            federationRouter = container "federation-router" "Sidecar of each gateway pod (ADR 0034): Hive Router listening on the loopback of the pod, reachable only by its gateway; plans every federated GraphQL operation that the gateway has authorized into subgraph fetches and joins their answers, from the supergraph that its gateway applied and wrote to the shared volume." "Hive Router, Rust" {
+                tags "Sidecar"
+            }
             database = container "PostgreSQL 16" "Stores roles, assignments, the permission catalogue, specifications, upstreams, routes, rate policies, revocations, the outbox and the security audit log." "PostgreSQL 16" {
                 tags "Database"
             }
@@ -152,10 +155,13 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
             control -> kubernetesApi "Lists gateway pods" "HTTPS"
             control -> gateway "Sync-Fence long polls" "HTTP"
             gateway -> control "Proxies authorized requests" "HTTP/1.1 or h2c"
+            gateway -> federationRouter "Forwards authorized federated GraphQL requests over loopback; writes the applied supergraph file that the router polls" "HTTP over loopback, shared volume"
+            federationRouter -> control "Fetches fields of the IAM subgraph" "GraphQL over HTTP"
         }
         userService -> system.kafka "Produces user.events.v1" "Kafka"
         system.kafka -> notificationService "iam.events.v1" "Kafka"
         system.gateway -> upstreamServices "Proxies authorized requests" "HTTP/1.1 or h2c"
+        system.federationRouter -> upstreamServices "Fetches fields of their subgraphs" "GraphQL over HTTP"
         system.gateway -> userService "Proxies authorized requests" "HTTP/1.1 or h2c"
         system.gateway -> notificationService "Proxies authorized requests" "HTTP/1.1 or h2c"
         system.control.healthCheckInfrastructure -> messageBroker "Calls ListQueues" "HTTPS, AWS SDK"
@@ -165,7 +171,7 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
             include *
             autolayout lr
         }
-        container system "Containers" "The gateway, the control plane and the systems they depend on." {
+        container system "Containers" "The gateway, its federation router sidecar, the control plane and the systems they depend on." {
             include *
             autolayout lr
         }
@@ -179,6 +185,9 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
             }
             element "Database" {
                 shape Cylinder
+            }
+            element "Sidecar" {
+                shape RoundedBox
             }
             element "External" {
                 background #999999
