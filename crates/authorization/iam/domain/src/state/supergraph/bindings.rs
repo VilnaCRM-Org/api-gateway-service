@@ -80,16 +80,13 @@ impl SubgraphBindings {
 impl std::fmt::Display for SubgraphBindings {
     /// Every binding as `GRAPH=<upstream id><path>`, in graph order, separated by `,`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut separator = "";
-        for (graph, binding) in &self.0 {
-            write!(
-                f,
-                "{separator}{graph}={}{}",
-                binding.upstream_id, binding.path
-            )?;
-            separator = ",";
-        }
-        Ok(())
+        let text = self
+            .0
+            .iter()
+            .map(|(graph, binding)| format!("{graph}={}{}", binding.upstream_id, binding.path))
+            .collect::<Vec<_>>()
+            .join(",");
+        f.write_str(&text)
     }
 }
 

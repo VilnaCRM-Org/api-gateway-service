@@ -18,7 +18,7 @@ use sqlx::types::Uuid as SqlUuid;
 
 use crate::persistence::role::translate;
 use crate::persistence::route::select_parts_by_host;
-use crate::persistence::stored::count_of;
+use crate::persistence::stored::{count_of, unusable_value};
 
 /// Evaluates one precondition inside the caller's transaction, with `compiler` for the route
 /// table. A failure leaves the rollback to the caller.
@@ -92,7 +92,7 @@ async fn upstream_unbound(
         .iter()
         .map(|service| ServiceName::new(service))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        .map_err(unusable_value)?;
     BoundToSubgraph::check(services).map_err(RepositoryError::BoundToSubgraph)
 }
 
