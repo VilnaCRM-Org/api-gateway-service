@@ -7,6 +7,10 @@ use crate::port::state_record_codec::StateRecordCodec;
 use crate::state::key::ChunkId;
 use crate::state::model::PolicyState;
 
+/// The most rounds the search for one chunk takes. The proportional shrink of [`next_chunk`] fits a
+/// piece within a few rounds, so the cap only bounds a codec whose encoding never fits.
+const MAX_ROUNDS: usize = 64;
+
 /// The chunks of `text` in the order of the text, each with its content address: the state that
 /// `chunk` makes of a piece, cut on character boundaries so that its encoding holds at most
 /// `max_chunk_bytes`.
@@ -36,7 +40,8 @@ pub(crate) fn split(
 /// its encoding and the text after it.
 ///
 /// A piece starts at the largest character boundary within the limit and shrinks in proportion to
-/// how far its encoding exceeds the limit; it gets strictly shorter every round, so the search ends.
+/// how far its encoding exceeds the limit, so it gets strictly shorter every round and fits within a
+/// few rounds. The search still stops after [`MAX_ROUNDS`], so that it ends whatever the codec does.
 fn next_chunk<'text>(
     rest: &'text str,
     codec: &dyn StateRecordCodec,
@@ -44,7 +49,7 @@ fn next_chunk<'text>(
     chunk: &dyn Fn(&str) -> PolicyState,
 ) -> Result<(PolicyState, String, &'text str), InvalidStateRecord> {
     let mut take = rest.floor_char_boundary(max_chunk_bytes);
-    loop {
+    for _round in 0..MAX_ROUNDS {
         let (piece, remainder) = rest
             .split_at_checked(take)
             .ok_or(InvalidStateRecord::EntryTooLarge)?;
@@ -62,6 +67,7 @@ fn next_chunk<'text>(
             .unwrap_or_default();
         take = rest.floor_char_boundary(estimate);
     }
+    Err(InvalidStateRecord::EntryTooLarge)
 }
 
 #[cfg(test)]
