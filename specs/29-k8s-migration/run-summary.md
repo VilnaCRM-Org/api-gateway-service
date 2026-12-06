@@ -127,6 +127,15 @@ Counts after the round: 72 criteria (was 71), 76 tasks (was 76).
 | --- | --- | --- | --- |
 | 4818379729 (thread 4818324619) | `epics.md` (Story 5.4), `architecture.md`, `prd.md` | VALID | A rewrite that deletes the records after the newest anchor and resets the head verifies, so the drill never reports no gap on its own observation. It compares the restored head, without its own audit reads, with independent evidence of the pre-loss head: the pipeline anchors and the head recorded at a planned drill is new in this story and is stored with the external anchors. Missing records end the drill with `unanchored_gap`; no evidence records coverage `unknown`; both escalate for a signed-off risk decision. A recorded drill head confirms only a loss inside that drill's freeze; the debug-level `anchored_seq` line is not evidence. Criteria: no-evidence case added, no-gap case limited to a loss inside the recording drill's freeze An anchor never confirms a pre-loss head on its own, so after any write window coverage is `unknown`. |
 
+## Review round 6 (PR #31)
+
+Counts after the round: 72 criteria (was 72), 76 tasks (was 76).
+
+| Comment id | File | Verdict | What changed |
+| --- | --- | --- | --- |
+| 4818600140 | `epics.md` (Story 5.4) | VALID | The resync writes the audit record `policy.resync` (`docs/operations.md` "Resync the policy state", step 2), so a head read after it shows growth; the drill now reads the restored head and anchors before `POST /api/policy-resyncs`, in the task and the criterion; the planned-restore gate is unchanged |
+| 4818600147 | `epics.md` (Story 16.8), `architecture.md`, `prd.md` | VALID | The relay has no renewal timer: the lease check runs when each batch opens (`lease_leadership.rs` `open_batch`, before any write, rollback on failure). The guard's checks join that check, leadership is given up at the next batch opening, and the accepted window is a running batch plus the wait for the next one; the criterion says so |
+
 ## Artifact sha256 and sizes
 
 Recorded after the independent review. This file's own hash is not listed because it would change it.
@@ -135,7 +144,7 @@ Recorded after the independent review. This file's own hash is not listed becaus
 | --- | --- | --- |
 | `research.md` | a27e5ca6fc25739926f613d6ee14a9884ba937c82c580d9abd2d4f91a6e4a52c | 118 |
 | `product-brief.md` | 53433089c6d561517a2aec7065b5c500378eca8c44d87c02616757a2aa8e645c | 51 |
-| `prd.md` | f22c9bb02a79bf1f0dc8b06ec18226136a7d51d1823b1321ac5b71e046c6366a | 79 |
-| `architecture.md` | 6a4238e9deb678ece575d91161e12527b1ad7f6ac5357cba73dc52c907b305d9 | 173 |
-| `epics.md` | 9fd20583a489b87024cfe19e977c86869ec6773fed685b7ce5c1cbd50d13d6f2 | 523 |
+| `prd.md` | b5efbf44796d0c498455d784e621332fe277060cc647f75942e132487f4cf043 | 79 |
+| `architecture.md` | 33ff01ddf82bc14135e0269ed52b09022a997ce3e5e773140819d5130ade5eba | 173 |
+| `epics.md` | 5d81fd3d7b9b07ac77e0e6fbc21aa4d0c707402663bf8ae09e4c277ccaeeb740 | 523 |
 | `implementation-readiness.md` | f2de95264731509074a77ed67041bc30865f031f3c2ef0afda040b0cef975e23 | 126 |
