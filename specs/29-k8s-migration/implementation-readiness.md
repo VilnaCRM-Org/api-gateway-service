@@ -89,7 +89,7 @@ Every GW-FR and GW-NFR refines an existing org FR or NFR (each id checked in the
 | Check | Result |
 | --- | --- |
 | Plugin verification block (`N=29`) | silent: seven files, four PRD H2s, Tech Stack, Constraints within the limit with parts (a) then (b), 23 stories, 23 `Depends on:` lines, 23 criteria blocks, no duplicate id |
-| Each story holds Given, When and Then | yes, 67 criteria |
+| Each story holds Given, When and Then | yes, 68 criteria |
 | Story ids ascend; every `Depends on:` id is an earlier story | yes; the in-bundle graph is acyclic, and after IR-1 and IR-2 no P0 story waits for a P2 story |
 | Strategy consistency | direct session-mode connection to the CloudNativePG PostgreSQL 19 instance (no PgBouncer for the gateway), one KRaft broker with the explicit `single-broker` gate, VictoriaLogs and Vector, L4 TLS passthrough with PROXY v2, thin chart on `vilna-service`, Argo Rollouts, cosign and digests, promotion through `deploy/prod`: no contradiction found |
 | Effort | Epic 16 48 days against org 37 (+11, per story); slices 11 days; total 59 |
