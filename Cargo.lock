@@ -3736,6 +3736,7 @@ dependencies = [
  "jsonwebtoken",
  "krafka",
  "mimalloc",
+ "moka",
  "pem",
  "redis",
  "rstest",

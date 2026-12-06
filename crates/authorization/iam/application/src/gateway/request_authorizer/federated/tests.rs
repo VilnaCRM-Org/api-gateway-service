@@ -29,6 +29,9 @@ use crate::gateway::request_authorizer::{
 };
 use crate::gateway::snapshot_reads::{FederatedTypeGraph, FederatedTypeGraphCache};
 
+mod plan_cache;
+mod plan_weight;
+
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
 const STUB_AND_IAM: &str =
     include_str!("../../../../../domain/src/federation/supergraph/fixtures/stub-and-iam.graphql");

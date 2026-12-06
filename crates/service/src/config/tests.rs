@@ -11,6 +11,7 @@ mod access_log_query;
 mod audit_lane;
 mod docs_hosts;
 mod endpoints;
+mod federated_plan_cache;
 mod proxy_protocol;
 mod rate_limit;
 mod router_url;

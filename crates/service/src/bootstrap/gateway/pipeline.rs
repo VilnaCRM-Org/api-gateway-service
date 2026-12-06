@@ -72,9 +72,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::from_fn;
 use axum::response::{IntoResponse as _, Response};
 use iam_application::{
-    Authorization, BarrierVerdict, FederatedRequestAuthorizer, FederatedTypeGraphCache,
-    FreshnessState, GraphQlOperation, Principal, RateLimitGate, ReadYourWritesBarrier,
-    RequestAuthorizer, RouteRequest, TracedAuthorization,
+    Authorization, BarrierVerdict, FederatedPlanCache, FederatedRequestAuthorizer,
+    FederatedTypeGraphCache, FreshnessState, GraphQlOperation, Principal, RateLimitGate,
+    ReadYourWritesBarrier, RequestAuthorizer, RouteRequest, TracedAuthorization,
 };
 use iam_domain::{
     CallerTokenRule, Decision, DecisionReason, ForwardError, HttpMethod, IamGatewaySeed,
@@ -370,6 +370,21 @@ impl Pipeline {
             sockets: SocketSettings::DEFAULT,
             docs: None,
         }
+    }
+
+    /// The same pipeline keeping the authorization plans of the operations of federated routes in
+    /// `plans`, so that an operation is analysed and planned once per supergraph hash (Story 8.1
+    /// of issue #27).
+    #[must_use]
+    pub fn with_federated_plans(mut self, plans: Arc<dyn FederatedPlanCache>) -> Self {
+        self.federated = Arc::new(
+            FederatedRequestAuthorizer::new(
+                Arc::clone(&self.authorizer),
+                Arc::new(FederatedTypeGraphCache::new()),
+            )
+            .with_plans(plans),
+        );
+        self
     }
 
     /// The same pipeline that answers `GET` and `HEAD` of the merged `OpenAPI` document on the

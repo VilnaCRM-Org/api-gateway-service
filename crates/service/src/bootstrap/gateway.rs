@@ -28,6 +28,7 @@ pub mod docs;
 pub mod drain;
 pub mod edge;
 pub mod endpoints;
+pub mod federated_plan_cache;
 pub mod freshness;
 pub mod graphql_ws;
 pub mod internal;

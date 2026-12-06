@@ -696,6 +696,31 @@ fn the_supergraph_file_flag_is_bound_to_its_variable_and_hides_its_value() {
 }
 
 #[test]
+fn the_federated_plan_cache_capacity_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_federated_plan_cache_capacity")
+        .unwrap();
+
+    assert_eq!(
+        argument.get_env().unwrap(),
+        "GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY"
+    );
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-federated-plan-cache-capacity", "500"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(
+        args.gateway_federated_plan_cache_capacity.as_deref(),
+        Some("500")
+    );
+}
+
+#[test]
 fn the_router_url_flag_is_bound_to_its_variable_and_hides_its_value() {
     let command = Cli::command();
     let gateway = command.find_subcommand("gateway").unwrap();

@@ -12,7 +12,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::{CATALOGUE, Kind, Metrics, Plane, route_of};
 
-const GATEWAY: [&str; 21] = [
+const GATEWAY: [&str; 23] = [
     "gateway_residence_seconds",
     "gateway_decisions_total",
     "policy_applied_version",
@@ -34,6 +34,8 @@ const GATEWAY: [&str; 21] = [
     "gateway_docs_compressions_total",
     "iam_gateway_supergraph_file_writes_total",
     "iam_gateway_supergraph_info",
+    "iam_gateway_federated_plan_cache_lookups_total",
+    "iam_gateway_federated_plan_cache_evictions_total",
 ];
 
 const CONTROL: [&str; 9] = [

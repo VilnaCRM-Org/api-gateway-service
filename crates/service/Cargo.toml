@@ -29,6 +29,7 @@ iam-application.workspace = true
 iam-domain.workspace = true
 iam-infrastructure.workspace = true
 mimalloc.workspace = true
+moka.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true

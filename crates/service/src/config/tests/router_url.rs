@@ -10,7 +10,7 @@ use crate::config::GatewayConfig;
 fn no_router_is_named_by_default() {
     let config = GatewayConfig::from_args(&valid_gateway()).unwrap();
 
-    assert_eq!(config.router_address, None);
+    assert_eq!(config.federated.router_address, None);
 }
 
 #[test]
@@ -21,7 +21,7 @@ fn a_loopback_url_names_the_router() {
     let config = GatewayConfig::from_args(&args).unwrap();
 
     assert_eq!(
-        config.router_address,
+        config.federated.router_address,
         Some("127.0.0.1:4000".parse::<SocketAddr>().unwrap())
     );
 }

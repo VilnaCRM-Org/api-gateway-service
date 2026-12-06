@@ -554,6 +554,14 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_router_url: Option<String>,
+    /// The most authorization plans of federated operations the gateway keeps, from 1 to 1000000
+    /// (default 10000).
+    #[arg(
+        long = "gateway-federated-plan-cache-capacity",
+        env = "GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY",
+        hide_env_values = true
+    )]
+    pub gateway_federated_plan_cache_capacity: Option<String>,
     /// Whether requests prefer the endpoints of the gateway's own zone (default `true`).
     #[arg(
         long = "upstream-zone-aware",

@@ -470,7 +470,7 @@ fn start_servers(
         config.endpoints.zone_aware,
         Arc::clone(&adapters.rng),
     )
-    .with_router(config.router_address);
+    .with_router(config.federated.router_address);
     let access_log = adapters.access_log.pipeline_step(&adapters.clock);
     let forwarder = Arc::new(forwarder);
     let peers: Arc<dyn ReadyPeers> = Arc::new(EndpointReadyPeers::new(

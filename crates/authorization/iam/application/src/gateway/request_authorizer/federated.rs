@@ -16,47 +16,68 @@
 //! The decision is all or nothing, and the keys that are missing go to the access-decision log,
 //! never to the answer, also when the guard denies an IAM root field.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use iam_domain::{
-    AnalyzedDocument, CatalogueEntryState, DecisionReason, GqlCoordinate, GraphQlCoordinate,
-    PermissionFlags, PermissionKey, PolicySnapshot, RequiredKey, ServiceName,
-};
+use iam_domain::DecisionReason;
 
-use super::graphql::ROOT_TYPES;
+pub use self::plan::{FederatedAuthorizationPlan, FederatedPlanCache};
 use super::{
     Authorization, GraphQlAuthorization, RequestAuthorizer, RouteRequest, TracedAuthorization,
     subject_of,
 };
 use crate::access_decision_service::AccessDecisionService;
-use crate::gateway::graphql_request::{Analysis, AnalysisSchema, GraphQlOperation};
-use crate::gateway::snapshot_reads::{
-    FederatedField, FederatedTypeGraph, FederatedTypeGraphCache, entry_flags,
+use crate::gateway::graphql_request::{
+    Analysis, AnalysisSchema, GraphQlOperation, GraphQlRequestAnalyzer,
 };
+use crate::gateway::snapshot_reads::{FederatedTypeGraph, FederatedTypeGraphCache};
 use crate::iam_access_guard::{GraphQlOperationRequest, IamAccessGuard};
 use crate::principal::Principal;
+
+mod plan;
 
 /// Decides the requests of federated routes from the supergraph of the loaded snapshot.
 ///
 /// It shares the decision path, the GraphQL analyzer and the audit gate of the
 /// [`RequestAuthorizer`] it wraps, and reads the type graph of a supergraph hash once through the
 /// [`FederatedTypeGraphCache`]. A snapshot without a supergraph, or with one that makes no graph,
-/// refuses every request as [`DecisionReason::UnknownService`].
+/// refuses every request as [`DecisionReason::UnknownService`]. With a [`FederatedPlanCache`], the
+/// plan of an operation is computed once per supergraph hash.
+///
+/// A request whose plan is cached skips the parse budget of its subject: it is neither analysed
+/// nor charged. That is intended, since the budget bounds the parsing a subject causes and a hit
+/// parses nothing; the plan was charged to the subject that missed. The grants are still checked
+/// on every request.
 #[derive(Debug)]
 pub struct FederatedRequestAuthorizer {
     authorizer: Arc<RequestAuthorizer>,
     graphs: Arc<FederatedTypeGraphCache>,
+    plans: Option<Arc<dyn FederatedPlanCache>>,
 }
 
+/// The plan of the operations of a request, or the decision that stops the request before one:
+/// `None` inside when the subject is over its parse budget.
+type Planning = Result<Arc<FederatedAuthorizationPlan>, Option<TracedAuthorization>>;
+
 impl FederatedRequestAuthorizer {
-    /// An authorizer that decides through `authorizer` and reads supergraphs through `graphs`.
+    /// An authorizer that decides through `authorizer` and reads supergraphs through `graphs`; it
+    /// plans every request anew until [`Self::with_plans`] gives it a cache.
     #[must_use]
     pub const fn new(
         authorizer: Arc<RequestAuthorizer>,
         graphs: Arc<FederatedTypeGraphCache>,
     ) -> Self {
-        Self { authorizer, graphs }
+        Self {
+            authorizer,
+            graphs,
+            plans: None,
+        }
+    }
+
+    /// The same authorizer keeping the plans of the operations in `plans`.
+    #[must_use]
+    pub fn with_plans(mut self, plans: Arc<dyn FederatedPlanCache>) -> Self {
+        self.plans = Some(plans);
+        self
     }
 
     /// Decides whether `principal` may send the `operations` of one request to the federated
@@ -94,14 +115,39 @@ impl FederatedRequestAuthorizer {
             return Some(Authorization::Denied(DecisionReason::UnknownService).into());
         };
         let subject = principal.subject().to_string();
-        match analyzer.analyze_in(&schema, &subject, operations).await {
-            Analysis::Analyzed(document) => {
-                Some(self.authorized(request, principal, &graph, &document).await)
-            }
-            Analysis::Refused(reason) => Some(Authorization::Denied(reason).into()),
-            Analysis::Unavailable => Some(Authorization::Unavailable.into()),
-            Analysis::RateLimited => None,
+        match self
+            .plan(analyzer, (&schema, &graph), &subject, operations)
+            .await
+        {
+            Ok(plan) => Some(self.authorized(request, principal, &plan).await),
+            Err(stopped) => stopped,
         }
+    }
+
+    /// The plan of `operations` over `graph`: the cached one, or the one of their analysis, which
+    /// is then cached.
+    async fn plan(
+        &self,
+        analyzer: &GraphQlRequestAnalyzer,
+        (schema, graph): (&AnalysisSchema, &FederatedTypeGraph),
+        subject: &str,
+        operations: &[GraphQlOperation],
+    ) -> Planning {
+        let plans = self.plans.as_deref();
+        if let Some(plan) = plans.and_then(|plans| plans.get(operations, graph.hash())) {
+            return Ok(plan);
+        }
+        let document = match analyzer.analyze_in(schema, subject, operations).await {
+            Analysis::Analyzed(document) => document,
+            Analysis::Refused(reason) => return Err(Some(Authorization::Denied(reason).into())),
+            Analysis::Unavailable => return Err(Some(Authorization::Unavailable.into())),
+            Analysis::RateLimited => return Err(None),
+        };
+        let plan = Arc::new(FederatedAuthorizationPlan::of(graph, &document));
+        if let Some(plans) = plans {
+            plans.insert(operations, graph.hash(), Arc::clone(&plan));
+        }
+        Ok(plan)
     }
 
     /// The schema the documents are analysed against, and the graph of the snapshot's supergraph;
@@ -118,27 +164,22 @@ impl FederatedRequestAuthorizer {
         Some((schema, graph))
     }
 
-    /// The decision over the coordinates of the analysed documents: the IAM root fields through
-    /// the guard, and every key the owners of the coordinates require. A guard denial is the
+    /// The decision of `plan`: the IAM root fields through the guard, and every key the owners of
+    /// the coordinates require with the marks of the request's snapshot. A guard denial is the
     /// answer, but the keys are still decided so that the access-decision log names those missing.
     async fn authorized(
         &self,
         request: &RouteRequest<'_>,
         principal: &Principal,
-        graph: &FederatedTypeGraph,
-        document: &AnalyzedDocument,
+        plan: &FederatedAuthorizationPlan,
     ) -> TracedAuthorization {
-        let unknown = || Authorization::Denied(DecisionReason::UnknownOperation).into();
-        let Some(plan) = Plan::of(graph, document) else {
-            return unknown();
-        };
-        let Some(required) = plan.required(request.snapshot.as_ref(), graph) else {
-            return unknown();
+        let Some(required) = plan.required(request.snapshot) else {
+            return Authorization::Denied(DecisionReason::UnknownOperation).into();
         };
         let decisions = self.authorizer.decisions(request.snapshot);
         let version = request.snapshot.version();
         let guarded = self
-            .guarded(request, principal, &decisions, &plan.iam_roots)
+            .guarded(request, principal, &decisions, plan.iam_root_fields())
             .await;
         if !plan.needs_keys()
             && let Some(answer) = guarded
@@ -184,185 +225,6 @@ impl FederatedRequestAuthorizer {
             request.snapshot.version(),
         ))
     }
-}
-
-/// What the documents of one request need: the owners and coordinates whose keys are required,
-/// with the flags the documents found, the services whose introspection key is required, and the
-/// `{Type}.{field}` texts of the root fields that `iam` owns.
-#[derive(Debug, Default)]
-struct Plan {
-    owned: Vec<(ServiceName, GraphQlCoordinate, PermissionFlags)>,
-    introspection: Vec<ServiceName>,
-    iam_roots: Vec<String>,
-}
-
-impl Plan {
-    /// The plan of `document` over `graph`; `None` when a coordinate has no owner, or when the
-    /// document needs nothing at all, so that such a request is refused rather than allowed.
-    fn of(graph: &FederatedTypeGraph, document: &AnalyzedDocument) -> Option<Self> {
-        let mut plan = Self::default();
-        for (coordinate, flags) in document.coordinates().iter() {
-            let owners = graph
-                .field(coordinate)
-                .map(FederatedField::owners)
-                .filter(|owners| !owners.is_empty())?;
-            plan.add(coordinate, flags, owners);
-        }
-        if document.introspection() {
-            plan.introspection.extend_from_slice(graph.subgraphs());
-        }
-        (plan.needs_keys() || !plan.iam_roots.is_empty()).then_some(plan)
-    }
-
-    /// Whether the plan needs a key besides the IAM root fields.
-    const fn needs_keys(&self) -> bool {
-        !self.owned.is_empty() || !self.introspection.is_empty()
-    }
-
-    /// The required keys, each with the flags of the document made at least as restrictive as
-    /// the marks of [`Marks::required`]; `None` when a key has no entry in its owner's catalogue.
-    fn required(
-        &self,
-        snapshot: &dyn PolicySnapshot,
-        graph: &FederatedTypeGraph,
-    ) -> Option<Vec<RequiredKey>> {
-        let mut marks = Marks::new(snapshot);
-        let mut required = Vec::with_capacity(self.owned.len());
-        for (owner, coordinate, flags) in &self.owned {
-            let marked = marks.required(graph, owner, coordinate)?;
-            let key = coordinate.permission_key(owner);
-            required.push(RequiredKey::new(key, flags.most_restrictive(marked)));
-        }
-        required.extend(self.introspection.iter().map(introspection_key));
-        Some(required)
-    }
-
-    /// Adds what the coordinate needs from each of its owners: the owner's key, or for an owner
-    /// `iam` the guard on a root field and nothing on a field below the root.
-    fn add(
-        &mut self,
-        coordinate: &GraphQlCoordinate,
-        flags: PermissionFlags,
-        owners: &[ServiceName],
-    ) {
-        let root = ROOT_TYPES.contains(&coordinate.type_name().as_str());
-        for owner in owners {
-            if !owner.is_iam() {
-                self.owned.push((owner.clone(), coordinate.clone(), flags));
-            } else if root {
-                self.iam_roots.push(coordinate.to_string());
-            }
-        }
-    }
-}
-
-/// The marks that the catalogues of the owners give the keys of one request, read once per owner.
-///
-/// A key carries every mark of every catalogue entry of its owner for it, typed or not and over
-/// every active version, and of the entries of `iam` for the same field when `iam` owns it too, so
-/// no mark is ever dropped; a key without an entry has no marks to read, and the request is
-/// refused rather than decided as if the key were unmarked.
-struct Marks<'a> {
-    snapshot: &'a dyn PolicySnapshot,
-    read: HashMap<ServiceName, HashMap<&'a str, PermissionFlags>>,
-}
-
-impl<'a> Marks<'a> {
-    fn new(snapshot: &'a dyn PolicySnapshot) -> Self {
-        Self {
-            snapshot,
-            read: HashMap::new(),
-        }
-    }
-
-    /// The marks of the key of `owner` at `coordinate`; `None` when the owner's catalogue has no
-    /// entry for it.
-    fn of(
-        &mut self,
-        owner: &ServiceName,
-        coordinate: &GraphQlCoordinate,
-    ) -> Option<PermissionFlags> {
-        let key = coordinate.permission_key(owner).to_string();
-        let snapshot = self.snapshot;
-        let marks = self
-            .read
-            .entry(owner.clone())
-            .or_insert_with(|| marks_by_key(snapshot.catalogue(owner).unwrap_or_default()));
-        marks.get(key.as_str()).copied()
-    }
-
-    /// The marks of the key of `owner` at `coordinate` with those of [`Self::of_iam`] and, when
-    /// its type is an interface or a union, of the same field of every possible type; `None` when
-    /// one of those keys has no catalogue entry or a possible type has no such field.
-    fn required(
-        &mut self,
-        graph: &FederatedTypeGraph,
-        owner: &ServiceName,
-        coordinate: &GraphQlCoordinate,
-    ) -> Option<PermissionFlags> {
-        let own = self.of(owner, coordinate)?;
-        let mut flags = own.most_restrictive(self.of_iam(graph, coordinate));
-        for possible in graph.types().possible_types(coordinate.type_name()) {
-            let behind = GraphQlCoordinate::new(possible.clone(), coordinate.field().clone());
-            flags = flags.most_restrictive(self.of_owners(graph, &behind)?);
-        }
-        Some(flags)
-    }
-
-    /// The marks of the keys of every owner of the field at `coordinate` but `iam`, with those of
-    /// [`Self::of_iam`]; `None` when the supergraph has no such field, when only `iam` owns it, or
-    /// when one of those keys has no catalogue entry, as for a selected field without an owner.
-    fn of_owners(
-        &mut self,
-        graph: &FederatedTypeGraph,
-        coordinate: &GraphQlCoordinate,
-    ) -> Option<PermissionFlags> {
-        let owners = graph.field(coordinate)?.owners();
-        let mut services = owners.iter().filter(|owner| !owner.is_iam()).peekable();
-        services.peek()?;
-        let flags = services.try_fold(PermissionFlags::NONE, |flags, owner| {
-            Some(flags.most_restrictive(self.of(owner, coordinate)?))
-        })?;
-        Some(flags.most_restrictive(self.of_iam(graph, coordinate)))
-    }
-
-    /// The marks of the entries of `iam` for the field at `coordinate` when `iam` owns it; none
-    /// without an entry, since a field of `iam` below the root needs no key at the gateway.
-    fn of_iam(
-        &mut self,
-        graph: &FederatedTypeGraph,
-        coordinate: &GraphQlCoordinate,
-    ) -> PermissionFlags {
-        let owners = graph
-            .field(coordinate)
-            .map_or(&[][..], FederatedField::owners);
-        owners
-            .iter()
-            .filter(|owner| owner.is_iam())
-            .filter_map(|owner| self.of(owner, coordinate))
-            .fold(PermissionFlags::NONE, PermissionFlags::most_restrictive)
-    }
-}
-
-/// The marks of `entries` by key: for each key, every mark that one of its entries carries.
-fn marks_by_key(entries: &[CatalogueEntryState]) -> HashMap<&str, PermissionFlags> {
-    let mut marks: HashMap<&str, PermissionFlags> = HashMap::new();
-    for entry in entries {
-        let merged = marks
-            .entry(entry.key.as_str())
-            .or_insert(PermissionFlags::NONE);
-        *merged = merged.most_restrictive(entry_flags(entry));
-    }
-    marks
-}
-
-/// The key `gql:{service}:__introspection`.
-fn introspection_key(service: &ServiceName) -> RequiredKey {
-    let key = PermissionKey::Gql {
-        service: service.clone(),
-        coordinate: GqlCoordinate::Introspection,
-    };
-    RequiredKey::new(key, PermissionFlags::NONE)
 }
 
 #[cfg(test)]

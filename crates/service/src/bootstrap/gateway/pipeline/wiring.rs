@@ -21,6 +21,7 @@ use shared_infrastructure::id::UuidV7Generator;
 
 use super::{Forwarder, Pipeline};
 use crate::bootstrap::KEY_FILE_POLL_INTERVAL;
+use crate::bootstrap::gateway::federated_plan_cache::MokaFederatedPlanCache;
 use crate::config::GatewayConfig;
 
 /// The weight the cache of analysed GraphQL documents may hold: 64 MiB.
@@ -77,7 +78,8 @@ impl CommandBus for UnauditedCommands {
 ///
 /// Tokens are verified by a JWT verifier over `JWT_PUBLIC_KEYS_FILE`, reloaded when the file
 /// changes, behind a memo sized by `TOKEN_MEMO_CAPACITY` and `TOKEN_MEMO_MAX_TTL`; the revocation
-/// sets come from the snapshot. Authorized requests go to `forwarder`.
+/// sets come from the snapshot. The plans of federated operations are kept in a cache of
+/// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY` plans. Authorized requests go to `forwarder`.
 ///
 /// # Errors
 ///
@@ -115,13 +117,11 @@ pub fn from_config(
         Arc::new(UnauditedCommands),
     )
     .with_graphql(Arc::new(analyzer));
-    Ok(Pipeline::new(
-        view,
-        freshness,
-        repository,
-        Arc::new(authorizer),
-        forwarder,
-    ))
+    let plans = MokaFederatedPlanCache::new(config.federated.plan_cache_capacity);
+    Ok(
+        Pipeline::new(view, freshness, repository, Arc::new(authorizer), forwarder)
+            .with_federated_plans(Arc::new(plans)),
+    )
 }
 
 #[cfg(test)]

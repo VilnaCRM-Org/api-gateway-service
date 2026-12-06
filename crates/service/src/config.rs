@@ -38,12 +38,14 @@ use crate::cli::{
 
 mod access_log_query;
 mod audit_lane;
+mod federated_plan_cache;
 mod router_url;
 mod sync_fence;
 mod user_events;
 
 use self::access_log_query::access_log_query_settings;
 use self::audit_lane::lane_bounds;
+use self::federated_plan_cache::federated_plan_cache_capacity;
 use self::router_url::router_url;
 use self::sync_fence::sync_fence_settings;
 use self::user_events::user_events_settings;
@@ -424,10 +426,21 @@ pub struct GatewayConfig {
     /// gateway writes the supergraph of its snapshot to; `None` when empty or unset, which writes
     /// no file (Story 3.9 of issue #27).
     pub supergraph_file: Option<PathBuf>,
+    /// `GATEWAY_ROUTER_URL` and `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`: where the requests of
+    /// federated routes go and how many of their authorization plans the gateway keeps.
+    pub federated: FederatedRouteSettings,
+}
+
+/// The settings of the federated routes (ADR 0034).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FederatedRouteSettings {
     /// `GATEWAY_ROUTER_URL`: the loopback address of the federation router sidecar that the
     /// requests of federated routes go to; `None` when empty or unset, which leaves federated
     /// routes without an endpoint (Story 5.4 of issue #27).
     pub router_address: Option<SocketAddr>,
+    /// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`: the most authorization plans of federated
+    /// operations the gateway keeps (Story 8.1 of issue #27).
+    pub plan_cache_capacity: u64,
 }
 
 /// How the gateway discovers the endpoints of its upstreams (`UPSTREAM_DISCOVERY`).
@@ -499,7 +512,7 @@ impl GatewayConfig {
                 applied_poll_max_concurrent: tail.waits.applied_poll_max_concurrent,
                 proxy_protocol: listeners.proxy_protocol,
                 docs_hosts: listeners.docs_hosts,
-                router_address: listeners.router_address,
+                federated: listeners.federated,
                 supergraph_file: supergraph_file(args.gateway_supergraph_file.as_deref()),
                 pod_name,
                 pod_namespace,
@@ -1247,7 +1260,7 @@ struct Listeners {
     mesh: SocketAddr,
     proxy_protocol: bool,
     docs_hosts: Vec<RouteHost>,
-    router_address: Option<SocketAddr>,
+    federated: FederatedRouteSettings,
 }
 
 /// `GATEWAY_LISTEN`, `GATEWAY_INTERNAL_LISTEN`, `GATEWAY_PROBE_LISTEN`, `GATEWAY_DECISION_LISTEN`
@@ -1292,7 +1305,7 @@ fn listeners(collector: &mut Collector, args: &GatewayArgs) -> Option<Listeners>
         ("GATEWAY_PROBE_LISTEN", probe),
     );
     let mesh = mesh_listener(collector, args, [public, internal, probe, decision]);
-    let (proxy_protocol, docs_hosts, router_address) = public_options(collector, args);
+    let (proxy_protocol, docs_hosts, federated) = public_options(collector, args);
     Some(Listeners {
         public: public?,
         internal: internal?,
@@ -1301,30 +1314,51 @@ fn listeners(collector: &mut Collector, args: &GatewayArgs) -> Option<Listeners>
         mesh: mesh?,
         proxy_protocol: proxy_protocol?,
         docs_hosts: docs_hosts?,
-        router_address: router_address?,
+        federated: federated?,
     })
 }
 
-/// `GATEWAY_PROXY_PROTOCOL`, `GATEWAY_DOCS_HOSTS` and `GATEWAY_ROUTER_URL`: the options of the
-/// public listener, the last one where it forwards the requests of federated routes.
+/// `GATEWAY_PROXY_PROTOCOL`, `GATEWAY_DOCS_HOSTS` and the settings of the federated routes: the
+/// options of the public listener.
 fn public_options(collector: &mut Collector, args: &GatewayArgs) -> PublicOptions {
     let proxy_protocol = proxy_protocol(collector, args);
     let docs_hosts = collector.collect(
         "GATEWAY_DOCS_HOSTS",
         docs_hosts(args.gateway_docs_hosts.as_deref()),
     );
+    (
+        proxy_protocol,
+        docs_hosts,
+        federated_routes(collector, args),
+    )
+}
+
+/// `GATEWAY_ROUTER_URL`, where the public listener forwards the requests of federated routes, and
+/// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`, how many of their plans it keeps; `None` when a
+/// problem was reported for either.
+fn federated_routes(
+    collector: &mut Collector,
+    args: &GatewayArgs,
+) -> Option<FederatedRouteSettings> {
     let router_address = collector.collect(
         "GATEWAY_ROUTER_URL",
         router_url(args.gateway_router_url.as_deref()),
     );
-    (proxy_protocol, docs_hosts, router_address)
+    let plan_cache_capacity = collector.collect(
+        "GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY",
+        federated_plan_cache_capacity(args.gateway_federated_plan_cache_capacity.as_deref()),
+    );
+    Some(FederatedRouteSettings {
+        router_address: router_address?,
+        plan_cache_capacity: plan_cache_capacity?,
+    })
 }
 
 /// The options of the public listener, each `None` when a problem was reported for it.
 type PublicOptions = (
     Option<bool>,
     Option<Vec<RouteHost>>,
-    Option<Option<SocketAddr>>,
+    Option<FederatedRouteSettings>,
 );
 
 /// `GATEWAY_DOCS_HOSTS`: comma-separated route hosts, trimmed, empty entries and repeats left out

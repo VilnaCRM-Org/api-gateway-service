@@ -5,6 +5,7 @@
 //! `Authorization` header, over a connection that later requests reuse.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -17,21 +18,22 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use http_body_util::BodyExt as _;
 use iam_application::{
-    EndpointDirectory, FreshnessState, GraphQlRequestAnalyzer, ParseBudgetSettings,
-    RequestAuthorizer, ZoneSource,
+    EndpointDirectory, FederatedPlanCache, FreshnessState, GraphQlRequestAnalyzer,
+    ParseBudgetSettings, RequestAuthorizer, ZoneSource,
 };
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
-    AccessTokenVerifier, AssignmentScope, AssignmentState, BootClock as _, BootInstant,
-    CatalogueEntryState, ChunkId, CompiledRoleSet, DocumentCache, FreshnessRule, GrantStatus,
-    HttpMethod, PermissionGrant, PolicyVersion, PolicyView, PublishedSupergraph, RevocationView,
-    RoleId, RouteFlag, RouteFlags, RouteState, ServiceName, SessionId, SubjectRef, TokenMemo,
-    TokenRepository, UpstreamState, WatchTarget,
+    AccessTokenVerifier, AnalyzedDocument, AssignmentScope, AssignmentState, BootClock as _,
+    BootInstant, CatalogueEntryState, ChunkId, CompiledRoleSet, DocumentCache, DocumentKey,
+    FreshnessRule, GrantStatus, HttpMethod, PermissionGrant, PolicyVersion, PolicyView,
+    PublishedSupergraph, RevocationView, RoleId, RouteFlag, RouteFlags, RouteState, ServiceName,
+    SessionId, SubjectRef, TokenMemo, TokenRepository, UpstreamState, WatchTarget,
 };
 use iam_infrastructure::{
     CachingTokenRepository, DocumentCacheSettings, MokaDocumentCache, MokaTokenMemo,
     SnapshotRevocationView, TokenMemoSettings,
 };
+use service::bootstrap::gateway::federated_plan_cache::MokaFederatedPlanCache;
 use service::bootstrap::gateway::pipeline::{
     Forwarder, Pipeline, TYPE_PERMISSION_MISSING, TYPE_UNKNOWN_OPERATION, TYPE_UNKNOWN_SERVICE,
     UnauditedCommands, router,
@@ -271,6 +273,22 @@ fn gateway_over(
     forwarder: Arc<Forwarder>,
     budget: ParseBudgetSettings,
 ) -> Gateway {
+    let cache: Arc<dyn DocumentCache> = Arc::new(MokaDocumentCache::new(DocumentCacheSettings {
+        capacity_bytes: 1 << 20,
+        time_to_idle: Duration::from_mins(1),
+    }));
+    gateway_with(state, forwarder, budget, cache, None)
+}
+
+/// [`gateway_over`] analysing through `cache` and keeping the plans of federated operations in
+/// `plans`, when given.
+fn gateway_with(
+    state: GatewaySnapshot,
+    forwarder: Arc<Forwarder>,
+    budget: ParseBudgetSettings,
+    cache: Arc<dyn DocumentCache>,
+    plans: Option<Arc<dyn FederatedPlanCache>>,
+) -> Gateway {
     let view = Arc::new(CountingPolicyView::serving(state));
     let boot = Arc::new(FakeBootClock::starting_at(BootInstant::from_elapsed(
         Duration::from_secs(100),
@@ -291,10 +309,6 @@ fn gateway_over(
     let tokens = tokens(&policy, &clock);
     let token_port: Arc<dyn TokenRepository> = Arc::<CachingTokenRepository>::clone(&tokens);
     let commands: Arc<dyn CommandBus> = Arc::new(UnauditedCommands);
-    let cache: Arc<dyn DocumentCache> = Arc::new(MokaDocumentCache::new(DocumentCacheSettings {
-        capacity_bytes: 1 << 20,
-        time_to_idle: Duration::from_mins(1),
-    }));
     let authorizer = RequestAuthorizer::new(
         token_port,
         Arc::clone(&clock),
@@ -309,8 +323,11 @@ fn gateway_over(
         },
         Arc::clone(&clock),
     );
-    let pipeline = Pipeline::new(policy, freshness, tokens, Arc::new(authorizer), forwarder)
+    let mut pipeline = Pipeline::new(policy, freshness, tokens, Arc::new(authorizer), forwarder)
         .with_streams(streams);
+    if let Some(plans) = plans {
+        pipeline = pipeline.with_federated_plans(plans);
+    }
     Gateway {
         router: router(pipeline),
         boot,
@@ -610,4 +627,148 @@ async fn a_subscription_socket_on_a_federated_route_is_never_opened() {
 
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert!(calls.all().is_empty());
+}
+
+// The plans of federated operations (Story 8.1 of issue #27)
+
+/// The document cache of the pipeline, counting its lookups: a request whose plan is cached never
+/// looks its document up.
+#[derive(Debug)]
+struct CountedDocuments {
+    inner: MokaDocumentCache,
+    lookups: AtomicUsize,
+}
+
+impl CountedDocuments {
+    fn new() -> Self {
+        Self {
+            inner: MokaDocumentCache::new(DocumentCacheSettings {
+                capacity_bytes: 1 << 20,
+                time_to_idle: Duration::from_mins(1),
+            }),
+            lookups: AtomicUsize::new(0),
+        }
+    }
+
+    fn lookups(&self) -> usize {
+        self.lookups.load(Ordering::SeqCst)
+    }
+}
+
+impl DocumentCache for CountedDocuments {
+    fn get(
+        &self,
+        service: &ServiceName,
+        key: DocumentKey,
+        document: &str,
+    ) -> Option<AnalyzedDocument> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        self.inner.get(service, key, document)
+    }
+
+    fn insert(
+        &self,
+        service: &ServiceName,
+        key: DocumentKey,
+        document: &str,
+        analyzed: AnalyzedDocument,
+    ) {
+        self.inner.insert(service, key, document, analyzed);
+    }
+}
+
+/// The gateway over the supergraph `hash`, forwarding to the router at `router`, with the plan
+/// cache `plans` and the counted document cache it returns.
+fn planned(
+    hash: &str,
+    router: SocketAddr,
+    plans: &Arc<MokaFederatedPlanCache>,
+) -> (Gateway, Arc<CountedDocuments>) {
+    let documents = Arc::new(CountedDocuments::new());
+    let gateway = gateway_with(
+        snapshot(Some((hash, STUB_AND_IAM))),
+        forwarder(Some(router)),
+        ParseBudgetSettings::default(),
+        Arc::<CountedDocuments>::clone(&documents),
+        Some(Arc::<MokaFederatedPlanCache>::clone(plans)),
+    );
+    (gateway, documents)
+}
+
+/// `POST /graphql` of the operation `document` with `variables` and the bearer `token`.
+fn graphql_with(token: &str, document: &str, variables: &serde_json::Value) -> Request<Body> {
+    let body = serde_json::json!({ "query": document, "variables": variables }).to_string();
+    Request::post("/graphql")
+        .header("host", HOST)
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_operation_of_two_subjects_is_planned_once_and_each_is_decided_by_its_grants() {
+    let (address, calls) = fake_router().await;
+    let plans = Arc::new(MokaFederatedPlanCache::new(100));
+    let (gateway, documents) = planned("a1", address, &plans);
+
+    let allowed = send(&gateway, graphql("/graphql", Some(GOOD), QUERY)).await;
+    let refused = refusal(send(&gateway, graphql("/graphql", Some(OTHER), QUERY)).await).await;
+
+    assert_eq!(allowed.status(), StatusCode::OK);
+    assert_eq!(
+        refused,
+        (
+            StatusCode::FORBIDDEN,
+            PROBLEM.to_owned(),
+            TYPE_PERMISSION_MISSING.to_owned()
+        )
+    );
+    assert_eq!(
+        documents.lookups(),
+        1,
+        "the second request reads the cached plan"
+    );
+    assert_eq!(plans.entry_count(), 1);
+    assert_eq!(calls.all().len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_supergraph_hash_plans_the_operation_again() {
+    let (address, calls) = fake_router().await;
+    let plans = Arc::new(MokaFederatedPlanCache::new(100));
+    let (old, old_documents) = planned("a1", address, &plans);
+    let (new, new_documents) = planned("a2", address, &plans);
+
+    let before = send(&old, graphql("/graphql", Some(GOOD), QUERY)).await;
+    let after = send(&new, graphql("/graphql", Some(GOOD), QUERY)).await;
+
+    assert_eq!(
+        (before.status(), after.status()),
+        (StatusCode::OK, StatusCode::OK)
+    );
+    assert_eq!((old_documents.lookups(), new_documents.lookups()), (1, 1));
+    assert_eq!(plans.entry_count(), 2);
+    assert_eq!(calls.all().len(), 2);
+}
+
+#[tokio::test]
+async fn requests_that_differ_only_in_skip_variables_share_one_plan_that_needs_every_field() {
+    let (address, calls) = fake_router().await;
+    let plans = Arc::new(MokaFederatedPlanCache::new(100));
+    let (gateway, documents) = planned("a1", address, &plans);
+    let document = "query Names($hide: Boolean!) { projects { id name @skip(if: $hide) } }";
+    let shown = serde_json::json!({ "hide": false });
+    let hidden = serde_json::json!({ "hide": true });
+
+    let holder_shown = send(&gateway, graphql_with(GOOD, document, &shown)).await;
+    let holder_hidden = send(&gateway, graphql_with(GOOD, document, &hidden)).await;
+    let other_hidden = refusal(send(&gateway, graphql_with(OTHER, document, &hidden)).await).await;
+
+    assert_eq!(holder_shown.status(), StatusCode::OK);
+    assert_eq!(holder_hidden.status(), StatusCode::OK);
+    assert_eq!(other_hidden.2, TYPE_PERMISSION_MISSING);
+    assert_eq!(documents.lookups(), 1);
+    assert_eq!(plans.entry_count(), 1);
+    assert_eq!(calls.all().len(), 2);
 }

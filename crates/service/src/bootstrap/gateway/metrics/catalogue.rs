@@ -134,9 +134,12 @@ pub const BUCKETS: [f64; 17] = [
     60.0, 300.0,
 ];
 
-/// Every metric of NFR-27, and the compression counter of the merged `OpenAPI` document (FR-27 of
-/// issue #27): 19 of the gateway and 9 of the control plane.
-pub static CATALOGUE: [Spec; 30] = [
+/// Every metric: 23 of the gateway and 9 of the control plane.
+///
+/// Those of NFR-27, the compression counter of the merged `OpenAPI` document (FR-27 of issue #27),
+/// the supergraph file of the router sidecar and the federated plan cache (Stories 3.9 and 8.1 of
+/// issue #27).
+pub static CATALOGUE: [Spec; 32] = [
     histogram(
         "gateway_residence_seconds",
         "Time a request spends in the gateway itself: accept to upstream write, plus upstream first byte to last client byte.",
@@ -267,6 +270,20 @@ pub static CATALOGUE: [Spec; 30] = [
         "The hash of the supergraph the gateway wrote to the file of its router sidecar.",
         Plane::Gateway,
         &["hash"],
+    ),
+    counter(
+        "iam_gateway_federated_plan_cache_lookups_total",
+        "Lookups of the cache of federated authorization plans, by outcome.",
+        Plane::Gateway,
+        None,
+        &["outcome"],
+    ),
+    counter(
+        "iam_gateway_federated_plan_cache_evictions_total",
+        "Federated authorization plans dropped because the cache was at its capacity.",
+        Plane::Gateway,
+        None,
+        &[],
     ),
     gauge(
         "outbox_oldest_unpublished_seconds",
