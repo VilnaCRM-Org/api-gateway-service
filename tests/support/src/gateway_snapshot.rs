@@ -35,6 +35,7 @@ pub struct GatewaySnapshot {
     user_cutoffs: Vec<UserRevocationState>,
     global_cutoff: Option<GlobalRevocationState>,
     supergraph: Option<iam_domain::PublishedSupergraph>,
+    trusted_documents: BTreeMap<iam_domain::DocumentHash, String>,
 }
 
 impl GatewaySnapshot {
@@ -56,6 +57,7 @@ impl GatewaySnapshot {
             user_cutoffs: Vec::new(),
             global_cutoff: None,
             supergraph: None,
+            trusted_documents: BTreeMap::new(),
         }
     }
 
@@ -127,6 +129,13 @@ impl GatewaySnapshot {
     #[must_use]
     pub fn with_supergraph(mut self, supergraph: iam_domain::PublishedSupergraph) -> Self {
         self.supergraph = Some(supergraph);
+        self
+    }
+
+    /// The same snapshot that also holds the trusted `document` registered under `hash`.
+    #[must_use]
+    pub fn with_trusted_document(mut self, hash: iam_domain::DocumentHash, document: &str) -> Self {
+        self.trusted_documents.insert(hash, document.to_owned());
         self
     }
 
@@ -256,8 +265,8 @@ impl PolicySnapshot for GatewaySnapshot {
         self.openapi_documents.iter().collect()
     }
 
-    fn trusted_document(&self, _hash: &iam_domain::DocumentHash) -> Option<&str> {
-        None
+    fn trusted_document(&self, hash: &iam_domain::DocumentHash) -> Option<&str> {
+        self.trusted_documents.get(hash).map(String::as_str)
     }
 
     fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {

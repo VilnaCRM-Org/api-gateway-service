@@ -562,6 +562,14 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_federated_plan_cache_capacity: Option<String>,
+    /// The smallest response of a federated route, in bytes, that the gateway compresses with
+    /// zstd, br or gzip for a client that accepts one, from 1 to 16777216 (default 1024).
+    #[arg(
+        long = "gateway-compression-min-bytes",
+        env = "GATEWAY_COMPRESSION_MIN_BYTES",
+        hide_env_values = true
+    )]
+    pub gateway_compression_min_bytes: Option<String>,
     /// Whether requests prefer the endpoints of the gateway's own zone (default `true`).
     #[arg(
         long = "upstream-zone-aware",

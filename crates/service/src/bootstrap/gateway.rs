@@ -23,6 +23,7 @@ use crate::config::GatewayConfig;
 
 pub mod access_log;
 pub mod apply_thread;
+pub mod compression;
 pub mod decision;
 pub mod docs;
 pub mod drain;

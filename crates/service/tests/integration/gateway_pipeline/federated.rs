@@ -24,10 +24,10 @@ use iam_application::{
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
     AccessTokenVerifier, AnalyzedDocument, AssignmentScope, AssignmentState, BootClock as _,
-    BootInstant, CatalogueEntryState, ChunkId, CompiledRoleSet, DocumentCache, DocumentKey,
-    FreshnessRule, GrantStatus, HttpMethod, PermissionGrant, PolicyVersion, PolicyView,
-    PublishedSupergraph, RevocationView, RoleId, RouteFlag, RouteFlags, RouteState, ServiceName,
-    SessionId, SubjectRef, TokenMemo, TokenRepository, UpstreamState, WatchTarget,
+    BootInstant, CatalogueEntryState, ChunkId, CompiledRoleSet, DocumentCache, DocumentHash,
+    DocumentKey, FreshnessRule, GrantStatus, HttpMethod, PermissionGrant, PolicyVersion,
+    PolicyView, PublishedSupergraph, RevocationView, RoleId, RouteFlag, RouteFlags, RouteState,
+    ServiceName, SessionId, SubjectRef, TokenMemo, TokenRepository, UpstreamState, WatchTarget,
 };
 use iam_infrastructure::{
     CachingTokenRepository, DocumentCacheSettings, MokaDocumentCache, MokaTokenMemo,
@@ -54,6 +54,8 @@ use tower::ServiceExt as _;
 
 use super::{GOOD, HARD_BOUND, HOST, NOW, OTHER, REVOKED, ROLE, USER, at, verifier};
 
+mod compression;
+
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
 const STUB_AND_IAM: &str = include_str!(
     "../../../../authorization/iam/domain/src/federation/supergraph/fixtures/stub-and-iam.graphql.txt"
@@ -69,6 +71,9 @@ const LIMIT: i64 = 65_536;
 
 /// The query that `USER` may send: the stub's root field and a stub field below it.
 const QUERY: &str = "{ projects { name } }";
+
+/// The sha256 of [`QUERY`], under which it is a trusted document of the snapshot.
+const QUERY_HASH: &str = "cd6a30294c5d107c0c8bd37fab041ef859351496f25b2717b36a10ddc61a7b35";
 
 /// What the fake router saw of one request.
 #[derive(Debug, Clone)]
@@ -130,6 +135,7 @@ async fn fake_router() -> (SocketAddr, Calls) {
     let calls = Calls::default();
     let app = Router::new()
         .route("/graphql", post(record))
+        .route("/trusted/graphql", post(record))
         .with_state(calls.clone());
     let listener = bound().await;
     let address = listener.local_addr().unwrap();
@@ -176,9 +182,10 @@ fn stub_catalogue() -> Vec<CatalogueEntryState> {
 }
 
 /// The snapshot of the federated routes `POST /graphql`, `POST /anon/graphql` (also flagged
-/// `anonymous`) and `POST /stream/graphql` (also flagged `streaming`) on the upstream `router`,
-/// which forwards credentials, with the supergraph `supergraph` when there is one. `USER` holds
-/// `gql:stub:*`; the session `session-revoked` is revoked.
+/// `anonymous`), `POST /stream/graphql` (also flagged `streaming`) and `POST /trusted/graphql`
+/// (also flagged `trustedDocumentsOnly`) on the upstream `router`, which forwards credentials, with
+/// the supergraph `supergraph` when there is one and [`QUERY`] registered as a trusted document.
+/// `USER` holds `gql:stub:*`; the session `session-revoked` is revoked.
 fn snapshot(supergraph: Option<(&str, &str)>) -> GatewaySnapshot {
     let mut rng = TestRng::from_env();
     let sidecar =
@@ -198,6 +205,12 @@ fn snapshot(supergraph: Option<(&str, &str)>) -> GatewaySnapshot {
             &sidecar,
             none.with(RouteFlag::Streaming, true),
         ),
+        federated_route(
+            &mut rng,
+            "/trusted/graphql",
+            &sidecar,
+            none.with(RouteFlag::TrustedDocumentsOnly, true),
+        ),
     ];
     let role = RoleId::parse(ROLE).unwrap();
     let granted = CompiledRoleSet::compile([(
@@ -216,7 +229,8 @@ fn snapshot(supergraph: Option<(&str, &str)>) -> GatewaySnapshot {
             }],
         )
         .with_role_set(role, granted)
-        .with_revoked_session(SessionId::new("session-revoked").unwrap());
+        .with_revoked_session(SessionId::new("session-revoked").unwrap())
+        .with_trusted_document(DocumentHash::new(QUERY_HASH).unwrap(), QUERY);
     for state in routes {
         snapshot = snapshot.with_route(state);
     }
@@ -769,6 +783,184 @@ async fn requests_that_differ_only_in_skip_variables_share_one_plan_that_needs_e
     assert_eq!(holder_hidden.status(), StatusCode::OK);
     assert_eq!(other_hidden.2, TYPE_PERMISSION_MISSING);
     assert_eq!(documents.lookups(), 1);
+    assert_eq!(plans.entry_count(), 1);
+    assert_eq!(calls.all().len(), 2);
+}
+
+// Persisted queries (Story 7.5 of issue #27)
+
+/// The problem of a persisted query whose hash names no trusted document.
+const PERSISTED_QUERY_NOT_FOUND: &str = "/problems/persisted_query_not_found";
+
+/// The problem of an inline document on a route flagged `trustedDocumentsOnly`.
+const TRUSTED_DOCUMENT_REQUIRED: &str = "/problems/trusted_document_required";
+
+/// The problem of a body that is not a GraphQL request the gateway accepts.
+const MALFORMED_GRAPHQL_REQUEST: &str = "/problems/malformed_graphql_request";
+
+/// The envelope of the persisted query `hash` with `variables`.
+fn persisted(hash: &str, variables: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "variables": variables,
+        "extensions": { "persistedQuery": { "version": 1, "sha256Hash": hash } },
+    })
+}
+
+/// `POST {path}` of the JSON `body` with the bearer `token`.
+fn post_json(path: &str, token: &str, body: &serde_json::Value) -> Request<Body> {
+    Request::post(path)
+        .header("host", HOST)
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_registered_hash_is_authorized_as_its_document_and_forwarded_without_the_extension() {
+    let (gateway, calls) = routed().await;
+    let variables = serde_json::json!({ "first": 2 });
+
+    for path in ["/graphql", "/trusted/graphql"] {
+        let response = send(
+            &gateway,
+            post_json(path, GOOD, &persisted(QUERY_HASH, &variables)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+    }
+
+    let seen = calls.all();
+    assert_eq!(seen.len(), 2);
+    for call in &seen {
+        let body: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "variables": variables, "query": QUERY })
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_registered_hash_is_denied_to_a_subject_without_the_keys_of_its_document() {
+    let (gateway, calls) = routed().await;
+
+    let refused = refusal(
+        send(
+            &gateway,
+            post_json(
+                "/graphql",
+                OTHER,
+                &persisted(QUERY_HASH, &serde_json::json!({})),
+            ),
+        )
+        .await,
+    )
+    .await;
+
+    assert_eq!(
+        refused,
+        (
+            StatusCode::FORBIDDEN,
+            PROBLEM.to_owned(),
+            TYPE_PERMISSION_MISSING.to_owned()
+        )
+    );
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_hash_is_400_persisted_query_not_found_and_never_reaches_the_router() {
+    let (gateway, calls) = routed().await;
+    let unknown = "0".repeat(64);
+
+    let refused = refusal(
+        send(
+            &gateway,
+            post_json(
+                "/graphql",
+                GOOD,
+                &persisted(&unknown, &serde_json::json!({})),
+            ),
+        )
+        .await,
+    )
+    .await;
+
+    assert_eq!(
+        refused,
+        (
+            StatusCode::BAD_REQUEST,
+            PROBLEM.to_owned(),
+            PERSISTED_QUERY_NOT_FOUND.to_owned()
+        )
+    );
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn an_inline_document_on_a_trusted_only_route_is_403_and_never_reaches_the_router() {
+    let (gateway, calls) = routed().await;
+
+    let refused =
+        refusal(send(&gateway, graphql("/trusted/graphql", Some(GOOD), QUERY)).await).await;
+
+    assert_eq!(
+        refused,
+        (
+            StatusCode::FORBIDDEN,
+            PROBLEM.to_owned(),
+            TRUSTED_DOCUMENT_REQUIRED.to_owned()
+        )
+    );
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_hash_beside_a_different_document_is_400_malformed_and_never_reaches_the_router() {
+    let (gateway, calls) = routed().await;
+    let mut body = persisted(QUERY_HASH, &serde_json::json!({}));
+    body["query"] = serde_json::Value::from("{ projects { id } }");
+
+    let refused = refusal(send(&gateway, post_json("/graphql", GOOD, &body)).await).await;
+
+    assert_eq!(
+        refused,
+        (
+            StatusCode::BAD_REQUEST,
+            PROBLEM.to_owned(),
+            MALFORMED_GRAPHQL_REQUEST.to_owned()
+        )
+    );
+    assert!(calls.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_registered_hash_and_its_inline_document_share_one_plan() {
+    let (address, calls) = fake_router().await;
+    let plans = Arc::new(MokaFederatedPlanCache::new(100));
+    let (gateway, documents) = planned("a1", address, &plans);
+
+    let hashed = send(
+        &gateway,
+        post_json(
+            "/graphql",
+            GOOD,
+            &persisted(QUERY_HASH, &serde_json::json!({})),
+        ),
+    )
+    .await;
+    let inline = send(&gateway, graphql("/graphql", Some(GOOD), QUERY)).await;
+
+    assert_eq!(
+        (hashed.status(), inline.status()),
+        (StatusCode::OK, StatusCode::OK)
+    );
+    assert_eq!(
+        documents.lookups(),
+        1,
+        "the inline request reads the plan of the hash"
+    );
     assert_eq!(plans.entry_count(), 1);
     assert_eq!(calls.all().len(), 2);
 }

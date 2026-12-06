@@ -1,6 +1,7 @@
 //! The in-process gateway of the federated scenarios (Story 5.4 of issue #27, ADR 0034): the
-//! production pipeline and [`HyperUpstreamForwarder`] over a snapshot with the federated route
-//! `POST /graphql` and the golden supergraph of Story 3.4, forwarding allowed requests to a fake
+//! production pipeline and [`HyperUpstreamForwarder`] over a snapshot with the federated routes
+//! `POST /graphql` and `POST /trusted/graphql` (flagged `trustedDocumentsOnly`, Story 7.5), the
+//! golden supergraph of Story 3.4 and one trusted document, forwarding allowed requests to a fake
 //! router on a loopback socket, the `GATEWAY_ROUTER_URL` of the scenario. No database is involved:
 //! the decision and the forwarding come from the snapshot alone.
 
@@ -22,10 +23,10 @@ use iam_application::{
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
     AccessTokenVerifier, AssignmentScope, AssignmentState, BootClock as _, BootInstant,
-    CatalogueEntryState, ChunkId, CompiledRoleSet, DocumentCache, FreshnessRule, GrantStatus,
-    HttpMethod, PermissionGrant, PolicyVersion, PolicyView, PublishedSupergraph, RevocationView,
-    RouteFlag, RouteFlags, RouteState, ServiceName, SubjectRef, TokenMemo, TokenRepository,
-    UpstreamState, WatchTarget,
+    CatalogueEntryState, ChunkId, CompiledRoleSet, DocumentCache, DocumentHash, FreshnessRule,
+    GrantStatus, HttpMethod, PermissionGrant, PolicyVersion, PolicyView, PublishedSupergraph,
+    RevocationView, RouteFlag, RouteFlags, RouteState, ServiceName, SubjectRef, TokenMemo,
+    TokenRepository, UpstreamState, WatchTarget,
 };
 use iam_infrastructure::{
     CachingTokenRepository, DocumentCacheSettings, MokaDocumentCache, MokaTokenMemo,
@@ -59,6 +60,12 @@ const HOST: &str = "api.example.test";
 
 /// The one subject of the federated scenarios.
 const SUBJECT: &str = "customer";
+
+/// The trusted document of the snapshot.
+const TRUSTED_DOCUMENT: &str = "{ projects { name } }";
+
+/// The sha256 of [`TRUSTED_DOCUMENT`].
+const TRUSTED_HASH: &str = "cd6a30294c5d107c0c8bd37fab041ef859351496f25b2717b36a10ddc61a7b35";
 
 /// What the fake router saw of one request.
 #[derive(Debug, Clone)]
@@ -120,22 +127,32 @@ fn stub_catalogue() -> Vec<CatalogueEntryState> {
     ]
 }
 
-/// The snapshot of the route `POST /graphql` of the service `federation` on the upstream `router`,
-/// which forwards credentials, with the golden supergraph, where the subject holds `keys`.
+/// The route `POST {path}` of the service `federation` on `upstream`, flagged `graphql`,
+/// `federated` and, when `trusted_only`, `trustedDocumentsOnly`.
+fn federated_route(
+    rng: &mut TestRng,
+    path: &str,
+    upstream: &UpstreamState,
+    trusted_only: bool,
+) -> RouteState {
+    let mut draft = route_draft(HOST, path, &[HttpMethod::Post], "federation", upstream.id);
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true)
+        .with(RouteFlag::TrustedDocumentsOnly, trusted_only);
+    RouteState::of(route(rng, &draft).parts())
+}
+
+/// The snapshot of the routes `POST /graphql` and `POST /trusted/graphql` (flagged
+/// `trustedDocumentsOnly`) of the service `federation` on the upstream `router`, which forwards
+/// credentials, with the golden supergraph and [`TRUSTED_DOCUMENT`] registered, where the subject
+/// holds `keys`.
 fn snapshot(keys: &[String]) -> GatewaySnapshot {
     let mut rng = TestRng::from_env();
     let upstream =
         UpstreamState::of(upstream_forwarding(&mut rng, "router", "federation", true).parts());
-    let mut draft = route_draft(
-        HOST,
-        "/graphql",
-        &[HttpMethod::Post],
-        "federation",
-        upstream.id,
-    );
-    draft.flags = RouteFlags::default()
-        .with(RouteFlag::Graphql, true)
-        .with(RouteFlag::Federated, true);
+    let open = federated_route(&mut rng, "/graphql", &upstream, false);
+    let trusted = federated_route(&mut rng, "/trusted/graphql", &upstream, true);
     let grants = keys.iter().map(|key| {
         (
             PermissionGrant::parse(key).expect("a permission key"),
@@ -148,7 +165,12 @@ fn snapshot(keys: &[String]) -> GatewaySnapshot {
             ServiceName::new("stub").expect("a service name"),
             stub_catalogue(),
         )
-        .with_route(RouteState::of(route(&mut rng, &draft).parts()))
+        .with_route(open)
+        .with_route(trusted)
+        .with_trusted_document(
+            DocumentHash::new(TRUSTED_HASH).expect("a hash"),
+            TRUSTED_DOCUMENT,
+        )
         .with_supergraph(PublishedSupergraph {
             hash: ChunkId::new("a1").expect("a hash"),
             text: Arc::from(STUB_AND_IAM),
@@ -274,9 +296,9 @@ impl FederatedGateway {
             .clone()
     }
 
-    /// Posts `body` to `/graphql`, with the subject's bearer token when `authenticated`.
-    pub(crate) async fn post(&self, authenticated: bool, body: &str) -> GatewayReply {
-        let mut builder = Request::post("/graphql")
+    /// Posts `body` to `path`, with the subject's bearer token when `authenticated`.
+    pub(crate) async fn post(&self, path: &str, authenticated: bool, body: &str) -> GatewayReply {
+        let mut builder = Request::post(path)
             .header("host", HOST)
             .header(CONTENT_TYPE, "application/json");
         if authenticated {

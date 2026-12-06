@@ -79,7 +79,9 @@ impl CommandBus for UnauditedCommands {
 /// Tokens are verified by a JWT verifier over `JWT_PUBLIC_KEYS_FILE`, reloaded when the file
 /// changes, behind a memo sized by `TOKEN_MEMO_CAPACITY` and `TOKEN_MEMO_MAX_TTL`; the revocation
 /// sets come from the snapshot. The plans of federated operations are kept in a cache of
-/// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY` plans. Authorized requests go to `forwarder`.
+/// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY` plans, and their responses of at least
+/// `GATEWAY_COMPRESSION_MIN_BYTES` are compressed at the edge. Authorized requests go to
+/// `forwarder`.
 ///
 /// # Errors
 ///
@@ -120,7 +122,8 @@ pub fn from_config(
     let plans = MokaFederatedPlanCache::new(config.federated.plan_cache_capacity);
     Ok(
         Pipeline::new(view, freshness, repository, Arc::new(authorizer), forwarder)
-            .with_federated_plans(Arc::new(plans)),
+            .with_federated_plans(Arc::new(plans))
+            .with_compression(config.federated.compression_min_bytes),
     )
 }
 

@@ -92,6 +92,7 @@ use tracing::{Instrument as _, Span};
 
 use self::access::Observed;
 use self::headers::Propagated;
+use super::compression::EdgeCompression;
 use super::docs::DocsCatalog;
 use super::docs::viewer::DocsPath;
 use super::edge::framing::reject_ambiguous;
@@ -162,6 +163,7 @@ pub struct Pipeline {
     streams: Option<Arc<Streams>>,
     sockets: SocketSettings,
     docs: Option<Arc<DocsCatalog>>,
+    compression: EdgeCompression,
 }
 
 /// What the admission of a request leads to: a forward to the upstream, or an answer of the
@@ -190,6 +192,12 @@ enum Refusal {
     MalformedPath,
     /// 400: the body is not a GraphQL request the gateway accepts (Story 10.8).
     BadRequest(&'static str),
+    /// 400 `persisted_query_not_found`: no trusted document is registered under the hash of a
+    /// persisted query (Story 7.5 of issue #27).
+    PersistedQueryNotFound,
+    /// 403 `trusted_document_required`: a route flagged `trustedDocumentsOnly` was sent an inline
+    /// document (Story 7.5 of issue #27).
+    TrustedDocumentRequired,
     /// 405 with `Allow: POST`: a GraphQL route was asked with another method.
     MethodNotAllowed,
     /// 415: the body of a GraphQL request is not `application/json`.
@@ -224,6 +232,8 @@ impl From<Refusal> for Response {
             Refusal::AuditUnavailable => audit_unavailable(),
             Refusal::MalformedPath => malformed_path(),
             Refusal::BadRequest(detail) => graphql::bad_request(detail),
+            Refusal::PersistedQueryNotFound => graphql::persisted_query_not_found(),
+            Refusal::TrustedDocumentRequired => graphql::trusted_document_required(),
             Refusal::MethodNotAllowed => graphql::method_not_allowed(),
             Refusal::UnsupportedMediaType => graphql::unsupported_media_type(),
             Refusal::PayloadTooLarge => graphql::payload_too_large(),
@@ -255,7 +265,9 @@ impl Refusal {
                 | Self::UnsupportedMediaType,
                 _,
             ) => DecisionReason::MalformedOperation,
-            (Self::NoRoute, _) => DecisionReason::UnknownOperation,
+            (Self::NoRoute | Self::PersistedQueryNotFound | Self::TrustedDocumentRequired, _) => {
+                DecisionReason::UnknownOperation
+            }
             (Self::CorsRejected | Self::CsrfRejected, _) => DecisionReason::PermissionMissing,
             (Self::PayloadTooLarge | Self::RateLimited(_) | Self::ConnectionLimit, _) => {
                 DecisionReason::LimitsExceeded
@@ -369,7 +381,16 @@ impl Pipeline {
             streams: None,
             sockets: SocketSettings::DEFAULT,
             docs: None,
+            compression: EdgeCompression::DEFAULT,
         }
+    }
+
+    /// The same pipeline compressing the federated responses of at least `min_bytes`
+    /// (`GATEWAY_COMPRESSION_MIN_BYTES`, Story 8.8 of issue #27); 1,024 bytes without it.
+    #[must_use]
+    pub const fn with_compression(mut self, min_bytes: u64) -> Self {
+        self.compression = EdgeCompression::new(min_bytes);
+        self
     }
 
     /// The same pipeline keeping the authorization plans of the operations of federated routes in
@@ -772,8 +793,11 @@ impl Pipeline {
         permitted(authorization)
     }
 
+    /// Hands the request to the forwarder; a federated response is compressed at the edge.
     async fn forward(&self, target: UpstreamTarget, request: Request) -> Response {
-        answer(self.forwarder.forward(target, request).await)
+        let coding = EdgeCompression::coding(target.federated(), request.headers());
+        let response = answer(self.forwarder.forward(target, request).await);
+        self.compression.apply(coding, response).await
     }
 }
 

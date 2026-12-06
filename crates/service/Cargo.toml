@@ -49,7 +49,12 @@ tokio.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 tower.workspace = true
-tower-http.workspace = true
+# compression-*: the responses of federated routes are compressed once, at the edge (Story 8.8 of issue #27).
+tower-http = { workspace = true, features = [
+    "compression-br",
+    "compression-gzip",
+    "compression-zstd",
+] }
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
@@ -68,6 +73,12 @@ redis.workspace = true
 rstest.workspace = true
 test-support.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# decompression-*: the tests decode the compressed responses of federated routes.
+tower-http = { workspace = true, features = [
+    "decompression-br",
+    "decompression-gzip",
+    "decompression-zstd",
+] }
 
 # Phase-0 spike benches (Story 1.6), run by `make bench-spikes` and never by `make ci`.
 [[bench]]

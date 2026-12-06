@@ -38,6 +38,7 @@ use crate::cli::{
 
 mod access_log_query;
 mod audit_lane;
+mod compression;
 mod federated_plan_cache;
 mod router_url;
 mod sync_fence;
@@ -45,6 +46,7 @@ mod user_events;
 
 use self::access_log_query::access_log_query_settings;
 use self::audit_lane::lane_bounds;
+use self::compression::compression_min_bytes;
 use self::federated_plan_cache::federated_plan_cache_capacity;
 use self::router_url::router_url;
 use self::sync_fence::sync_fence_settings;
@@ -426,8 +428,10 @@ pub struct GatewayConfig {
     /// gateway writes the supergraph of its snapshot to; `None` when empty or unset, which writes
     /// no file (Story 3.9 of issue #27).
     pub supergraph_file: Option<PathBuf>,
-    /// `GATEWAY_ROUTER_URL` and `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`: where the requests of
-    /// federated routes go and how many of their authorization plans the gateway keeps.
+    /// `GATEWAY_ROUTER_URL`, `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY` and
+    /// `GATEWAY_COMPRESSION_MIN_BYTES`: where the requests of federated routes go, how many of
+    /// their authorization plans the gateway keeps and from what size it compresses their
+    /// responses.
     pub federated: FederatedRouteSettings,
 }
 
@@ -441,6 +445,10 @@ pub struct FederatedRouteSettings {
     /// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`: the most authorization plans of federated
     /// operations the gateway keeps (Story 8.1 of issue #27).
     pub plan_cache_capacity: u64,
+    /// `GATEWAY_COMPRESSION_MIN_BYTES`: the smallest response of a federated route, in bytes,
+    /// that the gateway compresses for a client that accepts zstd, br or gzip (Story 8.8 of
+    /// issue #27).
+    pub compression_min_bytes: u64,
 }
 
 /// How the gateway discovers the endpoints of its upstreams (`UPSTREAM_DISCOVERY`).
@@ -1333,9 +1341,10 @@ fn public_options(collector: &mut Collector, args: &GatewayArgs) -> PublicOption
     )
 }
 
-/// `GATEWAY_ROUTER_URL`, where the public listener forwards the requests of federated routes, and
-/// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`, how many of their plans it keeps; `None` when a
-/// problem was reported for either.
+/// `GATEWAY_ROUTER_URL`, where the public listener forwards the requests of federated routes,
+/// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`, how many of their plans it keeps, and
+/// `GATEWAY_COMPRESSION_MIN_BYTES`, from what size it compresses their responses; `None` when a
+/// problem was reported for any of them.
 fn federated_routes(
     collector: &mut Collector,
     args: &GatewayArgs,
@@ -1348,9 +1357,14 @@ fn federated_routes(
         "GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY",
         federated_plan_cache_capacity(args.gateway_federated_plan_cache_capacity.as_deref()),
     );
+    let compression_min_bytes = collector.collect(
+        "GATEWAY_COMPRESSION_MIN_BYTES",
+        compression_min_bytes(args.gateway_compression_min_bytes.as_deref()),
+    );
     Some(FederatedRouteSettings {
         router_address: router_address?,
         plan_cache_capacity: plan_cache_capacity?,
+        compression_min_bytes: compression_min_bytes?,
     })
 }
 

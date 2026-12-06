@@ -29,12 +29,13 @@ Issue #27 delivers the federated graph in stories. The IAM side, which is everyt
 | Composition of the supergraph at activation, retirement and registration, with the 422 answer | available |
 | Subgraph registration (`PUT /api/subgraphs/{service}`, `registerSubgraph`) | available |
 | Publication of the supergraph and of trusted documents in the policy state | available |
-| Trusted-document registry (`PUT /api/trusted-documents/{hash}`) and the route flags `federated` and `trustedDocumentsOnly` | available as stored configuration |
+| Trusted-document registry (`PUT /api/trusted-documents/{hash}`) and the route flags `federated` and `trustedDocumentsOnly` | available |
 | Authorization of federated operations against the supergraph at the gateway | available on federated routes (Stories 5.2 to 5.4) |
 | Routing of federated requests to the Hive Router sidecar | available in the compose stack (`federation-router`, Stories 3.9, 5.4 and 5.5; see [The federated graph on the local stack](#the-federated-graph-on-the-local-stack)); the sidecar in the Kubernetes manifests is planned: Story 9.1 |
 | Federated subscriptions | not served: refused 403 `unknown_operation` (Story 5.4) |
-| Persisted-query hashes and the refusal of inline documents on `trustedDocumentsOnly` routes | planned: Story 7.5 |
-| Authorization plan cache, router bypass and edge compression | planned: Epic 8 |
+| Persisted-query hashes and the refusal of inline documents on `trustedDocumentsOnly` routes | available on federated routes (Story 7.5; see [Trusted documents](#trusted-documents)) |
+| Authorization plan cache and edge compression of federated responses | available (Stories 8.1 and 8.8) |
+| Router bypass | planned: Story 8.6 |
 | Router-to-subgraph pooling and `trafficDistribution: PreferClose` on IAM's own Service | planned: Story 9.3 |
 
 ## What a service exposes
@@ -273,12 +274,13 @@ Activation creates the keys `gql:{service}:{Type}.{field}` of every field of the
 - A deny answers 403 `application/problem+json` `/problems/permission_missing` for the whole request, and no subgraph is called. A stale snapshot answers 503 `iam_stale`, and a snapshot without a supergraph answers 403 `/problems/unknown_service`.
 - A request without a valid token answers 401 and the router is not called; the rate limits (429) and the body limit of the route (413) apply as on every GraphQL route. The router receives the original body, the `X-IAM-*` principal headers and, because the route's upstream sets `forwardCredentials`, the `Authorization` header.
 - Subscriptions are not served on a federated route, because the gateway could not decide an open federated subscription again after a grant is revoked: an operation that selects a `Subscription` field and any request to a federated route also flagged `streaming` answer 403 `/problems/unknown_operation`, and a subscription socket is never opened (its `GET` upgrade answers 405). Without `GATEWAY_ROUTER_URL` an allowed request answers 502.
+- The gateway compresses federated responses once, at the edge (Story 8.8): the router is always asked for `Accept-Encoding: identity`, and a response of at least `GATEWAY_COMPRESSION_MIN_BYTES` (1,024 bytes by default) is compressed with zstd, br or gzip, whichever the client's `Accept-Encoding` prefers (zstd before br before gzip on a tie), with `Content-Encoding` and `Vary: Accept-Encoding`. Smaller responses, clients without an acceptable coding and responses that already carry `Content-Encoding` are relayed unchanged; routes not flagged `federated` are never compressed by the gateway.
 
 Keep the sensitive and always-audit marks of the catalogue (`@iamSensitive`, `@iamAuditAlways`) on the fields that need them: they mark the same `gql:` keys that the federated check requires.
 
 ## Trusted documents
 
-A trusted document is a GraphQL operation that an administrator registers under the sha256 of its text, so that a client of a federated route can send the hash instead of the document. The registry is available; the gateway's acceptance of hashes is planned in Story 7.5.
+A trusted document is a GraphQL operation that an administrator registers under the sha256 of its text, so that a client of a federated route can send the hash instead of the document.
 
 ```http
 PUT /api/trusted-documents/1feab0f9e47aee651d9cf9ecc650e4ba83d3179a6fc33b1607227927e5525741
@@ -291,7 +293,19 @@ Content-Type: application/json
 - The hash is the lower-case hexadecimal sha256 of `document`, exactly as sent; a hash that is not the sha256 of the document answers 422. Compute it with `printf '%s' "$DOCUMENT" | sha256sum`.
 - The document is an executable GraphQL document of at most 65,536 bytes, depth 15 and 500 coordinates; `clientName` is 1 to 64 characters of `a` to `z`, `0` to `9` and `-`.
 - The answer is 201, or 200 with the stored document when the hash is registered already. At most 10,000 documents are registered; a new one beyond answers 409. `GET /api/trusted-documents` lists them and `DELETE /api/trusted-documents/{hash}` removes one; the GraphQL twins are `trustedDocuments`, `registerTrustedDocument` and `removeTrustedDocument`.
-- A federated route created with `trustedDocumentsOnly: true` (it needs `federated: true`) will accept only registered documents. With Story 7.5, a client sends `{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"<hash>"}}}`, an unknown hash answers 400 `/problems/persisted_query_not_found`, and an inline document on a `trustedDocumentsOnly` route answers 403 `/problems/trusted_document_required`. Clients never register documents themselves, and per-service GraphQL routes keep refusing persisted queries.
+- A federated route created with `trustedDocumentsOnly: true` (it needs `federated: true`) accepts only registered documents.
+
+A client of a federated route sends the hash in place of the document:
+
+```json
+{"operationName": "Projects", "variables": {"first": 20}, "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "1feab0f9e47aee651d9cf9ecc650e4ba83d3179a6fc33b1607227927e5525741"}}}
+```
+
+- The gateway resolves the hash from its policy snapshot, without a database read, authorizes the registered document as if it had been sent inline, and forwards a body whose `query` is the document and which no longer holds `extensions.persistedQuery` (other `extensions` members are kept). The router and the subgraphs never see the hash.
+- An unknown hash answers 400 `/problems/persisted_query_not_found` and nothing is forwarded. Clients never register documents themselves: unlike automatic persisted queries, there is no retry that sends the document to register it.
+- `persistedQuery` must be an object with `version` 1 and a `sha256Hash` string, otherwise the answer is 400 `/problems/malformed_graphql_request`. A request may also carry `query`, but only the registered document itself: a different `query` beside a known hash answers 400 `/problems/malformed_graphql_request`.
+- On a `trustedDocumentsOnly` route, a request with an inline `query` and no hash answers 403 `/problems/trusted_document_required` and nothing is forwarded. In a batch, every operation follows these rules on its own.
+- Per-service GraphQL routes (not flagged `federated`) and GraphQL sockets keep refusing a persisted query with 400 `/problems/malformed_graphql_request`.
 
 Register a new version of an operation before the client that sends it is released, and remove the old one after no client sends it any more.
 
@@ -331,7 +345,7 @@ The compose profile `gateway` runs the federated graph end to end ([ADR 0034](ad
 | Service | Role |
 | --- | --- |
 | `iam-gateway` | authenticates, limits and authorizes `POST /graphql`, writes the supergraph it applied to `GATEWAY_SUPERGRAPH_FILE` (`/supergraph/supergraph.graphql`) and forwards allowed requests to `GATEWAY_ROUTER_URL` (`http://127.0.0.1:4000`) |
-| `federation-router` | Hive Router, pinned by tag and digest, configured by `deploy/federation-router/router.config.yaml`; it joins the network namespace of `iam-gateway` (`network_mode: service:iam-gateway`) and listens on `127.0.0.1:4000` there, publishes no port, and no other service reaches it |
+| `federation-router` | Hive Router, built from `deploy/federation-router/Dockerfile` (the binary of the pinned upstream release on the service's distroless base, ADR 0034), configured by `deploy/federation-router/router.config.yaml`; it joins the network namespace of `iam-gateway` (`network_mode: service:iam-gateway`) and listens on `127.0.0.1:4000` there, publishes no port, and no other service reaches it |
 | `federation-supergraph-init` | a one-shot step that writes a placeholder file when none exists, because the router exits without a file; with the placeholder it starts unready (`GET /readiness` 503) and serves the first supergraph the gateway renames over it |
 | `federation-stub` | the stub subgraph `stub` (`config/federation/stub-subgraph.graphql`) at `http://federation-stub:8080/graphql` |
 

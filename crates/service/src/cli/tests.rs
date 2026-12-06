@@ -721,6 +721,25 @@ fn the_federated_plan_cache_capacity_flag_is_bound_to_its_variable_and_hides_its
 }
 
 #[test]
+fn the_compression_min_bytes_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_compression_min_bytes")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_COMPRESSION_MIN_BYTES");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-compression-min-bytes", "2048"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(args.gateway_compression_min_bytes.as_deref(), Some("2048"));
+}
+
+#[test]
 fn the_router_url_flag_is_bound_to_its_variable_and_hides_its_value() {
     let command = Cli::command();
     let gateway = command.find_subcommand("gateway").unwrap();

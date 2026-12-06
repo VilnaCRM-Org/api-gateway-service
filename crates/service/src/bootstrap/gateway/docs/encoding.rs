@@ -97,7 +97,7 @@ impl Weights {
 
 /// The coding of the `Accept-Encoding` entry `text`, in lower case, with its q-value in thousandths;
 /// none for an empty entry or one whose q-value is not a valid `qvalue`.
-fn entry(text: &str) -> Option<(String, u16)> {
+pub(crate) fn entry(text: &str) -> Option<(String, u16)> {
     let mut parts = text.split(';');
     let coding = parts.next()?.trim().to_ascii_lowercase();
     if coding.is_empty() {

@@ -35,6 +35,12 @@
 //!   upstream still supplies the timeouts, the limits and `forwardCredentials`. Without a router
 //!   such a request has no endpoint and is answered 502.
 //!
+//! What it adds in Story 8.8 of issue #27:
+//!
+//! - a request of a federated route asks for `Accept-Encoding: identity` whatever the client
+//!   accepts, so the router spends no CPU on compression and the gateway compresses the response
+//!   once, at the edge.
+//!
 //! What it adds in Story 11.1 (FR-61):
 //!
 //! - [`HyperUpstreamForwarder::forward_upgrade`] sends the WebSocket upgrade of a request that
@@ -56,10 +62,10 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::CONTENT_LENGTH;
+use axum::http::header::{ACCEPT_ENCODING, CONTENT_LENGTH};
 use axum::http::request::Parts;
 use axum::http::uri::{Authority, Parts as UriParts, PathAndQuery, Scheme};
-use axum::http::{HeaderMap, Method, Uri, Version};
+use axum::http::{HeaderMap, HeaderValue, Method, Uri, Version};
 use axum::response::Response;
 use hyper::body::Incoming;
 use hyper_util::client::legacy::Client;
@@ -665,10 +671,13 @@ fn declared_above(headers: &HeaderMap, limit: u64) -> bool {
 
 impl Template {
     /// The request of `parts` as the attempts send it: the protocol version of the upstream and no
-    /// hop-by-hop headers.
+    /// hop-by-hop headers; a federated request asks for an uncompressed response.
     fn of(parts: Parts, target: &UpstreamTarget) -> Self {
         let mut headers = parts.headers;
         strip_fixed_hop_by_hop(&mut headers);
+        if target.federated() {
+            ask_for_identity(&mut headers);
+        }
         Self {
             method: parts.method,
             uri: parts.uri,
@@ -777,6 +786,13 @@ fn strip_fixed_hop_by_hop(headers: &mut HeaderMap) {
     for name in HOP_BY_HOP {
         headers.remove(name);
     }
+}
+
+/// Replaces the client's `Accept-Encoding` with `identity`, so that the router (and any other
+/// target of a federated route) compresses nothing and the gateway compresses the response once,
+/// at the edge (Story 8.8 of issue #27).
+fn ask_for_identity(headers: &mut HeaderMap) {
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
 }
 
 /// Removes the headers of the connection: the fixed list and every header that `Connection`

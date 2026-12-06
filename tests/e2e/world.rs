@@ -1420,13 +1420,18 @@ impl AppWorld {
             .expect("the streaming gateway is built")
     }
 
-    /// Posts `body` to the federated route of the in-process federated gateway, with the
+    /// Posts `body` to the federated route `path` of the in-process federated gateway, with the
     /// subject's bearer token when `authenticated`, and keeps the answer as the last reply.
     ///
     /// # Panics
     ///
     /// When the scenario described no federated gateway.
-    pub(crate) async fn send_through_federated_gateway(&mut self, authenticated: bool, body: &str) {
+    pub(crate) async fn send_through_federated_gateway(
+        &mut self,
+        path: &str,
+        authenticated: bool,
+        body: &str,
+    ) {
         if self.federated.is_none() {
             let keys = self
                 .federated_keys
@@ -1435,7 +1440,7 @@ impl AppWorld {
             self.federated = Some(FederatedGateway::start(keys).await);
         }
         let gateway = self.federated.as_ref().expect("the gateway is built");
-        let answer = gateway.post(authenticated, body).await;
+        let answer = gateway.post(path, authenticated, body).await;
         self.remember_gateway_reply(answer);
     }
 

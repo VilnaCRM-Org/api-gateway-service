@@ -1,4 +1,4 @@
-use axum::http::header::{CONNECTION, CONTENT_LENGTH, HOST};
+use axum::http::header::{ACCEPT_ENCODING, CONNECTION, CONTENT_LENGTH, HOST};
 use axum::http::{HeaderName, HeaderValue};
 use iam_application::{EndpointDirectory, ZoneSource};
 use iam_domain::{
@@ -680,4 +680,39 @@ fn the_router_is_spoken_to_over_http_1_1_whatever_the_upstream_names() {
         .0;
 
     assert_eq!(Template::of(parts, &h2c).version, Version::HTTP_11);
+}
+
+// Story 8.8 of issue #27: the router compresses nothing, the gateway compresses at the edge.
+
+#[test]
+fn a_federated_request_asks_the_router_for_identity_whatever_the_client_accepts() {
+    for accepted in [Some("br"), Some("zstd, br, gzip;q=0.5"), None] {
+        let mut request = axum::http::Request::post("/graphql");
+        if let Some(accepted) = accepted {
+            request = request.header(ACCEPT_ENCODING, accepted);
+        }
+        let template = template_of(
+            request.body(Body::empty()).unwrap(),
+            &federated_target(UpstreamProtocol::Http1),
+        );
+
+        let sent: Vec<&HeaderValue> = template.headers.get_all(ACCEPT_ENCODING).iter().collect();
+        assert_eq!(
+            sent,
+            [&HeaderValue::from_static("identity")],
+            "{accepted:?}"
+        );
+    }
+}
+
+#[test]
+fn a_request_of_another_route_keeps_the_encodings_of_the_client() {
+    let request = axum::http::Request::get("/users")
+        .header(ACCEPT_ENCODING, "br")
+        .body(Body::empty())
+        .unwrap();
+
+    let template = template_of(request, &target());
+
+    assert_eq!(template.headers[ACCEPT_ENCODING], "br");
 }

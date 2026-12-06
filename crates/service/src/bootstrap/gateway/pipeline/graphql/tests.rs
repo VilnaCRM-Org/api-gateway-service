@@ -4,6 +4,9 @@ use axum::http::header::{ALLOW, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use rstest::rstest;
 
+use iam_domain::PolicyVersion;
+use test_support::gateway_snapshot::GatewaySnapshot;
+
 use super::*;
 
 fn headers(content_type: Option<&str>) -> HeaderMap {
@@ -14,14 +17,20 @@ fn headers(content_type: Option<&str>) -> HeaderMap {
     headers
 }
 
+/// The operations of `body` on a per-service GraphQL route.
+fn decode_inline(body: &[u8]) -> Result<Vec<GraphQlOperation>, Refusal> {
+    decode(Bytes::copy_from_slice(body), Documents::Inline).map(|(operations, _body)| operations)
+}
+
 fn rejected(body: &str) -> Refusal {
-    decode(body.as_bytes()).unwrap_err()
+    decode_inline(body.as_bytes()).unwrap_err()
 }
 
 #[test]
 fn a_single_operation_is_read_with_its_name() {
     let operations =
-        decode(br#"{"query":"query A { a }","operationName":"A","variables":{"x":1}}"#).unwrap();
+        decode_inline(br#"{"query":"query A { a }","operationName":"A","variables":{"x":1}}"#)
+            .unwrap();
 
     assert_eq!(
         operations,
@@ -34,16 +43,17 @@ fn a_single_operation_is_read_with_its_name() {
 
 #[test]
 fn null_members_are_the_same_as_absent_ones() {
-    let operations =
-        decode(br#"{"query":"{ a }","operationName":null,"variables":null,"extensions":null}"#)
-            .unwrap();
+    let operations = decode_inline(
+        br#"{"query":"{ a }","operationName":null,"variables":null,"extensions":null}"#,
+    )
+    .unwrap();
 
     assert_eq!(operations[0].operation_name, None);
 }
 
 #[test]
 fn a_batch_is_read_in_order() {
-    let operations = decode(br#"  [{"query":"{ a }"},{"query":"{ b }"}]"#).unwrap();
+    let operations = decode_inline(br#"  [{"query":"{ a }"},{"query":"{ b }"}]"#).unwrap();
 
     assert_eq!(
         operations
@@ -58,7 +68,7 @@ fn a_batch_is_read_in_order() {
 fn a_batch_of_ten_is_accepted_and_one_of_eleven_is_refused() {
     let batch = |count: usize| format!("[{}]", vec![r#"{"query":"{ a }"}"#; count].join(","));
 
-    assert_eq!(decode(batch(10).as_bytes()).unwrap().len(), 10);
+    assert_eq!(decode_inline(batch(10).as_bytes()).unwrap().len(), 10);
     assert!(matches!(rejected(&batch(11)), Refusal::BadRequest(_)));
     assert!(matches!(rejected("[]"), Refusal::BadRequest(_)));
 }
@@ -216,4 +226,207 @@ fn a_single_operation_or_a_batch_that_opens_no_stream_is_accepted(
     #[case] operations: usize,
 ) {
     assert_eq!(one_operation_per_stream(streaming, operations), Ok(()));
+}
+
+// Persisted queries on federated routes (Story 7.5 of issue #27)
+
+/// A registered document and its sha256.
+const REGISTERED: &str = "query Projects { projects { name } }";
+const REGISTERED_HASH: &str = "59102eaaabd68ac650c95aa5ea7a1d23368a4ab12b5322d91737742133c11f9e";
+
+/// A snapshot in which `REGISTERED` is registered under `REGISTERED_HASH`.
+fn registry() -> GatewaySnapshot {
+    GatewaySnapshot::at(PolicyVersion::new(1).unwrap())
+        .with_trusted_document(DocumentHash::new(REGISTERED_HASH).unwrap(), REGISTERED)
+}
+
+fn persisted(hash: &str) -> String {
+    format!(r#"{{"extensions":{{"persistedQuery":{{"version":1,"sha256Hash":"{hash}"}}}}}}"#)
+}
+
+/// The operations and the forwarded body of `body` on a federated route, trusted-only when
+/// `required`.
+fn decode_federated(body: &str, required: bool) -> Result<(Vec<GraphQlOperation>, Value), Refusal> {
+    let snapshot = registry();
+    let documents = Documents::Trusted {
+        snapshot: &snapshot,
+        required,
+    };
+    decode(Bytes::from(body.to_owned()), documents)
+        .map(|(operations, forwarded)| (operations, serde_json::from_slice(&forwarded).unwrap()))
+}
+
+#[test]
+fn a_registered_hash_is_read_as_its_document_and_forwarded_without_the_extension() {
+    let body = format!(
+        r#"{{"operationName":"Projects","variables":{{"x":1}},"extensions":{{"persistedQuery":{{"version":1,"sha256Hash":"{REGISTERED_HASH}"}},"tracing":true}}}}"#
+    );
+
+    let (operations, forwarded) = decode_federated(&body, false).unwrap();
+
+    assert_eq!(
+        operations,
+        vec![GraphQlOperation {
+            document: REGISTERED.to_owned(),
+            operation_name: Some("Projects".to_owned()),
+        }]
+    );
+    assert_eq!(
+        forwarded,
+        serde_json::json!({
+            "operationName": "Projects",
+            "variables": {"x": 1},
+            "extensions": {"tracing": true},
+            "query": REGISTERED,
+        })
+    );
+}
+
+#[test]
+fn an_extension_that_only_names_the_persisted_query_is_dropped_whole() {
+    let (_operations, forwarded) = decode_federated(&persisted(REGISTERED_HASH), true).unwrap();
+
+    assert_eq!(forwarded, serde_json::json!({ "query": REGISTERED }));
+}
+
+#[test]
+fn a_hash_beside_the_same_document_is_accepted() {
+    let body = format!(
+        r#"{{"query":"{REGISTERED}","extensions":{{"persistedQuery":{{"version":1,"sha256Hash":"{REGISTERED_HASH}"}}}}}}"#
+    );
+
+    let (operations, forwarded) = decode_federated(&body, true).unwrap();
+
+    assert_eq!(operations[0].document, REGISTERED);
+    assert_eq!(forwarded, serde_json::json!({ "query": REGISTERED }));
+}
+
+#[test]
+fn a_hash_beside_another_document_is_a_malformed_request() {
+    let body = format!(
+        r#"{{"query":"{{ projects {{ id }} }}","extensions":{{"persistedQuery":{{"version":1,"sha256Hash":"{REGISTERED_HASH}"}}}}}}"#
+    );
+
+    assert!(matches!(
+        decode_federated(&body, false),
+        Err(Refusal::BadRequest(_))
+    ));
+}
+
+#[rstest]
+#[case::unregistered("0000000000000000000000000000000000000000000000000000000000000000")]
+#[case::upper_case("59102EAAABD68AC650C95AA5EA7A1D23368A4AB12B5322D91737742133C11F9E")]
+#[case::short("ab")]
+fn an_unknown_hash_is_persisted_query_not_found(#[case] hash: &str) {
+    assert_eq!(
+        decode_federated(&persisted(hash), false).unwrap_err(),
+        Refusal::PersistedQueryNotFound
+    );
+}
+
+#[test]
+fn a_batch_resolves_each_hash_and_keeps_inline_documents() {
+    let body = format!(r#"[{},{{"query":"{{ a }}"}}]"#, persisted(REGISTERED_HASH));
+
+    let (operations, forwarded) = decode_federated(&body, false).unwrap();
+
+    assert_eq!(
+        operations
+            .iter()
+            .map(|operation| operation.document.as_str())
+            .collect::<Vec<_>>(),
+        [REGISTERED, "{ a }"]
+    );
+    assert_eq!(
+        forwarded,
+        serde_json::json!([{ "query": REGISTERED }, { "query": "{ a }" }])
+    );
+}
+
+#[rstest]
+#[case::without_extensions(r#"{ "query" : "{ a }" }"#)]
+#[case::with_other_extensions(r#"{ "query" : "{ a }", "extensions": {"tracing": true} }"#)]
+fn an_inline_document_on_a_federated_route_is_forwarded_as_sent(#[case] body: &'static str) {
+    let snapshot = registry();
+    let documents = Documents::Trusted {
+        snapshot: &snapshot,
+        required: false,
+    };
+
+    let (operations, forwarded) = decode(Bytes::from_static(body.as_bytes()), documents).unwrap();
+
+    assert_eq!(operations[0].document, "{ a }");
+    assert_eq!(&forwarded[..], body.as_bytes());
+}
+
+#[rstest]
+#[case::single(r#"{"query":"{ a }"}"#)]
+#[case::in_a_batch(&format!(r#"[{},{{"query":"{{ a }}"}}]"#, persisted(REGISTERED_HASH)))]
+fn an_inline_document_on_a_trusted_only_route_is_refused_403(#[case] body: &str) {
+    assert_eq!(
+        decode_federated(body, true).unwrap_err(),
+        Refusal::TrustedDocumentRequired
+    );
+}
+
+#[rstest]
+#[case::no_document(r#"{"operationName":"A"}"#)]
+#[case::empty_query(r#"{"query":""}"#)]
+#[case::extensions_that_are_text(r#"{"query":"{ a }","extensions":"x"}"#)]
+#[case::persisted_query_that_is_text(r#"{"extensions":{"persistedQuery":"x"}}"#)]
+#[case::version_two(
+    r#"{"extensions":{"persistedQuery":{"version":2,"sha256Hash":"59102eaaabd68ac650c95aa5ea7a1d23368a4ab12b5322d91737742133c11f9e"}}}"#
+)]
+#[case::no_version(
+    r#"{"extensions":{"persistedQuery":{"sha256Hash":"59102eaaabd68ac650c95aa5ea7a1d23368a4ab12b5322d91737742133c11f9e"}}}"#
+)]
+#[case::no_hash(r#"{"extensions":{"persistedQuery":{"version":1}}}"#)]
+#[case::numeric_hash(r#"{"extensions":{"persistedQuery":{"version":1,"sha256Hash":1}}}"#)]
+#[case::unknown_member(r#"{"query":"{ a }","debug":true}"#)]
+#[case::document_id(r#"{"documentId":"abc"}"#)]
+#[case::name_that_is_not_text(
+    r#"{"operationName":1,"extensions":{"persistedQuery":{"version":1,"sha256Hash":"59102eaaabd68ac650c95aa5ea7a1d23368a4ab12b5322d91737742133c11f9e"}}}"#
+)]
+#[case::variables_that_are_a_list(
+    r#"{"variables":[1],"extensions":{"persistedQuery":{"version":1,"sha256Hash":"59102eaaabd68ac650c95aa5ea7a1d23368a4ab12b5322d91737742133c11f9e"}}}"#
+)]
+#[case::null_query_beside_a_hash(
+    r#"{"query":null,"extensions":{"persistedQuery":{"version":1,"sha256Hash":"59102eaaabd68ac650c95aa5ea7a1d23368a4ab12b5322d91737742133c11f9e"}}}"#
+)]
+fn a_malformed_envelope_on_a_federated_route_is_a_bad_request(#[case] body: &str) {
+    for required in [false, true] {
+        assert!(
+            matches!(
+                decode_federated(body, required),
+                Err(Refusal::BadRequest(_))
+            ),
+            "{body} {required}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_answers_of_a_persisted_query_are_problems() {
+    assert_eq!(
+        answer(persisted_query_not_found()).await,
+        (
+            StatusCode::BAD_REQUEST,
+            TYPE_PERSISTED_QUERY_NOT_FOUND.to_owned()
+        )
+    );
+    assert_eq!(
+        answer(trusted_document_required()).await,
+        (
+            StatusCode::FORBIDDEN,
+            TYPE_TRUSTED_DOCUMENT_REQUIRED.to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_socket_payload_keeps_refusing_a_persisted_query() {
+    assert_eq!(
+        decode_operation(&persisted(REGISTERED_HASH)),
+        Err("Persisted queries are not accepted.")
+    );
 }
