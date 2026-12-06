@@ -97,6 +97,8 @@ Seven bot review comments (eight findings) were checked against the bundle and t
 | 4818058241 (reply 4818090789) | `architecture.md` | VALID | The diagram egress line now reads `pg-rw:5432 (iam-control, hooks migrate and iam-bootstrap)`; no other text in the bundle says "iam-control only" for PostgreSQL |
 | 4818058228 (reply 4818091431) | `epics.md`, `architecture.md`, `prd.md` | VALID | A pooler sidecar shares the pod IP: the schema allows no extra container in the `iam-control` pod, a render test asserts the exact container list, the guard also compares `client_port` with the lease socket's local port, and a criterion covers a same-pod pooler |
 | Reviewer note | `epics.md`, `architecture.md`, `prd.md` | VALID | The 16.8 guard skips the client-address check with a warning when `POD_IP` is unset (local Compose, CI); the chart always sets it and the schema requires it; the integration test sets it; `docs/environment.md` documents it |
+| 4818058241 (reply 4818106303) | `epics.md` | VALID | The Story 16.4 upgrade-case criterion denied PostgreSQL to "any other pod" although the policy admits `iam-control`; it now reads "any other pod except `iam-control`" |
+| 4818058228 (reply 4818107144) | `epics.md`, `architecture.md`, `prd.md` | VALID | The skip of the address check when `POD_IP` is unset is limited to `APP_ENV` `dev` and `test`; with `APP_ENV=prod` an unset `POD_IP` refuses leadership, and the 16.8 criterion covers that case |
 
 ## Artifact sha256 and sizes
 
@@ -106,7 +108,7 @@ Recorded after the independent review. This file's own hash is not listed becaus
 | --- | --- | --- |
 | `research.md` | a27e5ca6fc25739926f613d6ee14a9884ba937c82c580d9abd2d4f91a6e4a52c | 118 |
 | `product-brief.md` | 53433089c6d561517a2aec7065b5c500378eca8c44d87c02616757a2aa8e645c | 51 |
-| `prd.md` | 54abf8b8f107d843e3139b02e32da7eb4ece5797ef293b2915d004951dcd1880 | 79 |
-| `architecture.md` | 382285b2f9c845f2bac69e60fccfdee69251168feca9a51d565719d2b87e0ffb | 173 |
-| `epics.md` | 9e8c4afa24cb721148de7811fc175fa1de3d4fcb775eed1c9ab58ef787a4b632 | 517 |
+| `prd.md` | 13d06532b247324a2804e8f945818845422ebaf25b5ff76ab3844146f50dd84d | 79 |
+| `architecture.md` | 8bbeb12cfa576b24f7532ad619fc81f97d0e542b9090905a43cb458ca36ef13e | 173 |
+| `epics.md` | 8b0470396eea11a1a2a37dca286fdc9f4b23be9fc61ed164446adca8fe73f5ef | 517 |
 | `implementation-readiness.md` | 293c807deb98dfc8e7f51bee031b47530894a3f920f65608943574e070b9bc40 | 126 |
