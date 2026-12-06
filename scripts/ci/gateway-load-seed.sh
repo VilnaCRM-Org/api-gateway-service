@@ -19,7 +19,10 @@
 #     and the federated route `POST /graphql` of the host GATEWAY_LOAD_FEDERATION_HOST (default federation.load.test),
 #     with `load-reader` also holding `iam-platform-admin` and `gql:stub:*`, so that its token may select
 #     `ownerRole { name }`. The merged document of the docs host needs no seed: the docs host is `localhost`
-#     (GATEWAY_DOCS_HOSTS), whose routes are the ones above.
+#     (GATEWAY_DOCS_HOSTS), whose routes are the ones above;
+#   - the trusted document of the variant `trusted-document` of gateway-federation.js (Story 9.4 of issue #27): the
+#     bytes of tests/Load/fixtures/gateway-federation-trusted-document.graphql, registered under their sha256, the
+#     persisted-query hash the scenario sends.
 # Reads IAM_ADMIN_TOKEN (required), IAM_URL (default http://localhost:${APP_PORT:-8081}), GATEWAY_LOAD_HOST
 # (default localhost), GATEWAY_LOAD_NAMESPACE (default local, the POD_NAMESPACE of the compose gateway),
 # GATEWAY_LOAD_FEDERATION_HOST (default federation.load.test) and FEDERATION_STUB_EXEC (see scripts/federation-seed.sh,
@@ -108,4 +111,10 @@ IAM_URL="$iam_url" FEDERATION_SEED_HOST="$federation_host" FEDERATION_TRUSTED_SE
   FEDERATION_SEED_NAMESPACE="$namespace" FEDERATION_READER_SUBJECT="service:load-reader" \
   "$(dirname "$0")/../federation-seed.sh" >/dev/null
 
-echo "gateway-load-seed.sh: seeded the upstream load-stub and its routes on host ${host} and the federated route on host ${federation_host}"
+# The trusted document: 201 when it is new, 200 when it is registered already.
+trusted_document="$(dirname "$0")/../../tests/Load/fixtures/gateway-federation-trusted-document.graphql"
+trusted_hash="$(sha256sum <"$trusted_document" | cut -d ' ' -f 1)"
+call PUT "/api/trusted-documents/${trusted_hash}" \
+  "$(jq -nc --rawfile document "$trusted_document" '{document:$document,clientName:"gateway-load"}')" >/dev/null
+
+echo "gateway-load-seed.sh: seeded the upstream load-stub and its routes on host ${host}, the federated route on host ${federation_host} and the trusted document ${trusted_hash}"

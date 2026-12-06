@@ -1216,7 +1216,7 @@ At 1,000 rps peak each of 6 pods carries about 170 rps, a few percent of one wor
 | Downstream connection buffers (capped at 256 MB per pod) | up to 256 MB | up to 256 MB |
 | Working set with 1.3 × fragmentation | about 0.75 GB | about 1.4 GB |
 
-Decision rule (NFR-38): keep the steady snapshot at or below 12.5 % of the memory request (256 MB at 2 GiB), so the rebuild transient stays inside 25 %. The conservative many-tenant case would exceed it and moves assignments alone to a two-tier cache (later phase). Real cardinality is owner item D6.
+Decision rule (NFR-38): keep the steady snapshot at or below 12.5 % of the memory request (256 MB at 2 GiB), so the rebuild transient stays inside 25 %. Superseded for the gateway pod on 2026-12-06 (Story 9.5 of issue #27, owner decisions of 2026-12-04): the release gateway measured 1.18 GiB steady and 1.62 GiB at the bootstrap peak with 1M users, the gateway now has a CPU limit of 2 with `TOKIO_WORKER_THREADS=2`, and the memory stays at 2 GiB pending an owner decision (`docs/operations.md`, "Gateway pod sizing"). The conservative many-tenant case would exceed it and moves assignments alone to a two-tier cache (later phase). Real cardinality is owner item D6.
 
 ### 17.5 Probes gated on policy freshness
 

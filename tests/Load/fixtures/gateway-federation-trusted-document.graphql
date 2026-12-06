@@ -1,0 +1,9 @@
+query TrustedProjects {
+  projects {
+    id
+    name
+    ownerRole {
+      name
+    }
+  }
+}

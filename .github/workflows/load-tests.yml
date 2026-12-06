@@ -90,9 +90,13 @@ jobs:
       # The docs host of the merged document that the scenario `gateway-federation` requests: `localhost`, the host of
       # the seeded routes. The federated route of that scenario lives on the host federation.load.test (the seed).
       GATEWAY_DOCS_HOSTS: localhost
+      # The second gateway `iam-gateway-nobypass` (GATEWAY_FEDERATION_BYPASS=false) with its own router sidecar, of
+      # docker-compose.federation-e2e.yml: the variant `stub-router` of the scenario `gateway-federation` sends the
+      # stub-only query there, and the runner checks the router hop against its budget (Story 9.4 of issue #27).
+      GATEWAY_NOBYPASS_URL: http://localhost:8445
       # Without the development override (it would replace the image of `app` with the development build): every
-      # compose call of the job runs the image under test from docker-compose.yml alone.
-      COMPOSE_FILE: docker-compose.yml
+      # compose call of the job runs the image under test from docker-compose.yml and the second gateway's file alone.
+      COMPOSE_FILE: docker-compose.yml:docker-compose.federation-e2e.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,9 +118,10 @@ jobs:
       # The stub upstream, its routes (host localhost), its catalogue and the grants of the reader token, written
       # through the management API of `app` as the bootstrapped administrator.
       - run: scripts/ci/gateway-load-seed.sh
-      # The gateway and its router sidecar: `start-deps` waits until the gateway is ready, which also needs the router
-      # to answer GET /readiness with the supergraph that the seed composed.
-      - run: make start-deps DEPS="iam-gateway federation-router"
+      # Both gateways and their router sidecars: `start-deps` waits until each gateway is ready, which also needs its
+      # router to answer GET /readiness with the supergraph that the seed composed.
+      - run: >-
+          make start-deps DEPS="iam-gateway federation-router iam-gateway-nobypass federation-router-nobypass"
       - run: make smoke-load-tests
       - if: ${{ failure() }}
         run: docker compose --profile gateway logs --no-color

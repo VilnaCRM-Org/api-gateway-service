@@ -27,6 +27,7 @@
     },
     "gateway-federation": {
       "document": { "smoke": { "threshold": 50 } },
+      "routerHop": { "smoke": { "threshold": 5 } },
       "smoke": { "threshold": 150, "rps": 20, "vus": 20, "maxVus": 30, "duration": 10 },
       "average": { "threshold": 250, "rps": 200, "vus": 25, "maxVus": 30, "duration": 120 },
       "stress": { "threshold": 1000, "rps": 400, "vus": 25, "maxVus": 30, "duration": 120 },

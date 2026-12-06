@@ -78,6 +78,8 @@ spec:
           env:
             - name: APP_ENV
               value: prod
+            # One tokio worker per CPU of the container's limit (Story 9.5 of issue #27, owner decision of 2026-12-04):
+            # change it together with resources.limits.cpu below.
             - name: TOKIO_WORKER_THREADS
               value: '2'
             - name: POD_NAME
@@ -165,11 +167,18 @@ spec:
               value: '32'
             - name: GATEWAY_ROUTER_PROTOCOL
               value: http1
+          # Story 9.5 of issue #27 (owner decisions of 2026-12-04, docs/operations.md "Gateway pod sizing"): a CPU limit
+          # of 2 with TOKIO_WORKER_THREADS equal to it, and the CPU request of 1 kept. Memory stays request = limit =
+          # 2Gi: the release gateway measured 1.18 GiB steady and 1.62 GiB at the bootstrap peak with 1,000,000 users
+          # (the documented policy size of NFR-38), and its bounded caches add up to about 0.2 GiB more, so 2Gi is the
+          # measured need plus about 8 % and cannot be lowered at that size; size it down from the per-user cost in
+          # docs/operations.md only for a fleet whose policy is known to stay smaller.
           resources:
             requests:
               cpu: '1'
               memory: 2Gi
             limits:
+              cpu: '2'
               memory: 2Gi
           startupProbe:
             httpGet:
@@ -262,9 +271,11 @@ spec:
           image: ghcr.io/vilnacrm-org/api-gateway-service-federation-router:0.1.0
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
-          # Provisional (spike: 8 to 23 MiB with a small supergraph); Stories 9.4 and 9.5 measure and size it. The CPU
-          # limit bounds the router's HTTP workers (`http.workers: container`), one per CPU of the limit, as the
-          # compose service's `cpus: 1`.
+          # Sized from Story 9.4 (docs/operations.md, "Gateway pod sizing"): peak 19.2 MiB of the cgroup (11.5 MiB
+          # anonymous) under the smoke and average runs with IAM's and the stub's supergraph, so 128 MiB requested
+          # and 256 MiB as the limit leave room for a supergraph and plan cache many times larger. The CPU limit sets
+          # the router's HTTP workers (`http.workers: container`, one per CPU of the limit: 1, as the compose
+          # service's `cpus: 1`); the router used at most 11% of a CPU at 200 rps.
           resources:
             requests:
               cpu: 250m
