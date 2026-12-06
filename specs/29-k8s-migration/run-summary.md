@@ -111,6 +111,14 @@ Counts after the round: 68 criteria (was 67), 76 tasks (was 75).
 | 4818324625 | `epics.md`, `prd.md`, `architecture.md` | VALID | sqlx 0.9.0 is in `Cargo.lock`; its source is not on this machine, so the claim was not checked in source. The check no longer needs a driver port: it matches `/proc/self/fd` socket inodes against `/proc/self/net/tcp` and `tcp6`; it confirms the client is a socket of this process, not the exact lease socket; `prod` refuses without `/proc` |
 | 4818324627 | `prd.md` (GW-FR-9), `epics.md` (Story 16.4) | VALID | GW-FR-9 lists `iam-control` egress to the Kubernetes API (TokenReview), Kafka, VictoriaLogs and DNS; Story 16.4 attributes the Kubernetes API egress to the gateway (endpoint discovery) and `iam-control` (TokenReview), each its own rule; the 16.7 criterion already matches |
 
+## Review round 4 (PR #31)
+
+Counts after the round: 71 criteria (was 68), 76 tasks (was 76).
+
+| Comment id | File | Verdict | What changed |
+| --- | --- | --- | --- |
+| 4818324619 (reply 4818346797) | `epics.md` (Story 5.4), `architecture.md`, `prd.md` | VALID | `MAX_ANCHORS` is 100 (`verify_security_audit_chain.rs`, `parse_anchors` in `dto.rs`), so the drill verifies in batches of at most 100. No on-demand anchoring exists, only the maintenance pass every `MAINTENANCE_INTERVAL`, so a planned restore waits for a pass and starts only when the pipeline holds an anchor of the chain head; an unplanned loss with unanchored growth ends 1 with `unanchored_gap` and an escalation for a signed-off risk decision. Head seq read through `recordsChecked` or the newest listed record; the drill's own audit-read records (`security_audit.list`, `read`, `verify`, each of which appends a chain record) are excluded from the gap. Four criteria extended or added |
+
 ## Artifact sha256 and sizes
 
 Recorded after the independent review. This file's own hash is not listed because it would change it.
@@ -119,7 +127,7 @@ Recorded after the independent review. This file's own hash is not listed becaus
 | --- | --- | --- |
 | `research.md` | a27e5ca6fc25739926f613d6ee14a9884ba937c82c580d9abd2d4f91a6e4a52c | 118 |
 | `product-brief.md` | 53433089c6d561517a2aec7065b5c500378eca8c44d87c02616757a2aa8e645c | 51 |
-| `prd.md` | d9704c38cd95f36dfa6c4f5497617a65ef40bb22d2482023f0e904341aff57b3 | 79 |
-| `architecture.md` | ac91b9f4391c0bef6901634a1f45e236169cbd3a7a1cae9808ae6fc5255670b4 | 173 |
-| `epics.md` | c6400010883fe33931f7b26ddffa37bbd3b3c6ffa58fd72eb80d6e33873a99d7 | 519 |
-| `implementation-readiness.md` | 6a4acabb7a21d883692b7e9a5b89015e6370543467885f68427df952fb7f27ab | 126 |
+| `prd.md` | 6a40bdbffa6c0cba644997df3cc527247873775a8ddb0810190d9dbea4a1562f | 79 |
+| `architecture.md` | 9777270062a3a6695e53283a40f7891c19b03742d442acf82670e4e2ae94a418 | 173 |
+| `epics.md` | 11abf898de20c08e77845772ca2074339558a0158b3b3e6a9efd2ee1c3a53cf5 | 522 |
+| `implementation-readiness.md` | 0fc3a39067e6c63210504d04b664f74cc8eecc3055f9026dbb71f5c0edfd6c6b | 126 |
