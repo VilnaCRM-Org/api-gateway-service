@@ -65,7 +65,7 @@ jobs:
           path: tests/Load/results/
           retention-days: 14
 
-  # Story 16.6: the smoke variants of the gateway scenarios (`gateway-proxy`, `iam-management`). The data plane runs
+  # Story 16.6: the smoke variants of the gateway scenarios (`gateway-proxy`, `gateway-federation`, `iam-management`). The data plane runs
   # from the compose profile `gateway` on the image under test; scripts/ci/gateway-load-env.sh makes the ephemeral
   # credentials; the smoke environment closes idle streams after two seconds so that they end with 1001.
   gateway-smoke-load-tests:
@@ -84,9 +84,12 @@ jobs:
       STREAM_IDLE_TIMEOUT: 2s
       # The gateway reaches the stub upstream `load-stub` (service gateway-stub of the profile gateway) through this file.
       UPSTREAM_ENDPOINTS_HOST_FILE: ./config/upstream/gateway-load-endpoints.json
-      # No router sidecar in this stack until Story 6.2 adds it: the empty value names no router, so the readiness of
-      # the gateway (its compose healthcheck) needs only a fresh snapshot, as before Story 5.7 of issue #27.
-      IAM_GATEWAY_ROUTER_URL: ''
+      # The gateway uses its router sidecar `federation-router` (Story 6.2 of issue #27): its readiness (the compose
+      # healthcheck, `--probe ready`) needs a fresh snapshot, the supergraph written and loaded by the router. The
+      # compose default names the router on the loopback of the gateway, so the variable is left unset.
+      # The docs host of the merged document that the scenario `gateway-federation` requests: `localhost`, the host of
+      # the seeded routes. The federated route of that scenario lives on the host federation.load.test (the seed).
+      GATEWAY_DOCS_HOSTS: localhost
       # Without the development override (it would replace the image of `app` with the development build): every
       # compose call of the job runs the image under test from docker-compose.yml alone.
       COMPOSE_FILE: docker-compose.yml
@@ -106,12 +109,14 @@ jobs:
       # The control plane first (`app` brings the database, the migrations, the broker and its topics): the gateway
       # bootstraps its snapshot from the state topic, so the first administrator and the seeded IAM routes (written to
       # the outbox, published by the relay of `app`) must exist before the gateway starts and is waited for.
-      - run: make start-deps DEPS="app valkey loki gateway-stub"
+      - run: make start-deps DEPS="app valkey loki gateway-stub federation-stub"
       - run: docker compose exec -T app /app/service iam-bootstrap --admin-service "$IAM_BOOTSTRAP_ADMIN" --iam-host iam.load.test
       # The stub upstream, its routes (host localhost), its catalogue and the grants of the reader token, written
       # through the management API of `app` as the bootstrapped administrator.
       - run: scripts/ci/gateway-load-seed.sh
-      - run: make start-deps DEPS="iam-gateway"
+      # The gateway and its router sidecar: `start-deps` waits until the gateway is ready, which also needs the router
+      # to answer GET /readiness with the supergraph that the seed composed.
+      - run: make start-deps DEPS="iam-gateway federation-router"
       - run: make smoke-load-tests
       - if: ${{ failure() }}
         run: docker compose --profile gateway logs --no-color

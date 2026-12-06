@@ -12,9 +12,18 @@
 #   - the routes of the host `localhost`: /v1/items, /graphql, /public/status (anonymous), /v1/limited, /stream/ws
 #     and /stream/sse (streaming);
 #   - the role `load-reader` with the wildcard grants of the service `load`, assigned to the service principal
-#     `load-reader`, the subject of GATEWAY_ACCESS_TOKEN.
+#     `load-reader`, the subject of GATEWAY_ACCESS_TOKEN;
+#   - the federated graph of tests/Load/scripts/gateway-federation.js (Story 6.2 of issue #27), through
+#     scripts/federation-seed.sh: the subgraphs `iam` and `stub` (the stub is `federation-stub`, which must be running:
+#     the seed sets its owner role from inside its container), the upstreams `federation-stub` and `federation-router`
+#     and the federated route `POST /graphql` of the host GATEWAY_LOAD_FEDERATION_HOST (default federation.load.test),
+#     with `load-reader` also holding `iam-platform-admin` and `gql:stub:*`, so that its token may select
+#     `ownerRole { name }`. The merged document of the docs host needs no seed: the docs host is `localhost`
+#     (GATEWAY_DOCS_HOSTS), whose routes are the ones above.
 # Reads IAM_ADMIN_TOKEN (required), IAM_URL (default http://localhost:${APP_PORT:-8081}), GATEWAY_LOAD_HOST
-# (default localhost) and GATEWAY_LOAD_NAMESPACE (default local, the POD_NAMESPACE of the compose gateway).
+# (default localhost), GATEWAY_LOAD_NAMESPACE (default local, the POD_NAMESPACE of the compose gateway),
+# GATEWAY_LOAD_FEDERATION_HOST (default federation.load.test) and FEDERATION_STUB_EXEC (see scripts/federation-seed.sh,
+# for a compose project other than the default one).
 # Exit status: 0; 1 when a call is refused (its response is printed); 2 on a usage or tool error.
 set -euo pipefail
 
@@ -92,4 +101,11 @@ call POST /api/user-roles "$(jq -nc --arg role "$role_id" \
   '{subject:{kind:"service",id:"load-reader"},roleId:$role,scope:{kind:"global"}}')" \
   --header 'Idempotency-Key: load-reader-assignment' >/dev/null
 
-echo "gateway-load-seed.sh: seeded the upstream load-stub and its routes on host ${host}"
+# The federated graph: the reader of the load tests is the administrator-and-stub reader of the federation seed.
+# The second host is the trusted-documents-only host of that seed, unused by the load tests.
+federation_host="${GATEWAY_LOAD_FEDERATION_HOST:-federation.load.test}"
+IAM_URL="$iam_url" FEDERATION_SEED_HOST="$federation_host" FEDERATION_TRUSTED_SEED_HOST="trusted.${federation_host}" \
+  FEDERATION_SEED_NAMESPACE="$namespace" FEDERATION_READER_SUBJECT="service:load-reader" \
+  "$(dirname "$0")/../federation-seed.sh" >/dev/null
+
+echo "gateway-load-seed.sh: seeded the upstream load-stub and its routes on host ${host} and the federated route on host ${federation_host}"

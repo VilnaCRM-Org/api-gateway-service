@@ -25,6 +25,13 @@
       "stress": { "threshold": 50, "rps": 2000, "vus": 2000, "maxVus": 8000, "duration": 120 },
       "spike": { "threshold": 50, "rps": 2000, "vus": 2000, "maxVus": 8000, "duration": 30 }
     },
+    "gateway-federation": {
+      "document": { "smoke": { "threshold": 50 } },
+      "smoke": { "threshold": 150, "rps": 20, "vus": 20, "maxVus": 30, "duration": 10 },
+      "average": { "threshold": 250, "rps": 200, "vus": 25, "maxVus": 30, "duration": 120 },
+      "stress": { "threshold": 1000, "rps": 400, "vus": 25, "maxVus": 30, "duration": 120 },
+      "spike": { "threshold": 1500, "rps": 400, "vus": 25, "maxVus": 30, "duration": 30 }
+    },
     "iam-management": {
       "smoke": { "threshold": 170, "rps": 10, "vus": 30, "duration": 10 },
       "average": { "threshold": 200, "rps": 40, "vus": 80, "maxVus": 160, "duration": 120 },

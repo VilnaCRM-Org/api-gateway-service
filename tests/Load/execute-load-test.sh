@@ -25,7 +25,7 @@ fi
 # notice and status 0, when one of them is unset: the isolated environment alone has neither a gateway nor an
 # administrator token, and the gateway jobs of the workflows set them (docs/load-testing.md).
 case "${scenario}" in
-  gateway-proxy) required="GATEWAY_URL GATEWAY_ACCESS_TOKEN" ;;
+  gateway-proxy | gateway-federation) required="GATEWAY_URL GATEWAY_ACCESS_TOKEN" ;;
   iam-management) required="IAM_ADMIN_TOKEN IAM_NO_RIGHTS_TOKEN" ;;
   *) required="" ;;
 esac
@@ -66,7 +66,8 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "${LOAD_DIR}:/loadTests" -e API_HOST -e API_PORT \
   -e GATEWAY_URL -e GATEWAY_WS_URL -e GATEWAY_ACCESS_TOKEN -e GATEWAY_REVOKED_TOKEN -e GATEWAY_EXPECT_1001 \
   -e GATEWAY_REST_PATH -e GATEWAY_GRAPHQL_PATH -e GATEWAY_ANONYMOUS_PATH -e GATEWAY_RATE_LIMITED_PATH \
-  -e GATEWAY_WS_PATH -e GATEWAY_SSE_PATH -e IAM_ADMIN_TOKEN -e IAM_NO_RIGHTS_TOKEN \
+  -e GATEWAY_WS_PATH -e GATEWAY_SSE_PATH -e GATEWAY_FEDERATION_HOST -e GATEWAY_FEDERATION_PATH \
+  -e GATEWAY_DOCS_HOST -e GATEWAY_DOCS_PATH -e IAM_ADMIN_TOKEN -e IAM_NO_RIGHTS_TOKEN \
   -e K6_WEB_DASHBOARD=true -e K6_WEB_DASHBOARD_PORT=-1 -e K6_WEB_DASHBOARD_PERIOD=1s \
   -e K6_WEB_DASHBOARD_EXPORT="/loadTests/results/${html_prefix}${scenario}.html" \
   "${K6_IMAGE}" run --summary-trend-stats='avg,min,med,max,p(95),p(99)' "/loadTests/scripts/${scenario}.js" \
