@@ -179,7 +179,7 @@ async fn a_registration_writes_the_record_in_its_own_version_and_a_removal_tombs
         ..
     }) = state
     else {
-        panic!("a trusted document: {state:?}");
+        panic!("a trusted document");
     };
     assert_eq!((client_name.as_str(), &*document), ("web-app", ME));
     assert_head_matches_records(&pool).await;

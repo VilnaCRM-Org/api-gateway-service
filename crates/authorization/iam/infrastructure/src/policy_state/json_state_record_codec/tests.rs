@@ -422,7 +422,7 @@ fn a_route_record_written_before_the_federated_flag_decodes_not_federated() {
     let decoded = JsonStateRecordCodec.decode(&key, legacy).unwrap();
 
     let PolicyState::Route(state) = &decoded else {
-        panic!("a route record decodes to a route: {decoded:?}");
+        panic!("a route record decodes to a route");
     };
     assert!(!state.fields.flags().federated());
     assert!(state.fields.flags().graphql());
@@ -445,7 +445,7 @@ fn a_federated_route_record_written_before_trusted_documents_decodes_accepting_i
     let decoded = JsonStateRecordCodec.decode(&key, legacy).unwrap();
 
     let PolicyState::Route(state) = &decoded else {
-        panic!("a route record decodes to a route: {decoded:?}");
+        panic!("a route record decodes to a route");
     };
     assert!(state.fields.flags().federated());
     assert!(!state.fields.flags().trusted_documents_only());
