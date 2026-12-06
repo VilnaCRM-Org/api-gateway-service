@@ -84,6 +84,6 @@ Recorded after the independent review. This file's own hash is not listed becaus
 | `research.md` | 1a30f13b5f060fda747143bcfe61fd05348cf267d963892c174bfa3277b466fc | 118 |
 | `product-brief.md` | c36c9f0868b84b1342809d69bf0638a44f5c2bf9a2170e9dfb82f303368f182b | 51 |
 | `prd.md` | 5983f14d48801e57653345ce9f84ed341878ef5dc25f0dc18141fde64d93e590 | 79 |
-| `architecture.md` | dff531839f61896398ad836e130e470e795d25e65c082edfa90522777de31429 | 173 |
+| `architecture.md` | 9f4d7dbf3e7c5357fc2f0b57902a582c97f268c65148cd120ad5bd2074e6f935 | 173 |
 | `epics.md` | 4ec9cea5e15d23990a674cf45ce6e11238380907312c7b59297830aadaafa614 | 512 |
 | `implementation-readiness.md` | c532cd4e493dc4343d919271c8cb88df0e1c835d0c49135ed13b6b5272995c12 | 126 |

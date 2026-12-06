@@ -50,10 +50,10 @@ DB rule: parallel agents run only the DB-free targets `make.format` (make format
 client --TLS--> Route53 --> node EIP :443 --> ServiceLB --> edge (TLSRoute passthrough, PROXY v2)
                                                                   |
                                               ClusterIP iam-gateway :443 -> pod :8443  (rustls, PROXY v2 header read first)
- pods of api-gateway:  iam-gateway (Rollout, `service gateway`)   probe 9092 (/internal/*, /ping, /metrics)
-                       iam-control (Rollout, `service serve`)     8081 (/api/*, /ping, /metrics)
-                       hooks: migrate (PreSync), iam-bootstrap (before the Rollouts), route-register (last canary step)
- egress: kafka:9093 (SCRAM over TLS) | valkey:6379 | pg-rw:5432 (iam-control only) | kube API | VictoriaLogs | upstream namespaces
+pods of api-gateway:  iam-gateway (Rollout, `service gateway`)   probe 9092 (/internal/*, /ping, /metrics)
+                      iam-control (Rollout, `service serve`)     8081 (/api/*, /ping, /metrics)
+                      hooks: migrate (PreSync), iam-bootstrap (before the Rollouts), route-register (last canary step)
+egress: kafka:9093 (SCRAM over TLS) | valkey:6379 | pg-rw:5432 (iam-control only) | kube API | VictoriaLogs | upstream namespaces
 ```
 
 ## Placement of every change
