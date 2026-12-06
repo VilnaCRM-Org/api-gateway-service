@@ -858,7 +858,7 @@ fn a_route_record_logged_with_a_plain_http_cors_origin_still_decodes() {
     let decoded = JsonStateRecordCodec.decode(&key, &legacy).unwrap();
 
     let PolicyState::Route(state) = &decoded else {
-        panic!("a route record decodes to a route: {decoded:?}");
+        panic!("a route record decodes to a route");
     };
     assert_eq!(
         state.fields.cors().unwrap().origins(),
