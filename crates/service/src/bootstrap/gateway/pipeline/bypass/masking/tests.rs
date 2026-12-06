@@ -81,7 +81,7 @@ fn an_errors_key_spelled_with_an_escape_is_masked_too() {
 
 #[test]
 fn an_escape_in_data_without_errors_keeps_the_body() {
-    let body = Bytes::from_static(br#"{"data":{"name":"caf\u00e9"}}"#);
+    let body = Bytes::from_static(br#"{"data":{"name":"Z\u00fcrich"}}"#);
 
     assert_eq!(masked(body.clone(), "stub").unwrap(), body);
 }

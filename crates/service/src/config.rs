@@ -31,6 +31,7 @@ use sqlx::postgres::PgConnectOptions;
 use tracing_subscriber::EnvFilter;
 
 use crate::bootstrap::gateway::listener;
+use crate::bootstrap::gateway::upstream::RouterTransport;
 use crate::cli::{
     AntiEntropyArgs, BulkArgs, DatabaseArgs, GatewayArgs, KafkaArgs, MaintenanceArgs, MigrateArgs,
     RelayArgs, ServeArgs, TokenArgs,
@@ -41,6 +42,7 @@ mod audit_lane;
 mod compression;
 mod federated_plan_cache;
 mod router_ready_path;
+mod router_transport;
 mod router_url;
 mod sync_fence;
 mod user_events;
@@ -50,6 +52,7 @@ use self::audit_lane::lane_bounds;
 use self::compression::compression_min_bytes;
 use self::federated_plan_cache::federated_plan_cache_capacity;
 use self::router_ready_path::router_ready_path;
+use self::router_transport::{router_pool_idle, router_protocol};
 use self::router_url::router_url;
 use self::sync_fence::sync_fence_settings;
 use self::user_events::user_events_settings;
@@ -447,6 +450,10 @@ pub struct FederatedRouteSettings {
     /// `GATEWAY_ROUTER_READY_PATH`: the readiness endpoint of the router, which startup and
     /// readiness also require to answer 2xx when a router is named (Story 5.7 of issue #27).
     pub router_ready_path: PathAndQuery,
+    /// `GATEWAY_ROUTER_POOL_IDLE` and `GATEWAY_ROUTER_PROTOCOL`: the idle connections the pool of
+    /// the router hop keeps per host and the protocol of the hop, `http1` or `h2c` (Story 9.2 of
+    /// issue #27).
+    pub router_transport: RouterTransport,
     /// `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`: the most authorization plans of federated
     /// operations the gateway keeps (Story 8.1 of issue #27).
     pub plan_cache_capacity: u64,
@@ -1366,6 +1373,14 @@ fn federated_routes(
         "GATEWAY_ROUTER_READY_PATH",
         router_ready_path(args.gateway_router_ready_path.as_deref()),
     );
+    let pool_idle = collector.collect(
+        "GATEWAY_ROUTER_POOL_IDLE",
+        router_pool_idle(args.gateway_router_pool_idle.as_deref()),
+    );
+    let protocol = collector.collect(
+        "GATEWAY_ROUTER_PROTOCOL",
+        router_protocol(args.gateway_router_protocol.as_deref()),
+    );
     let plan_cache_capacity = collector.collect(
         "GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY",
         federated_plan_cache_capacity(args.gateway_federated_plan_cache_capacity.as_deref()),
@@ -1385,6 +1400,10 @@ fn federated_routes(
     Some(FederatedRouteSettings {
         router_address: router_address?,
         router_ready_path: router_ready_path?,
+        router_transport: RouterTransport {
+            protocol: protocol?,
+            pool_idle: pool_idle?,
+        },
         plan_cache_capacity: plan_cache_capacity?,
         compression_min_bytes: compression_min_bytes?,
         bypass: bypass?,

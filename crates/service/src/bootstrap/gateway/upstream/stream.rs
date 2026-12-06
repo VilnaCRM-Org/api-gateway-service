@@ -23,8 +23,8 @@ use tracing::Instrument as _;
 
 use super::payload::{Payload, ReplayBody};
 use super::{
-    Answered, ClientKey, HyperUpstreamForwarder, InFlight, Template, classify, relayed,
-    strip_fixed_hop_by_hop,
+    Answered, ClientKey, HyperUpstreamForwarder, InFlight, Template, UNLIMITED_IDLE, classify,
+    relayed, strip_fixed_hop_by_hop,
 };
 use crate::bootstrap::gateway::streams::splice::{self, Upgrades};
 use crate::bootstrap::gateway::streams::{StreamHandle, sse};
@@ -203,6 +203,7 @@ async fn attempt(
     let client = forwarder.pooled(ClientKey {
         http2: false,
         connect_ms: target.connect_timeout_ms(),
+        idle: UNLIMITED_IDLE,
     });
     let wait = Duration::from_millis(u64::from(target.headers_timeout_ms()));
     match tokio::time::timeout(wait, client.request(outgoing)).await {

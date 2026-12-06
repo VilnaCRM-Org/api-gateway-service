@@ -92,11 +92,15 @@ services:
       GATEWAY_SUPERGRAPH_FILE: /supergraph/supergraph.graphql
       # The router sidecar, which listens on the loopback of this container's network namespace (ADR 0034, Story 5.5).
       # An explicitly empty IAM_GATEWAY_ROUTER_URL names no router: federated requests answer 502 and readiness does not
-      # wait for a router (a stack without the sidecar, such as the gateway load tests until Story 6.2). It is not
+      # wait for a router (a stack without the sidecar). It is not
       # GATEWAY_ROUTER_URL itself, because compose interpolates from .env, where that variable is empty for `serve`.
       GATEWAY_ROUTER_URL: ${IAM_GATEWAY_ROUTER_URL-http://127.0.0.1:4000}
       # The readiness route of the router, which startup and readiness of the gateway also require (Story 5.7).
       GATEWAY_ROUTER_READY_PATH: /readiness
+      # The transport of the gateway-to-router hop (Story 9.2): Hive Router has no Unix-domain-socket listener, so the
+      # hop is pooled loopback HTTP/1.1 with at most 32 idle connections per host (`h2c` is the alternative).
+      GATEWAY_ROUTER_POOL_IDLE: '32'
+      GATEWAY_ROUTER_PROTOCOL: http1
       # The gateway smoke load tests (Story 16.6) shorten it so that idle streams end with 1001.
       STREAM_IDLE_TIMEOUT: ${STREAM_IDLE_TIMEOUT:-5m}
       POD_NAME: iam-gateway

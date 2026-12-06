@@ -17,6 +17,7 @@ mod federation_bypass;
 mod proxy_protocol;
 mod rate_limit;
 mod router_ready_path;
+mod router_transport;
 mod router_url;
 mod supergraph_file;
 

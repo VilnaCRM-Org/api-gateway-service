@@ -159,6 +159,12 @@ spec:
               value: http://127.0.0.1:4000
             - name: GATEWAY_ROUTER_READY_PATH
               value: /readiness
+            # The transport of the gateway-to-router hop (Story 9.2 of issue #27): Hive Router has no
+            # Unix-domain-socket listener, so the hop is pooled loopback HTTP/1.1 (`h2c` is the alternative).
+            - name: GATEWAY_ROUTER_POOL_IDLE
+              value: '32'
+            - name: GATEWAY_ROUTER_PROTOCOL
+              value: http1
           resources:
             requests:
               cpu: '1'

@@ -146,7 +146,8 @@ Feature: The federated GraphQL endpoint end to end in the compose stack
       {"query": "{ projectReport }"}
       """
     Then both answers should have the same status and errors by message, path and extensions code
-    And the JSON pointer "/errors/0/message" should equal "The project report is unavailable."
+    And the JSON pointer "/errors/0/message" should equal "Unexpected error"
     And the JSON pointer "/errors/0/extensions/code" should equal "REPORT_UNAVAILABLE"
+    And the JSON pointer "/errors/0/extensions/service" should equal "stub"
     And the gateway with the router bypass should have counted 1 more bypass and 0 more router requests
     And the gateway without the router bypass should have counted 0 more bypass and 1 more router requests

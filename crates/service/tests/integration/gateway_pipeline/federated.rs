@@ -13,7 +13,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, UPGRADE};
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode, Version};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use http_body_util::BodyExt as _;
@@ -42,7 +42,7 @@ use service::bootstrap::gateway::pipeline::{
     UnauditedCommands, router,
 };
 use service::bootstrap::gateway::streams::{StreamSettings, Streams};
-use service::bootstrap::gateway::upstream::HyperUpstreamForwarder;
+use service::bootstrap::gateway::upstream::{HyperUpstreamForwarder, RouterTransport};
 use shared_domain::{Clock, CommandBus, Uuid};
 use test_support::boot_clock::FakeBootClock;
 use test_support::clock::FixedClock;
@@ -60,6 +60,7 @@ use super::{GOOD, HARD_BOUND, HOST, NOW, OTHER, REVOKED, ROLE, USER, at, verifie
 
 mod bypass;
 mod compression;
+mod transport;
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
 const STUB_AND_IAM: &str = include_str!(
@@ -84,6 +85,7 @@ const QUERY_HASH: &str = "cd6a30294c5d107c0c8bd37fab041ef859351496f25b2717b36a10
 #[derive(Debug, Clone)]
 struct Call {
     peer: SocketAddr,
+    version: Version,
     path: String,
     headers: HeaderMap,
     body: Bytes,
@@ -115,6 +117,7 @@ async fn record(
         .unwrap_or_else(PoisonError::into_inner)
         .push(Call {
             peer,
+            version: parts.version,
             path: parts.uri.path().to_owned(),
             headers: parts.headers,
             body,
@@ -261,6 +264,14 @@ fn snapshot_forwarding(
 /// The production forwarder: no upstream has an endpoint, and federated routes go to the router
 /// at `router` when there is one.
 fn forwarder(router: Option<SocketAddr>) -> Arc<HyperUpstreamForwarder> {
+    forwarder_over(router, RouterTransport::default())
+}
+
+/// [`forwarder`] speaking `transport` to the router (Story 9.2 of issue #27).
+fn forwarder_over(
+    router: Option<SocketAddr>,
+    transport: RouterTransport,
+) -> Arc<HyperUpstreamForwarder> {
     let directory = EndpointDirectory::new(ZoneSource {
         peers: WatchTarget {
             namespace: "platform".to_owned(),
@@ -271,7 +282,8 @@ fn forwarder(router: Option<SocketAddr>) -> Arc<HyperUpstreamForwarder> {
     });
     Arc::new(
         HyperUpstreamForwarder::new(directory.view(), true, Arc::new(FakeRng::seeded(1)))
-            .with_router(router),
+            .with_router(router)
+            .with_router_transport(transport),
     )
 }
 

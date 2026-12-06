@@ -55,6 +55,7 @@ async fn answer(
     let body = body.collect().await.unwrap().to_bytes();
     calls.0.lock().unwrap().push(Call {
         peer,
+        version: parts.version,
         path: parts.uri.path().to_owned(),
         headers: parts.headers,
         body: body.clone(),

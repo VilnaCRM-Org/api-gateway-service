@@ -3,7 +3,7 @@
 //!
 //! A hash is the lower-case hexadecimal sha256 of its document, so a hash always names exactly one
 //! document. The sha256 is computed outside the domain through the
-//! [`ContentHasher`](crate::ContentHasher) port.
+//! [`ContentHasher`] port.
 
 use std::time::SystemTime;
 

@@ -10,7 +10,7 @@ use axum::http::{Method, Uri};
 use http_body_util::{BodyExt as _, Limited};
 
 use super::payload::Payload;
-use super::{ClientKey, HyperUpstreamForwarder, absolute, authority_of};
+use super::{ClientKey, HyperUpstreamForwarder, UNLIMITED_IDLE, absolute, authority_of};
 
 /// The connect timeout of a readiness request, in milliseconds: the router is on the loopback, so
 /// a connection that is not open by then will not open in time for the check.
@@ -32,6 +32,7 @@ pub(super) async fn router_ready(forwarder: &HyperUpstreamForwarder, path: &Path
     let client = forwarder.pooled(ClientKey {
         http2: false,
         connect_ms: READINESS_CONNECT_MS,
+        idle: UNLIMITED_IDLE,
     });
     let Ok(response) = client.request(request).await else {
         return false;

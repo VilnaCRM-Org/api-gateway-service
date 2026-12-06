@@ -210,7 +210,11 @@ fn hop_by_hop_headers_and_the_headers_the_connection_names_are_removed() {
 }
 
 fn template_of(request: Request, target: &UpstreamTarget) -> Template {
-    Template::of(request.into_parts().0, target)
+    Template::of(
+        request.into_parts().0,
+        target,
+        protocol_of(target, RouterTransport::default()),
+    )
 }
 
 #[test]
@@ -666,12 +670,13 @@ fn without_a_router_a_federated_route_has_no_endpoint_even_when_its_service_has_
 }
 
 #[test]
-fn the_router_is_spoken_to_over_http_1_1_whatever_the_upstream_names() {
+fn the_router_is_spoken_to_over_http_1_1_by_default_whatever_the_upstream_names() {
+    let default = RouterTransport::default();
     assert_eq!(
-        protocol_of(&federated_target(UpstreamProtocol::H2c)),
+        protocol_of(&federated_target(UpstreamProtocol::H2c), default),
         UpstreamProtocol::Http1
     );
-    assert_eq!(protocol_of(&target()), UpstreamProtocol::Http1);
+    assert_eq!(protocol_of(&target(), default), UpstreamProtocol::Http1);
     let h2c = federated_target(UpstreamProtocol::H2c);
     let parts = axum::http::Request::post("/graphql")
         .body(())
@@ -679,7 +684,33 @@ fn the_router_is_spoken_to_over_http_1_1_whatever_the_upstream_names() {
         .into_parts()
         .0;
 
-    assert_eq!(Template::of(parts, &h2c).version, Version::HTTP_11);
+    assert_eq!(
+        Template::of(parts, &h2c, protocol_of(&h2c, default)).version,
+        Version::HTTP_11
+    );
+}
+
+#[test]
+fn the_router_transport_names_the_protocol_of_the_router_hop_and_nothing_else() {
+    let h2c = RouterTransport {
+        protocol: UpstreamProtocol::H2c,
+        pool_idle: 4,
+    };
+    let forwarder = forwarder_over(Vec::new()).with_router_transport(h2c);
+    let routed = federated_target(UpstreamProtocol::Http1);
+    let bypassing = federated_target(UpstreamProtocol::Http1).bypassing_router();
+
+    assert_eq!(protocol_of(&routed, h2c), UpstreamProtocol::H2c);
+    assert_eq!(protocol_of(&bypassing, h2c), UpstreamProtocol::Http1);
+    assert_eq!(protocol_of(&target(), h2c), UpstreamProtocol::Http1);
+    assert!(!Arc::ptr_eq(
+        &forwarder.client(&routed),
+        &forwarder.client(&bypassing)
+    ));
+    assert!(Arc::ptr_eq(
+        &forwarder.client(&routed),
+        &forwarder.client(&routed)
+    ));
 }
 
 // Story 8.8 of issue #27: the router compresses nothing, the gateway compresses at the edge.
@@ -733,7 +764,10 @@ fn a_request_that_bypasses_the_router_is_offered_its_service_in_its_protocol_and
     let template = template_of(request, &bypassing);
 
     assert_eq!(forwarder.offered(&bypassing), [endpoint("10.0.0.7", 8080)]);
-    assert_eq!(protocol_of(&bypassing), UpstreamProtocol::H2c);
+    assert_eq!(
+        protocol_of(&bypassing, RouterTransport::default()),
+        UpstreamProtocol::H2c
+    );
     assert_eq!(template.version, Version::HTTP_2);
     assert_eq!(template.headers[ACCEPT_ENCODING], "identity");
 }

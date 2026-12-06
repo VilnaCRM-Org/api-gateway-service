@@ -35,6 +35,13 @@
 //!   upstream still supplies the timeouts, the limits and `forwardCredentials`. Without a router
 //!   such a request has no endpoint and is answered 502.
 //!
+//! What it adds in Story 9.2 of issue #27:
+//!
+//! - the hop to the router speaks the protocol of `GATEWAY_ROUTER_PROTOCOL` (`http1`, the default,
+//!   or `h2c`) and its pool keeps at most `GATEWAY_ROUTER_POOL_IDLE` idle connections per host
+//!   (see [`RouterTransport`]); the Hive Router spike found no Unix-domain-socket listener, so
+//!   the hop stays on loopback TCP.
+//!
 //! What it adds in Story 8.8 of issue #27:
 //!
 //! - a request of a federated route asks for `Accept-Encoding: identity` whatever the client
@@ -131,11 +138,38 @@ type UpstreamClient = Client<TimedConnector<HttpConnector>, ReplayBody>;
 /// The response of an endpoint before it is relayed to the caller.
 type Answered = axum::http::Response<Incoming>;
 
+/// The idle connections per host that a pooled client of an upstream keeps: as many as hyper
+/// allows, so that only the router hop is bounded.
+const UNLIMITED_IDLE: usize = usize::MAX;
+
+/// The idle connections per host of the router hop when `GATEWAY_ROUTER_POOL_IDLE` is unset.
+pub const DEFAULT_ROUTER_POOL_IDLE: usize = 32;
+
+/// How the gateway talks to its router sidecar (Story 9.2 of issue #27): the protocol of the
+/// loopback connections and how many idle ones the pool keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouterTransport {
+    /// `GATEWAY_ROUTER_PROTOCOL`: `Http1` (keep-alive) or `H2c` (prior knowledge, multiplexed).
+    pub protocol: UpstreamProtocol,
+    /// `GATEWAY_ROUTER_POOL_IDLE`: the most idle connections per host that the pool keeps.
+    pub pool_idle: usize,
+}
+
+impl Default for RouterTransport {
+    fn default() -> Self {
+        Self {
+            protocol: UpstreamProtocol::Http1,
+            pool_idle: DEFAULT_ROUTER_POOL_IDLE,
+        }
+    }
+}
+
 /// What tells two pooled clients apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ClientKey {
     http2: bool,
     connect_ms: u32,
+    idle: usize,
 }
 
 /// No connection to the endpoint was established within the connect timeout.
@@ -313,6 +347,7 @@ pub struct HyperUpstreamForwarder {
     registry: Arc<Registry>,
     zones: ZoneTally,
     router: Option<UpstreamEndpoint>,
+    transport: RouterTransport,
 }
 
 /// The request as every attempt sends it, apart from its endpoint and its body.
@@ -353,7 +388,16 @@ impl HyperUpstreamForwarder {
             registry: Registry::new(),
             zones: ZoneTally::default(),
             router: None,
+            transport: RouterTransport::default(),
         }
+    }
+
+    /// The same forwarder that speaks `transport` to the router (Story 9.2 of issue #27); the
+    /// default is pooled HTTP/1.1 with [`DEFAULT_ROUTER_POOL_IDLE`] idle connections.
+    #[must_use]
+    pub const fn with_router_transport(mut self, transport: RouterTransport) -> Self {
+        self.transport = transport;
+        self
     }
 
     /// The same forwarder that sends the requests of federated routes to the router at `address`,
@@ -426,7 +470,7 @@ impl HyperUpstreamForwarder {
         let buffering = Payload::prepare(body, target.body_limit(), buffers(&target, &parts));
         let payload = within(deadline, buffering).await??;
         let permit = self.registry.admit(&target)?;
-        let template = Template::of(parts, &target);
+        let template = Template::of(parts, &target, protocol_of(&target, self.transport));
         let shared = Shared {
             target: &target,
             template: &template,
@@ -621,9 +665,15 @@ impl HyperUpstreamForwarder {
 
     /// The pooled client for the protocol and the connect timeout of `target`, built on first use.
     fn client(&self, target: &UpstreamTarget) -> Arc<UpstreamClient> {
+        let idle = if target.via_router() {
+            self.transport.pool_idle
+        } else {
+            UNLIMITED_IDLE
+        };
         self.pooled(ClientKey {
-            http2: protocol_of(target) == UpstreamProtocol::H2c,
+            http2: protocol_of(target, self.transport) == UpstreamProtocol::H2c,
             connect_ms: target.connect_timeout_ms(),
+            idle,
         })
     }
 
@@ -660,16 +710,19 @@ fn build_client(key: ClientKey) -> UpstreamClient {
         timeout: Duration::from_millis(u64::from(key.connect_ms)),
     };
     let mut builder = Client::builder(TokioExecutor::new());
-    builder.pool_timer(TokioTimer::new()).http2_only(key.http2);
+    builder
+        .pool_timer(TokioTimer::new())
+        .pool_max_idle_per_host(key.idle)
+        .http2_only(key.http2);
     builder.build(timed)
 }
 
-/// The protocol spoken to the endpoints of `target`: HTTP/1.1 with keep-alive to the router of a
-/// federated route, whatever its upstream names, and the upstream's protocol otherwise, also to
-/// the subgraph upstream of a request that bypasses the router.
-const fn protocol_of(target: &UpstreamTarget) -> UpstreamProtocol {
+/// The protocol spoken to the endpoints of `target`: the one of `transport` to the router of a
+/// federated route, whatever its upstream names, and the upstream's protocol otherwise, also to the
+/// subgraph upstream of a request that bypasses the router.
+const fn protocol_of(target: &UpstreamTarget, transport: RouterTransport) -> UpstreamProtocol {
     if target.via_router() {
-        UpstreamProtocol::Http1
+        transport.protocol
     } else {
         target.protocol()
     }
@@ -694,7 +747,7 @@ impl Template {
     /// The request of `parts` as the attempts send it: the protocol version of the upstream and no
     /// hop-by-hop headers; a federated request, also one that bypasses the router, asks for an
     /// uncompressed response.
-    fn of(parts: Parts, target: &UpstreamTarget) -> Self {
+    fn of(parts: Parts, target: &UpstreamTarget, protocol: UpstreamProtocol) -> Self {
         let mut headers = parts.headers;
         strip_fixed_hop_by_hop(&mut headers);
         if target.federated() {
@@ -703,7 +756,7 @@ impl Template {
         Self {
             method: parts.method,
             uri: parts.uri,
-            version: match protocol_of(target) {
+            version: match protocol {
                 UpstreamProtocol::Http1 => Version::HTTP_11,
                 UpstreamProtocol::H2c => Version::HTTP_2,
             },

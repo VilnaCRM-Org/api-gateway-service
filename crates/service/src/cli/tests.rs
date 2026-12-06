@@ -720,6 +720,46 @@ fn the_federated_plan_cache_capacity_flag_is_bound_to_its_variable_and_hides_its
     );
 }
 
+#[rstest::rstest]
+#[case::pool(
+    "gateway_router_pool_idle",
+    "GATEWAY_ROUTER_POOL_IDLE",
+    "--gateway-router-pool-idle",
+    "8"
+)]
+#[case::protocol(
+    "gateway_router_protocol",
+    "GATEWAY_ROUTER_PROTOCOL",
+    "--gateway-router-protocol",
+    "h2c"
+)]
+fn the_router_transport_flags_are_bound_to_their_variables_and_hide_their_values(
+    #[case] id: &str,
+    #[case] variable: &str,
+    #[case] flag: &str,
+    #[case] value: &str,
+) {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == id)
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), variable);
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", flag, value]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    let kept = match id {
+        "gateway_router_pool_idle" => args.gateway_router_pool_idle,
+        _ => args.gateway_router_protocol,
+    };
+    assert_eq!(kept.as_deref(), Some(value));
+}
+
 #[test]
 fn the_compression_min_bytes_flag_is_bound_to_its_variable_and_hides_its_value() {
     let command = Cli::command();

@@ -572,6 +572,21 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_router_ready_path: Option<String>,
+    /// The most idle connections per host that the pool of the router hop keeps, from 1 to 1024
+    /// (default 32).
+    #[arg(
+        long = "gateway-router-pool-idle",
+        env = "GATEWAY_ROUTER_POOL_IDLE",
+        hide_env_values = true
+    )]
+    pub gateway_router_pool_idle: Option<String>,
+    /// The protocol of the router hop, `http1` (default) or `h2c`.
+    #[arg(
+        long = "gateway-router-protocol",
+        env = "GATEWAY_ROUTER_PROTOCOL",
+        hide_env_values = true
+    )]
+    pub gateway_router_protocol: Option<String>,
     /// The most authorization plans of federated operations the gateway keeps, from 1 to 1000000
     /// (default 10000).
     #[arg(

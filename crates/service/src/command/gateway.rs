@@ -498,7 +498,8 @@ fn start_servers(
         config.endpoints.zone_aware,
         Arc::clone(&adapters.rng),
     )
-    .with_router(config.federated.router_address);
+    .with_router(config.federated.router_address)
+    .with_router_transport(config.federated.router_transport);
     let access_log = adapters.access_log.pipeline_step(&adapters.clock);
     let forwarder = Arc::new(forwarder);
     let sidecar = sidecar_readiness(config, &forwarder);

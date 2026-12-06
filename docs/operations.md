@@ -895,6 +895,8 @@ Every variable is described in full in [`docs/environment.md`](environment.md); 
 | `GATEWAY_SUPERGRAPH_FILE` | none: no file is written | `/supergraph/supergraph.graphql` on the volume shared with the router | the file the gateway writes the supergraph of its snapshot to, by a temporary file renamed over it |
 | `GATEWAY_ROUTER_URL` | none: federated routes answer 502 | `http://127.0.0.1:4000` | the router sidecar; only a loopback host is accepted |
 | `GATEWAY_ROUTER_READY_PATH` | `GET /readiness` | `GET /readiness` | the router route that startup and readiness also require to answer 2xx |
+| `GATEWAY_ROUTER_POOL_IDLE` | `32` | `32` | the most idle connections per host that the router hop keeps (Story 9.2) |
+| `GATEWAY_ROUTER_PROTOCOL` | `http1` | `http1` | the protocol of the router hop, `http1` or `h2c` (Story 9.2) |
 | `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY` | `10000` | `10000` | the most authorization plans kept, within 64 MiB |
 | `GATEWAY_COMPRESSION_MIN_BYTES` | `1024` | `1024` | the smallest federated response compressed at the edge |
 | `GATEWAY_FEDERATION_BYPASS` | `true` | `true` | whether single-subgraph operations skip the router |
@@ -929,6 +931,21 @@ The management endpoints added by the issue refuse with these types besides the 
 ### Supergraph diagnostics
 
 The gateway writes the supergraph of each snapshot whose hash changed and retries a failed write every second. `iam_gateway_supergraph_info{hash}` carries the sha256 of the supergraph it last wrote (pods that report different hashes for a minute disagree on the graph), and `iam_gateway_supergraph_file_writes_total{outcome}` counts the writes (`written`, `failed`; page when `failed` grows for a minute, because the pod stays unready until a write succeeds). The log names each write: `the supergraph file of the router was written`, `the supergraph file of the router holds this supergraph` when the file already matched, and `the supergraph file of the router could not be written; the pod is not ready until a write succeeds` at `ERROR`. The router logs `supergraph loaded successfully` when it serves a new file and keeps the last good supergraph when a file is invalid. An unready router keeps the pod out of rotation: see [Gateway unready because of its router sidecar](#gateway-unready-because-of-its-router-sidecar).
+
+### The router hop transport
+
+Story 9.2 of issue #27 (FR-28, NFR-17). The spike of Hive Router found no Unix-domain-socket listener, so `GATEWAY_ROUTER_URL` accepts no `unix:` form and the hop stays on pooled loopback TCP; a non-loopback host still stops the gateway with a configuration error. Two settings tune the hop: `GATEWAY_ROUTER_PROTOCOL` (`http1`, the default, or `h2c`) and `GATEWAY_ROUTER_POOL_IDLE` (the most idle connections per host the pool keeps, 32 by default). Compose and the gateway Deployment set `http1` and `32` explicitly. Requests that arrive one after another reuse one connection, so the router accepts no more connections than the pool holds; the integration test `a_hundred_requests_answer_the_same_over_http_1_1_and_h2c_within_the_pool` sends 100 federated requests over each protocol to a fake router and compares the answers and the connections accepted. A router that cannot be reached answers 502 `application/problem+json` and the gateway is not ready.
+
+Measured: the time of one federated request through the in-process pipeline (authentication, authorization and the hop) to a fake router on loopback, measured as wall time around the call, 5000 sequential requests after 1000 warm-up requests, two runs per protocol, a debug build on a busy 4-core development machine. The pipeline cost is the same for both protocols, so the difference is the hop. These are relative numbers, not capacity figures; the load tests of Story 9.4 measure the real router.
+
+| Protocol | Run | p50 | p99 |
+| --- | --- | --- | --- |
+| `http1` | 1 | 0.88 ms | 1.55 ms |
+| `http1` | 2 | 1.30 ms | 2.40 ms |
+| `h2c` | 1 | 2.33 ms | 3.90 ms |
+| `h2c` | 2 | 1.81 ms | 3.26 ms |
+
+Chosen: `http1`. For one request after another over a single loopback connection, h2c was slower in both runs (its framing and stream setup cost more than a keep-alive HTTP/1.1 exchange), and the real router has not been shown to accept h2c on its listener, so `h2c` is not set in compose or Kubernetes; try it only after checking the router image accepts prior-knowledge HTTP/2 and re-measuring with the real router under concurrent load, where multiplexing may pay off.
 
 ### Loopback only
 
