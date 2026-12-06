@@ -491,6 +491,7 @@ fn facts(reason: DecisionReason) -> AccessFacts {
             id: Some(Uuid::parse("00000000-0000-7000-8000-000000000100").unwrap()),
             template: "/api/users/{id}".to_owned(),
             upstream: Some("backend".to_owned()),
+            subgraph: None,
         }),
         verdict: VerdictFacts {
             decision: reason.decision(),

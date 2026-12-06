@@ -186,7 +186,22 @@ fn a_denial_names_the_denied_keys_and_a_request_without_route_has_no_route_field
     assert!(record.upstream.is_none());
     assert!(record.subject_id.is_none());
     assert!(record.subject_kind.is_none());
+    assert!(record.subgraph.is_none());
     assert_eq!(record.decision, AccessDecision::Deny);
+}
+
+#[test]
+fn a_request_that_bypassed_the_router_names_its_subgraph_and_the_upstream_that_answered() {
+    let mut facts = allowed();
+    if let Some(route) = facts.route.as_mut() {
+        route.upstream = Some("stub".to_owned());
+        route.subgraph = Some("stub-subgraph".to_owned());
+    }
+
+    let record = built(facts).record;
+
+    assert_eq!(record.upstream.as_deref(), Some("stub"));
+    assert_eq!(record.subgraph.as_deref(), Some("stub-subgraph"));
 }
 
 #[test]

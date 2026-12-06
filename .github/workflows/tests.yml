@@ -170,12 +170,15 @@ jobs:
       # PLAINTEXT Kafka of the compose broker is accepted only with APP_ENV dev or test (the gateway service sets dev).
       APP_ENV: test
       GATEWAY_URL: http://localhost:8443
+      # The second gateway of docker-compose.federation-e2e.yml, with GATEWAY_FEDERATION_BYPASS=false (Story 8.7).
+      GATEWAY_NOBYPASS_URL: http://localhost:8445
       IAM_URL: http://localhost:8081
       # The host of the seeded IAM routes; the federated route of the seed lives on the host localhost.
       FEDERATION_IAM_HOST: iam.federation.test
       # Without the development override (it would replace the image of `app` with the development build): every
-      # compose call of the job, those of the seed and of the scenarios included, runs docker-compose.yml alone.
-      COMPOSE_FILE: docker-compose.yml
+      # compose call of the job, those of the seed and of the scenarios included, runs docker-compose.yml with the
+      # gateway without the router bypass, its router and its init step of docker-compose.federation-e2e.yml.
+      COMPOSE_FILE: docker-compose.yml:docker-compose.federation-e2e.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,8 +208,8 @@ jobs:
       - run: make start-deps DEPS="app valkey loki federation-stub"
       - run: docker compose exec -T app /app/service iam-bootstrap --admin-service "$IAM_BOOTSTRAP_ADMIN" --iam-host "$FEDERATION_IAM_HOST"
       - run: scripts/federation-seed.sh
-      # Waits until the gateway is ready: a fresh snapshot, the supergraph written and loaded by its router.
-      - run: make start-deps DEPS="iam-gateway federation-router"
+      # Waits until both gateways are ready: a fresh snapshot, the supergraph written and loaded by each one's router.
+      - run: make start-deps DEPS="iam-gateway federation-router iam-gateway-nobypass federation-router-nobypass"
       # Fresh tokens with the same key, then only the features tagged @federation.
       - run: scripts/ci/federation-e2e-env.sh >> "$GITHUB_ENV"
       - run: make e2e-tests E2E_CMD="cargo test --locked -p e2e-tests --test e2e -- --tags @federation"

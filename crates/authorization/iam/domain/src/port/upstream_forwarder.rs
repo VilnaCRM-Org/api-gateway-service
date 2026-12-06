@@ -191,6 +191,16 @@ impl UpstreamTarget {
         self
     }
 
+    /// The same target, whose upstream receives the caller's credentials only when `allowed`
+    /// agrees with its own `forwardCredentials`. A request that bypasses the router gets them only
+    /// when both the upstream of its route, which the router path forwards them to, and the
+    /// subgraph's bound upstream allow it, so the bypass never forwards what the router would not.
+    #[must_use]
+    pub const fn with_credentials_only_if(mut self, allowed: bool) -> Self {
+        self.forward_credentials = self.forward_credentials && allowed;
+        self
+    }
+
     /// Whether the target is a federated request that goes to the subgraph bound upstream instead
     /// of the router (Story 8.6 of issue #27).
     #[must_use]

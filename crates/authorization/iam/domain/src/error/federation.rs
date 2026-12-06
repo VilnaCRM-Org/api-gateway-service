@@ -92,9 +92,11 @@ pub enum InvalidSubgraphPath {
     /// The path does not start with `/`.
     #[error("This value must be an absolute path that starts with /, such as /graphql.")]
     Relative,
-    /// The path holds a query, a fragment, a space or a control character.
+    /// The path holds a query, a fragment or a byte that the path of a request target does not
+    /// take unencoded: a space, a control or non-ASCII character, `<`, `>` or `` ` ``.
     #[error(
-        "This value must be a path without a query, a fragment, a space or a control character."
+        "This value must be a path without a query or a fragment whose characters a URL path \
+         takes unencoded: percent-encode a space, a control or non-ASCII character, <, > and `."
     )]
     Format,
     /// The binding names a path but no upstream.

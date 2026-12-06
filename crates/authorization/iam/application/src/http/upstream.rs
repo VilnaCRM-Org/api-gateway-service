@@ -139,8 +139,8 @@ async fn read_created(
 /// # Errors
 ///
 /// The problem of a refused request: 403 for a caller without the route key of the catalogue
-/// service, 404 for an unknown upstream, 409 for a concurrent change or an upstream that IAM
-/// manages itself, 412 for a stale version, 422 for invalid fields, a new name or a key reused for
+/// service, 404 for an unknown upstream, 409 for a concurrent change, an upstream that IAM
+/// manages itself or a moved destination of an upstream that subgraphs are bound to, 412 for a stale version, 422 for invalid fields, a new name or a key reused for
 /// another request, 500 for a storage failure.
 pub(crate) async fn update_upstream(
     state: &IamState,
@@ -376,7 +376,8 @@ pub async fn get_one(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without the route key of the catalogue
-/// service, 404 for an unknown upstream, 409 for a system upstream, 412 for a stale `If-Match`,
+/// service, 404 for an unknown upstream, 409 for a system upstream or a moved destination of a
+/// bound upstream, 412 for a stale `If-Match`,
 /// 422 for invalid fields, a new name or a reused idempotency key, 428 without `If-Match`, 500
 /// when the storage fails.
 #[utoipa::path(
@@ -385,7 +386,7 @@ pub async fn get_one(
     operation_id = "api_upstreams_id_patch",
     tag = "iam",
     summary = "Updates an upstream.",
-    description = "Changes the settings named in the body when `If-Match` holds the current `ETag`, increases the version, writes the `upstream/<name>` state record, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change; a system upstream and one of the `iam` service are refused with 409 `system-entry`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.",
+    description = "Changes the settings named in the body when `If-Match` holds the current `ETag`, increases the version, writes the `upstream/<name>` state record, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change; a system upstream and one of the `iam` service are refused with 409 `system-entry`, and a change of the namespace, Service name, port, protocol or catalogue service of an upstream that subgraph registrations are bound to with 409 `bound-to-subgraph` naming them, because the gateway sends those subgraphs' operations to it directly. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.",
     security(("bearerAuth" = [])),
     params(
         ("id" = String, Path, format = Uuid, description = "Upstream identifier"),
@@ -428,7 +429,7 @@ pub async fn get_one(
         ),
         (status = 403, description = "The caller lacks the operation key, the route key of the catalogue service or, to turn `forwardCredentials` on, `iam:upstream:credentials`.", body = Problem, content_type = "application/problem+json"),
         (status = 404, description = "Upstream not found.", body = Problem, content_type = "application/problem+json"),
-        (status = 409, description = "The upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.", body = Problem, content_type = "application/problem+json"),
+        (status = 409, description = "The upstream is a system upstream or belongs to the `iam` service, the change moves the destination of an upstream that subgraphs are bound to, or it changed concurrently.", body = Problem, content_type = "application/problem+json"),
         (status = 412, description = "`If-Match` is not the current version.", body = Problem, content_type = "application/problem+json"),
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),

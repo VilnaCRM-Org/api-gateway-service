@@ -2,6 +2,7 @@ extend schema @link(url: "https://specs.apollo.dev/federation/v2.5", import: ["@
 
 type Query {
   projects: [Project!]!
+  projectReport: String
 }
 
 type Project @key(fields: "id") {

@@ -192,9 +192,19 @@ fn stub_catalogue() -> Vec<CatalogueEntryState> {
 /// the supergraph `supergraph` when there is one and [`QUERY`] registered as a trusted document.
 /// `USER` holds `gql:stub:*`; the session `session-revoked` is revoked.
 fn snapshot(supergraph: Option<(&str, &str)>) -> GatewaySnapshot {
+    snapshot_forwarding(supergraph, true)
+}
+
+/// [`snapshot`] whose upstream `router` forwards credentials only when `router_credentials` is
+/// true.
+fn snapshot_forwarding(
+    supergraph: Option<(&str, &str)>,
+    router_credentials: bool,
+) -> GatewaySnapshot {
     let mut rng = TestRng::from_env();
-    let sidecar =
-        UpstreamState::of(upstream_forwarding(&mut rng, "router", "federation", true).parts());
+    let sidecar = UpstreamState::of(
+        upstream_forwarding(&mut rng, "router", "federation", router_credentials).parts(),
+    );
     let none = RouteFlags::default();
     let routes = [
         federated_route(&mut rng, "/graphql", &sidecar, none),
@@ -850,6 +860,44 @@ async fn a_registered_hash_is_authorized_as_its_document_and_forwarded_without_t
             serde_json::json!({ "variables": variables, "query": QUERY })
         );
     }
+}
+
+/// `request` with the `Content-Length` of the body the client sent, as a real client sends it.
+fn with_client_length(request: Request<Body>) -> Request<Body> {
+    let (mut parts, body) = request.into_parts();
+    let length = axum::body::HttpBody::size_hint(&body).exact().unwrap();
+    parts
+        .headers
+        .insert("content-length", length.to_string().parse().unwrap());
+    Request::from_parts(parts, body)
+}
+
+#[tokio::test]
+async fn a_rewritten_persisted_query_reaches_the_router_with_the_length_of_the_rewritten_body() {
+    let (gateway, calls) = routed().await;
+    let variables = serde_json::json!({ "first": 2 });
+
+    let response = send(
+        &gateway,
+        with_client_length(post_json(
+            "/graphql",
+            GOOD,
+            &persisted(QUERY_HASH, &variables),
+        )),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let seen = calls.all();
+    let body: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({ "variables": variables, "query": QUERY })
+    );
+    assert_eq!(
+        seen[0].headers["content-length"],
+        seen[0].body.len().to_string().as_str()
+    );
 }
 
 #[tokio::test]

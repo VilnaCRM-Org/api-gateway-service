@@ -17,21 +17,27 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use http_body_util::BodyExt as _;
-use iam_application::{EndpointDirectory, ParseBudgetSettings, ZoneSource};
+use iam_application::{
+    AccessLogCounters, AccessRecordBuilder, AccessRecorder, EndpointDirectory, ParseBudgetSettings,
+    ZoneSource, access_log_channel,
+};
 use iam_domain::{
-    DocumentCache, EndpointConditions, EndpointParts, EndpointSlice, SubgraphBinding, SubgraphPath,
-    UpstreamEndpoint, UpstreamId, UpstreamState, WatchTarget,
+    DocumentCache, EndpointConditions, EndpointParts, EndpointSlice, SampleRate, SubgraphBinding,
+    SubgraphPath, UpstreamEndpoint, UpstreamId, UpstreamState, WatchTarget,
 };
 use iam_infrastructure::{DocumentCacheSettings, MokaDocumentCache};
-use service::bootstrap::gateway::pipeline::{Pipeline, TYPE_PERMISSION_MISSING};
+use service::bootstrap::gateway::pipeline::{Pipeline, PipelineAccessLog, TYPE_PERMISSION_MISSING};
 use service::bootstrap::gateway::upstream::HyperUpstreamForwarder;
+use test_support::clock::FixedClock;
+use test_support::id::SequenceUuidGenerator;
 use test_support::rng::FakeRng;
 use test_support::seed::TestRng;
 use test_support::upstream::upstream_forwarding;
 
 use super::{
-    Call, Calls, GOOD, Gateway, OTHER, PROBLEM, QUERY, QUERY_HASH, STUB_AND_IAM, USER, bound,
-    envelope, fake_router, gateway_with, graphql, persisted, post_json, refusal, send, snapshot,
+    Call, Calls, GOOD, Gateway, NOW, OTHER, PROBLEM, QUERY, QUERY_HASH, STUB_AND_IAM, USER, at,
+    bound, envelope, fake_router, gateway_with, graphql, persisted, post_json, refusal, send,
+    snapshot_forwarding, with_client_length,
 };
 
 /// The path the stub subgraph is bound at.
@@ -51,15 +57,55 @@ async fn answer(
         peer,
         path: parts.uri.path().to_owned(),
         headers: parts.headers,
-        body,
+        body: body.clone(),
     });
+    if contains(&body, b"\"fail\"") {
+        return failing_answer();
+    }
+    if contains(&body, b"\"html\"") {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [("content-type", "text/html")],
+            "<h1>stack trace of the subgraph</h1>",
+        )
+            .into_response();
+    }
     (
         StatusCode::ACCEPTED,
         [
             ("content-type", "application/json"),
             ("x-answered-by", "stub"),
+            ("set-cookie", "subgraph_session=leaked; Path=/"),
+            ("cache-control", "public, max-age=600"),
         ],
         SUBGRAPH_BODY,
+    )
+        .into_response()
+}
+
+/// Whether `needle` occurs in `haystack`.
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// The answer of the subgraph to a request whose variables name `fail`: an error whose message
+/// the router would mask.
+fn failing_answer() -> Response {
+    (
+        StatusCode::OK,
+        [("content-type", "application/json")],
+        serde_json::json!({
+            "data": { "projects": null },
+            "errors": [{
+                "message": "The project report is unavailable.",
+                "path": ["projects"],
+                "locations": [{ "line": 1, "column": 3 }],
+                "extensions": { "code": "REPORT_UNAVAILABLE" }
+            }]
+        })
+        .to_string(),
     )
         .into_response()
 }
@@ -86,11 +132,11 @@ async fn fake_subgraph() -> (SocketAddr, Calls) {
 /// the snapshot of the federated routes draws first.
 const STUB_UPSTREAM: &str = "00000000-0000-0000-0000-0000000000a6";
 
-/// The upstream `stub` of the stub subgraph, whose Service is `stub-service`.
-fn stub_upstream(forward_credentials: bool) -> UpstreamState {
+/// The upstream `stub` of the catalogue service `service`, whose Service is `stub-service`.
+fn stub_upstream(forward_credentials: bool, service: &str) -> UpstreamState {
     let mut rng = TestRng::from_env();
     let mut stub = UpstreamState::of(
-        upstream_forwarding(&mut rng, "stub", "stub", forward_credentials).parts(),
+        upstream_forwarding(&mut rng, "stub", service, forward_credentials).parts(),
     );
     stub.id = UpstreamId::parse(STUB_UPSTREAM).unwrap();
     stub
@@ -136,13 +182,24 @@ enum Bound {
     Stub,
     /// An upstream the snapshot does not hold.
     Unknown,
+    /// The stub upstream after an edit moved it to the catalogue service `billing`.
+    OtherService,
+}
+
+/// Which upstreams have `forwardCredentials`.
+#[derive(Debug, Clone, Copy)]
+struct Credentials {
+    /// The router upstream of the federated routes.
+    router: bool,
+    /// The stub upstream the subgraph is bound to.
+    subgraph: bool,
 }
 
 /// How the scenario binds the stub subgraph and configures the gateway.
 #[derive(Debug, Clone, Copy)]
 struct Setup {
-    /// Whether the stub upstream gets the caller's credentials.
-    forward_credentials: bool,
+    /// Who gets the caller's credentials.
+    credentials: Credentials,
     /// The upstream the binding names.
     bound: Bound,
     /// `GATEWAY_FEDERATION_BYPASS`.
@@ -150,7 +207,10 @@ struct Setup {
 }
 
 const DEFAULT: Setup = Setup {
-    forward_credentials: false,
+    credentials: Credentials {
+        router: true,
+        subgraph: false,
+    },
     bound: Bound::Stub,
     bypass: true,
 };
@@ -163,14 +223,23 @@ struct Bypassing {
 }
 
 async fn bypassing(setup: Setup) -> Bypassing {
+    bypassing_with(setup, |pipeline| pipeline).await
+}
+
+/// [`bypassing`] with the pipeline changed further by `configure`.
+async fn bypassing_with(setup: Setup, configure: impl FnOnce(Pipeline) -> Pipeline) -> Bypassing {
     let (router_address, router) = fake_router().await;
     let (subgraph_address, subgraph) = fake_subgraph().await;
-    let stub = stub_upstream(setup.forward_credentials);
+    let service = match setup.bound {
+        Bound::Stub | Bound::Unknown => "stub",
+        Bound::OtherService => "billing",
+    };
+    let stub = stub_upstream(setup.credentials.subgraph, service);
     let upstream_id = match setup.bound {
-        Bound::Stub => stub.id,
+        Bound::Stub | Bound::OtherService => stub.id,
         Bound::Unknown => UpstreamId::parse("00000000-0000-0000-0000-0000000000ff").unwrap(),
     };
-    let state = snapshot(Some(("a1", STUB_AND_IAM)))
+    let state = snapshot_forwarding(Some(("a1", STUB_AND_IAM)), setup.credentials.router)
         .with_upstream(stub)
         .with_subgraph_binding(
             "STUB",
@@ -188,7 +257,7 @@ async fn bypassing(setup: Setup) -> Bypassing {
         forwarder(router_address, subgraph_address),
         ParseBudgetSettings::default(),
         cache,
-        |pipeline: Pipeline| pipeline.with_federation_bypass(setup.bypass),
+        |pipeline: Pipeline| configure(pipeline.with_federation_bypass(setup.bypass)),
     );
     Bypassing {
         gateway,
@@ -222,7 +291,7 @@ async fn a_bypassable_operation_reaches_the_bound_subgraph_with_the_propagated_h
 
     let response = send(&world.gateway, accepting_brotli()).await;
 
-    assert_eq!(response.headers()["x-answered-by"], "stub");
+    assert_eq!(response.headers()["content-type"], "application/json");
     assert_eq!(
         status_and_body(response).await,
         (
@@ -246,21 +315,157 @@ async fn a_bypassable_operation_reaches_the_bound_subgraph_with_the_propagated_h
 }
 
 #[tokio::test]
-async fn a_subgraph_upstream_that_forwards_credentials_receives_the_authorization_header() {
-    let world = bypassing(Setup {
-        forward_credentials: true,
-        ..DEFAULT
-    })
-    .await;
+async fn the_authorization_header_reaches_the_subgraph_only_when_both_upstreams_forward_credentials()
+ {
+    for (router_credentials, forward_credentials) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let world = bypassing(Setup {
+            credentials: Credentials {
+                router: router_credentials,
+                subgraph: forward_credentials,
+            },
+            ..DEFAULT
+        })
+        .await;
 
-    let (status, _body) = status_and_body(send(&world.gateway, accepting_brotli()).await).await;
+        let (status, _body) = status_and_body(send(&world.gateway, accepting_brotli()).await).await;
 
-    assert_eq!(status, StatusCode::ACCEPTED);
-    assert!(world.router.all().is_empty());
-    assert_eq!(
-        world.subgraph.all()[0].headers[AUTHORIZATION],
-        format!("Bearer {GOOD}")
+        let label = format!("router {router_credentials}, subgraph {forward_credentials}");
+        assert_eq!(status, StatusCode::ACCEPTED, "{label}");
+        assert!(world.router.all().is_empty(), "{label}");
+        let headers = &world.subgraph.all()[0].headers;
+        if router_credentials && forward_credentials {
+            assert_eq!(headers[AUTHORIZATION], format!("Bearer {GOOD}"), "{label}");
+        } else {
+            assert!(!headers.contains_key(AUTHORIZATION), "{label}");
+        }
+    }
+}
+
+/// The request of [`QUERY`] by `GOOD` with the auth cookie, another cookie, a custom header and
+/// headers that the router does not propagate.
+fn with_cookies_and_custom_headers() -> Request<Body> {
+    let mut request = accepting_brotli();
+    let headers = request.headers_mut();
+    headers.insert("cookie", "__Host-auth_token=x; a=b".parse().unwrap());
+    headers.insert("x-custom", "1".parse().unwrap());
+    headers.insert(
+        "traceparent",
+        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+            .parse()
+            .unwrap(),
     );
+    headers.insert("user-agent", "probe/1".parse().unwrap());
+    headers.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+    request
+}
+
+#[tokio::test]
+async fn cookies_and_custom_headers_never_reach_the_subgraph_whatever_its_credentials_flag() {
+    for forward_credentials in [true, false] {
+        let world = bypassing(Setup {
+            credentials: Credentials {
+                router: true,
+                subgraph: forward_credentials,
+            },
+            ..DEFAULT
+        })
+        .await;
+
+        let response = send(&world.gateway, with_cookies_and_custom_headers()).await;
+
+        assert_eq!(
+            response.status(),
+            StatusCode::ACCEPTED,
+            "{forward_credentials}"
+        );
+        let seen = world.subgraph.all();
+        let headers = &seen[0].headers;
+        let mut names: Vec<&str> = headers.keys().map(axum::http::HeaderName::as_str).collect();
+        names.sort_unstable();
+        let mut expected = vec![
+            "accept-encoding",
+            "content-length",
+            "content-type",
+            "host",
+            "x-iam-policy-version",
+            "x-iam-session",
+            "x-iam-subject",
+            "x-iam-subject-kind",
+            "x-request-id",
+        ];
+        if forward_credentials {
+            expected.push("authorization");
+            expected.sort_unstable();
+        }
+        assert_eq!(names, expected, "forwardCredentials {forward_credentials}");
+    }
+}
+
+#[tokio::test]
+async fn the_subgraph_answer_reaches_the_client_with_its_status_and_body_headers_only() {
+    let world = bypassing(DEFAULT).await;
+
+    let response = send(&world.gateway, accepting_brotli()).await;
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let mut names: Vec<&str> = response
+        .headers()
+        .keys()
+        .map(axum::http::HeaderName::as_str)
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "content-length",
+            "content-type",
+            "x-iam-policy-version",
+            "x-request-id"
+        ]
+    );
+    assert!(world.router.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_compressed_bypass_answer_keeps_the_coding_and_vary_of_the_edge_but_no_cookie() {
+    let world = bypassing_with(DEFAULT, |pipeline| pipeline.with_compression(1)).await;
+
+    let response = send(&world.gateway, accepting_brotli()).await;
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(response.headers()["content-encoding"], "br");
+    assert_eq!(response.headers()["vary"], "accept-encoding");
+    assert!(!response.headers().contains_key("set-cookie"));
+    assert!(!response.headers().contains_key("x-answered-by"));
+    assert!(!response.headers().contains_key("cache-control"));
+    assert!(world.router.all().is_empty());
+    assert_eq!(world.subgraph.all().len(), 1);
+}
+
+#[tokio::test]
+async fn the_access_record_of_a_bypassed_request_names_the_upstream_that_answered_and_the_subgraph()
+{
+    let (channel, receiver) = access_log_channel(8, Arc::new(AccessLogCounters::new()));
+    let recorder = AccessRecorder::new(
+        AccessRecordBuilder::new(Arc::new(FakeRng::seeded(1)), SampleRate::ALL),
+        channel,
+    );
+    let log = Arc::new(PipelineAccessLog::new(
+        Arc::new(recorder),
+        Arc::new(FixedClock::at(at(NOW))),
+        Arc::new(SequenceUuidGenerator::starting_at(1)),
+    ));
+    let world = bypassing_with(DEFAULT, move |pipeline| pipeline.with_access_log(log)).await;
+
+    let response = send(&world.gateway, accepting_brotli()).await;
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let record = receiver.try_next().unwrap().record;
+    assert_eq!(record.upstream.as_deref(), Some("stub"));
+    assert_eq!(record.subgraph.as_deref(), Some("stub"));
+    assert_eq!(record.route_template.as_deref(), Some("/graphql"));
 }
 
 #[tokio::test]
@@ -270,16 +475,25 @@ async fn a_persisted_query_reaches_the_subgraph_as_its_resolved_document() {
 
     let response = send(
         &world.gateway,
-        post_json("/graphql", GOOD, &persisted(QUERY_HASH, &variables)),
+        with_client_length(post_json(
+            "/graphql",
+            GOOD,
+            &persisted(QUERY_HASH, &variables),
+        )),
     )
     .await;
 
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert!(world.router.all().is_empty());
-    let body: serde_json::Value = serde_json::from_slice(&world.subgraph.all()[0].body).unwrap();
+    let call = &world.subgraph.all()[0];
+    let body: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
     assert_eq!(
         body,
         serde_json::json!({ "variables": variables, "query": QUERY })
+    );
+    assert_eq!(
+        call.headers["content-length"],
+        call.body.len().to_string().as_str()
     );
 }
 
@@ -329,6 +543,84 @@ async fn a_batch_of_bypassable_operations_goes_to_the_router() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(world.subgraph.all().is_empty());
     assert_eq!(world.router.all().len(), 1);
+}
+
+#[tokio::test]
+async fn a_batch_of_one_bypassable_operation_goes_to_the_router() {
+    let world = bypassing(DEFAULT).await;
+    let batch = serde_json::json!([{ "query": QUERY }]);
+
+    let response = send(&world.gateway, post_json("/graphql", GOOD, &batch)).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(world.subgraph.all().is_empty());
+    assert_eq!(world.router.all().len(), 1);
+}
+
+#[tokio::test]
+async fn a_bound_upstream_moved_to_another_catalogue_service_falls_back_to_the_router() {
+    let world = bypassing(Setup {
+        bound: Bound::OtherService,
+        ..DEFAULT
+    })
+    .await;
+
+    let (status, _body) = status_and_body(send(&world.gateway, accepting_brotli()).await).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(world.subgraph.all().is_empty());
+    assert_eq!(world.router.all().len(), 1);
+}
+
+/// `POST /graphql` of [`QUERY`] by `GOOD` with the variable `flag`, which the fake subgraph
+/// answers with an error or with HTML.
+fn flagged(flag: &str) -> Request<Body> {
+    post_json(
+        "/graphql",
+        GOOD,
+        &serde_json::json!({ "query": QUERY, "variables": { flag: true } }),
+    )
+}
+
+#[tokio::test]
+async fn a_subgraph_error_message_is_masked_as_the_router_masks_it() {
+    let world = bypassing(DEFAULT).await;
+
+    let response = send(&world.gateway, flagged("fail")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let length: usize = response.headers()["content-length"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (_status, body) = status_and_body(response).await;
+    assert_eq!(length, body.len());
+    let document: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        document,
+        serde_json::json!({
+            "data": { "projects": null },
+            "errors": [{
+                "message": "Unexpected error",
+                "path": ["projects"],
+                "locations": [{ "line": 1, "column": 3 }],
+                "extensions": { "code": "REPORT_UNAVAILABLE", "service": "stub" }
+            }]
+        })
+    );
+    assert!(world.router.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_subgraph_answer_that_is_not_json_is_502_and_never_reaches_the_client() {
+    let world = bypassing(DEFAULT).await;
+
+    let response = send(&world.gateway, flagged("html")).await;
+
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let (_status, body) = status_and_body(response).await;
+    assert!(!String::from_utf8_lossy(&body).contains("stack trace"));
 }
 
 // AC3

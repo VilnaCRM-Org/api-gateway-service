@@ -9,6 +9,11 @@
 //!
 //! - `IAM_URL` (default `http://localhost:8081`), the management API of `app`, and `GATEWAY_URL`
 //!   (default `http://localhost:8443`), the public listener of `iam-gateway`;
+//! - `GATEWAY_NOBYPASS_URL` (default `http://localhost:8445`), the public listener of
+//!   `iam-gateway-nobypass` of `docker-compose.federation-e2e.yml`, the same gateway with
+//!   `GATEWAY_FEDERATION_BYPASS=false` (Story 8.7), and `FEDERATION_TRUSTED_HOST` (default
+//!   `trusted.localhost`), the host of the federated route that accepts only trusted documents
+//!   (Story 7.6), sent as the `Host` of a request to `GATEWAY_URL`;
 //! - `FEDERATION_STUB_EXEC` (default `docker compose exec -T federation-stub`), the command, split
 //!   at spaces, that runs a program in the stub's container from the repository root, as the seed
 //!   reads it: neither the stub nor the probe listener of the gateway publishes a port, so the call
@@ -22,6 +27,7 @@
 //!
 //! No token is ever printed: a failing assertion shows statuses and bodies only.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -43,6 +49,12 @@ const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 /// The probe listener of the gateway inside the compose network (`GATEWAY_PROBE_LISTEN`).
 const GATEWAY_PROBE_URL: &str = "http://iam-gateway:9092";
+
+/// The probe listener of the gateway without the router bypass inside the compose network.
+const GATEWAY_NOBYPASS_PROBE_URL: &str = "http://iam-gateway-nobypass:9092";
+
+/// The metric that counts the forwarded federated requests by their `path`: `router` or `bypass`.
+const FEDERATED_REQUESTS: &str = "iam_gateway_federated_requests_total{";
 
 /// The stub subgraph inside its own container.
 const STUB_URL: &str = "http://127.0.0.1:8080";
@@ -75,6 +87,50 @@ pub(crate) struct StackMemory {
     pub(crate) supergraph_hash: Option<String>,
     /// The id of the GraphQL specification the scenario uploaded.
     pub(crate) spec_id: Option<String>,
+    /// The trusted document the scenario registered.
+    pub(crate) trusted_document: Option<String>,
+    /// The answer to the trusted document sent inline.
+    pub(crate) inline_answer: Option<Reply>,
+    /// The forwarded federated requests of the gateways with and without the router bypass before
+    /// the request under test.
+    pub(crate) federated_requests: Option<(FederatedRequests, FederatedRequests)>,
+    /// The answers of the gateways with and without the router bypass to the same request.
+    pub(crate) bypass_answers: Option<(Reply, Reply)>,
+}
+
+/// A gateway of the stack.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum StackGateway {
+    /// `iam-gateway`, which sends an operation one subgraph answers alone past the router.
+    WithBypass,
+    /// `iam-gateway-nobypass`, which sends every federated operation to its router.
+    WithoutBypass,
+}
+
+impl StackGateway {
+    fn url(self) -> String {
+        match self {
+            Self::WithBypass => gateway_url(),
+            Self::WithoutBypass => variable("GATEWAY_NOBYPASS_URL")
+                .unwrap_or_else(|| "http://localhost:8445".to_owned()),
+        }
+    }
+
+    const fn probe_url(self) -> &'static str {
+        match self {
+            Self::WithBypass => GATEWAY_PROBE_URL,
+            Self::WithoutBypass => GATEWAY_NOBYPASS_PROBE_URL,
+        }
+    }
+}
+
+/// The forwarded federated requests a gateway counted, by the path they took.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FederatedRequests {
+    /// Requests sent to the router.
+    pub(crate) router: u64,
+    /// Requests sent past the router to the subgraph that answers them alone.
+    pub(crate) bypass: u64,
 }
 
 /// Who sends a request to the stack.
@@ -136,14 +192,33 @@ fn gateway_url() -> String {
     variable("GATEWAY_URL").unwrap_or_else(|| "http://localhost:8443".to_owned())
 }
 
+fn trusted_host() -> String {
+    variable("FEDERATION_TRUSTED_HOST").unwrap_or_else(|| "trusted.localhost".to_owned())
+}
+
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// Sends one request over HTTP/1.1 and collects the answer.
 async fn send(method: Method, url: &str, caller: Caller, body: Option<&str>) -> Reply {
+    send_to_host(method, url, None, caller, body).await
+}
+
+/// Sends one request over HTTP/1.1, with `host` as its `Host` header when given, and collects the
+/// answer.
+async fn send_to_host(
+    method: Method,
+    url: &str,
+    host: Option<&str>,
+    caller: Caller,
+    body: Option<&str>,
+) -> Reply {
     let client = Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
     let mut request = Request::builder().method(method).uri(url);
+    if let Some(host) = host {
+        request = request.header(header::HOST, host);
+    }
     if let Some(token) = caller.token() {
         request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -172,34 +247,73 @@ async fn send(method: Method, url: &str, caller: Caller, body: Option<&str>) -> 
     }
 }
 
-/// `POST /graphql` with `body` on the public listener of the gateway.
+/// Where a federated request of a scenario goes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FederatedRoute {
+    /// `POST /graphql` of the seeded host on `gateway`.
+    Plain(StackGateway),
+    /// `POST /graphql` of the host that accepts only trusted documents, on the gateway with the
+    /// router bypass.
+    TrustedOnly,
+}
+
+/// `POST /graphql` with `body` on the public listener of the gateway with the router bypass.
 pub(crate) async fn post_federated(caller: Caller, body: &str) -> Reply {
-    send(
+    post_federated_to(
+        FederatedRoute::Plain(StackGateway::WithBypass),
+        caller,
+        body,
+    )
+    .await
+}
+
+/// `POST /graphql` with `body` on `route`.
+pub(crate) async fn post_federated_to(route: FederatedRoute, caller: Caller, body: &str) -> Reply {
+    let (gateway, host) = match route {
+        FederatedRoute::Plain(gateway) => (gateway, None),
+        FederatedRoute::TrustedOnly => (StackGateway::WithBypass, Some(trusted_host())),
+    };
+    send_to_host(
         Method::POST,
-        &format!("{}/graphql", gateway_url()),
+        &format!("{}/graphql", gateway.url()),
+        host.as_deref(),
         caller,
         Some(body),
     )
     .await
 }
 
-/// Sends federated requests until one is refused 401 or `deadline` has passed, and returns the
-/// last answer: a revocation reaches the gateway through the state topic.
-pub(crate) async fn post_federated_until_unauthorized(
+/// Sends federated requests to `route` until one answers `status` or `deadline` has passed, and
+/// returns the last answer: a policy change, such as a revocation or a new trusted document,
+/// reaches the gateway through the state topic.
+pub(crate) async fn post_federated_until(
+    route: FederatedRoute,
     caller: Caller,
     body: &str,
+    status: u16,
     deadline: Duration,
 ) -> Reply {
     let end = tokio::time::Instant::now()
         .checked_add(deadline)
         .expect("the deadline is representable");
     loop {
-        let reply = post_federated(caller, body).await;
-        if reply.status == 401 || tokio::time::Instant::now() >= end {
+        let reply = post_federated_to(route, caller, body).await;
+        if reply.status == status || tokio::time::Instant::now() >= end {
             return reply;
         }
         tokio::time::sleep(RETRY_PAUSE).await;
     }
+}
+
+/// The lower-case hexadecimal sha256 of `document`, the hash of a trusted document.
+pub(crate) fn sha256_hex(document: &str) -> String {
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, document.as_bytes())
+        .as_ref()
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            write!(hex, "{byte:02x}").expect("a String takes every write");
+            hex
+        })
 }
 
 /// A request to the management API of IAM.
@@ -253,6 +367,30 @@ fn read_in_stub_container(url: &str) -> Reply {
         headers: HeaderMap::new(),
         body: body.to_owned(),
     }
+}
+
+/// The forwarded federated requests on the `/metrics` of `gateway`, by path; a path the gateway has
+/// not counted yet is zero.
+pub(crate) async fn federated_requests(gateway: StackGateway) -> FederatedRequests {
+    let reply = read_in_stack(&format!("{}/metrics", gateway.probe_url())).await;
+    assert_eq!(reply.status, 200, "GET /metrics of {gateway:?}");
+    let mut counted = FederatedRequests::default();
+    for (labels, value) in reply
+        .body
+        .lines()
+        .filter_map(|line| line.strip_prefix(FEDERATED_REQUESTS)?.rsplit_once("} "))
+    {
+        let value = value
+            .trim()
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("{FEDERATED_REQUESTS}{labels}}} is not a count: {value}"));
+        if labels.contains("path=\"router\"") {
+            counted.router = value;
+        } else if labels.contains("path=\"bypass\"") {
+            counted.bypass = value;
+        }
+    }
+    counted
 }
 
 /// `GET /ping` on the probe listener of the gateway.

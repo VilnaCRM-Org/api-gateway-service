@@ -10,8 +10,9 @@ use iam_domain::{
 
 /// The committed development file of upstream endpoints (`UPSTREAM_STATIC_ENDPOINTS_FILE`).
 ///
-/// It lists the compose control plane `app` as the upstream `iam-control`. Tests whose gateway
-/// configuration must discover endpoints without a cluster point at it.
+/// It lists the compose control plane `app` as the upstream `iam-control` and the stub subgraph
+/// `federation-stub` of the federated graph. Tests whose gateway configuration must discover
+/// endpoints without a cluster point at it.
 pub const DEVELOPMENT_ENDPOINTS_FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../config/upstream/dev-static-endpoints.json"

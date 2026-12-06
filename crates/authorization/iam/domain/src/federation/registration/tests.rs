@@ -130,6 +130,8 @@ fn upstream() -> UpstreamId {
 #[case("/")]
 #[case("/api/v2/graphql")]
 #[case("/users/@me/graph-ql_1.0")]
+#[case("/v1/%7Bid%7D;a=b,c~d!$&'()*+:")]
+#[case("/{id}/\"quoted\"|[x]^\\")]
 fn an_absolute_path_is_kept(#[case] value: &str) {
     let path = SubgraphPath::new(value).unwrap();
 
@@ -146,6 +148,11 @@ fn an_absolute_path_is_kept(#[case] value: &str) {
 #[case("/graph ql", InvalidSubgraphPath::Format)]
 #[case("/graph\tql", InvalidSubgraphPath::Format)]
 #[case("/graph\u{7f}ql", InvalidSubgraphPath::Format)]
+#[case("/graph<ql", InvalidSubgraphPath::Format)]
+#[case("/graph>ql", InvalidSubgraphPath::Format)]
+#[case("/graph`ql", InvalidSubgraphPath::Format)]
+#[case("/gr\u{e4}ph", InvalidSubgraphPath::Format)]
+#[case("/graph\u{a0}ql", InvalidSubgraphPath::Format)]
 fn a_path_that_is_not_absolute_or_holds_a_query_is_refused(
     #[case] value: &str,
     #[case] expected: InvalidSubgraphPath,

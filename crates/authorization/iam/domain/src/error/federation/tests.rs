@@ -94,7 +94,8 @@ fn every_subgraph_path_violation_names_the_path() {
     );
     assert_eq!(
         InvalidSubgraphPath::Format.to_string(),
-        "This value must be a path without a query, a fragment, a space or a control character."
+        "This value must be a path without a query or a fragment whose characters a URL path \
+         takes unencoded: percent-encode a space, a control or non-ASCII character, <, > and `."
     );
 }
 

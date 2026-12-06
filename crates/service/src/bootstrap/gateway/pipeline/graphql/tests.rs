@@ -19,7 +19,7 @@ fn headers(content_type: Option<&str>) -> HeaderMap {
 
 /// The operations of `body` on a per-service GraphQL route.
 fn decode_inline(body: &[u8]) -> Result<Vec<GraphQlOperation>, Refusal> {
-    decode(Bytes::copy_from_slice(body), Documents::Inline).map(|(operations, _body)| operations)
+    decode(Bytes::copy_from_slice(body), Documents::Inline).map(|decoded| decoded.operations)
 }
 
 fn rejected(body: &str) -> Refusal {
@@ -252,8 +252,12 @@ fn decode_federated(body: &str, required: bool) -> Result<(Vec<GraphQlOperation>
         snapshot: &snapshot,
         required,
     };
-    decode(Bytes::from(body.to_owned()), documents)
-        .map(|(operations, forwarded)| (operations, serde_json::from_slice(&forwarded).unwrap()))
+    decode(Bytes::from(body.to_owned()), documents).map(|decoded| {
+        (
+            decoded.operations,
+            serde_json::from_slice(&decoded.body).unwrap(),
+        )
+    })
 }
 
 #[test]
@@ -353,7 +357,11 @@ fn an_inline_document_on_a_federated_route_is_forwarded_as_sent(#[case] body: &'
         required: false,
     };
 
-    let (operations, forwarded) = decode(Bytes::from_static(body.as_bytes()), documents).unwrap();
+    let Decoded {
+        operations,
+        body: forwarded,
+        ..
+    } = decode(Bytes::from_static(body.as_bytes()), documents).unwrap();
 
     assert_eq!(operations[0].document, "{ a }");
     assert_eq!(&forwarded[..], body.as_bytes());
@@ -429,4 +437,17 @@ fn a_socket_payload_keeps_refusing_a_persisted_query() {
         decode_operation(&persisted(REGISTERED_HASH)),
         Err("Persisted queries are not accepted.")
     );
+}
+
+#[rstest]
+#[case::object(r#"{"query":"{ a }"}"#, false)]
+#[case::array_of_one(r#" [{"query":"{ a }"}]"#, true)]
+#[case::array_of_two(r#"[{"query":"{ a }"},{"query":"{ b }"}]"#, true)]
+fn a_json_array_is_a_batch_however_many_operations_it_holds(
+    #[case] body: &str,
+    #[case] batch: bool,
+) {
+    let decoded = decode(Bytes::copy_from_slice(body.as_bytes()), Documents::Inline).unwrap();
+
+    assert_eq!(decoded.batch, batch);
 }

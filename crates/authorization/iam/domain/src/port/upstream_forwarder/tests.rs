@@ -105,21 +105,24 @@ fn route_fields(flags: RouteFlags, retry: RetryPolicy, request_timeout_ms: i64) 
     RouteFields::new(&draft).unwrap()
 }
 
-fn settings_with(response_timeout_ms: i64) -> UpstreamSettings {
-    UpstreamSettings::new(&UpstreamSettingsDraft {
+fn draft_with(response_timeout_ms: i64, forward_credentials: bool) -> UpstreamSettingsDraft {
+    UpstreamSettingsDraft {
         namespace: "vilnacrm".to_owned(),
         service_name: "user-service".to_owned(),
         catalog_service: "user-service".to_owned(),
         port: 8080,
         protocol: UpstreamProtocol::Http1,
-        forward_credentials: false,
+        forward_credentials,
         connect_timeout_ms: 250,
         response_timeout_ms,
         concurrency_limit: 2,
         retry_budget_percent: 25,
         outlier_threshold: 3,
-    })
-    .unwrap()
+    }
+}
+
+fn settings_with(response_timeout_ms: i64) -> UpstreamSettings {
+    UpstreamSettings::new(&draft_with(response_timeout_ms, false)).unwrap()
 }
 
 #[test]
@@ -235,4 +238,27 @@ fn a_target_of_a_route_that_is_not_federated_never_goes_to_the_router() {
     assert!(!target().bypasses_router());
     assert!(!bypassed.via_router());
     assert!(!bypassed.bypasses_router());
+}
+
+fn forwarding(forward_credentials: bool) -> UpstreamTarget {
+    let settings = UpstreamSettings::new(&draft_with(30_000, forward_credentials)).unwrap();
+    federated_target().with_settings(&settings)
+}
+
+#[test]
+fn credentials_are_forwarded_only_when_both_flags_allow_them() {
+    for (upstream, allowed, expected) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+    ] {
+        let target = forwarding(upstream).with_credentials_only_if(allowed);
+
+        assert_eq!(
+            target.forward_credentials(),
+            expected,
+            "upstream {upstream}, allowed {allowed}"
+        );
+    }
 }

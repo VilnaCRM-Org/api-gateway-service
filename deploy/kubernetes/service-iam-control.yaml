@@ -1,4 +1,9 @@
 # The management API (architecture.md section 17.2): reachable from gateway pods and Jobs only (network policy).
+# It is also IAM's subgraph, which the router sidecar of every gateway pod calls (ADR 0034, Story 9.3 of issue #27):
+# `trafficDistribution: PreferClose` sends a connection to an `iam-control` pod of the caller's zone when that zone
+# has a ready one, and to any pod otherwise. The field needs Kubernetes 1.31 or later (beta and on by default from
+# 1.31, GA from 1.33; alpha behind the feature gate ServiceTrafficDistribution in 1.30); an older API server drops it
+# and the Service balances over every zone.
 apiVersion: v1
 kind: Service
 metadata:
@@ -16,3 +21,4 @@ spec:
       port: 80
       targetPort: 8081
       protocol: TCP
+  trafficDistribution: PreferClose

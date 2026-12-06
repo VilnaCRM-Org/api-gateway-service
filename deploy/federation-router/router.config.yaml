@@ -16,14 +16,34 @@ http:
   # One worker per CPU of the container's limit, not per CPU of the host.
   workers: container
 traffic_shaping:
+  # The router's calls to the subgraphs (Story 9.3 of issue #27). Every key below was checked against the source of
+  # the pinned router (hive-router/v0.3.25, bin/router/src/config/traffic_shaping.rs), which refuses unknown keys.
+  # One HTTP client and one connection pool shared by every worker, so a subgraph sees the fewest connections.
+  http_client_mode: shared
+  # At most 100 requests in flight to one subgraph host (the router's default, stated here); more wait for a slot.
+  max_connections_per_host: 100
   router:
-    # Above the 60 s idle timeout of the gateway's pooled connections to the router: the router's default of 5 s
-    # closed idle connections that the gateway then reused.
-    keep_alive: 75s
+    # Above the 90 s idle timeout of the gateway's pooled connections to the router (the default of its HTTP client):
+    # the side that closes an idle connection must be the gateway, because the router's default of 5 s closed idle
+    # connections that the client then reused.
+    keep_alive: 120s
   all:
     # The bound of one subgraph request; the gateway's route timeout (30 s by default) bounds the whole request.
     request_timeout: 10s
+    # A pooled subgraph connection idle for 50 s is closed. A subgraph server must keep idle connections open
+    # longer, or the router may reuse one the server just closed (docs/federation-for-service-teams.md).
     pool_idle_timeout: 50s
+    # TCP keepalive probes on a subgraph connection idle for 30 s, so a vanished subgraph pod is noticed in about
+    # 2 minutes.
+    tcp_keepalive: 30s
+    # A busy connection never goes idle, so it is retired after about 5 minutes: the pool then spreads over subgraph
+    # pods added since, and reaches a pod of the router's zone once one is ready (`trafficDistribution: PreferClose`
+    # on the subgraph's Service picks the endpoint per connection).
+    max_connection_age: 5m
+    # HTTP/1.1 with keep-alive to every subgraph: a subgraph registration declares no protocol, so no subgraph is
+    # known to speak h2c. A subgraph that does is switched by name, never globally:
+    # `traffic_shaping.subgraphs.<subgraph name>.allow_only_http2: true` (docs/operations.md).
+    allow_only_http2: false
 headers:
   all:
     request:

@@ -6703,7 +6703,7 @@ paths:
       tags:
       - iam
       summary: Updates an upstream.
-      description: Changes the settings named in the body when `If-Match` holds the current `ETag`, increases the version, writes the `upstream/<name>` state record, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change; a system upstream and one of the `iam` service are refused with 409 `system-entry`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.
+      description: Changes the settings named in the body when `If-Match` holds the current `ETag`, increases the version, writes the `upstream/<name>` state record, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change; a system upstream and one of the `iam` service are refused with 409 `system-entry`, and a change of the namespace, Service name, port, protocol or catalogue service of an upstream that subgraph registrations are bound to with 409 `bound-to-subgraph` naming them, because the gateway sends those subgraphs' operations to it directly. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.
       operationId: api_upstreams_id_patch
       parameters:
       - name: id
@@ -6822,7 +6822,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: The upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.
+          description: The upstream is a system upstream or belongs to the `iam` service, the change moves the destination of an upstream that subgraphs are bound to, or it changed concurrently.
           content:
             application/problem+json:
               schema:

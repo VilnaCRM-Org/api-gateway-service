@@ -3,12 +3,16 @@
 
 A Federation v2 subgraph with the standard library only. Its SDL is the file given on the command line
 (config/federation/stub-subgraph.graphql): the entity `Project` keyed by `id`, whose `ownerRole` references IAM's
-entity `Role` by its key `id`, and the root field `Query.projects`. It answers from canned data, shaped by the
-selection set of the request (fields, aliases, `__typename`, inline fragments and named fragments):
+entity `Role` by its key `id`, and the root fields `Query.projects` and `Query.projectReport`. It answers from
+canned data, shaped by the selection set of the request (fields, aliases, `__typename`, inline fragments and named
+fragments):
 
   POST /graphql      a GraphQL request: `{ _service { sdl } }` returns the SDL file unchanged, `_entities` resolves
                      the `Project` representations by `id` (null for an unknown one) and `projects` lists the
-                     canned projects; every request on this path counts as one call
+                     canned projects; `projectReport` always fails: it resolves to null with the error
+                     REPORT_ERROR (its message, its path and `extensions.code` REPORT_UNAVAILABLE), so that a test
+                     compares the errors of the router and of the router bypass; every request on this path counts
+                     as one call
   GET  /calls        200 {"calls": <n>}, the number of requests on POST /graphql since the start, so that a test
                      proves that the gateway refused a request before the router reached this subgraph
   PUT  /owner-role   204, sets the `ownerRole.id` of every canned project from the body {"id": "<role id>"}, so that
@@ -31,6 +35,8 @@ PROJECTS = (
     {"id": "project-1", "name": "Federated gateway"},
     {"id": "project-2", "name": "Merged OpenAPI document"},
 )
+# The error of the resolver of `Query.projectReport`, which always fails.
+REPORT_ERROR = {"message": "The project report is unavailable.", "extensions": {"code": "REPORT_UNAVAILABLE"}}
 # Ignored: white space, commas and comments. Kept (group 1): the spread, names, strings, numbers and punctuators.
 TOKEN = re.compile(
     r"\s+|,|#[^\n]*|("
@@ -208,11 +214,16 @@ class Subgraph:
         root = {
             "__typename": "Query",
             "projects": self.projects(),
+            "projectReport": None,
             "_service": {"__typename": "_Service", "sdl": self.sdl},
         }
         if any(entry[0] == "field" and entry[2] == "_entities" for entry in selections):
             root["_entities"] = self.entities(variables.get("representations"))
-        errors = []
+        errors = [
+            {**REPORT_ERROR, "path": [entry[1]]}
+            for entry in selections
+            if entry[0] == "field" and entry[2] == "projectReport"
+        ]
         data = shape(root, "Query", selections, fragments, errors)
         return {"data": data, "errors": errors} if errors else {"data": data}
 

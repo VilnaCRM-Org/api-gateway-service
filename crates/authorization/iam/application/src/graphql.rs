@@ -467,7 +467,7 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Changes the settings named in the input when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change, and `iam:upstream:credentials` to turn `forwardCredentials` on; a system upstream and one of the `iam` service are refused with `CONFLICT`.
+    /// Changes the settings named in the input when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change, and `iam:upstream:credentials` to turn `forwardCredentials` on; a system upstream and one of the `iam` service are refused with `CONFLICT`, and so is a change of the namespace, Service name, port, protocol or catalogue service of an upstream that subgraph registrations are bound to (the message names them).
     async fn update_upstream(
         &self,
         ctx: &Context<'_>,

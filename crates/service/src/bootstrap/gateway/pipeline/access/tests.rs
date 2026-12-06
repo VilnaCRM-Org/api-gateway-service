@@ -207,3 +207,48 @@ fn the_record_of_a_finished_request_carries_the_audit_slot_to_the_writer() {
     drop(item);
     assert_eq!(gate.reserved(), 0);
 }
+
+#[test]
+fn a_request_that_bypassed_the_router_records_the_upstream_that_answered_and_its_subgraph() {
+    let mut rng = test_support::seed::TestRng::from_env();
+    let router = iam_domain::UpstreamState::of(
+        test_support::upstream::upstream_forwarding(&mut rng, "router", "federation", false)
+            .parts(),
+    );
+    let stub = iam_domain::UpstreamState::of(
+        test_support::upstream::upstream_forwarding(&mut rng, "stub", "stub", false).parts(),
+    );
+    let draft = test_support::route::route_draft(
+        "api.example.test",
+        "/graphql",
+        &[iam_domain::HttpMethod::Post],
+        "federation",
+        router.id,
+    );
+    let route = iam_domain::RouteState::of(test_support::route::route(&mut rng, &draft).parts());
+    let snapshot: Arc<dyn iam_domain::PolicySnapshot> = Arc::new(
+        test_support::gateway_snapshot::GatewaySnapshot::at(
+            iam_domain::PolicyVersion::new(3).unwrap(),
+        )
+        .with_upstream(router),
+    );
+    let (step, receiver) = step();
+    let mut seen = Observed::default();
+    seen.bypassed(&stub.name, &iam_domain::ServiceName::new("stub").unwrap());
+    seen.route(&snapshot, &route);
+    let unrouted = seen.route.clone();
+    seen.bypassed(&stub.name, &iam_domain::ServiceName::new("stub").unwrap());
+
+    step.finish(
+        PipelineAccessLog::begin(&request()),
+        seen,
+        (Decision::Allow, DecisionReason::Allowed),
+        &response(StatusCode::OK, None),
+    );
+
+    let record = receiver.try_next().unwrap().record;
+    assert_eq!(unrouted.unwrap().upstream.as_deref(), Some("router"));
+    assert_eq!(record.upstream.as_deref(), Some("stub"));
+    assert_eq!(record.subgraph.as_deref(), Some("stub"));
+    assert_eq!(record.route_template.as_deref(), Some("/graphql"));
+}

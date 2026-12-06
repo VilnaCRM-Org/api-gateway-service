@@ -102,6 +102,7 @@ fn decision(subject: &str, status: u16, offset: u64) -> AccessRecord {
         route_template: Some("/api/users/{id}".to_owned()),
         status,
         upstream: Some("user-service".to_owned()),
+        subgraph: None,
         latency_us: 1_200,
         bytes_in: 0,
         bytes_out: 64,

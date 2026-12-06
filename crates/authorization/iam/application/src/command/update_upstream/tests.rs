@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use iam_domain::{
-    AuditSummary, ChangeStatement, DecisionEffect, EntityVersion, GatewayStatement, GuardCheck,
-    IamUnitOfWork, IdempotencyKey, IdempotencyRequest, RejectedAttemptLog, RequestDigest,
-    ServiceName, UpstreamParts, UpstreamProtocol, UpstreamRepository,
+    AuditSummary, ChangeStatement, DecisionEffect, EntityVersion, GatewayPrecondition,
+    GatewayStatement, GuardCheck, IamUnitOfWork, IdempotencyKey, IdempotencyRequest,
+    RejectedAttemptLog, RequestDigest, ServiceName, UpstreamParts, UpstreamProtocol,
+    UpstreamRepository,
 };
 use shared_domain::{Command as _, CommandHandler as _};
 use test_support::clock::FixedClock;
@@ -92,9 +93,20 @@ async fn a_patch_changes_the_named_settings_and_keeps_the_others() {
     let parts = change.parts();
     assert_eq!(parts.effect, DecisionEffect::Affected);
     assert_eq!(parts.entity_version, EntityVersion::new(2).unwrap());
-    let [ChangeStatement::SaveGateway(statement)] = parts.statements.as_slice() else {
-        panic!("one gateway statement expected: {:?}", parts.statements);
+    let [
+        ChangeStatement::ExpectGateway(unbound),
+        ChangeStatement::SaveGateway(statement),
+    ] = parts.statements.as_slice()
+    else {
+        panic!(
+            "a binding check and one gateway statement expected: {:?}",
+            parts.statements
+        );
     };
+    assert_eq!(
+        unbound.as_ref(),
+        &GatewayPrecondition::UpstreamUnbound(upstream_id())
+    );
     let GatewayStatement::Upstream(statement) = statement.as_ref() else {
         panic!("an upstream statement expected: {statement:?}");
     };
@@ -136,8 +148,10 @@ async fn every_member_of_a_patch_replaces_its_setting() {
     world.handler.handle(command(1, patch)).await.unwrap();
 
     let committed = world.unit_of_work.committed();
-    let ChangeStatement::SaveGateway(statement) = &committed[0].parts().statements[0] else {
-        panic!("a gateway statement expected");
+    let [_unbound, ChangeStatement::SaveGateway(statement)] =
+        committed[0].parts().statements.as_slice()
+    else {
+        panic!("a binding check and a gateway statement expected");
     };
     let GatewayStatement::Upstream(statement) = statement.as_ref() else {
         panic!("an upstream statement expected");
@@ -490,4 +504,55 @@ async fn a_non_system_upstream_that_squats_the_seeded_name_is_refused_and_audite
         .unwrap_err();
 
     assert_system_entry(&world, &error);
+}
+
+/// The statements of the one change that `patch` commits on the stored upstream.
+async fn statements_of(patch: UpstreamPatch) -> Vec<ChangeStatement> {
+    let world = world(upstream(1));
+    world.handler.handle(command(1, patch)).await.unwrap();
+    world.unit_of_work.committed()[0].parts().statements.clone()
+}
+
+#[rstest::rstest]
+#[case::catalogue_service(UpstreamPatch { catalog_service: Some("payment".to_owned()), ..UpstreamPatch::default() })]
+#[case::namespace(UpstreamPatch { namespace: Some("edge".to_owned()), ..UpstreamPatch::default() })]
+#[case::service_name(UpstreamPatch { service_name: Some("core-v2".to_owned()), ..UpstreamPatch::default() })]
+#[case::port(UpstreamPatch { port: Some(9090), ..UpstreamPatch::default() })]
+#[case::protocol(UpstreamPatch { protocol: Some(UpstreamProtocol::Http1), ..UpstreamPatch::default() })]
+#[tokio::test]
+async fn a_change_that_moves_the_destination_requires_that_no_subgraph_is_bound_to_the_upstream(
+    #[case] patch: UpstreamPatch,
+) {
+    let statements = statements_of(patch).await;
+
+    let [
+        ChangeStatement::ExpectGateway(unbound),
+        ChangeStatement::SaveGateway(_),
+    ] = statements.as_slice()
+    else {
+        panic!("a binding check before the update expected: {statements:?}");
+    };
+    assert_eq!(
+        unbound.as_ref(),
+        &GatewayPrecondition::UpstreamUnbound(upstream_id())
+    );
+}
+
+#[tokio::test]
+async fn a_change_of_tuning_members_or_credentials_keeps_a_bound_upstream_changeable() {
+    let statements = statements_of(UpstreamPatch {
+        forward_credentials: Some(false),
+        connect_timeout_ms: Some(500),
+        response_timeout_ms: Some(20_000),
+        concurrency_limit: Some(64),
+        retry_budget_percent: Some(25),
+        outlier_threshold: Some(3),
+        ..UpstreamPatch::default()
+    })
+    .await;
+
+    assert!(
+        matches!(statements.as_slice(), [ChangeStatement::SaveGateway(_)]),
+        "{statements:?}"
+    );
 }

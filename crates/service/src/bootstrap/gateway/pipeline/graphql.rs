@@ -95,7 +95,8 @@ pub(super) async fn identify(
 
 /// The body, the stream operation and the bypass target of an authorized request, without its
 /// principal, which the caller adds; the bypass target is dropped while
-/// `GATEWAY_FEDERATION_BYPASS` is off.
+/// `GATEWAY_FEDERATION_BYPASS` is off and for a JSON array, even of one operation, which only the
+/// router answers as a batch.
 async fn authorize(
     pipeline: &Pipeline,
     matched: &Matched<'_>,
@@ -111,7 +112,11 @@ async fn authorize(
         body_read_timeout(matched.route),
     )
     .await?;
-    let (operations, bytes) = decode(bytes, documents_of(matched))?;
+    let Decoded {
+        operations,
+        body: bytes,
+        batch,
+    } = decode(bytes, documents_of(matched))?;
     one_operation_per_stream(matched.route.fields.flags().streaming(), operations.len())?;
     let FederatedAuthorization {
         authorization,
@@ -125,7 +130,7 @@ async fn authorize(
                 principal: None,
                 body: Body::from(bytes),
                 operation: streamed(matched.route, operations),
-                bypass: bypass.filter(|_target| pipeline.federation_bypass),
+                bypass: bypass.filter(|_target| pipeline.federation_bypass && !batch),
             })
         }
     }
@@ -335,10 +340,7 @@ struct Envelope {
 /// the body to forward: the bytes the client sent, or, once a persisted query was resolved, the
 /// envelopes with the registered documents in `query` and without the extension, so the upstream
 /// reads exactly what was authorized.
-fn decode(
-    bytes: Bytes,
-    documents: Documents<'_>,
-) -> Result<(Vec<GraphQlOperation>, Bytes), Refusal> {
+fn decode(bytes: Bytes, documents: Documents<'_>) -> Result<Decoded, Refusal> {
     let (batch, distinct) = envelopes(&bytes)?;
     let envelopes = distinct
         .into_iter()
@@ -354,7 +356,20 @@ fn decode(
     } else {
         bytes
     };
-    Ok((operations, forwarded))
+    Ok(Decoded {
+        operations,
+        body: forwarded,
+        batch,
+    })
+}
+
+/// What [`decode`] reads from a body: its operations, the body to forward and whether the body is
+/// a JSON array, however many operations it holds.
+#[derive(Debug)]
+struct Decoded {
+    operations: Vec<GraphQlOperation>,
+    body: Bytes,
+    batch: bool,
 }
 
 /// Whether the body is a batch, and its envelopes.

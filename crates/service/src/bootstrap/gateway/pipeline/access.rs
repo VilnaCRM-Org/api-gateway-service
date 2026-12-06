@@ -17,7 +17,8 @@ use iam_application::{
     RouteFacts, VerdictFacts,
 };
 use iam_domain::{
-    Decision, DecisionReason, PolicySnapshot, RouteState, SubjectId, TokenIdentity, TokenRejection,
+    Decision, DecisionReason, PolicySnapshot, RouteState, ServiceName, SubjectId, TokenIdentity,
+    TokenRejection, UpstreamName,
 };
 use iam_infrastructure::credential_digest_prefix;
 use shared_domain::{Clock, UuidGenerator};
@@ -56,7 +57,18 @@ impl Observed {
             id: Some(route.id.as_uuid()),
             template: route.fields.path_pattern().as_str().to_owned(),
             upstream,
+            subgraph: None,
         });
+    }
+
+    /// The request bypasses the router (Story 8.6 of issue #27): the record names the upstream that
+    /// answers it, the one `subgraph` is bound to, in place of the route's router upstream, and
+    /// the subgraph itself.
+    pub(super) fn bypassed(&mut self, upstream: &UpstreamName, subgraph: &ServiceName) {
+        if let Some(route) = self.route.as_mut() {
+            route.upstream = Some(upstream.to_string());
+            route.subgraph = Some(subgraph.to_string());
+        }
     }
 
     /// The subject of an authenticated caller whose token was resolved earlier, as on a socket.

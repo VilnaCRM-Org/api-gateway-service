@@ -125,6 +125,7 @@ pub(super) fn admit(
         body: Body::empty(),
         stream: None,
         socket: Some(handshake),
+        subgraph: None,
     })
 }
 

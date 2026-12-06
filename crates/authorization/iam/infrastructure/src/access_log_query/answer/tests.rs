@@ -20,6 +20,7 @@ fn record(n: u128) -> AccessRecord {
         route_template: Some("/api/users/{id}".to_owned()),
         status: 403,
         upstream: Some("user-service".to_owned()),
+        subgraph: None,
         latency_us: 1_200,
         bytes_in: 10,
         bytes_out: 64,
@@ -71,6 +72,20 @@ fn a_line_of_the_audit_sink_is_read_back_into_the_record_it_was_written_from() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].timestamp_nanos, 1_700_000_000_123_456_789);
     assert_eq!(entries[0].record, written);
+}
+
+#[test]
+fn the_subgraph_of_a_bypassed_request_is_read_back_and_an_older_line_without_it_has_none() {
+    let mut written = record(1);
+    written.subgraph = Some("stub".to_owned());
+    let mut older: Value = serde_json::from_str(&line_of(&record(2))).unwrap();
+    older.as_object_mut().unwrap().remove("subgraph");
+    let body = answer(&[vec![(2, line_of(&written)), (1, older.to_string())]]);
+
+    let entries = entries_of(&body).unwrap();
+
+    assert_eq!(entries[0].record, written);
+    assert_eq!(entries[1].record.subgraph, None);
 }
 
 #[test]

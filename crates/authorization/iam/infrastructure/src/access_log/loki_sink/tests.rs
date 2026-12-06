@@ -112,6 +112,7 @@ fn entry(counter: u32, padding: usize) -> AccessEntry {
         route_template: None,
         status: 403,
         upstream: Some("orders".to_owned()),
+        subgraph: None,
         latency_us: 1,
         bytes_in: 0,
         bytes_out: 0,

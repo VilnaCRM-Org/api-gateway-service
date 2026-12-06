@@ -66,8 +66,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
+use axum::body::HttpBody as _;
 use axum::extract::{Request, State};
-use axum::http::header::{HOST, RETRY_AFTER};
+use axum::http::header::{CONTENT_LENGTH, HOST, RETRY_AFTER};
 use axum::http::request::Parts;
 use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
@@ -80,7 +81,7 @@ use iam_application::{
 };
 use iam_domain::{
     CallerTokenRule, Decision, DecisionReason, ForwardError, HttpMethod, IamGatewaySeed,
-    NormalizedPath, PathNormalizer, PolicySnapshot, PolicyView, RouteHost, RouteState,
+    NormalizedPath, PathNormalizer, PolicySnapshot, PolicyView, RouteHost, RouteState, ServiceName,
     TokenIdentity, TokenRejection, UpstreamForwarder, UpstreamTarget,
 };
 use iam_infrastructure::{CachingTokenRepository, SnapshotRevocationView};
@@ -169,6 +170,7 @@ pub struct Pipeline {
     docs: Option<Arc<DocsCatalog>>,
     compression: EdgeCompression,
     federation_bypass: bool,
+    fallbacks: Arc<bypass::Fallbacks>,
 }
 
 /// What the admission of a request leads to: a forward to the upstream, or an answer of the
@@ -336,6 +338,9 @@ struct Admitted {
     /// The handshake of a GraphQL subscription socket (Story 11.3), which the gateway answers
     /// itself instead of forwarding the request.
     socket: Option<Handshake>,
+    /// The subgraph a federated request bypasses the router for (Story 8.6 of issue #27), whose
+    /// answer is masked as the router would mask it.
+    subgraph: Option<ServiceName>,
 }
 
 /// What the identification of a request leaves: the caller, the body to forward, on a GraphQL
@@ -391,6 +396,7 @@ impl Pipeline {
             docs: None,
             compression: EdgeCompression::DEFAULT,
             federation_bypass: true,
+            fallbacks: Arc::default(),
         }
     }
 
@@ -542,6 +548,7 @@ impl Pipeline {
             return socket::open(self, parts, &handshake);
         }
         parts.uri = admitted.uri;
+        let bypasses = admitted.target.bypasses_router();
         let forward_credentials = admitted.target.forward_credentials();
         match admitted.principal.as_ref() {
             Some(principal) => headers::rewrite(
@@ -554,10 +561,18 @@ impl Pipeline {
             ),
             None => headers::rewrite_anonymous(&mut parts, forward_credentials),
         }
+        if bypasses {
+            bypass::headers::restrict_request(&mut parts.headers);
+        }
+        frame(&mut parts.headers, &admitted.body, bypasses);
         stream::admit(self.streams.as_ref(), admitted.stream.as_ref()).await;
         stream::attach(&mut parts, admitted.stream);
-        self.forward(admitted.target, Request::from_parts(parts, admitted.body))
-            .await
+        self.forward(
+            admitted.target,
+            Request::from_parts(parts, admitted.body),
+            admitted.subgraph,
+        )
+        .await
     }
 
     /// Step 2 of the pipeline: a request that names a policy version waits for it before the
@@ -650,7 +665,7 @@ impl Pipeline {
         matched: &Matched<'_>,
         path: &NormalizedPath,
         identified: Identified,
-        seen: &Observed,
+        seen: &mut Observed,
     ) -> Result<Admitted, Refusal> {
         let Identified {
             principal,
@@ -664,7 +679,10 @@ impl Pipeline {
             request,
         } = *matched;
         let snapshot = request.snapshot;
-        let (target, uri) = destination(matched, path, bypass)?;
+        let (target, uri, subgraph) = destination(matched, path, bypass, &self.fallbacks)?;
+        if let Some(subgraph) = subgraph.as_ref() {
+            seen.bypassed(target.upstream(), subgraph);
+        }
         let stream = stream::register(
             self.streams.as_ref(),
             &stream::Opening {
@@ -684,6 +702,7 @@ impl Pipeline {
             body,
             stream,
             socket: None,
+            subgraph,
         })
     }
 
@@ -817,11 +836,23 @@ impl Pipeline {
         permitted(authorization)
     }
 
-    /// Hands the request to the forwarder; a federated response is compressed at the edge.
-    async fn forward(&self, target: UpstreamTarget, request: Request) -> Response {
+    /// Hands the request to the forwarder; a federated response is compressed at the edge, after
+    /// the answer of the subgraph a request bypassed the router for lost every header but those
+    /// of its body and had its error messages masked.
+    async fn forward(
+        &self,
+        target: UpstreamTarget,
+        request: Request,
+        subgraph: Option<ServiceName>,
+    ) -> Response {
         let coding = EdgeCompression::coding(target.federated(), request.headers());
+        let masking = subgraph.map(|subgraph| bypass::Masking {
+            subgraph,
+            limit: target.body_limit(),
+        });
         bypass::count(&target);
-        let response = answer(self.forwarder.forward(target, request).await);
+        let forwarded = self.forwarder.forward(target, request).await;
+        let response = answer(bypass::answered(masking, forwarded).await);
         self.compression.apply(coding, response).await
     }
 }
@@ -852,13 +883,14 @@ fn principal_of(resolved: Result<TokenIdentity, TokenRejection>) -> Result<Princ
 }
 
 /// Where an admitted request goes and the target it is sent to: the upstream that the decision
-/// lets a federated request bypass the router for, at the path of its binding, or else the
-/// upstream of the route at the authorized path.
+/// lets a federated request bypass the router for, at the path of its binding, with the subgraph
+/// it is sent for, or else the upstream of the route at the authorized path.
 fn destination(
     matched: &Matched<'_>,
     path: &NormalizedPath,
     bypass: Option<BypassTarget>,
-) -> Result<(UpstreamTarget, Uri), Refusal> {
+    fallbacks: &bypass::Fallbacks,
+) -> Result<(UpstreamTarget, Uri, Option<ServiceName>), Refusal> {
     let Matched {
         parts,
         route,
@@ -868,12 +900,29 @@ fn destination(
     let upstream = snapshot
         .upstream_by_id(route.fields.upstream_id())
         .ok_or(Refusal::Failed(ForwardError::NoEndpoint))?;
-    if let Some(bypassed) = bypass::bypassed(snapshot.as_ref(), route, bypass) {
-        return Ok(bypassed);
+    let routed = bypass::Routed {
+        snapshot: snapshot.as_ref(),
+        route,
+        router: upstream,
+    };
+    if let Some(bypassed) = bypass::bypassed(&routed, bypass, fallbacks) {
+        return Ok((bypassed.target, bypassed.uri, Some(bypassed.subgraph)));
     }
     let uri = forwarded_uri(path, upstream_query(route.fields.flags().graphql(), parts))
         .ok_or(Refusal::MalformedPath)?;
-    Ok((target_of(upstream, route), uri))
+    Ok((target_of(upstream, route), uri, None))
+}
+
+/// Sets `Content-Length` to the length of the body that is forwarded, when that length is known
+/// and the client announced one or the request bypasses the router. A GraphQL body is buffered
+/// and may be rewritten (a persisted query is forwarded as its document), so the length the client
+/// announced would make the upstream wait for bytes that never come, or read too few. Any other
+/// request keeps its headers.
+fn frame(headers: &mut HeaderMap, body: &Body, bypasses: bool) {
+    let announced = bypasses || headers.contains_key(CONTENT_LENGTH);
+    if let Some(length) = body.size_hint().exact().filter(|_length| announced) {
+        headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    }
 }
 
 /// What the decision of the authorizer means for the request.

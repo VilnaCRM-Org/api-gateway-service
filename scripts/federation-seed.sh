@@ -6,11 +6,17 @@
 # router sidecar `federation-router` and the stub subgraph `federation-stub`. As the administrator it writes:
 #   - the SDL of the stub subgraph (config/federation/stub-subgraph.graphql) as the GraphQL specification of the
 #     service `stub`, activated, so that its fields are grantable keys;
+#   - the upstream `federation-stub` of the service `stub` (the Service `federation-stub`, port 8080, without
+#     `forwardCredentials`), which the gateway resolves through its endpoints file;
 #   - the subgraph registrations of `iam` (IAM's own schema) and `stub`, with the routing URLs the router calls; the
-#     second registration composes the supergraph of both, which the gateway writes to the router's file;
+#     second registration composes the supergraph of both, which the gateway writes to the router's file, and binds
+#     the stub to the upstream `federation-stub` at `/graphql` (Stories 8.3 and 8.6), so that an operation the stub
+#     answers alone bypasses the router;
 #   - the upstream `federation-router` of the reserved service `federation`, with `forwardCredentials`, so that the
 #     router passes the caller's token on to IAM, which authenticates it again;
-#   - the federated route `POST /graphql` of the host FEDERATION_SEED_HOST on that upstream;
+#   - the federated route `POST /graphql` of the host FEDERATION_SEED_HOST on that upstream, and the federated route
+#     `POST /graphql` of the host FEDERATION_TRUSTED_SEED_HOST flagged `trustedDocumentsOnly` (Story 7.4), which
+#     accepts only registered trusted documents;
 #   - the role `federation-reader` with the key `gql:stub:*`, assigned with the system role `iam-platform-admin` to
 #     the subject FEDERATION_READER_SUBJECT, an administrator of the local stack that may also select the stub's
 #     fields (IAM refuses an assignment to the caller itself, so it is not the subject of IAM_ADMIN_TOKEN);
@@ -19,8 +25,9 @@
 #     that IAM resolves `ownerRole { name }`. The stub keeps it in memory: run the seed again after it restarts.
 # Every step can run again: a write that exists already is found and kept.
 # Reads IAM_ADMIN_TOKEN (required: a token of a platform administrator), IAM_URL (default
-# http://localhost:${APP_PORT:-8081}), FEDERATION_SEED_HOST (default localhost), FEDERATION_SEED_NAMESPACE (default
-# local, the POD_NAMESPACE of the compose gateway), FEDERATION_IAM_ROUTING_URL (default http://app:8081/api/graphql),
+# http://localhost:${APP_PORT:-8081}), FEDERATION_SEED_HOST (default localhost), FEDERATION_TRUSTED_SEED_HOST (default
+# trusted.localhost), FEDERATION_SEED_NAMESPACE (default local, the POD_NAMESPACE of the compose gateway; also the
+# namespace of the upstream `federation-stub`), FEDERATION_IAM_ROUTING_URL (default http://app:8081/api/graphql),
 # FEDERATION_STUB_ROUTING_URL (default http://federation-stub:8080/graphql), FEDERATION_READER_SUBJECT
 # (`<user|service>:<id>`, default service:federation-admin) and FEDERATION_STUB_EXEC (the command, split at spaces, that
 # runs a program in the stub's container; default `docker compose exec -T federation-stub`).
@@ -37,6 +44,7 @@ sdl_file="${root}/config/federation/stub-subgraph.graphql"
 
 iam_url="${IAM_URL:-http://localhost:${APP_PORT:-8081}}"
 host="${FEDERATION_SEED_HOST:-localhost}"
+trusted_host="${FEDERATION_TRUSTED_SEED_HOST:-trusted.localhost}"
 namespace="${FEDERATION_SEED_NAMESPACE:-local}"
 iam_routing_url="${FEDERATION_IAM_ROUTING_URL:-http://app:8081/api/graphql}"
 stub_routing_url="${FEDERATION_STUB_ROUTING_URL:-http://federation-stub:8080/graphql}"
@@ -81,30 +89,43 @@ esac
 spec_id="$(call POST /api/graphql-specs "$(jq -nc --rawfile sdl "$sdl_file" '{service:"stub",sdl:$sdl}')" | jq -r .id)"
 call POST "/api/graphql-specs/${spec_id}/permissions" '{}' >/dev/null
 
-# 2. The subgraph registrations: IAM first, then the stub, whose registration composes the supergraph of both.
+# upstream_id <name> <body> <idempotency key>: the id of the upstream <name>, created from <body> when it is missing.
+upstream_id() {
+  local id
+  id="$(call GET '/api/upstreams?limit=100' '' | jq -r --arg name "$1" '[.items[] | select(.name == $name)][0].id // empty')"
+  [ -n "$id" ] || id="$(call POST /api/upstreams "$2" --header "Idempotency-Key: $3" | jq -r .id)"
+  printf '%s' "$id"
+}
+
+# 2. The subgraph registrations: IAM first, then the stub, whose registration composes the supergraph of both and
+#    binds it to its gateway upstream, so that an operation the stub answers alone bypasses the router.
+stub_upstream_id="$(upstream_id federation-stub "$(jq -nc --arg namespace "$namespace" \
+  '{name:"federation-stub",namespace:$namespace,service:"federation-stub",catalogService:"stub",port:8080,
+    protocol:"http1",forwardCredentials:false}')" federation-stub-upstream)"
 call PUT /api/subgraphs/iam "$(jq -nc --arg url "$iam_routing_url" '{routingUrl:$url}')" >/dev/null
-call PUT /api/subgraphs/stub "$(jq -nc --arg url "$stub_routing_url" '{routingUrl:$url}')" >/dev/null
+call PUT /api/subgraphs/stub "$(jq -nc --arg url "$stub_routing_url" --arg upstream "$stub_upstream_id" \
+  '{routingUrl:$url,upstreamId:$upstream,path:"/graphql"}')" >/dev/null
 
 # 3. The upstream of the federated route: the gateway sends its requests to GATEWAY_ROUTER_URL, and the upstream
 #    supplies the timeouts, the concurrency limit and `forwardCredentials`.
-upstream_id="$(call GET '/api/upstreams?limit=100' '' \
-  | jq -r '[.items[] | select(.name == "federation-router")][0].id // empty')"
-if [ -z "$upstream_id" ]; then
-  upstream_id="$(call POST /api/upstreams "$(jq -nc --arg namespace "$namespace" \
-    '{name:"federation-router",namespace:$namespace,service:"federation-router",catalogService:"federation",
-      port:4000,protocol:"http1",forwardCredentials:true}')" \
-    --header 'Idempotency-Key: federation-upstream' | jq -r .id)"
-fi
+router_upstream_id="$(upstream_id federation-router "$(jq -nc --arg namespace "$namespace" \
+  '{name:"federation-router",namespace:$namespace,service:"federation-router",catalogService:"federation",
+    port:4000,protocol:"http1",forwardCredentials:true}')" federation-upstream)"
 
-# 4. The federated route POST /graphql of the host.
-route_id="$(call GET "/api/routes?limit=100&host=${host}&service=federation" '' \
-  | jq -r '[.items[] | select(.pathPattern == "/graphql")][0].id // empty')"
-if [ -z "$route_id" ]; then
-  call POST /api/routes "$(jq -nc --arg host "$host" --arg upstream "$upstream_id" \
+# 4. The federated routes POST /graphql of the host and, accepting only trusted documents, of the trusted host.
+# federated_route <host> <trustedDocumentsOnly>
+federated_route() {
+  local route_id
+  route_id="$(call GET "/api/routes?limit=100&host=${1}&service=federation" '' \
+    | jq -r '[.items[] | select(.pathPattern == "/graphql")][0].id // empty')"
+  [ -z "$route_id" ] || return 0
+  call POST /api/routes "$(jq -nc --arg host "$1" --arg upstream "$router_upstream_id" --argjson trusted "$2" \
     '{host:$host,methods:["POST"],pathPattern:"/graphql",service:"federation",upstreamId:$upstream,graphql:true,
-      federated:true}')" \
-    --header "Idempotency-Key: federation-route-${host}" >/dev/null
-fi
+      federated:true,trustedDocumentsOnly:$trusted}')" \
+    --header "Idempotency-Key: federation-route-${1}" >/dev/null
+}
+federated_route "$host" false
+federated_route "$trusted_host" true
 
 # 5. The reader: an administrator that also holds the stub's keys.
 role_id="$(call GET '/api/roles?limit=100&namePrefix=federation-reader' '' \
@@ -135,4 +156,4 @@ request = urllib.request.Request("http://127.0.0.1:8080/owner-role", method="PUT
 urllib.request.urlopen(request, timeout=5)
 ' "$role_id" || { echo "federation-seed.sh: the owner role of the stub could not be set" >&2; exit 1; }
 
-echo "federation-seed.sh: seeded the subgraphs iam and stub, the federated route POST /graphql on host ${host} and the reader ${reader}"
+echo "federation-seed.sh: seeded the subgraphs iam and stub (bound to the upstream federation-stub), the federated routes POST /graphql on the hosts ${host} and ${trusted_host} (trusted documents only) and the reader ${reader}"

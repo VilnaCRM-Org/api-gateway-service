@@ -103,8 +103,12 @@ fn is_port(port: &str) -> bool {
     port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port > 0)
 }
 
-/// The absolute path at which a bound gateway upstream serves a subgraph: it starts with `/`,
-/// holds no query, fragment, space or control character and has at most 2,048 bytes.
+/// The absolute path at which a bound gateway upstream serves a subgraph.
+///
+/// It starts with `/`, holds only the bytes that an HTTP request target accepts in its path (so
+/// no query, fragment, space, control character or non-ASCII character, which must be
+/// percent-encoded) and has at most 2,048 bytes. A stored path is therefore always a request
+/// target the gateway can send.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SubgraphPath(String);
 
@@ -121,7 +125,9 @@ impl SubgraphPath {
     ///
     /// [`InvalidSubgraphPath::Length`] above [`Self::MAX_BYTES`],
     /// [`InvalidSubgraphPath::Relative`] for a path that does not start with `/` and
-    /// [`InvalidSubgraphPath::Format`] for a `?`, a `#`, a space or a control character.
+    /// [`InvalidSubgraphPath::Format`] for a byte that a request target does not accept in its
+    /// path: `?`, `#`, a space, a control character, `<`, `>`, `` ` `` and every byte of a
+    /// non-ASCII character.
     pub fn new(value: &str) -> Result<Self, InvalidSubgraphPath> {
         if value.len() > Self::MAX_BYTES {
             return Err(InvalidSubgraphPath::Length);
@@ -129,9 +135,7 @@ impl SubgraphPath {
         if !value.starts_with('/') {
             return Err(InvalidSubgraphPath::Relative);
         }
-        if value.chars().any(|character| {
-            matches!(character, '?' | '#') || character.is_whitespace() || character.is_control()
-        }) {
+        if !value.bytes().all(is_path_byte) {
             return Err(InvalidSubgraphPath::Format);
         }
         Ok(Self(value.to_owned()))
@@ -154,6 +158,15 @@ impl std::fmt::Display for SubgraphPath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// Whether `byte` may stand unencoded in the path of an HTTP request target: the bytes that the
+/// `http` crate's request-target parser accepts there, without `?` and `#`, which end the path.
+const fn is_path_byte(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'!' | b'"' | b'$'..=b';' | b'=' | b'@'..=b'_' | b'a'..=b'z' | b'{' | b'|' | b'}' | b'~'
+    )
 }
 
 /// The gateway upstream that serves a subgraph and the path at which it serves it.

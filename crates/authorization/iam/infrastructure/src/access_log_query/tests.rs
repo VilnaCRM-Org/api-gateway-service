@@ -72,6 +72,7 @@ fn record(n: u64) -> AccessRecord {
         route_template: None,
         status: 403,
         upstream: Some("user-service".to_owned()),
+        subgraph: None,
         latency_us: 10,
         bytes_in: 0,
         bytes_out: 0,
