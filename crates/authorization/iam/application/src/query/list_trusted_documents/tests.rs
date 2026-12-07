@@ -87,3 +87,17 @@ async fn a_storage_failure_is_a_storage_error() {
 
     assert!(matches!(outcome, Err(IamError::Storage(_))));
 }
+
+#[tokio::test]
+async fn a_page_that_ends_exactly_at_the_last_document_names_no_next_cursor() {
+    let page = handler(held("ab"))
+        .handle(ListTrustedDocumentsQuery {
+            limit: 2,
+            after: None,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(hashes(&page), vec![hash('a'), hash('b')]);
+    assert_eq!(page.next_after, None);
+}

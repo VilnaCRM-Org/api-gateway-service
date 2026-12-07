@@ -106,6 +106,9 @@ fn the_weight_of_a_plan_grows_linearly_with_the_implementers_of_an_interface() {
 
     assert!(none > 0);
     assert_eq!(two_hundred - hundred, hundred - none);
+    // Each implementer adds two mark sources, each holding its owner name and its key text twice.
+    let owner_and_key_bytes = ("alpha".len() + 2 * "gql:alpha:T000.id".len()) * 2;
+    assert!((hundred - none) / 100 >= owner_and_key_bytes);
 }
 
 #[test]

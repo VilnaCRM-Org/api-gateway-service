@@ -18,9 +18,6 @@ use flate2::write::GzEncoder;
 /// the highest quality, so that a document near the size cap is still built within seconds.
 const BR_QUALITY: i32 = 9;
 
-/// The br window, as the base-2 logarithm of its size: 4 MiB.
-const BR_WINDOW: i32 = 22;
-
 /// The q-value of a coding that names none, in thousandths.
 const FULL: u16 = 1000;
 
@@ -150,12 +147,12 @@ pub fn gzip(body: &[u8]) -> Option<Vec<u8>> {
     encoder.finish().ok()
 }
 
-/// The br encoding of `body`, at quality 9 with a window of 22 (`BR_QUALITY`, `BR_WINDOW`).
+/// The br encoding of `body`, at quality 9 (`BR_QUALITY`) with the encoder's default window of 22,
+/// the base-2 logarithm of 4 MiB, which a test pins.
 #[must_use]
 pub fn br(body: &[u8]) -> Option<Vec<u8>> {
     let params = BrotliEncoderParams {
         quality: BR_QUALITY,
-        lgwin: BR_WINDOW,
         size_hint: body.len(),
         ..BrotliEncoderParams::default()
     };

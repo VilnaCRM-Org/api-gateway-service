@@ -24,6 +24,11 @@ use test_support::route::{route, route_draft};
 use test_support::seed::TestRng;
 use test_support::upstream::upstream;
 use tokio::sync::watch;
+use tracing::field::{Field, Visit};
+use tracing::subscriber::with_default;
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::layer::{Context, SubscriberExt as _};
+use tracing_subscriber::{Layer, Registry};
 
 use super::viewer::DocsPath;
 use super::{DocsCatalog, MAX_DOCUMENT_BYTES, PREBUILD_TASK, TYPE_DOCS_UNAVAILABLE};
@@ -749,4 +754,88 @@ fn a_document_above_the_cap_is_not_compressed() {
 
     assert_eq!(catalog.builds(), 1);
     assert_eq!(catalog.compressions(), 0);
+}
+
+/// The fields of the warnings that a layer saw, as `name=value` texts with the message first.
+#[derive(Clone, Default)]
+struct Warnings(Arc<Mutex<Vec<Vec<String>>>>);
+
+struct Fields(Vec<String>);
+
+impl Visit for Fields {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.push(format!("{}={value:?}", field.name()));
+    }
+}
+
+impl<S: Subscriber> Layer<S> for Warnings {
+    fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
+        if *event.metadata().level() == Level::WARN {
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(fields.0);
+        }
+    }
+}
+
+#[test]
+fn an_unresolved_reference_is_warned_with_its_host_service_and_references() {
+    let mut rng = TestRng::from_env();
+    let text = json!({"paths": {"/api/projects": {"get": {"responses": {"200": {"$ref": "#/components/responses/Missing"}}}}}})
+        .to_string();
+    let snapshot = GatewaySnapshot::at(version(3))
+        .with_route(route_of(&mut rng, DOCS, "/api/projects", "core", false))
+        .with_openapi_document(
+            service("core"),
+            OpenApiDocument {
+                hash: hash('a'),
+                text,
+            },
+        );
+    let warnings = Warnings::default();
+
+    with_default(Registry::default().with(warnings.clone()), || {
+        catalog().refresh(&snapshot);
+    });
+
+    let seen = warnings
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(seen.len(), 1);
+    let line = seen[0].join(" ");
+    assert!(line.contains(&format!("host={DOCS}")), "{line}");
+    assert!(line.contains("service=core"), "{line}");
+    assert!(line.contains("#/components/responses/Missing"), "{line}");
+}
+
+#[test]
+fn a_document_that_resolves_every_reference_warns_of_nothing() {
+    let mut rng = TestRng::from_env();
+    let snapshot = GatewaySnapshot::at(version(3))
+        .with_route(route_of(&mut rng, DOCS, "/api/projects", "core", false))
+        .with_openapi_document(
+            service("core"),
+            OpenApiDocument {
+                hash: hash('a'),
+                text: json!({"paths": {"/api/projects": {"get": {}}}}).to_string(),
+            },
+        );
+    let warnings = Warnings::default();
+
+    with_default(Registry::default().with(warnings.clone()), || {
+        catalog().refresh(&snapshot);
+    });
+
+    assert!(
+        warnings
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    );
 }

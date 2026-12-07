@@ -376,6 +376,26 @@ async fn a_cached_plan_reads_the_marks_and_entries_of_the_catalogue_of_each_snap
 }
 
 #[tokio::test]
+async fn a_plan_keeps_its_resolution_for_the_snapshot_it_was_resolved_on() {
+    let plans = Arc::new(MapPlanCache::default());
+    let (authorizer, _parses) = planning(&plans);
+    let snapshot = two_subjects("a1", |_catalogues| ());
+    let newer = two_subjects("a1", |_catalogues| ());
+    let operations = [named("{ projects { name } }", None)];
+    decide_as(&authorizer, &snapshot, &principal(), &operations).await;
+    let plan = plans.plan(&operations, "a1");
+
+    let first = plan.required(&snapshot).unwrap();
+    let second = plan.required(&snapshot).unwrap();
+    let other = plan.required(&newer).unwrap();
+    let back = plan.required(&snapshot).unwrap();
+
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(!Arc::ptr_eq(&second, &other));
+    assert!(!Arc::ptr_eq(&other, &back));
+}
+
+#[tokio::test]
 async fn a_refused_plan_is_cached_and_refuses_every_request_as_an_unknown_operation() {
     let plans = Arc::new(MapPlanCache::default());
     let (authorizer, parses) = planning(&plans);

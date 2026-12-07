@@ -2,9 +2,10 @@ use std::io::Read as _;
 
 use axum::http::header::ACCEPT_ENCODING;
 use axum::http::{HeaderMap, HeaderValue};
+use brotli::enc::BrotliEncoderParams;
 use flate2::read::GzDecoder;
 
-use super::{Encoding, br, entry, gzip, negotiate, qvalue};
+use super::{BR_QUALITY, Encoding, br, entry, gzip, negotiate, qvalue};
 
 fn accepting(values: &[&str]) -> HeaderMap {
     let mut headers = HeaderMap::new();
@@ -129,4 +130,64 @@ fn the_stored_encodings_decode_to_the_body() {
         .unwrap();
     assert_eq!(decoded, body);
     assert!(brotli.len() < body.len());
+}
+
+/// A document of `paths` operations whose text varies, so that the encoder choices show.
+fn varied_document(paths: usize) -> Vec<u8> {
+    let operations = (0..paths)
+        .map(|index| {
+            format!(
+                r#""/v{index}/items/{{id}}/part{}":{{"get":{{"operationId":"op{}","summary":"Read part {index}"}}}}"#,
+                index.wrapping_mul(7) % 13,
+                index.wrapping_mul(index) % 977
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(r#"{{"openapi":"3.1.0","paths":{{{operations}}}}}"#).into_bytes()
+}
+
+fn brotli_with(body: &[u8], params: &BrotliEncoderParams) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    brotli::BrotliCompress(&mut &*body, &mut encoded, params).unwrap();
+    encoded
+}
+
+#[test]
+fn the_br_encoding_is_made_with_quality_nine_a_window_of_22_and_the_size_of_the_body() {
+    assert_eq!(BrotliEncoderParams::default().lgwin, 22);
+    for paths in [3, 14_000] {
+        let body = varied_document(paths);
+        let reference = BrotliEncoderParams {
+            quality: 9,
+            lgwin: 22,
+            size_hint: body.len(),
+            ..BrotliEncoderParams::default()
+        };
+
+        assert_eq!(BR_QUALITY, 9);
+        assert_eq!(br(&body).unwrap(), brotli_with(&body, &reference));
+    }
+}
+
+#[test]
+fn the_br_encoding_differs_from_the_default_quality() {
+    let body = varied_document(400);
+    let default_quality = BrotliEncoderParams {
+        size_hint: body.len(),
+        ..BrotliEncoderParams::default()
+    };
+
+    assert_ne!(br(&body).unwrap(), brotli_with(&body, &default_quality));
+}
+
+#[test]
+fn the_br_encoding_of_a_large_body_depends_on_the_size_hint() {
+    let body = varied_document(14_000);
+    let hintless = BrotliEncoderParams {
+        quality: 9,
+        ..BrotliEncoderParams::default()
+    };
+
+    assert_ne!(br(&body).unwrap(), brotli_with(&body, &hintless));
 }
