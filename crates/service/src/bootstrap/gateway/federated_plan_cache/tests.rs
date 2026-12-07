@@ -103,6 +103,23 @@ fn the_document_the_operation_name_and_the_split_of_a_batch_are_all_in_the_key()
     assert!(cache.get(&stored, &hash("a1")).is_some());
 }
 
+/// A batch of two documents and one document that holds both, joined by the bytes a fixed
+/// length prefix would write, hash the same unless every prefix is the real length.
+#[test]
+fn every_length_prefix_of_the_key_is_the_real_length() {
+    for fill in ['\u{0}', '\u{1}'] {
+        let cache = MokaFederatedPlanCache::new(DEFAULT_CAPACITY);
+        let stored = [operation("a", None), operation("b", None)];
+        cache.insert(&stored, &hash("a1"), plan());
+        let joined = format!("a\u{0}{}b", fill.to_string().repeat(8));
+
+        let other = [operation(&joined, None)];
+
+        assert!(cache.get(&other, &hash("a1")).is_none(), "{fill:?}");
+        assert!(cache.get(&stored, &hash("a1")).is_some(), "{fill:?}");
+    }
+}
+
 #[test]
 fn every_lookup_counts_as_a_hit_or_a_miss() {
     let cache = MokaFederatedPlanCache::new(DEFAULT_CAPACITY);
@@ -263,6 +280,11 @@ fn heavy_plans_are_bounded_by_the_byte_budget_before_the_entry_count() {
             assert!(cache.weighted_size() <= budget);
         }
         assert_eq!(cache.entry_count(), 3);
+        assert!(
+            cache.weighted_size() >= 3 * weight,
+            "{}",
+            cache.weighted_size()
+        );
     });
 
     assert_eq!(value_of(&text, EVICTIONS_METRIC), 7);
