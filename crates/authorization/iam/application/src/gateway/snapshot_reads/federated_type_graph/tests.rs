@@ -4,6 +4,8 @@ use iam_domain::{
     ChunkId, GqlName, GraphQlCoordinate, PolicyVersion, PublishedSupergraph, ServiceName,
 };
 use test_support::gateway_snapshot::GatewaySnapshot;
+use test_support::log::LogRecorder;
+use tracing::Level;
 
 use super::{FederatedTypeGraph, FederatedTypeGraphCache};
 
@@ -187,4 +189,38 @@ fn a_supergraph_that_does_not_parse_has_no_type_graph_until_another_is_applied()
 
     let next = cache.read(&snapshot(3, SECOND, STUB_AND_IAM)).unwrap();
     assert_eq!(next.hash(), &hash(SECOND));
+}
+
+#[test]
+fn a_supergraph_that_does_not_parse_is_logged_once_as_an_error_with_its_hash() {
+    let (recorder, _guard) = LogRecorder::install();
+    let cache = FederatedTypeGraphCache::new();
+
+    assert!(cache.read(&snapshot(1, FIRST, "type {")).is_none());
+    assert!(cache.read(&snapshot(2, FIRST, "type {")).is_none());
+
+    let lines = recorder.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].level, Level::ERROR);
+    assert_eq!(lines[0].field("hash"), Some(FIRST));
+    assert!(lines[0].field("error").is_some(), "{lines:?}");
+    assert!(
+        lines[0]
+            .message
+            .contains("does not make a federated type graph"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_supergraph_that_parses_logs_nothing() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    assert!(
+        FederatedTypeGraphCache::new()
+            .read(&snapshot(1, FIRST, STUB_AND_IAM))
+            .is_some()
+    );
+
+    assert_eq!(recorder.lines(), Vec::new());
 }
