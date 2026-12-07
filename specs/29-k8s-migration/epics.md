@@ -1,6 +1,6 @@
 # Epics: run api-gateway-service on Kubernetes (issue #29)
 
-The story ids are the ids of the org plan (`specs/issue-307-k8s-native-platform/epics.md` in VilnaCRM-Org/bootstrap-infrastructure#311): Epic 16 is org E16 and owns this repository's issue; Epics 5, 25 and 26 hold the gateway slices of org E5, E25 and E26. Each story names its org story, its sizing against the org estimate, the requirements of `prd.md`, the concrete tasks, and the gates by their `make.*` key (new targets of `make/service.mk` are named in prose). `**Depends on:**` lists earlier stories of this bundle only; org dependencies on other repositories are in the `**Org dependencies:**` line. Delivery order follows the org phases, see `architecture.md` "Delivery order and sizing". Story 16.13 is a proposed addition to org E16.
+The story ids are the ids of the org plan (`specs/issue-307-k8s-native-platform/epics.md` in VilnaCRM-Org/bootstrap-infrastructure#311): Epic 16 is org E16 and owns this repository's issue; Epics 5, 25 and 26 hold the gateway slices of org E5, E25 and E26. Each story names its org story, its sizing against the org estimate, the requirements of `prd.md`, the concrete tasks, and the gates by their `make.*` key (new targets of `make/service.mk` are named in prose). `**Depends on:**` lists earlier stories of this bundle only; org dependencies on other repositories are in the `**Org dependencies:**` line. Delivery order follows the org phases, see `architecture.md` "Delivery order and sizing". Story 16.13 was proposed by this bundle and is now org story S16.13. Stories 16.14 to 16.18 mirror org stories S16.14 to S16.18 of the parity amendment of 2026-12-07 (org epic E36, decisions P-D1 to P-D10); tasks that this amendment adds use the org style (`T16.14.1`), older tasks stay plain bullets. The story order is checked as a graph, not by id: Story 16.11 depends on Story 16.14, as org S16.11 depends on org S16.14, and Story 16.14 is delivered before it.
 
 ## Epic 5: Gateway slices of the Kafka and Valkey platform contracts
 
@@ -126,7 +126,7 @@ Org story S5.6; 1 day; GW-FR-22. The org isolation tests run per service entry; 
 
 ## Epic 16: Run api-gateway-service on Kubernetes
 
-Org E16 (issue VilnaCRM-Org/api-gateway-service#29, org size 37 engineer-days, this plan 48). The goal is the issue's: thin chart, Rollouts, no SQS, platform YAML out, TLS passthrough with certificate reload and PROXY protocol v2, git-driven route registration and bootstrap, capacity measured, ADR 0028 amended.
+Org E16 (issue VilnaCRM-Org/api-gateway-service#29, 18 stories, org size 57 engineer-days: S16.1 to S16.13 as this plan sized them, 48 against the earlier org figure of 37, plus S16.14 to S16.18 at 3, 2, 2, 1 and 1; this plan 59, because Story 16.14 is 4 days and Story 16.15 is 3). The goal is the issue's: thin chart, Rollouts, no SQS, platform YAML out, TLS passthrough with certificate reload and PROXY protocol v2, git-driven route registration and bootstrap, capacity measured, ADR 0028 amended.
 
 ### Story 16.1: Remove SQS and `AWS_REGION`, add the single-broker Kafka gate level
 
@@ -155,7 +155,7 @@ Org story S16.1; 4 days (org 2, +2 for the gate level); GW-FR-1, GW-FR-2, GW-FR-
 
 ### Story 16.2: Adopt the publish, CI and promote workflows
 
-Org story S16.2; 2 days; GW-FR-5. Also covers GW-NFR-5 and the image side of success criterion SC-9 (the chart and promotion side is Story 16.3; the promotion machinery is org E8). Replaces the hand-pushed `0.1.0` tag.
+Org story S16.2; 2 days; GW-FR-5, GW-FR-28, GW-FR-35 (pin rule). Also covers GW-NFR-5, layer 1 of the delivery test gate (decision P-D6, org S36.1) and the image side of success criterion SC-9 (the chart and promotion side is Story 16.3; the promotion machinery is org E8). Replaces the hand-pushed `0.1.0` tag.
 
 **Tasks:**
 
@@ -163,24 +163,28 @@ Org story S16.2; 2 days; GW-FR-5. Also covers GW-NFR-5 and the image side of suc
 - First task: build the prod image on arm64 (native runner) and fix what fails; confirm that `docker buildx` produces both platforms and that `make.image_scan` passes on both.
 - Remove the tag `0.1.0` from every manifest (replaced by `release.yaml` in 16.3); record the image name `ghcr.io/vilnacrm-org/api-gateway-service`.
 - Maintainer request PC-7 only if zizmor rejects a thin workflow.
+- **T16.2.5** Publish precondition, layer 1 of the delivery test gate (GW-FR-28, org S36.1): `ci.yml` and `publish.yml` declare `quality_target: ci`; the reusable publish workflow runs `make ci` (every stage of `CI_GATES` in the `Makefile`: preflight, static analysis, tests with coverage and end-to-end, contracts, mutation of the diff, delivery, CLI) on the exact commit before any image is built, signed or pushed, and links the result in the release pull request. On a push to `main` the mutation stage diffs against `HEAD~1`, as `tests.yml` does today. Prove it on a throwaway branch with a seeded `clippy` finding: no image, no signature, `deploy/ci` red. On a pull request the jobs of `tests.yml`, `quality.yml`, `contracts.yml` and `load-tests.yml` keep running in parallel; `make ci` is the binding full lane for publishing, and the lane table of `implementation-readiness.md` names it for every subset.
+- **T16.2.6** One pin rule (GW-FR-35, parity row GW-P-41, org S36.31): the three callers reference the reusable workflows by full commit SHA with the version in a comment (the `github-actions` ecosystem of `.github/dependabot.yml` keeps them current), and `make validate-invariants` fails a reference that is a branch or a tag. `scripts/check-invariants.sh` is protected, so the check is a request under PC-6; the rule text is owned by org S36.31 and replaces the `refs/heads/main` references of the template bundles.
 - The chart push, the release pull request, the digest references in the chart and the promotion run need `deploy/chart/`; they are tasks and criteria of Story 16.3, which runs the workflows of this story against the new chart. The reusable publish workflow must succeed without `deploy/chart/` until Story 16.3 adds it.
 
 **Acceptance Criteria:**
 
-- **Given** a push to `main`, **When** `publish.yml` runs, **Then** the image is published once and its digest verifies with both signatures (the chart push and the release pull request are proved in Story 16.3, which creates the chart).
+- **Given** a push to `main` whose `make ci` is green, **When** `publish.yml` runs, **Then** the image is published once and its digest verifies with both signatures (the chart push and the release pull request are proved in Story 16.3, which creates the chart).
+- **Given** a commit on `main` whose `make ci` fails (the seeded `clippy` finding), **When** `publish.yml` runs, **Then** no image is built, signed or pushed, `deploy/ci` is red and the release pull request does not open.
+- **Given** a caller that references a reusable workflow by a branch or a tag, **When** `make validate-invariants` runs after PC-6, **Then** it fails, and **Given** a full commit SHA, **Then** it passes.
 - **Given** a hand-pushed tag, **When** the admission fixture of the org plan runs, **Then** the tag is rejected.
 - **Given** the cocogitto release commit on `main`, **When** it lands, **Then** no second publish starts.
 - **Given** a published image, **When** its manifest is inspected, **Then** it lists `linux/amd64` and `linux/arm64`.
 
 **Gates:** `make.image_scan`, `lint-repo` (actions lint), `make.validate_invariants`, the workflow runs themselves.
 
-**Org dependencies:** S6.3 (release pull request), S6.1 and S6.2 (publish and signing).
+**Org dependencies:** S6.3 (release pull request), S6.1 and S6.2 (publish and signing), S36.1 (publish precondition), S36.31 (pin rule).
 
 **Depends on:** none
 
 ### Story 16.3: Thin chart and the ADR 0028 invariants as tests
 
-Org story S16.3; 3 days; GW-FR-6, GW-FR-7. Also covers the chart and release side of GW-FR-5 and success criterion SC-9, GW-FR-27, GW-NFR-4 and GW-NFR-6. The 28 retired Bats invariants become helm-unittest suites (mapping in `architecture.md`).
+Org story S16.3; 3 days; GW-FR-6, GW-FR-7, GW-FR-35. Also covers the chart and release side of GW-FR-5 and success criterion SC-9, GW-FR-27, GW-NFR-4 and GW-NFR-6. The 28 retired Bats invariants become helm-unittest suites (mapping in `architecture.md`).
 
 **Tasks:**
 
@@ -190,6 +194,8 @@ Org story S16.3; 3 days; GW-FR-6, GW-FR-7. Also covers the chart and release sid
 - Wire the chart into the workflows of Story 16.2: `publish.yml` pushes the chart with the image digest and opens the release pull request that changes only `deploy/chart/release.yaml`; `promote.yml` runs against it (abort, rollback and `hold-prod` paths of org S8.8, evidence filed to org E8).
 - Draft ADR 0033 as proposed. Delete `deploy/kubernetes/` once the parity map is complete (the route sample moves to `tests/fixtures/routes/user-service.json` for `features/iam_route_configurations.feature`).
 - Maintainer requests PC-2 (tool pins), PC-3 (yamllint and prettier ignore for templates), PC-4 (gates) and PC-5 (delete `deploy-manifests.bats`).
+- **T16.3.7** Pull-request review aids (GW-FR-35, parity row GW-P-39, org S36.28 and S36.27): `ci.yml` calls the rendered-diff job of org S36.28 for every pull request that changes `deploy/chart/**`. The new target `chart-diff` of `make/service.mk` renders the chart for `values-test.yaml` and `values-prod.yaml` from the working tree and from the chart version pinned in `deploy/chart/release.yaml` and prints the delta, so a reviewer sees the manifest effect of a template or values change and not only the digest line of a release pull request. The check fails when the delta deletes a PersistentVolumeClaim, Secret, Certificate or CustomResourceDefinition and the pull request lacks the label `approved-config-change`. The chart owns no PersistentVolumeClaim, StatefulSet or database cluster, so the prune-safety annotations of org S36.27 have nothing to carry here; a chart test asserts that none of those kinds is rendered.
+- **T16.3.8** Ephemeral install (org S36.32): `chart-k3d-test` is the target that the per-pull-request k3d install of the org calls, and it runs the `migrate` and `iam-bootstrap` hook Jobs, so a broken hook Job fails the pull request.
 
 **Acceptance Criteria:**
 
@@ -199,10 +205,11 @@ Org story S16.3; 3 days; GW-FR-6, GW-FR-7. Also covers the chart and release sid
 - **Given** any values file, **When** rendered, **Then** every pod runs non-root with a read-only root filesystem, all capabilities dropped and `RuntimeDefault` seccomp, no Secret value is rendered, and the default `values.yaml` holds no AWS-specific value.
 - **Given** a push to `main` with the chart, **When** `publish.yml` runs, **Then** the chart is pushed signed and pinned by digest, a release pull request changes only `deploy/chart/release.yaml`, and every image reference in the chart is a digest.
 - **Given** a merged release pull request, **When** `promote.yml` runs, **Then** the release reaches test and then prod (`deploy/prod`) only through git refs, and the abort, rollback and `hold-prod` paths are exercised on the gateway as pilot.
+- **Given** a pull request that changes `deploy/chart/templates/**` or a values file, **When** `ci.yml` runs, **Then** one comment shows the rendered delta for the test and prod values against the released chart; **Given** a delta that deletes a PersistentVolumeClaim, Secret, Certificate or CustomResourceDefinition and no label `approved-config-change`, **Then** the check fails; **Given** no manifest change, **Then** it reports no delta and passes.
 
 **Gates:** the chart test and lint targets, `make.docs_check`, `make.validate_invariants`.
 
-**Org dependencies:** S7.11 (library chart published), S7.2, S8.8 (abort, rollback and `hold-prod` paths).
+**Org dependencies:** S7.11 (library chart published), S7.2, S8.8 (abort, rollback and `hold-prod` paths), S36.28 (rendered diff), S36.32 (ephemeral install).
 
 **Depends on:** 16.1, 16.2
 
@@ -212,11 +219,11 @@ Org story S16.4; 6 days (org 3, +3 for the access-decision store); GW-FR-4, GW-F
 
 **Tasks:**
 
-- Remove `deploy/platform/{strimzi,valkey,loki,alloy}`; express the topics, users, ACLs, transactional id and group of the retired Strimzi files as chart values (`kafka.topics|users|acls`) checked against `tests/fixtures/kafka-principals.json`; hand the `notification-service` principal and topic to its owner in a note (no change to its pull requests); rewrite the "Platform resources" section of `docs/operations.md` and amend ADRs 0029 and 0019 ("amended by"); PC-5 for `deploy-platform.bats`.
+- Remove `deploy/platform/{strimzi,valkey,loki,alloy}`; express the topics, users, ACLs, transactional id and group of the retired Strimzi files as chart values (`kafka.topics|users|acls`) checked against `tests/fixtures/kafka-principals.json`; hand the `notification-service` principal and topic to its owner in a note (no change to its pull requests); the byte-rate quota of `iam-gateway-bootstrap` becomes a `kafka.users` value of the provision Job of org S7.6, which now carries per-user quotas, so it is kept; rewrite the "Platform resources" section of `docs/operations.md` and amend ADRs 0029 and 0019 ("amended by"); PC-5 for `deploy-platform.bats`.
 - Remove the mesh listener: `GATEWAY_MESH_LISTEN`, port 8444, `Sockets.mesh`, `ProxyRouters.mesh`, the five-address rule (four), the Service and policy entries; keep the `ROLE_SERVICE` caller rule for the management API only; update `docs/environment.md`, `docs/operations.md`, `workspace.dsl`.
 - Rename the namespace to `api-gateway` (`IAM_NAMESPACE`, `DEFAULT_GATEWAY_NAMESPACE`, static pod names, RBAC) with tests.
 - NetworkPolicy: default deny; ingress 8443 from the `edge` namespace, 9092 and 8081 from `observability`, 9090 of the gateway from `iam-control` and the gateway pods, 8081 of `iam-control` from the gateway pods, 9091 of the gateway from the decision-caller namespaces only (`vilnacrm.io/iam-role: decision-caller`, kept from the current policy), 8081 of `iam-control` from the route-register Job pods of the service namespaces (pod and namespace selector, org section 3.5); egress to Kafka 9093, Valkey, `pg-rw` 5432 (the control plane and the `migrate` and `iam-bootstrap` hook Job pods only, selected by the Job pod labels), the Kubernetes API (the gateway for endpoint discovery and `iam-control` for TokenReview, each its own rule), DNS, VictoriaLogs and the upstream namespaces; helm-unittest for shape and a k3d denial test for behaviour.
-- Access-decision store: a one-day spike against the pinned VictoriaLogs (push compatibility, acknowledgement, LogsQL query, readiness endpoint); then `VictoriaLogsAccessLogQuery` behind `AccessLogQuery`, `ACCESS_LOG_STORE`, the readiness probe, integration tests with a VictoriaLogs container; write ADR 0036 with the audit-lane retention decision Q-2 (auto-answered: option 1, the platform retention of 3 days prod and 2 days test; overridable by the product owner, see `architecture.md`), and cap `ACCESS_LOG_QUERY_MAX_RANGE` in the chart values at the store retention (`72h` prod, `48h` test).
+- Access-decision store: a one-day spike against the pinned VictoriaLogs (push compatibility, acknowledgement, LogsQL query, readiness endpoint); then `VictoriaLogsAccessLogQuery` behind `AccessLogQuery`, `ACCESS_LOG_STORE`, the readiness probe, integration tests with a VictoriaLogs container; write ADR 0036 (the hot store on VictoriaLogs at 3 days prod and 2 days test; the older decisions in the locked archive of Story 16.15, decision D-2), cap `ACCESS_LOG_QUERY_MAX_RANGE` in the chart values at the hot retention (`72h` prod, `48h` test), and make the adapter answer a malformed, tampered or foreign `after` cursor with 400 and a problem document (decision Q-6). First record what the Loki adapter answers today (`features/iam_logs.feature` and the OpenAPI snapshot are the places to read): if it is already 400, the criterion below is a regression test and the snapshots stay; if not, this story makes the contract change and regenerates the snapshots.
 
 **Acceptance Criteria:**
 
@@ -224,6 +231,7 @@ Org story S16.4; 6 days (org 3, +3 for the access-decision store); GW-FR-4, GW-F
 - **Given** the NetworkPolicy and a test pod outside the allowed sources, **When** it connects to 8443, 9090, 9091, 9092 and 8081, **Then** every connection is denied; **Given** an unlisted egress, **Then** it is denied; **Given** a route-register Job pod of a service namespace, **When** it calls 8081 of `iam-control`, **Then** the connection is admitted; **Given** a pod of a decision-caller namespace, **When** it calls 9091 of the gateway, **Then** the connection is admitted and a pod of any other namespace, `iam-control` included (the control plane does not call 9091), is denied; **Given** the NetworkPolicy already installed (the upgrade case), **When** the `migrate` and `iam-bootstrap` hook Jobs run, **Then** they reach PostgreSQL on 5432, and a gateway pod and any other pod except `iam-control` still cannot.
 - **Given** the chart values, **When** the topic and ACL checks run, **Then** they equal the retired Strimzi settings and the principal fixture.
 - **Given** a VictoriaLogs store, **When** the audit lane is pushed and `GET /api/access-decisions` is read, **Then** the records are returned with the same fields and cursor, and `/api/health` reports the store ready; **Given** the store down, **Then** audit-or-deny refuses audited operations as before.
+- **Given** an `after` cursor that the service did not seal (malformed, truncated, or sealed under another `ACCESS_LOG_CURSOR_KEY`), **When** `GET /api/access-decisions` is called, **Then** the answer is 400 with a problem document that does not echo the cursor, and no query reaches the store.
 
 **Gates:** `make.unit_tests`, `make.integration_tests`, `make.e2e_tests`, `make.tests_with_coverage`, `make.mutation_tests_diff`, `make.architecture`, `make.validate_contract_snapshots`, the chart and k3d targets.
 
@@ -311,7 +319,7 @@ Org story S16.8; 4 days (org 3, +1); GW-FR-15, GW-FR-16. Also covers GW-NFR-8. C
 **Tasks:**
 
 - `service iam-bootstrap`: a repeat run with the same arguments exits 0 and prints `already bootstrapped`; a different admin on an existing administrator stays an error (exit 1); features and tests updated.
-- Chart hooks: `migrate` (PreSync) then `iam-bootstrap` (sync wave after it) with `bootstrap.adminUserId`, `bootstrap.iamHost` and the declared principals from values; the Job completes with `iam-control` not yet running (writes use `published` mode and wait for no pod).
+- Chart hooks: `migrate` (PreSync) then `iam-bootstrap` (sync wave after it) with `bootstrap.adminUserId`, `bootstrap.iamHost` and the declared principals from values; both Jobs and the control plane take `DATABASE_URL` from the CloudNativePG read-write service (`pg-rw`, decision C4 of the org plan) and the values schema accepts no other host for them; the Job completes with `iam-control` not yet running (writes use `published` mode and wait for no pod).
 - `scripts/ci/check-additive-migrations.sh`: rejects a new `*.up.sql` that drops, renames, truncates or retypes unless it carries `-- additive-ok: <reason>`; run by the chart lint target and by the migration review; bats coverage and `make ci` wiring are PC-4 and PC-5.
 - Session-mode guard: the relay leadership refuses leadership with a clear error unless session affinity is established for the whole lease, and two equal `pg_backend_pid()` values do not establish it (a transaction-mode pooler with one idle backend returns the same pid twice, and a pooler behind another host name passes the schema check); the probe sets a session-level marker and holds the advisory lock on the lease connection, checks the pid, the marker and the lock (visible in `pg_locks` under that pid) across separate statements and a transaction boundary, repeats the check at the opening of every relay batch (the existing per-batch lease check of `lease_leadership.rs` `open_batch`, which runs inside the batch transaction before any write and rolls the batch back, with no leader write, when it fails), checks that `pg_stat_activity.client_addr` for `pg_backend_pid()` equals the pod's own IP (downward API `status.podIP`, passed as `POD_IP` in the chart env, always set by the chart and required by `values.schema.json`), which a pooler cannot satisfy because the server then sees the pooler's address, and that `pg_stat_activity.client_port` for that pid is the local port of one of this process's own sockets to the database address (sqlx 0.9.0 does not expose the local port of a connection, so the guard reads `/proc/self/net/tcp` and `/proc/self/net/tcp6` and matches the socket inodes under `/proc/self/fd`), which confirms that the server-side client is a socket of this process, and a same-pod pooler's socket is not; where `/proc` is unavailable the port check is skipped with a warning only with `APP_ENV` `dev` or `test`, and `prod` refuses leadership; when `POD_IP` is unset and `APP_ENV=prod` the guard refuses leadership and logs the reason; only with `APP_ENV` `dev` or `test` (local Compose and CI) is the address check skipped, with a warning log, while the port, pid, marker and lock checks still apply; the integration test of this story sets `POD_IP` to the container address to exercise the check; `POD_IP` is documented in `docs/environment.md`; the guard gives up the lease at the next batch opening when any of them changes; the accepted window is a batch that is already running when the session changes (it ends under the check made at its opening) plus the wait for the next batch, and the relay has no separate renewal timer; chart schema rejects a database host that names a pooler and any extra container in the `iam-control` pod (no `extraContainers` or sidecar value; the chart renders only the container `control`), and a helm-unittest test asserts that the rendered `iam-control` Rollout pod has exactly that container list; `DATABASE_LISTEN_URL` points at the same instance; the session test of Story 25.3 (delivered earlier, in P0) is extended with the guard's message.
 
@@ -319,6 +327,7 @@ Org story S16.8; 4 days (org 3, +1); GW-FR-15, GW-FR-16. Also covers GW-NFR-8. C
 
 - **Given** a fresh database, **When** the hooks run, **Then** the admin and the declared principals exist, and **When** they run again, **Then** nothing changes and the exit is 0.
 - **Given** a pull request adding a migration that drops a column, **When** the additive check runs, **Then** it fails; **Given** the marker with a reason, **Then** it passes with a note.
+- **Given** a values file that points the `migrate` or `iam-bootstrap` hook Job at `pg-r`, `pg-ro`, a pooler or any host other than the `-rw` service, **When** the chart tests run, **Then** the schema rejects it.
 - **Given** a single-backend transaction-mode pooler between the pod and PostgreSQL, **When** the relay tries to take leadership, **Then** it refuses because the client address the server sees is the pooler's, and logs the reason; **Given** a pooler sidecar added to the `iam-control` pod through values or a template, **When** the chart is rendered or the relay tries to take leadership, **Then** the schema or the container-list test fails, or the guard refuses because the client port is not a socket of this process; **Given** a backend change or a client address that differs from the pod IP after leadership was taken, **When** the next relay batch opens, **Then** the batch does no write and leadership is given up; **Given** `APP_ENV=prod` and `POD_IP` unset, **When** the relay tries to take leadership, **Then** it refuses and logs the reason.
 
 **Gates:** `make.unit_tests`, `make.integration_tests`, `make.e2e_tests`, `make.setup_test_db`, `make.sqlx_prepare`, `make.validate_sqlx_metadata`, `make.tests_with_coverage`, `make.mutation_tests_diff`.
@@ -355,7 +364,7 @@ Org story S16.10; 3 days; GW-FR-16 fulfilment, GW-FR-18, GW-NFR-2, GW-NFR-7. Als
 **Tasks:**
 
 - Measure on the test node and on prod with the single-AZ values: requests per CPU, p95 and p99 of `gateway_residence_seconds` by load, memory resident set with the mimalloc settings, connections per pod, the edge hop cost (direct to the ClusterIP versus through the passthrough), node-loss behaviour of two replicas.
-- Set `resources` in `values-test.yaml` and `values-prod.yaml`; decide the HPA; check the memory fit against the org budget (0.50 GB for both gateway replicas) and raise any excess to the org plan (R27) with the numbers.
+- Set `resources` in `values-test.yaml` and `values-prod.yaml`; record the measurement that decides the HPA (Story 16.17 applies the decision and the replica settings); if the edge hop needs larger k6 budgets for the deployed lane of Story 16.14, add `tests/Load/config.verify.json` with the measured values and the reason; check the memory fit against the org budget (0.50 GB for both gateway replicas) and raise any excess to the org plan (R27) with the numbers.
 - Store the p95 budget in the PrometheusRule through `alerts.p95BudgetSeconds`.
 - Accept ADR 0033 with the measured values; amend 0028, 0029 and 0031 with "amended by"; add the table of new "Protected-change requests" rows to `docs/operations.md`; write the capacity section.
 
@@ -375,23 +384,25 @@ Org story S16.10; 3 days; GW-FR-16 fulfilment, GW-FR-18, GW-NFR-2, GW-NFR-7. Als
 
 ### Story 16.11: TLS passthrough on prod with the real client address
 
-Org story S16.11; 2 days; GW-FR-12.
+Org story S16.11; 2 days; GW-FR-12, and the probe part of GW-FR-30.
 
 **Tasks:**
 
 - `scripts/probe/passthrough.sh`: from an external host, completes a TLS handshake to `api.<domain>`, compares the served chain with the Secret's certificate, calls an endpoint, and reads the client address from the access record (or `X-Forwarded-For` at a stub upstream) through the store of Story 16.4.
+- Build the script on the read-only helper `scripts/verify/readonly.sh` of Story 16.14 (the handshake, the chain comparison and `GET` calls only; any other method exits 2), so that one helper serves this one-off P2 entry check and the prod post-sync smoke and one-minute probe that Story 16.14 adds. The dependency runs one way: this story uses the helper, and Story 16.14 does not use this script.
 - Record the result in `docs/operations.md`; when PROXY v2 or reload is missing, record that the P2 entry is blocked and the org edge fallback ADR applies.
 
 **Acceptance Criteria:**
 
 - **Given** prod, **When** a client calls `api.<domain>`, **Then** the chain is the gateway's own and the access record shows the client address.
 - **Given** PROXY v2 or certificate reload missing, **When** the check runs, **Then** it fails with the reason and the P2 entry is recorded as blocked.
+- **Given** the script asked to send a method other than `GET` or `HEAD`, **When** it runs, **Then** it refuses through the helper and exits 2 without sending anything.
 
 **Gates:** the probe script run on prod, `make.docs_check`.
 
-**Org dependencies:** S3.7, S3.2, S26.5.
+**Org dependencies:** S3.7, S3.2, S26.5, S16.14.
 
-**Depends on:** 16.5, 16.6
+**Depends on:** 16.5, 16.6, 16.14
 
 ### Story 16.12: RDS dump and restore branch (A1-false)
 
@@ -413,14 +424,14 @@ Org story S16.12; 3 days, human-only freeze and switch; GW-FR-19. Executed only 
 
 **Depends on:** 16.8
 
-### Story 16.13: Tilt fragment, local values, documentation and architecture model (proposed)
+### Story 16.13: Tilt fragment, local values, documentation and architecture model
 
-Proposed addition to org E16 (no org id); 2 days; GW-FR-25, GW-FR-26. Also covers GW-NFR-11. The org layout requires a Tilt fragment; the documents and the model must match the new deployment.
+Org story S16.13 (added to the org plan from this bundle); 2 days; GW-FR-25, GW-FR-26. Also covers GW-NFR-11. The org layout requires a Tilt fragment; the documents and the model must match the new deployment.
 
 **Tasks:**
 
 - `deploy/Tiltfile` fragment and `values-local.yaml` for the org's k3d, with a self-signed issuer and the PROXY header from the local edge.
-- Sync `docs/operations.md` (namespace `api-gateway`, `kubectl` runbooks, chart commands), `docs/environment.md`, `docs/getting-started.md`, `README.md`, `docs/adr/README.md` (ADRs 0033 to 0036), `workspace.dsl` (edge, PostgreSQL, Kafka, Valkey, VictoriaLogs, cert-manager, Argo CD).
+- Sync `docs/operations.md` (namespace `api-gateway`, `kubectl` runbooks, chart commands), `docs/environment.md`, `docs/getting-started.md`, `README.md`, `docs/adr/README.md` (ADRs 0033 to 0037), `workspace.dsl` (edge, PostgreSQL, Kafka, Valkey, VictoriaLogs, cert-manager, Argo CD).
 - Report any failure of `scripts/check-docs.sh` or `scripts/check-invariants.sh` on the new layout as PC-6.
 
 **Acceptance Criteria:**
@@ -433,6 +444,134 @@ Proposed addition to org E16 (no org id); 2 days; GW-FR-25, GW-FR-26. Also cover
 **Org dependencies:** E10 (local development).
 
 **Depends on:** 16.3, 16.8
+
+### Story 16.14: Post-deploy gate: the test verify Job, the prod post-sync smoke and the nightly suites
+
+Org story S16.14; 4 days (org 3, +1 for the prod smoke, the one-minute probe and the nightly profile, which the org places in S36.4 and S36.5 for other services); GW-FR-29, GW-FR-30, GW-NFR-12. Also covers GW-NFR-13 for the test lanes named in `implementation-readiness.md`. Layers 2 and 3 of the delivery test gate (decision P-D6); layer 1 is task T16.2.5. Today every gateway test runs in CI on a pull request or a push (`tests.yml`, `contracts.yml`, `load-tests.yml`) and none runs against a deployed gateway, because the repository has no delivery pipeline (gap G-I, audit row GW-P-11). ADR 0037 records the design.
+
+**Tasks:**
+
+- **T16.14.1** Package the deployed suite as one verify image. `deploy/verify/Dockerfile` is a multi-stage build that takes the k6 binary from the pinned `K6_IMAGE` and runs on the pinned `SCHEMATHESIS_IMAGE` (both in `make/tool-versions.mk`, so no new pin) and adds `bash`, `curl` and `jq`; it copies `deploy/verify/run.sh`, `tests/Load/`, `.github/openapi-spec/spec.yaml` and `scripts/verify/`. `deploy/verify/run.sh <profile>` runs the lanes of a profile (`verify`, `smoke`, `nightly`), runs every lane even after one fails, writes `reports/summary.json` and exits 1 when a lane is red or did not run. `publish.yml` builds and signs the image next to the service image, by digest, from the same commit. The new targets `verify-image` (build) and `verify-run` (run against `VERIFY_BASE_URL`, local k3d included) go to `make/service.mk` and `docs/make-targets-service.md`. The Gherkin scenarios of `features/iam_gateway_*.feature` start their own fake upstream and database, so none can target a deployed gateway as it is; the deployed lane is the smoke of T16.14.2, which checks the same behaviours, and the Gherkin suite stays bound to layer 1 (`make.e2e_tests` inside `make ci`).
+- **T16.14.2** Add the deployed smoke, Schemathesis and the k6 smoke. `tests/Load/scripts/verify-smoke.js` (k6, functional checks, threshold `checks` at 100 %) calls the routes of the host `verify.<test-domain>` that `scripts/verify/seed.sh` registers through the management API (modelled on `scripts/ci/gateway-load-seed.sh`) in front of a test-only stub upstream (`scripts/ci/gateway-load-stub.py` as the Deployment `verify-stub`, values-test only): a proxied REST call by a token that holds the key is relayed unchanged; the same call without a token is 401 and with a token that lacks the key is 403 with a reason code; a proxied GraphQL query is relayed and `validateAccess` on the decision path answers `allowed` and `permission_missing` for two seeded checks; a rate-limited route answers 429 on the second call inside its window; an SSE stream through the edge stays open across two heartbeats; `GET /api/health` of `iam-control` is 204 and `GET /ping` of the gateway is 200. Schemathesis runs the flags of `scripts/schemathesis-iam.sh` (`--checks all --phases=examples,coverage`, the same as CI, never fewer) against `iam-control` with the token of the test principal. The k6 smoke runs the scenarios `health`, `gateway-proxy` and `iam-management` with the k6 binary on the same scripts and arguments as `tests/Load/execute-load-test.sh` (that script starts a container itself, which a Job cannot do) and the budgets of `tests/Load/config.json.dist`, the same as the CI smoke, which the image installs as the local `config.json`. A separate `tests/Load/config.verify.json` exists only if the edge-hop measurement of Story 16.10 shows that the deployed lane needs larger budgets; then it is added in that story and the image installs it instead. No budget is raised to make a run pass, `tests/Load/config.json.dist` is not touched and the protected `tests/Load/utils/thresholdsBuilder.js` is not touched.
+- **T16.14.3** Add the test-route guard. `scripts/verify/guard.sh` runs first and exits 2 unless `VERIFY_HOST` matches `^verify\.` under the test domain and every route that `seed.sh` writes carries that host. The verify values (`verify.enabled`, `verify.host`, the stub upstream, the test signing key `verify-signing-key` as a SealedSecret whose public half is added to the test `JWT_PUBLIC_KEYS_FILE`, and the allow-listed ServiceAccount `iam-verify` of Story 16.7) live in `values-test.yaml` only. A helm-unittest case fails when the prod render contains any of them, and `values.schema.json` rejects `verify.enabled=false` in `values-test.yaml`, so a service without the Job fails.
+- **T16.14.4** Prove that the Job tests the revision under analysis. The Job calls the canary Service of the Rollout when the library chart renders one, reads the EndpointSlices and pods behind it (a namespace Role of the Job's own ServiceAccount with `get` and `list` on those two kinds, nothing cluster-wide) and fails before any lane runs when an endpoint runs an image digest other than the one in `deploy/chart/release.yaml`. When the library renders no canary Service, raise that as a finding to org S7.2 and read the pods of the new ReplicaSet by their `rollouts-pod-template-hash` label. Record the choice in ADR 0037.
+- **T16.14.5** Add the prod post-sync smoke and the probe. `scripts/verify/readonly.sh` (handshake, chain comparison against the Secret `iam-gateway-tls` and `GET` or `HEAD` calls only; every other method and every call to the management API exit 2) is the helper that Story 16.11 reuses. Values `postSync.smoke` render a read-only Job of the verify image with the profile `smoke` as a step of the canary analysis (org S36.4): `GET /ping`, the handshake and chain check, and the `GET` routes listed in `probes.routes`, each with the status and the marker (a response header or a body fragment) that the values name. Its NetworkPolicy allows egress to the edge and the gateway Services only. The same checks run once a minute from outside as part of the probe set of org S9.8; when real traffic is below the minimum of the analysis, the probe traffic supplies the signal and no data at all is inconclusive (org S36.6).
+- **T16.14.6** Add the nightly profile. The CronJob `verify-nightly` (values-test only, `30 2 * * *`) runs the same image with the profile `nightly`: the verify lanes, Schemathesis with a larger example count, and the `average` profile of `health` and `iam-management`. The `average` profile of `gateway-proxy` joins it only when Story 16.10 shows that the test node holds it, and `stress` and `spike` never run on the shared test node. A failed Job raises the alert `VerifyNightlyFailed`, which alert-bridge turns into one issue that the next red night updates (org S9.4).
+- **T16.14.7** Seed a fault in each layer. `tests/k3d/verify/` (new, unprotected) holds one k3d test per fault: a route whose guard key is not granted (smoke red), a stub upstream that answers 500 (Schemathesis red), a latency above the budget (k6 red), an endpoint with another digest (T16.14.4), a chart without the verify Job, and a red prod smoke after a sync (abort and return to the previous digest). `chart-k3d-test` runs them, and a Bats case for the read-only helper joins the request PC-5.
+
+**Acceptance Criteria:**
+
+- **Given** a broken route policy in test (a seeded route whose guard key is not granted), **When** the verify Job runs, **Then** it fails, `deploy/verify` is failure and `deploy/prod` does not advance.
+- **Given** the verify Job, **When** it runs, **Then** it uses test routes only: it exits 2 for a host outside `verify.<test-domain>`, and no verify value, test key or stub upstream appears in the rendered prod chart.
+- **Given** a seeded failure in the deployed smoke, in Schemathesis and in the k6 smoke, **When** the Job runs, **Then** each one makes the Job fail on its own and the report names the lane.
+- **Given** a verify Job that misses its deadline, runs with no data or cannot reach the cluster, **When** the analysis ends, **Then** `deploy/verify` is failure and never success; **Given** a chart whose values declare no verify Job, **When** `promote.yml` runs, **Then** `deploy/verify` is failure.
+- **Given** an endpoint of the Service under analysis that runs a digest other than the one in `release.yaml`, **When** the Job starts, **Then** it fails before any lane runs.
+- **Given** a red smoke Job after a prod sync, **When** it ends, **Then** the Rollout aborts and the previous digest serves.
+- **Given** the prod smoke asked to send a write method or to call the management API, **When** it runs, **Then** it exits 2 without sending the request.
+- **Given** a canary with no real requests, **When** the probe fails or no data arrives before the deadline, **Then** the analysis is inconclusive and the Rollout aborts, and it never passes.
+- **Given** a red nightly run, **When** it ends, **Then** one issue with the report link is opened, and **Given** the next night is red too, **Then** the same issue is updated and no second one opens.
+
+**Gates:** `make.docs_check`, `make.validate_invariants`, `lint-repo` (shell, Dockerfile and workflow lint), `make.smoke_load_tests` (the existing CI lane stays as it is), the chart and k3d targets, the new `verify-image` and `verify-run` targets.
+
+**Org dependencies:** S36.2 (verify Job template and `deploy/verify`), S36.1, S36.4 and S36.6 (prod smoke and canary signal), S9.8 (probes), S9.9 (synthetic load), S7.4 (AnalysisTemplates), S8.5 (promotion selection).
+
+**Depends on:** 16.3, 16.7
+
+### Story 16.15: Access-decision archive and retrieval
+
+Org story S16.15; 3 days (org 2, +1 for the retention answer of the API); GW-FR-31, GW-NFR-13 (audit row GW-P-33). Decision P-D3 replaces the earlier decision D-1: VictoriaLogs keeps its hot window of 3 days in prod and 2 days in test, and the platform pipeline (org S36.15 with the locked buckets of S36.13) archives the access lane for 365 days and the audit lane for 400 days. This story makes the two lanes selectable, tells the API where the hot window ends and writes the retrieval path.
+
+**Tasks:**
+
+- **T16.15.1** Label the two lanes. The audit lane reaches the store by the gateway's own push and the access lane by stdout (ADR 0019). Extend the VictoriaLogs integration test of Story 16.4 to assert that each lane is selectable by a `lane` field, and add the field to the stdout line of the access lane if it is missing (a log-format addition, no contract change). Write the lane contract and the retention classes in a new section "Access-decision archive" of `docs/operations.md`.
+- **T16.15.2** Add the sink. Chart values `logArchive.lanes` (`access.retentionDays: 365`, `audit.retentionDays: 400`) render the ConfigMap `iam-log-archive`, which the pipeline of org S36.15 selects by label; helm-unittest rejects a value below 365 or 400 and a missing lane. Because the audit lane is pushed to the store and not written to stdout, the pipeline takes it from the store (decision Q-7): a scheduled export of the previous day per lane through the pipeline's HTTP source, which keeps the pipeline out of the audit-or-deny path. Agree the export interface with the owner of org S36.15 before the story starts. The alert `AccessLogArchiveLag` fires when the object of yesterday is missing at 04:00 UTC and never changes audit-or-deny.
+- **T16.15.3** Write the retrieval steps. `scripts/ops/archive-fetch.sh --lane <access|audit> --day <YYYY-MM-DD> [--decision-id <id>]` (new, unprotected) lists the object of the day and prints the matching decision; the runbook "Retrieve a decision older than the hot window" is added to `docs/operations.md`; the script is tested against a fixture archive in `tests/fixtures/archive/`.
+- **T16.15.4** Add the retention-bound answer. The new variable `ACCESS_LOG_HOT_RETENTION` of `iam-control` (read in `crates/service/src/config/access_log_query.rs`, enforced beside the `ACCESS_LOG_QUERY_MAX_RANGE` rule of `crates/authorization/iam/application/src/query/get_access_decisions.rs`; a duration; the chart sets `72h` in prod and `48h` in test; unset means no bound in `dev` and `test`; `check-config` refuses a value below `ACCESS_LOG_QUERY_MAX_RANGE`) is documented in `docs/environment.md`. `GET /api/access-decisions` and its GraphQL counterpart answer a `from` earlier than now minus the bound with 422 (`VALIDATION_FAILED` in GraphQL) and a problem document that names the bound and the runbook anchor. This is a contract change that this story makes: the OpenAPI description and the snapshots are regenerated, and `features/iam_logs.feature` gains the scenario.
+
+**Acceptance Criteria:**
+
+- **Given** an access-lane and an audit-lane record of one day, **When** the day ends and the export has run, **Then** each is in the archive object of its lane and day and the object count equals the record count.
+- **Given** the hot store at 3 days, **When** the audit endpoint is queried for a decision older than the hot window, **Then** the answer is 422 that names the bound and the runbook, and the runbook retrieves the decision from the archive.
+- **Given** a values file with an access retention below 365 days or an audit retention below 400, **When** the chart tests run, **Then** they fail.
+- **Given** the archive target unreachable, **When** the audit lane is pushed, **Then** audit-or-deny behaves as before (the store acknowledgement decides) and `AccessLogArchiveLag` fires after its delay.
+- **Given** a fixture archive with an object one year old, **When** `archive-fetch.sh` runs for that day and a decision id, **Then** it prints the record, and **Given** a day without an object, **Then** it exits 1 and names the day.
+
+**Gates:** `make.unit_tests`, `make.integration_tests`, `make.e2e_tests`, `make.tests_with_coverage`, `make.mutation_tests_diff`, `make.validate_contract_snapshots`, `make.validate_configuration`, `make.docs_check`, the chart test target, the shell lint through `lint-repo`.
+
+**Org dependencies:** S36.15 (archive pipeline), S36.13 (locked buckets).
+
+**Depends on:** 16.4
+
+### Story 16.16: Gateway saturation, replica and policy-state alerts
+
+Org story S16.16; 2 days; GW-FR-32 (audit rows GW-P-30 and GW-P-35). Story 16.10 stores the p95 budget, audit pending, certificate reload, revocation propagation and Kafka gate alerts; this story adds the availability rules and the gateway dashboard. Alerts reach Slack and a GitHub issue (decision P-D4), and the dashboard is a Perses object (decision P-D5).
+
+**Tasks:**
+
+- **T16.16.1** Write the rules in `deploy/chart/templates/prometheusrule-availability.yaml` with the thresholds in `alerts.availability.*`: `IamGatewayReplicasNotReady` (ready replicas of a Rollout below its declared count for 5 minutes, for `iam-gateway` and `iam-control`; not rendered when the declared count is 1, which is the test value); `IamGatewaySaturation` (CPU above 80 % of the request, working-set memory above 90 % of the limit, or the p95 of `gateway_residence_seconds` above 80 % of `alerts.p95BudgetSeconds`, each for 10 minutes); `IamPolicyStateStale` (`policy_fresh` at 0 on any pod for 2 minutes, `policy_proof_age_seconds` above 80 % of `FRESHNESS_HARD_BOUND`, or `outbox_oldest_unpublished_seconds` above a values threshold that Story 16.10 sets from its measurement). Each rule carries `severity`, `service` and a `runbook_url` that names a heading of `docs/operations.md`.
+- **T16.16.2** Add the dashboard values `dashboards.gateway` that the library dashboard of org S36.19 consumes (a local template until S36.19 is merged): decisions by outcome (`gateway_decisions_total`), residence p95 and p99, upstream round trip, policy freshness and applied version, audit pending, rate-limit store degraded and latency, open streams, ready replicas, the Rollout step and the last verify result.
+- **T16.16.3** Test the rules. `deploy/chart/tests/rules/` holds one firing series and one quiet series per rule, run by the new target `chart-rules-test` of `make/service.mk` with the rule-test tool that org S36.38 pins (PC-2 for the pin); add the section "Alerts" with the runbook headings to `docs/operations.md`.
+
+**Acceptance Criteria:**
+
+- **Given** one ready `iam-gateway` replica in prod where two are declared, **When** the rule runs for 5 minutes, **Then** an alert fires.
+- **Given** healthy replicas, **When** the rule runs, **Then** nothing fires.
+- **Given** the test values with one replica, **When** the chart renders, **Then** the replica rule does not exist, so one ready replica in test never alerts.
+- **Given** CPU at 85 % of the request, memory at 92 % of the limit or a p95 at 85 % of the budget for 10 minutes, **When** the rules run, **Then** each saturation alert fires, and **Given** 70 %, **Then** none fires.
+- **Given** a pod whose `policy_fresh` is 0 for 2 minutes or an unpublished outbox row older than the threshold, **When** the rules run, **Then** the stale-state alert fires.
+- **Given** every alert of the chart, **When** the chart tests and the documentation gate run, **Then** each has a `severity` and a `runbook_url` that names an existing heading.
+- **Given** the chart, **When** it renders, **Then** one dashboard object carries the panels of T16.16.2.
+
+**Gates:** the chart test target, `chart-rules-test`, `make.docs_check`.
+
+**Org dependencies:** S36.19, S36.18 (dashboards), S36.38 (rule-test tool), S9.2, S9.4.
+
+**Depends on:** 16.10
+
+### Story 16.17: Gateway replicas and autoscaling inside the budget
+
+Org story S16.17; 1 day; GW-FR-33, GW-NFR-14 (audit rows GW-P-35 and GW-P-26). It applies the measurement of Story 16.10: six to nine pods in three zones become two in prod and one in test, an accepted residual of decision P-D7 that this story makes measurable.
+
+**Tasks:**
+
+- **T16.17.1** Set the replicas and the HPA. `values-prod.yaml` sets `gateway.replicas: 2`. The decision of Story 16.10 is either `gateway.autoscaling.enabled: true` (`minReplicas: 2`, `maxReplicas` as far as the 0.50 GB of the service allows for both workloads together, target CPU from the measurement) or `enabled: false` with the manual scale path (a values change through git and the measured pod start time) in `docs/operations.md`. `values.schema.json` rejects a `maxReplicas` below `replicas`, and a helm-unittest case renders a values file above the budget so that the render-sum check of org S4.9 fails; the PodDisruptionBudgets stay.
+- **T16.17.2** Run the harness. The harness of org S7.12 (Story 16.9) gets two drills, `scripts/drill/pod-loss.sh` and `scripts/drill/edge-pod-loss.sh` (new, unprotected), run on prod before exposure: delete one `iam-gateway` pod under steady load, and delete one edge pod under steady load through both A records with long-lived HTTP/2, SSE and WebSocket clients. Record the numbers in `docs/operations.md` and append the edge-pod number to ADR 0033, and hand the recovery values to the availability record of org S36.44. On test, where there is one replica and one edge, only the gateway-pod drill runs and its brief outage is the recorded accepted case.
+
+**Acceptance Criteria:**
+
+- **Given** two replicas, **When** one is deleted under steady load, **Then** requests continue through the other and the error ratio stays under max(0.5 %, 2 times baseline).
+- **Given** requests or a `maxReplicas` above the budget, **When** CI renders, **Then** the check fails and names the add-on `api-gateway`.
+- **Given** the decision is no HPA, **When** the chart renders, **Then** no HorizontalPodAutoscaler exists and the runbook states the manual scale path with the measured start time; **Given** the decision is an HPA, **Then** its minimum is 2 and its maximum fits the budget.
+- **Given** steady load through both A records and one edge pod deleted, **When** the run ends, **Then** the error ratio through the surviving record stays under max(0.5 %, 2 times baseline), clients of the lost pod reconnect within the DNS TTL of 60 s plus the measured reconnect time, every long-lived stream closes and reconnects with none silently stalled, and the numbers are in ADR 0033.
+
+**Gates:** the chart test target, the harness runs on prod, `make.docs_check`, the shell lint through `lint-repo`.
+
+**Org dependencies:** S4.9 (memory budget), S7.12 (harness).
+
+**Depends on:** 16.10
+
+### Story 16.18: Scheduled Kafka policy-state drill
+
+Org story S16.18; 1 day; GW-FR-34, GW-NFR-14 (audit row GW-P-36: three brokers with replication factor 3 become one broker with replication factor 1, an accepted residual of decision P-D7). The one-off drill of Story 5.4 is re-run every quarter, so it cannot go stale.
+
+**Tasks:**
+
+- **T16.18.1** Add the schedule. The CronJob `kafka-state-check` in `deploy/chart/templates/cronjob-state-check.yaml` renders when `drills.stateCheck.enabled` is true (`values-test.yaml` only), on `0 3 1 1,4,7,10 *`, with the verify image of Story 16.14 and the new mode `--scheduled` of `scripts/drill/kafka-restore-check.sh` (Story 5.4). The scheduled mode is the non-destructive part: the resync, the bulk operation to `completed`, version equality on every pod, the anchor verification in batches of at most 100 and the wait for a fresh anchor. The destructive recreation of the state topic stays the human drill of Story 5.4 and the monthly restore drill of the platform (org S22.3); whether S22.3 also starts this Job is open with its owner (Q-8). The Job runs as a service principal `iam-drill`, seeded by `iam-bootstrap --principal` in test with the resync and read grants only.
+- **T16.18.2** Record the result. The Job writes `reports/kafka-state-<date>.json` (versions, bulk operation id, anchor batches, coverage `ok`, `unknown` or `unanchored_gap`, the window) to the reports location of the verify Jobs. The alert `KafkaStateDrillFailed` opens an issue through alert-bridge with the version gap and the runbook link and labels it for a human after the second failure in a row, and `KafkaStateDrillStale` fires when no Job has completed for 100 days (rules in the chart, tested by `chart-rules-test`).
+- **T16.18.3** Document the cadence in the drill section of `docs/operations.md`: the quarterly schedule, where the report lands and how the numbers feed the availability record of org S36.44.
+
+**Acceptance Criteria:**
+
+- **Given** a quarter start, **When** the schedule runs, **Then** the drill result is recorded with the versions, the anchor outcome, the coverage and the window.
+- **Given** a failed drill (an outbox row deleted before the run), **When** it ends, **Then** an issue is opened with the version gap and the runbook link, and **Given** the next run fails too, **Then** the issue is labelled for a human.
+- **Given** no completed Job for 100 days (the schedule suspended), **When** the rule runs, **Then** the stale alert fires.
+- **Given** the prod values, **When** the chart renders, **Then** no state-check CronJob exists, and the principal `iam-drill` is seeded only in test with the two grants.
+
+**Gates:** `make.integration_tests` (the script against compose), the shell lint through `lint-repo`, the chart test target, `chart-rules-test`.
+
+**Org dependencies:** S5.4 (drill), S22.3 (monthly restore drill), S36.2 (report location).
+
+**Depends on:** 5.4, 16.10, 16.14
 
 ## Epic 25: Gateway slice of the PostgreSQL 19 cluster spike
 

@@ -4,123 +4,237 @@ Bundle: `specs/29-k8s-migration/`. Org source: `specs/issue-307-k8s-native-platf
 
 ## Reviewer
 
-Independent readiness review, 2026-12-06, by a reviewer subagent that did not write the bundle. Inputs: the seven bundle files at commit `f48ca2d`, the code of `api-gateway-service` at that commit (Cargo manifests, `crates/`, `deploy/`, `docs/`, ADRs 0019 and 0028, `migrations/`, `protected-config.toml`, `.claude/rust-sdlc.yml`, the Makefile), the org bundle, the plugin planning contract (`rust-backend-sdlc` command `rs-sdlc-plan` and skill `bmad-autonomous-planning`) and the repository skill `bmad-autonomous-planning`. The review replaces the self-check of the worker session; the worker's earlier findings stay fixed and are not repeated here.
+Independent readiness review, 2026-12-06, by a reviewer that did not write the bundle. Inputs: the seven bundle files at commit `f48ca2d`, the code of `api-gateway-service` at that commit (Cargo manifests, `crates/`, `deploy/`, `docs/`, ADRs 0019 and 0028, `migrations/`, `protected-config.toml`, `.claude/rust-sdlc.yml`, the Makefile), the org bundle, the repository planning contract (the planning command and the repository skill `bmad-autonomous-planning`). The review replaces the self-check of the worker session; the worker's earlier findings stay fixed and are not repeated here.
 
 ## Claims verified against the code
 
-| Claim | Result | Evidence |
-| --- | --- | --- |
-| PROXY protocol v2 already exists | confirmed | `bootstrap/gateway/edge/proxy.rs` (v2 only, `LOCAL`, IPv4 and IPv6, `MAX_PAYLOAD` 1024), `listener.rs` `log_proxy_refused`, `GATEWAY_PROXY_PROTOCOL` in `config.rs`; no trusted-source list |
-| Certificate hot reload already exists | confirmed | `listener.rs`: `ReloadableCertificate`, `watch_files`, `RELOAD_INTERVAL` 1 s, `Checked::Rejected` and `Checked::Unreadable` keep the old pair |
-| SQS used only for readiness | confirmed, wording corrected | `shared_infrastructure::messaging` is only a client factory (`SqsSettings`, `sqs_client`) used by `SqsProbe` in `bootstrap.rs` `probes()`; there is no publisher (run summary said "unused publisher") |
-| `KAFKA_CONFIG_GATES=enforce` needs RF 3 and min ISR 2; `relaxed` refused in prod | confirmed | `iam_domain::kafka_topic::{config_gates, rules}` (`Enforce`: min ISR 2, RF 3, ACL checks; `Relaxed`: at least 1, ACL skipped), `config.rs` `kafka_environment_rules` |
-| Access-decision store reads Loki only | confirmed | `LokiAccessLogQuery` (LogQL) behind the domain port `iam_domain::port::AccessLogQuery`, `LokiPushAccessLogSink`, `LOKI_QUERY_URL` required outside dev and test |
-| `iam-bootstrap` is not idempotent | confirmed | `command/iam_bootstrap.rs`: exit 1 when an active administrator assignment exists; flags `--admin-user`, `--admin-service`, `--iam-host`, `--repair-routes`, no principal seeding |
-| ADR 0028 reading | confirmed | "hot path" occurs once, in the rejected ALB or ingress row, with a second reason (routes are IAM state); the accepted design is an L4 NLB with PROXY v2; reading "no TLS-terminating or request-reading proxy" matches org ADR-5 and research G-5 |
-| Deploy artefacts, Bats counts, Loki retention | confirmed | 18 YAML files, `deploy-manifests.bats` 28 tests, `deploy-platform.bats` 27, Loki 2160 h and 9600 h; HPA 6 to 9, grace 90 s, `minDomains: 3`, NLB deregistration 120 s |
-| Paths, ADR numbers, endpoints | confirmed | every cited existing path resolves; `tests/fixtures/` and `tests/k3d/` are new paths created by stories; ADRs 0033 to 0036 are free (last 0032); the endpoints the drills call are in the OpenAPI snapshot |
-| Protected files | confirmed | PC-1 to PC-7 name only files of `protected-config.toml`; no story edits `AGENTS.md`, `CLAUDE.md` or `.claude/**` |
+| Claim                                                                            | Result                       | Evidence                                                                                                                                                                                                                                          |
+| -------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PROXY protocol v2 already exists                                                 | confirmed                    | `bootstrap/gateway/edge/proxy.rs` (v2 only, `LOCAL`, IPv4 and IPv6, `MAX_PAYLOAD` 1024), `listener.rs` `log_proxy_refused`, `GATEWAY_PROXY_PROTOCOL` in `config.rs`; no trusted-source list                                                       |
+| Certificate hot reload already exists                                            | confirmed                    | `listener.rs`: `ReloadableCertificate`, `watch_files`, `RELOAD_INTERVAL` 1 s, `Checked::Rejected` and `Checked::Unreadable` keep the old pair                                                                                                     |
+| SQS used only for readiness                                                      | confirmed, wording corrected | `shared_infrastructure::messaging` is only a client factory (`SqsSettings`, `sqs_client`) used by `SqsProbe` in `bootstrap.rs` `probes()`; there is no publisher (run summary said "unused publisher")                                            |
+| `KAFKA_CONFIG_GATES=enforce` needs RF 3 and min ISR 2; `relaxed` refused in prod | confirmed                    | `iam_domain::kafka_topic::{config_gates, rules}` (`Enforce`: min ISR 2, RF 3, ACL checks; `Relaxed`: at least 1, ACL skipped), `config.rs` `kafka_environment_rules`                                                                              |
+| Access-decision store reads Loki only                                            | confirmed                    | `LokiAccessLogQuery` (LogQL) behind the domain port `iam_domain::port::AccessLogQuery`, `LokiPushAccessLogSink`, `LOKI_QUERY_URL` required outside dev and test                                                                                   |
+| `iam-bootstrap` is not idempotent                                                | confirmed                    | `command/iam_bootstrap.rs`: exit 1 when an active administrator assignment exists; flags `--admin-user`, `--admin-service`, `--iam-host`, `--repair-routes`, no principal seeding                                                                 |
+| ADR 0028 reading                                                                 | confirmed                    | "hot path" occurs once, in the rejected ALB or ingress row, with a second reason (routes are IAM state); the accepted design is an L4 NLB with PROXY v2; reading "no TLS-terminating or request-reading proxy" matches org ADR-5 and research G-5 |
+| Deploy artefacts, Bats counts, Loki retention                                    | confirmed                    | 18 YAML files, `deploy-manifests.bats` 28 tests, `deploy-platform.bats` 27, Loki 2160 h and 9600 h; HPA 6 to 9, grace 90 s, `minDomains: 3`, NLB deregistration 120 s                                                                             |
+| Paths, ADR numbers, endpoints                                                    | confirmed                    | every cited existing path resolves; `tests/fixtures/` and `tests/k3d/` are new paths created by stories; ADRs 0033 to 0036 are free (last 0032); the endpoints the drills call are in the OpenAPI snapshot                                        |
+| Protected files                                                                  | confirmed                    | PC-1 to PC-7 name only files of `protected-config.toml`; no story edits `AGENTS.md`, `CLAUDE.md` or `.claude/**`                                                                                                                                  |
 
 ## Findings
 
-| Id | Severity | Finding | Artifact | Status |
-| --- | --- | --- | --- | --- |
-| IR-1 | BLOCKING | Cross-plan cycle: Story 26.5 (the gateway part of org S26.5, P0) depended on 16.5 and 16.6 (P2), while 16.5 and 16.11 depend on org S26.5 | `epics.md` | Fixed: 26.5 depends on 26.2 only and lists the 16.5 and 16.6 hardening as planned follow-ups; 16.5 sends its facts to the ADR owner as an update |
-| IR-2 | BLOCKING | Cross-plan cycle: Story 25.3 (gateway part of org S25.3, P0) depended on 16.8, which needs org S2.4; org E2 depends on E25 | `epics.md` | Fixed: 25.3 depends on none and tests the session properties itself; 16.8 extends that test with its guard |
-| IR-3 | MAJOR | Six story headers were corrupted: the org id read "S16." and NFR ids that do not exist (GW-NFR-6.1, 5.2, 4.3, 9.5, 8.8, 10.10) | `epics.md` | Fixed: org ids S16.1, S16.2, S16.3, S16.5, S16.8, S16.10 restored, "Also covers" lists real ids |
-| IR-4 | MAJOR | Gate keys `make.check_requirements` and `make.lint_actions` are not in `.claude/rust-sdlc.yml` | `epics.md`, `architecture.md` | Fixed: `make.validate_configuration` in 16.5; the actions lint is named as the `lint-actions` target of `lint-repo` |
-| IR-5 | MAJOR | Effort: the E5, E25 and E26 slices sum to 11 days, the bundle said 8 and "counted in their org epics" | `architecture.md` | Fixed: 37 + 11 = 48 for Epic 16, 11 slice days raised to the org owners, repository total 59 |
-| IR-6 | MAJOR | The NetworkPolicy had no ingress to 8081 of `iam-control` for the route-register Job pods (org strategy 3.5), so Story 16.7 could not work | `prd.md`, `epics.md` | Fixed in GW-FR-9 and Story 16.4 (task and criterion) |
-| IR-7 | MAJOR | `GATEWAY_PROXY_TRUSTED_CIDRS` was to hold the "edge pods' CIDR", which k3s does not have (per-node pod CIDR slices) | `prd.md`, `architecture.md`, `research.md`, `epics.md` | Fixed: the cluster pod CIDR as a platform-published value, NetworkPolicy as the primary guard; org finding O-6 |
-| IR-8 | MAJOR | Memory budget misread: the org 0.50 GB covers the whole api-gateway service (both workloads, 4 pods in prod), not two gateway pods | `research.md`, `prd.md`, `epics.md` | Fixed; Story 16.10 criterion records the fit or the excess; org finding O-9 |
-| IR-9 | MAJOR | Audit-lane retention Q-2 was left as a product-owner blocker on Story 16.4 | `architecture.md`, `prd.md`, `research.md`, `epics.md` | Fixed by decision D-1 below (auto-answered, overridable) |
-| IR-10 | MAJOR | Several requirements were covered only by a header claim with no criterion: GW-NFR-4 and GW-NFR-6 (16.3), GW-NFR-5 (16.2), GW-NFR-9 (16.5), GW-FR-14 (16.7), GW-FR-20, GW-NFR-7, GW-NFR-10 (16.10); success criterion SC-9 had no story | `epics.md`, `product-brief.md` | Fixed: seven criteria added; SC-9 mapped to 16.2 and org S8.8 |
-| IR-11 | MAJOR | GW-FR-7 listed "the four listener ports and 9092" (five ports, contradicting the mesh removal) and a Deployment instead of Rollouts | `prd.md` | Fixed: ports 8443, 9090, 9091, 9092; both Rollouts |
-| IR-12 | MINOR | Placement: the `AccessLogQuery` port is in the domain layer; the gate rules live in `iam_domain::kafka_topic::rules` and the topic inspector | `architecture.md` | Fixed |
-| IR-13 | MINOR | G-A2 cited FR-49 and NFR-24 of issue #8; the Loki config and ADR 0019 cite NFR-25 | `research.md` | Fixed |
-| IR-14 | MINOR | The Kubernetes client sends only `get`, `list`, `watch`; TokenReview needs a `create` POST | `architecture.md` | Fixed (noted in placement) |
-| IR-15 | MINOR | Story 16.4 org dependency "S9" is not a story id | `epics.md` | Fixed: S9.3 |
-| IR-16 | MINOR | The grace sum counts the 5 s stream jitter that already lies inside `SHUTDOWN_GRACE_PERIOD` | `architecture.md` | Accepted: conservative margin, stated in the table |
-| IR-17 | MINOR | Org NFR-29 asks for Python helpers instead of new bash helpers; the plan adds bash scripts | `architecture.md` | Accepted: NFR-29 binds bootstrap only; this repository's helpers are bash with shellcheck and Bats |
-| IR-18 | MINOR | Delivery order put 26.5 late and the 5.x stories with P2 work although org E5 is P1 | `architecture.md` | Fixed |
+| Id    | Severity | Finding                                                                                                                                                                                                                                 | Artifact                                               | Status                                                                                                                                           |
+| ----- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| IR-1  | BLOCKING | Cross-plan cycle: Story 26.5 (the gateway part of org S26.5, P0) depended on 16.5 and 16.6 (P2), while 16.5 and 16.11 depend on org S26.5                                                                                               | `epics.md`                                             | Fixed: 26.5 depends on 26.2 only and lists the 16.5 and 16.6 hardening as planned follow-ups; 16.5 sends its facts to the ADR owner as an update |
+| IR-2  | BLOCKING | Cross-plan cycle: Story 25.3 (gateway part of org S25.3, P0) depended on 16.8, which needs org S2.4; org E2 depends on E25                                                                                                              | `epics.md`                                             | Fixed: 25.3 depends on none and tests the session properties itself; 16.8 extends that test with its guard                                       |
+| IR-3  | MAJOR    | Six story headers were corrupted: the org id read "S16." and NFR ids that do not exist (GW-NFR-6.1, 5.2, 4.3, 9.5, 8.8, 10.10)                                                                                                          | `epics.md`                                             | Fixed: org ids S16.1, S16.2, S16.3, S16.5, S16.8, S16.10 restored, "Also covers" lists real ids                                                  |
+| IR-4  | MAJOR    | Gate keys `make.check_requirements` and `make.lint_actions` are not in `.claude/rust-sdlc.yml`                                                                                                                                          | `epics.md`, `architecture.md`                          | Fixed: `make.validate_configuration` in 16.5; the actions lint is named as the `lint-actions` target of `lint-repo`                              |
+| IR-5  | MAJOR    | Effort: the E5, E25 and E26 slices sum to 11 days, the bundle said 8 and "counted in their org epics"                                                                                                                                   | `architecture.md`                                      | Fixed: 37 + 11 = 48 for Epic 16, 11 slice days raised to the org owners, repository total 59                                                     |
+| IR-6  | MAJOR    | The NetworkPolicy had no ingress to 8081 of `iam-control` for the route-register Job pods (org strategy 3.5), so Story 16.7 could not work                                                                                              | `prd.md`, `epics.md`                                   | Fixed in GW-FR-9 and Story 16.4 (task and criterion)                                                                                             |
+| IR-7  | MAJOR    | `GATEWAY_PROXY_TRUSTED_CIDRS` was to hold the "edge pods' CIDR", which k3s does not have (per-node pod CIDR slices)                                                                                                                     | `prd.md`, `architecture.md`, `research.md`, `epics.md` | Fixed: the cluster pod CIDR as a platform-published value, NetworkPolicy as the primary guard; org finding O-6                                   |
+| IR-8  | MAJOR    | Memory budget misread: the org 0.50 GB covers the whole api-gateway service (both workloads, 4 pods in prod), not two gateway pods                                                                                                      | `research.md`, `prd.md`, `epics.md`                    | Fixed; Story 16.10 criterion records the fit or the excess; org finding O-9                                                                      |
+| IR-9  | MAJOR    | Audit-lane retention Q-2 was left as a product-owner blocker on Story 16.4                                                                                                                                                              | `architecture.md`, `prd.md`, `research.md`, `epics.md` | Fixed by decision D-1 below; superseded on 2026-12-07 by decision D-2 (parity decision P-D3)                                                     |
+| IR-10 | MAJOR    | Several requirements were covered only by a header claim with no criterion: GW-NFR-4 and GW-NFR-6 (16.3), GW-NFR-5 (16.2), GW-NFR-9 (16.5), GW-FR-14 (16.7), GW-FR-20, GW-NFR-7, GW-NFR-10 (16.10); success criterion SC-9 had no story | `epics.md`, `product-brief.md`                         | Fixed: seven criteria added; SC-9 mapped to 16.2 and org S8.8                                                                                    |
+| IR-11 | MAJOR    | GW-FR-7 listed "the four listener ports and 9092" (five ports, contradicting the mesh removal) and a Deployment instead of Rollouts                                                                                                     | `prd.md`                                               | Fixed: ports 8443, 9090, 9091, 9092; both Rollouts                                                                                               |
+| IR-12 | MINOR    | Placement: the `AccessLogQuery` port is in the domain layer; the gate rules live in `iam_domain::kafka_topic::rules` and the topic inspector                                                                                            | `architecture.md`                                      | Fixed                                                                                                                                            |
+| IR-13 | MINOR    | G-A2 cited FR-49 and NFR-24 of issue #8; the Loki config and ADR 0019 cite NFR-25                                                                                                                                                       | `research.md`                                          | Fixed                                                                                                                                            |
+| IR-14 | MINOR    | The Kubernetes client sends only `get`, `list`, `watch`; TokenReview needs a `create` POST                                                                                                                                              | `architecture.md`                                      | Fixed (noted in placement)                                                                                                                       |
+| IR-15 | MINOR    | Story 16.4 org dependency "S9" is not a story id                                                                                                                                                                                        | `epics.md`                                             | Fixed: S9.3                                                                                                                                      |
+| IR-16 | MINOR    | The grace sum counts the 5 s stream jitter that already lies inside `SHUTDOWN_GRACE_PERIOD`                                                                                                                                             | `architecture.md`                                      | Accepted: conservative margin, stated in the table                                                                                               |
+| IR-17 | MINOR    | Org NFR-29 asks for Python helpers instead of new bash helpers; the plan adds bash scripts                                                                                                                                              | `architecture.md`                                      | Accepted: NFR-29 binds bootstrap only; this repository's helpers are bash with shellcheck and Bats                                               |
+| IR-18 | MINOR    | Delivery order put 26.5 late and the 5.x stories with P2 work although org E5 is P1                                                                                                                                                     | `architecture.md`                                      | Fixed                                                                                                                                            |
 
 Counts: 2 BLOCKING (2 fixed), 9 MAJOR (9 fixed), 7 MINOR (5 fixed, 2 accepted). No finding is open.
 
 ## Decision recorded by this review
 
-- **D-1 (Q-2, audit-lane retention).** Auto-answered with the recommended option 1: VictoriaLogs keeps both lanes for the platform retention (3 days prod, 2 days test); the 400-day evidence of NFR-25 (issue #8) stays the PostgreSQL security audit log, as ADR 0019 already states; `ACCESS_LOG_QUERY_MAX_RANGE` is capped at `72h` prod and `48h` test; ADR 0036 records the deviation from the 400-day Loki audit lane. Why: the org strategy binds short log retention with evidence attached at fire time (FR-50, R28), and options 2 and 3 add memory or write load against R27. Overridable by the product owner until Story 16.4 merges; an override reopens the 16.4 sizing.
+- **D-1 (Q-2, audit-lane retention), superseded by D-2 below.** Auto-answered with the recommended option 1: VictoriaLogs keeps both lanes for the platform retention (3 days prod, 2 days test); the 400-day evidence of NFR-25 (issue #8) stays the PostgreSQL security audit log, as ADR 0019 already states; `ACCESS_LOG_QUERY_MAX_RANGE` is capped at `72h` prod and `48h` test; ADR 0036 records the deviation from the 400-day Loki audit lane. Why: the org strategy binds short log retention with evidence attached at fire time (FR-50, R28), and options 2 and 3 add memory or write load against R27. Overridable by the product owner until Story 16.4 merges; an override reopens the 16.4 sizing.
+- **D-2 (retention, parity decision P-D3, 2026-12-07).** Supersedes D-1. The hot store keeps 3 days in prod and 2 in test; the platform pipeline archives the access lane for 365 days and the audit lane for 400 days in Object Lock storage (org S36.15). The API answers 422 for a range older than the hot window (`ACCESS_LOG_HOT_RETENTION`), `scripts/ops/archive-fetch.sh` retrieves a record, and the audit lane reaches the archive by a scheduled daily export from the store (Q-7), because the gateway pushes it to the store and does not write it to stdout (ADR 0019). The PostgreSQL security audit chain stays the tamper-evident evidence. Reason: the owner chose parity of retention over the memory and cost of a long hot store. ADR 0036 records the deviation from the 400-day Loki audit lane for the hot store only.
+- **Q-6 (cursor).** The owner's decision OQ-3: a malformed cursor returns 400.
 
 ## Requirement coverage
 
 Every GW-FR and GW-NFR refines an existing org FR or NFR (each id checked in the org PRD) and is named by at least one story whose criteria test it.
 
-| Requirement | Stories |
-| --- | --- |
-| GW-FR-1 to GW-FR-3 | 16.1 |
-| GW-FR-4, GW-FR-8, GW-FR-9 | 16.4 |
-| GW-FR-5 | 16.2, 16.3 |
-| GW-FR-6, GW-FR-7, GW-FR-27 | 16.3 |
-| GW-FR-10 | 16.5 |
-| GW-FR-11 | 16.6 |
-| GW-FR-12 | 16.11 |
-| GW-FR-13, GW-FR-14 | 16.7 |
-| GW-FR-15 | 16.8 |
-| GW-FR-16 | 16.8, 16.10, 25.3 |
-| GW-FR-17 | 16.9 |
-| GW-FR-18, GW-FR-20 | 16.10 |
-| GW-FR-19 | 16.12 |
-| GW-FR-21 | 5.1, 5.5 |
-| GW-FR-22 | 5.2, 5.3, 5.4, 5.6 |
-| GW-FR-23 | 25.3 |
-| GW-FR-24 | 16.5, 26.1, 26.2, 26.5 |
-| GW-FR-25, GW-FR-26 | 16.13 |
-| GW-NFR-1 | 16.9 |
-| GW-NFR-2, GW-NFR-7, GW-NFR-10 | 16.10 |
-| GW-NFR-3 | 16.1 and every story that changes Rust code |
-| GW-NFR-4 | 16.3, 16.5, 16.7 |
-| GW-NFR-5 | 16.2, 16.3 |
-| GW-NFR-6 | 16.1, 16.3 |
-| GW-NFR-8 | 16.8 |
-| GW-NFR-9 | 16.5 |
-| GW-NFR-11 | 16.13 |
+| Requirement                   | Stories                                     |
+| ----------------------------- | ------------------------------------------- |
+| GW-FR-1 to GW-FR-3            | 16.1                                        |
+| GW-FR-4, GW-FR-8, GW-FR-9     | 16.4                                        |
+| GW-FR-5                       | 16.2, 16.3                                  |
+| GW-FR-6, GW-FR-7, GW-FR-27    | 16.3                                        |
+| GW-FR-10                      | 16.5                                        |
+| GW-FR-11                      | 16.6                                        |
+| GW-FR-12                      | 16.11                                       |
+| GW-FR-13, GW-FR-14            | 16.7                                        |
+| GW-FR-15                      | 16.8                                        |
+| GW-FR-16                      | 16.8, 16.10, 25.3                           |
+| GW-FR-17                      | 16.9                                        |
+| GW-FR-18, GW-FR-20            | 16.10                                       |
+| GW-FR-19                      | 16.12                                       |
+| GW-FR-21                      | 5.1, 5.5                                    |
+| GW-FR-22                      | 5.2, 5.3, 5.4, 5.6                          |
+| GW-FR-23                      | 25.3                                        |
+| GW-FR-24                      | 16.5, 26.1, 26.2, 26.5                      |
+| GW-FR-25, GW-FR-26            | 16.13                                       |
+| GW-NFR-1                      | 16.9                                        |
+| GW-NFR-2, GW-NFR-7, GW-NFR-10 | 16.10                                       |
+| GW-NFR-3                      | 16.1 and every story that changes Rust code |
+| GW-NFR-4                      | 16.3, 16.5, 16.7                            |
+| GW-NFR-5                      | 16.2, 16.3                                  |
+| GW-NFR-6                      | 16.1, 16.3                                  |
+| GW-NFR-8                      | 16.8                                        |
+| GW-NFR-9                      | 16.5                                        |
+| GW-NFR-11                     | 16.13                                       |
+| GW-FR-28                      | 16.2                                        |
+| GW-FR-29, GW-FR-30            | 16.14, 16.11                                |
+| GW-FR-31                      | 16.15, 16.4                                 |
+| GW-FR-32                      | 16.16                                       |
+| GW-FR-33                      | 16.17, 16.10                                |
+| GW-FR-34                      | 16.18, 5.4                                  |
+| GW-FR-35                      | 16.2, 16.3                                  |
+| GW-NFR-12                     | 16.14, 16.2                                 |
+| GW-NFR-13                     | 16.2, 16.14                                 |
+| GW-NFR-14                     | 16.17, 16.18                                |
 
 ## Structural checks
 
-| Check | Result |
-| --- | --- |
-| Plugin verification block (`N=29`) | silent: seven files, four PRD H2s, Tech Stack, Constraints within the limit with parts (a) then (b), 23 stories, 23 `Depends on:` lines, 23 criteria blocks, no duplicate id |
-| Each story holds Given, When and Then | yes, 72 criteria |
-| Story ids ascend; every `Depends on:` id is an earlier story | yes; the in-bundle graph is acyclic, and after IR-1 and IR-2 no P0 story waits for a P2 story |
-| Strategy consistency | direct session-mode connection to the CloudNativePG PostgreSQL 19 instance (no PgBouncer for the gateway), one KRaft broker with the explicit `single-broker` gate, VictoriaLogs and Vector, L4 TLS passthrough with PROXY v2, thin chart on `vilna-service`, Argo Rollouts, cosign and digests, promotion through `deploy/prod`: no contradiction found |
-| Effort | Epic 16 48 days against org 37 (+11, per story); slices 11 days; total 59 |
+| Check                                                        | Result                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plugin verification block (`N=29`)                           | to be re-run by the reviewer; the self-check counted seven files, four PRD H2s, Tech Stack, Constraints with parts (a) then (b), 28 stories, 28 `Depends on:` lines, 28 criteria blocks, no duplicate id                                                                                                                                                 |
+| Each story holds Given, When and Then                        | yes, 107 criteria in 28 stories (and 100 tasks)                                                                                                                                                                                                                                                                                                          |
+| Story ids ascend; every `Depends on:` id is an earlier story | yes; the in-bundle graph is acyclic, checked as a graph; the only edge that points to a later id is 16.11 to 16.14 (org S16.11 depends on org S16.14), and no P0 story waits for a P2 story                                                                                                                                                              |
+| Strategy consistency                                         | direct session-mode connection to the CloudNativePG PostgreSQL 19 instance (no PgBouncer for the gateway), one KRaft broker with the explicit `single-broker` gate, VictoriaLogs and Vector, L4 TLS passthrough with PROXY v2, thin chart on `vilna-service`, Argo Rollouts, cosign and digests, promotion through `deploy/prod`: no contradiction found |
+| Effort                                                       | Epic 16 59 days: 48 (the 13 stories 16.1 to 16.13: 4+2+3+6+6+4+6+4+3+3+2+3+2) plus 11 (16.14 4, 16.15 3, 16.16 2, 16.17 1, 16.18 1); org figure 57 (48 + 9); slices 11 days (7 + 1 + 3); total 59 + 11 = 70                                                                                                                                              |
 
 ## Open conditions (not blockers)
 
 - Protected-change requests PC-1 to PC-7 need a maintainer with the label `approved-config-change` (owner: maintainers).
 - Org prerequisites not yet merged: S7.2, S7.3, S7.6, S7.7, S7.11, S7.12, S6.1 to S6.3, S9.3, S2.4, S3.2, S3.7, the edge ADR S26.5 (owner: bootstrap-infrastructure); the dependent stories land their repository-local part first.
-- D-1 can be overridden by the product owner until Story 16.4 merges.
+- D-2 can be overridden by the product owner until Story 16.4 merges; the two extra days of Stories 16.14 and 16.15 await the owner (Q-9).
 - The memory fit (IR-8) is decided by measurement in Story 16.10 and escalated to the org plan if exceeded (owner: Story 16.10).
 - The security-sensitive code of Story 16.7 needs its own independent review before commit (owner: Story 16.7).
 
 ## Findings the org epics must change
 
-| Id | Org story | Change |
-| --- | --- | --- |
-| O-1 | S16.1 | Add the explicit `single-broker` Kafka gate level (enforce refuses RF 1 in prod); size 2 to 4 days |
-| O-2 | S16.4 | VictoriaLogs takes the Loki push but not LogQL: add the LogsQL reader and readiness check to the story, record retention decision D-1; size 3 to 6 days |
-| O-3 | S16.5, S16.6, S26.5 | PROXY v2 and certificate reload already exist: the S26.5 criterion "features E16 must add (PROXY v2, certificate reload)" becomes "verify"; S16.5 and S16.6 become verification plus hardening (trusted sources, refusal and reload-failure metrics), each +1 day; S26.5 must not wait for them; the gateway half of R25 is retired |
-| O-4 | S16.7, S7.3 | TokenReview needs one cluster-scoped rule (`create` on `tokenreviews`) as a recorded exception to "nothing cluster-wide", and the management API needs ingress from route-register Job pods; size 5 to 6 days |
-| O-5 | S16.8 | `iam-bootstrap` exits 1 on a repeat run and cannot seed principals today: idempotency and `--principal` are new code; size 3 to 4 days |
-| O-6 | S3.1 or S4.4 | Publish the cluster pod CIDR as a platform value for the gateway's PROXY trusted-source list |
-| O-7 | S25.3 | The gateway's session test is delivered in P0 without depending on S16.8 |
-| O-8 | E16 | Add S16.13 (Tilt fragment, local values, documents and model, 2 days) or move it into E10 S10.3 |
-| O-9 | S4.9, S16.10, R27 | The 0.50 GB api-gateway line must cover `iam-gateway` and `iam-control` (4 pods in prod) against ADR 0028's 2 GiB per gateway pod; recheck after the S16.10 measurement |
-| O-10 | S7.2, S7.3 | Library gaps: probe path and port overrides, exec preStop, several Service ports, a metrics port distinct from the app port, EndpointSlice read in upstream namespaces |
-| O-11 | S7.6 | `kafka-provision` has no byte-rate quota; the `iam-gateway-bootstrap` quota is lost unless added |
-| O-12 | S5.2 | Record the gateway deviation: `user.events.v1` dead letters stay in PostgreSQL, not in a DLQ topic |
-| O-13 | E5, E25, E26 | Gateway slice effort (11 days) is not in those epics' estimates |
-| O-14 | S16.12 | The gateway has no SQS queue to drain; drop that checklist item for the gateway |
+| Id   | Org story           | Change                                                                                                                                                                                                                                                                                                                              |
+| ---- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| O-1  | S16.1               | Add the explicit `single-broker` Kafka gate level (enforce refuses RF 1 in prod); size 2 to 4 days                                                                                                                                                                                                                                  |
+| O-2  | S16.4               | VictoriaLogs takes the Loki push but not LogQL: add the LogsQL reader and readiness check to the story, record retention decision D-1; size 3 to 6 days                                                                                                                                                                             |
+| O-3  | S16.5, S16.6, S26.5 | PROXY v2 and certificate reload already exist: the S26.5 criterion "features E16 must add (PROXY v2, certificate reload)" becomes "verify"; S16.5 and S16.6 become verification plus hardening (trusted sources, refusal and reload-failure metrics), each +1 day; S26.5 must not wait for them; the gateway half of R25 is retired |
+| O-4  | S16.7, S7.3         | TokenReview needs one cluster-scoped rule (`create` on `tokenreviews`) as a recorded exception to "nothing cluster-wide", and the management API needs ingress from route-register Job pods; size 5 to 6 days                                                                                                                       |
+| O-5  | S16.8               | `iam-bootstrap` exits 1 on a repeat run and cannot seed principals today: idempotency and `--principal` are new code; size 3 to 4 days                                                                                                                                                                                              |
+| O-6  | S3.1 or S4.4        | Publish the cluster pod CIDR as a platform value for the gateway's PROXY trusted-source list                                                                                                                                                                                                                                        |
+| O-7  | S25.3               | The gateway's session test is delivered in P0 without depending on S16.8                                                                                                                                                                                                                                                            |
+| O-8  | E16                 | Add S16.13 (Tilt fragment, local values, documents and model, 2 days) or move it into E10 S10.3                                                                                                                                                                                                                                     |
+| O-9  | S4.9, S16.10, R27   | The 0.50 GB api-gateway line must cover `iam-gateway` and `iam-control` (4 pods in prod) against ADR 0028's 2 GiB per gateway pod; recheck after the S16.10 measurement                                                                                                                                                             |
+| O-10 | S7.2, S7.3          | Library gaps: probe path and port overrides, exec preStop, several Service ports, a metrics port distinct from the app port, EndpointSlice read in upstream namespaces                                                                                                                                                              |
+| O-11 | S7.6                | `kafka-provision` has no byte-rate quota; the `iam-gateway-bootstrap` quota is lost unless added. Resolved by the parity amendment: the quota is kept through S7.6 (Story 16.4)                                                                                                                                                     |
+| O-12 | S5.2                | Record the gateway deviation: `user.events.v1` dead letters stay in PostgreSQL, not in a DLQ topic                                                                                                                                                                                                                                  |
+| O-13 | E5, E25, E26        | Gateway slice effort (11 days) is not in those epics' estimates                                                                                                                                                                                                                                                                     |
+| O-14 | S16.12              | The gateway has no SQS queue to drain; drop that checklist item for the gateway                                                                                                                                                                                                                                                     |
+| O-15 | S16.14              | The gateway cannot package its end-to-end suite for a deployed run (the scenarios start their own fake upstream and database): a deployed smoke, Schemathesis and a k6 smoke are used, and the Gherkin suite stays bound to layer 1. Size 4 against org 3 for the prod post-sync smoke, the probe and the nightly profile           |
+| O-16 | S16.15              | The audit lane does not reach stdout (ADR 0019), so the archive needs a scheduled export from the store (Q-7); size 3 against org 2 for the 422 answer of the API                                                                                                                                                                   |
+| O-17 | S16.14, S16.18      | Two dependencies beyond the org ones: 16.14 on 16.7 (the verify principal) and 16.18 on 16.14 (the Job image)                                                                                                                                                                                                                       |
+| O-18 | S16.17              | The edge-pod-loss drill is folded into the harness of S16.17; the org has no story for it                                                                                                                                                                                                                                           |
+
+## Parity amendment (2026-12-07)
+
+This section is the author's self-check of the amendment that follows the parity decisions P-D1 to P-D10 of the org plan. The independent review of the amended bundle was done on 2026-12-07 by a reviewer that wrote neither the bundle nor the amendment; it found one blocking item (this verdict line) and no open finding.
+
+### Findings of the self-check
+
+| Id    | Severity | Finding                                                                                                       | Artifact                                | Status                                                                                                                            |
+| ----- | -------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| IR-19 | MAJOR    | No test ran against a deployed gateway (audit row GW-P-11)                                                    | `epics.md`, `prd.md`, `architecture.md` | Fixed: three layers and the nightly profile (Stories 16.2, 16.14, 16.11), GW-FR-28 to GW-FR-30, ADR 0037                          |
+| IR-20 | MAJOR    | Decision D-1 (short retention accepted) contradicted P-D3                                                     | all files                               | Fixed: D-2; D-1 and IR-9 marked superseded; Stories 16.4 and 16.15                                                                |
+| IR-21 | MAJOR    | Org S16.14 says to package the end-to-end suite, but its scenarios start their own fake upstream and database | `epics.md`                              | Accepted deviation: a deployed REST and GraphQL smoke plus Schemathesis and a k6 smoke; the Gherkin suite stays in layer 1 (O-15) |
+| IR-22 | MAJOR    | The probe script of 16.11 and the verify image of 16.14 would each depend on the other                        | `epics.md`                              | Fixed: the read-only helper `scripts/verify/readonly.sh` lives in 16.14; 16.11 depends on 16.14 (one forward id edge, no cycle)   |
+| IR-23 | MAJOR    | The audit lane is not written to stdout (ADR 0019), so a pipeline archive would miss it                       | `architecture.md`, `research.md`        | Fixed: scheduled export from the store, decision Q-7 (G-J)                                                                        |
+| IR-24 | MINOR    | Bats mapping said 13 helm-unittest suites kept; the sum 28 holds only with 14 (14 + 8 + 3 + 1 + 2)            | `architecture.md`                       | Fixed                                                                                                                             |
+| IR-25 | MINOR    | Hook Jobs did not name the CNPG read-write service                                                            | `prd.md`, `epics.md`                    | Fixed: `-rw` in GW-FR-15, GW-FR-16 and Story 16.8 (owner decision)                                                                |
+| IR-26 | MAJOR    | Preview and pinning rows were weaker than legacy (GW-P-39, GW-P-41)                                           | `epics.md`                              | Fixed: T16.3.7, T16.3.8, T16.2.6, PC-6                                                                                            |
+
+Counts: 8 findings (6 MAJOR, 2 MINOR), 8 fixed or accepted, none open. The earlier counts (2 BLOCKING, 9 MAJOR, 7 MINOR) stay as recorded above.
+
+### Parity trace table
+
+Every row of the audit of the legacy setup maps to a story, a task or an accepted residual. Verdict of the audit: 23 better, 15 parity, 6 weaker, 1 gap. After the amendment the gap and three weaker rows are closed (GW-P-11, -33, -39, -41) and three weaker rows are accepted residuals (GW-P-26, -35, -36), recorded in GW-NFR-14 and in the availability record of org S36.44.
+
+| Row     | Legacy capability                        | Audit verdict    | Target (story, task or residual)                                                              |
+| ------- | ---------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------- |
+| GW-P-1  | Pulumi program (stub only)               | better           | Story 16.3 (chart replaces it); archive: org S0.6                                             |
+| GW-P-2  | Infra repo lint, non-blocking            | parity           | Archived with the infra repo; no task                                                         |
+| GW-P-3  | Release changelog and tag                | parity           | `release.yml` of this repository stays; no task                                               |
+| GW-P-4  | Template sync into the infra repo        | parity           | Archived; no task                                                                             |
+| GW-P-5  | Dependency updates                       | better           | Task T16.2.6 (the `github-actions` entry updates the SHA pins); org S6.7                      |
+| GW-P-6  | Static AWS keys in the dev container     | better           | Story 16.1 (no AWS in the runtime); org NFR-16                                                |
+| GW-P-7  | Committed Pulumi salt, broken target     | parity           | Archived; no task                                                                             |
+| GW-P-8  | Rolling update, drain, grace             | better           | Story 16.9; Story 16.3                                                                        |
+| GW-P-9  | Automatic rollback                       | better           | Story 16.3 criterion; Story 16.14 criterion on a red smoke after a prod sync                  |
+| GW-P-10 | Promotion with gates                     | better           | Stories 16.2, 16.3                                                                            |
+| GW-P-11 | Tests inside the delivery path           | GAP, closed      | Task T16.2.5 (layer 1), Story 16.14 (layers 2 and 3, nightly), Story 16.11 (probe)            |
+| GW-P-12 | CI quality gates                         | parity           | Story 16.2 (`make ci` unchanged)                                                              |
+| GW-P-13 | 100 % coverage, zero surviving mutants   | parity           | Story 16.2; the weekly full mutation run binds                                                |
+| GW-P-14 | Contracts, Schemathesis                  | parity           | Story 16.2; Story 16.14 runs the same flags deployed                                          |
+| GW-P-15 | Secret scan, image scan, CodeQL          | better           | Story 16.2                                                                                    |
+| GW-P-16 | Protected config and title control       | parity           | Story 16.2; PC-1 to PC-7                                                                      |
+| GW-P-17 | Manifest invariants (28 + 27 Bats tests) | better           | Story 16.3 (mapping in the lane table below)                                                  |
+| GW-P-18 | Admission control                        | better           | Story 16.2 criterion (unsigned tag rejected); org S6.4 to S6.6                                |
+| GW-P-19 | NetworkPolicy                            | better           | Story 16.4                                                                                    |
+| GW-P-20 | RBAC                                     | parity           | Story 16.7 (one added rule)                                                                   |
+| GW-P-21 | Pod hardening                            | better           | Story 16.3 criterion                                                                          |
+| GW-P-22 | Rate limiting at the gateway             | parity           | Stories 5.1, 5.5                                                                              |
+| GW-P-23 | Authn and authz                          | parity           | Story 16.7                                                                                    |
+| GW-P-24 | L7 WAF in front of the API               | parity           | Architecture, Edge (decision P-D1, org ADR-27): none before, none after; gateway limits stay  |
+| GW-P-25 | Client address by PROXY v2               | better           | Stories 16.5, 16.11                                                                           |
+| GW-P-26 | Public entry, failover, drain            | weaker, accepted | Residual P-D7; Task T16.17.2 measures edge-pod loss; ADR 0033; org S36.44                     |
+| GW-P-27 | Certificate lifecycle                    | better           | Story 16.6                                                                                    |
+| GW-P-28 | DNS ownership                            | better           | Org S3.7; no task here                                                                        |
+| GW-P-29 | Secrets handling                         | better           | Stories 16.7, 16.8                                                                            |
+| GW-P-30 | Metrics and alert rules                  | better           | Stories 16.10, 16.16                                                                          |
+| GW-P-31 | Canary analysis and SLO signals          | better           | Stories 16.3, 16.14                                                                           |
+| GW-P-32 | Alert delivery with evidence             | better           | Story 16.16                                                                                   |
+| GW-P-33 | Decision log retention                   | weaker, closed   | Story 16.15 (archive 365 and 400 days, retrieval, 422); Story 16.4                            |
+| GW-P-34 | Log shipping and query                   | parity           | Story 16.4                                                                                    |
+| GW-P-35 | Replicas, spread, autoscaling            | weaker, accepted | Stories 16.10 (measure), 16.16 (alerts), 16.17 (decision and pod loss); residual P-D7         |
+| GW-P-36 | Kafka durability                         | weaker, accepted | Stories 5.4, 16.18 (state rebuilt from PostgreSQL, quarterly); residual P-D7                  |
+| GW-P-37 | Database, session mode, backups          | better           | Stories 25.3, 16.8 (`-rw` service)                                                            |
+| GW-P-38 | Migration and bootstrap jobs             | better           | Story 16.8                                                                                    |
+| GW-P-39 | Preview of a change on a PR              | weaker, closed   | Task T16.3.7 (rendered diff, org S36.28, S36.27) and Task T16.3.8 (ephemeral k3d, org S36.32) |
+| GW-P-40 | Drift detection                          | parity           | Org S36.25 and S36.38; no task here                                                           |
+| GW-P-41 | Pinning of reusable workflows            | weaker, closed   | Task T16.2.6 and PC-6 (org S36.31)                                                            |
+| GW-P-42 | Image supply chain                       | better           | Story 16.2                                                                                    |
+| GW-P-43 | Runtime cost                             | better           | Story 16.10                                                                                   |
+| GW-P-44 | Runbooks and docs                        | parity           | Story 16.13                                                                                   |
+| GW-P-45 | Local development                        | better           | Story 16.13                                                                                   |
+
+45 rows: 45 mapped, 0 unmapped.
+
+### Test lanes: legacy lane to binding equivalent
+
+A faster subset may run on a pull request. Where it does, the last column names the full lane that binds the release. No lane is removed or weakened (GW-NFR-13).
+
+| Legacy lane                                                                | Where it ran                                                    | Binding equivalent after the migration                                                                                                                                                                                                                                | Full lane that binds                                             |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Unit and integration tests with 100 % coverage                             | `tests.yml`                                                     | `make ci` (tests with coverage) as layer 1 on the exact commit                                                                                                                                                                                                        | the same lane                                                    |
+| End-to-end Gherkin scenarios                                               | `tests.yml` (`make e2e-tests`)                                  | layer 1; the deployed smoke of layer 2 checks the same behaviours through the real edge                                                                                                                                                                               | `make ci` on the exact commit                                    |
+| `@gateway` end-to-end subset                                               | `tests.yml`                                                     | layer 1                                                                                                                                                                                                                                                               | `make e2e-tests` inside `make ci`                                |
+| Mutation testing                                                           | `tests.yml` on the diff; `scheduled.yml` full run               | layer 1 runs `mutation-tests-diff` against `HEAD~1`                                                                                                                                                                                                                   | the weekly full run of `scheduled.yml`                           |
+| Schemathesis                                                               | `contracts.yml` on the production image                         | layer 1 (`make schemathesis-validate`); layer 2 and the nightly profile run the same flags against the deployed `iam-control`, the nightly with more examples                                                                                                         | `make schemathesis-validate`                                     |
+| Smoke load test                                                            | `load-tests.yml`                                                | layer 1 (`make smoke-load-tests`); layer 2 runs the k6 smoke deployed                                                                                                                                                                                                 | `make smoke-load-tests`                                          |
+| Contract snapshots and breaking-change diff                                | `contracts.yml`, `change-control.yml`                           | layer 1                                                                                                                                                                                                                                                               | the same lane                                                    |
+| Quality gates (format, lints, complexity, architecture, dependency policy) | `quality.yml`                                                   | layer 1                                                                                                                                                                                                                                                               | the same lane                                                    |
+| Security (secret scan, image scan, CodeQL)                                 | `security.yml`, `scheduled.yml`                                 | layer 1 for the scans; CodeQL stays a required pull-request and weekly check                                                                                                                                                                                          | the same lanes                                                   |
+| Change control (protected files, title)                                    | `change-control.yml`                                            | unchanged                                                                                                                                                                                                                                                             | the same lane                                                    |
+| Repository lint and invariants                                             | `make lint-repo`, `make validate-invariants`, `make docs-check` | layer 1                                                                                                                                                                                                                                                               | the same lane                                                    |
+| `deploy-manifests.bats` (28 tests)                                         | `tests/CLI/bats`                                                | helm-unittest suites and render checks (Story 16.3): 14 kept as they are, 8 kept with new values, 3 replaced (NLB annotations, HPA, Jobs), 1 moved to the library chart, 2 dropped with the plain-YAML directory and covered by `chart-lint`; 14 + 8 + 3 + 1 + 2 = 28 | `make chart-test` and `make chart-render` inside the chart gates |
+| `deploy-platform.bats` (27 tests)                                          | `tests/CLI/bats`                                                | 8 kept as values tests, 1 handed to notification-service, 1 (the byte-rate quota) kept through org S7.6, 5 replaced by platform tests, 12 owned by the platform; 8 + 1 + 1 + 5 + 12 = 27 (Story 16.4)                                                                 | the platform test suites of org E5 and E7                        |
+| Other Bats suites                                                          | `tests/CLI/bats`                                                | unchanged; new targets and the read-only helper are added (PC-5)                                                                                                                                                                                                      | `make bats`                                                      |
+
+All 14 legacy lanes have a binding equivalent.
 
 ## Verdict
 
 Verdict: ready
+
+Independent review done on 2026-12-07: it checked the counts, the three gate layers, the parity trace and the test principal and verify image design (values-test only, a helm-unittest fails on any of it in the prod render). Q-9 (two engineer-days on 16.14 and 16.15) is deferred to the org plan as a tracked condition.
