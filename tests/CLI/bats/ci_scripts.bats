@@ -240,7 +240,7 @@ shards_of() {
   make_plan_copy
   plan EVENT_NAME=push CARGO_LINES=31
   assert_success
-  assert_output "count=31"$'\n'"$(shards_of 2)"
+  assert_output "count=31"$'\n'"$(shards_of 3)"
   run cat "${scratch}/cargo.log"
   assert_output 'mutants --workspace --list'
   assert_file_not_exists "${scratch}/diff.log"
