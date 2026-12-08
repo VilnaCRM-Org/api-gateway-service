@@ -303,8 +303,7 @@ impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for Written {
 }
 
 #[test]
-fn a_new_supergraph_without_trusted_documents_still_has_its_type_graph_read_once_off_the_request_path()
- {
+fn a_new_supergraph_without_trusted_documents_has_its_type_graph_built_off_the_request_path() {
     let (federated, _plans, _parses) = authorizer(100);
     let view = Arc::new(SwappedView::default());
     view.publish(snapshot(7, "a1", &[]));

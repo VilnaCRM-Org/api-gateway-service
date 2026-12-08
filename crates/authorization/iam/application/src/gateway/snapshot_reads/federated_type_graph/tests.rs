@@ -211,8 +211,7 @@ async fn a_parse_goes_on_when_the_reader_that_started_it_is_dropped() {
 }
 
 #[tokio::test]
-async fn a_new_supergraph_hash_does_not_evict_the_previous_graph_and_requests_of_either_never_parse_again()
- {
+async fn a_new_hash_keeps_the_previous_graph_and_requests_of_either_never_parse_again() {
     let (recorder, _guard) = LogRecorder::install();
     let cache = FederatedTypeGraphCache::new();
 
