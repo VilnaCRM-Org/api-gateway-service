@@ -70,7 +70,8 @@ impl GraphQlDocumentAnalyzer for AsyncGraphQlDocumentAnalyzer {
 }
 
 /// Whether the operation a request runs from `document` is a subscription; `false` when the text
-/// nests past [`MAX_NESTING`], does not parse or names no single operation, which stay malformed.
+/// nests past the parser bound of 64 levels, does not parse or names no single operation, which
+/// stay malformed.
 ///
 /// A federated route serves no subscription (Story 5.4 of issue #27), so it refuses one as an
 /// unknown operation also when its supergraph has no subscription root to resolve it against.
