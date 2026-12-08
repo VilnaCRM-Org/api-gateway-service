@@ -20,7 +20,7 @@ DB rule: parallel agents run only the DB-free targets `make.format` (make format
 - No new external crate in a layer: application JSON uses `async_graphql::Value`; hashing, moka caches and compression stay in infrastructure or `crates/service`; GraphQL parsing stays in application.
 - Never edit an applied migration; add one; refresh query metadata with `make.sqlx_prepare` in the story that adds a query.
 - Regenerate contract snapshots in the story that changes a route or the schema; never edit them by hand.
-- Pin the router image as `tag@sha256:digest` in compose and manifests; the router listens on loopback only, never behind a Service or a published port.
+- Pin the upstream router image as `tag@sha256:digest` in `deploy/federation-router/Dockerfile`, which compose and the manifests build; the manifests reference the built image by the release tag, pinned to its published digest at release like the service image; the router listens on loopback only, never behind a Service or a published port.
 - Federated decisions are all or nothing (403 problem+json) and fail closed (503 `iam_stale`); no database read on the gateway request path; non-federated routes get no new per-request work.
 - Every new cache is bounded; every new setting or compose variable gets a row in `docs/environment.md` in the same story.
 - Lowering the gateway's 2 GiB memory request or adding a CPU limit is escalated to the owner, never decided by a story.
