@@ -4,16 +4,17 @@
 //! return types, the possible types and the subgraphs that own each type and field, read from the
 //! `@join__graph`, `@join__type` and `@join__field` directives the IAM printer writes. Parsing the
 //! supergraph costs far more than a request may, so [`FederatedTypeGraphCache`] parses it once per
-//! supergraph hash and shares the graph through an [`Arc`]; a snapshot that keeps its supergraph
-//! keeps its graph.
+//! supergraph hash, off the request path (when a snapshot is applied, see
+//! [`FederatedRequestAuthorizer::prepare`](crate::FederatedRequestAuthorizer::prepare)), and shares
+//! the graph through an [`Arc`]; a snapshot that keeps its supergraph keeps its graph.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use iam_domain::{
-    ChunkId, GqlName, GraphQlCoordinate, GraphQlTypeGraph, InvalidSpec, PolicySnapshot,
-    PublishedSupergraph, ServiceName,
+    ChunkId, GqlName, GraphQlCoordinate, GraphQlTypeGraph, InvalidSpec, PolicySnapshot, ServiceName,
 };
+use tokio::sync::OnceCell;
 
 mod supergraph_reader;
 
@@ -152,17 +153,31 @@ impl FederatedTypeGraph {
 }
 
 /// The graph of one supergraph hash, read at most once; `None` inside when it does not parse.
-type Slot = Arc<OnceLock<Option<Arc<FederatedTypeGraph>>>>;
+type Slot = Arc<OnceCell<Option<Arc<FederatedTypeGraph>>>>;
 
-/// The type graph of the latest supergraph hash asked about.
+/// How many supergraph hashes the cache keeps: the current one and the one before it, which
+/// requests that still hold the previous snapshot ask for.
+const KEPT_HASHES: usize = 2;
+
+/// The lookups of the cache, by `outcome`: `hit` (the graph was built) or `miss` (the lookup
+/// built the graph or waited for the build that was running; NFR-18).
+const LOOKUPS_METRIC: &str = "iam_gateway_federated_type_graph_lookups_total";
+
+/// The supergraph parses of the cache, by `outcome`: `built` or `unreadable` (NFR-18).
+const BUILDS_METRIC: &str = "iam_gateway_federated_type_graph_builds_total";
+
+/// The type graphs of the latest two supergraph hashes asked about.
 ///
-/// It holds one graph: a new hash replaces it, so the cache stays as small as one supergraph.
-/// Readers of the same hash wait for the one parse and share its result; a supergraph that does
-/// not parse is logged once and reads as no graph until a new supergraph is applied, so federated
-/// requests are refused rather than authorized against another supergraph than the router's.
+/// A new hash pushes the oldest one out, and a hash asked about again becomes the latest, so the
+/// requests that still hold the previous snapshot while a new one is applied never evict the graph
+/// of the new supergraph, and the two graphs never replace each other. Readers of the same hash
+/// share the one parse, which runs on a blocking thread so that no request worker waits on it and
+/// goes on even when the request that started it is dropped; a supergraph that does not parse is
+/// logged once and reads as no graph until a new supergraph is applied, so federated requests are
+/// refused rather than authorized against another supergraph than the router's.
 #[derive(Debug, Default)]
 pub struct FederatedTypeGraphCache {
-    current: Mutex<Option<(ChunkId, Slot)>>,
+    recent: Mutex<Vec<(ChunkId, Slot)>>,
 }
 
 impl FederatedTypeGraphCache {
@@ -175,37 +190,65 @@ impl FederatedTypeGraphCache {
     /// The type graph of the supergraph of `snapshot`; `None` when the snapshot holds no
     /// supergraph or its supergraph does not make a graph.
     ///
-    /// The first read of a hash parses the supergraph, so a caller that reads it when a snapshot
-    /// is applied keeps the parse off the request path.
-    #[must_use]
-    pub fn read(&self, snapshot: &dyn PolicySnapshot) -> Option<Arc<FederatedTypeGraph>> {
+    /// A graph that was built is returned at once. The first read of a hash parses the
+    /// supergraph on a blocking thread and waits for it without holding a worker, so a caller
+    /// that reads it when a snapshot is applied keeps the parse off the request path.
+    pub async fn read(&self, snapshot: &dyn PolicySnapshot) -> Option<Arc<FederatedTypeGraph>> {
         let supergraph = snapshot.supergraph()?;
-        self.slot(&supergraph.hash)
-            .get_or_init(|| build(supergraph))
-            .clone()
+        let slot = self.slot(&supergraph.hash);
+        if let Some(built) = slot.get() {
+            looked_up("hit");
+            return built.clone();
+        }
+        looked_up("miss");
+        let source = (supergraph.hash.clone(), Arc::clone(&supergraph.text));
+        tokio::spawn(async move { slot.get_or_init(|| build(source)).await.clone() })
+            .await
+            .unwrap_or(None)
     }
 
-    /// The slot of `hash`: the current one when the hash is the same, otherwise a new empty slot
-    /// that replaces it.
+    /// The slot of `hash`, made the latest; a new empty slot when the hash is not kept, which
+    /// pushes the oldest hash out.
     fn slot(&self, hash: &ChunkId) -> Slot {
-        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((known, slot)) = current.as_ref()
-            && known == hash
-        {
-            return Arc::clone(slot);
-        }
-        let slot = Slot::default();
-        *current = Some((hash.clone(), Arc::clone(&slot)));
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = recent
+            .iter()
+            .position(|(known, _)| known == hash)
+            .map_or_else(|| (hash.clone(), Slot::default()), |at| recent.remove(at));
+        let slot = Arc::clone(&entry.1);
+        recent.insert(0, entry);
+        recent.truncate(KEPT_HASHES);
         slot
     }
 }
 
-/// The graph of `supergraph`, or `None` with a log entry when it does not make one.
-fn build(supergraph: &PublishedSupergraph) -> Option<Arc<FederatedTypeGraph>> {
-    FederatedTypeGraph::parse(supergraph.hash.clone(), &supergraph.text)
+/// The graph of the supergraph `hash` with the text `text`, parsed on a blocking thread, or
+/// `None` with a log entry when it does not make one.
+async fn build((hash, text): (ChunkId, Arc<str>)) -> Option<Arc<FederatedTypeGraph>> {
+    let parsing = hash.clone();
+    let parsed = tokio::task::spawn_blocking(move || FederatedTypeGraph::parse(parsing, &text))
+        .await
+        .ok()?;
+    let graph = parsed
         .map(Arc::new)
-        .map_err(|error| log_unreadable(&supergraph.hash, &error))
-        .ok()
+        .map_err(|error| log_unreadable(&hash, &error))
+        .ok();
+    built(if graph.is_some() {
+        "built"
+    } else {
+        "unreadable"
+    });
+    graph
+}
+
+/// The metric event of one lookup with its `outcome`.
+fn looked_up(outcome: &'static str) {
+    tracing::info!(target: "metrics", metric = LOOKUPS_METRIC, outcome);
+}
+
+/// The metric event of one parse with its `outcome`.
+fn built(outcome: &'static str) {
+    tracing::info!(target: "metrics", metric = BUILDS_METRIC, outcome);
 }
 
 /// The values are computed before the macro: an expression inside the field list is evaluated

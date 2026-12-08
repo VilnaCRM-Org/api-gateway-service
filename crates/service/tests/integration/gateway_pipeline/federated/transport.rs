@@ -110,3 +110,26 @@ async fn a_router_that_cannot_be_reached_is_502_problem_json_and_not_ready() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_router_that_accepts_the_connection_and_never_answers_is_503_problem_json_at_the_timeout()
+{
+    let silent = bound().await;
+    let gateway = gateway_over(
+        snapshot(Some(("a1", STUB_AND_IAM))),
+        forwarder_over(
+            Some(silent.local_addr().unwrap()),
+            RouterTransport::default(),
+        ),
+        ParseBudgetSettings::default(),
+    );
+    let started = tokio::time::Instant::now();
+
+    let response = send(&gateway, graphql("/graphql", Some(GOOD), QUERY)).await;
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()["retry-after"], "1");
+    assert_eq!(response.headers()["content-type"], PROBLEM);
+    assert_eq!(started.elapsed().as_secs(), 30);
+    drop(silent);
+}

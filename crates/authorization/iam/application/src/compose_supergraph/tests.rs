@@ -331,6 +331,47 @@ async fn an_unsupported_directive_is_a_composition_failure_where_it_is_used() {
 }
 
 #[tokio::test]
+async fn the_parse_failures_of_several_subgraphs_are_sorted_by_coordinate_then_code() {
+    let unsupported = "extend schema @link(url: \"https://specs.apollo.dev/federation/v2.5\", import: [\"@key\", \"@tag\"])\n\ntype Query {\n  projects: [String!]! @tag(name: \"public\")\n}\n";
+    let versions = [
+        version(
+            "alpha",
+            1,
+            SpecStatus::Active,
+            1,
+            "type Query {\n  items: [String!]!\n}\n",
+        ),
+        version("beta", 2, SpecStatus::Draft, 0, unsupported),
+    ];
+
+    let failures = failures(
+        &versions,
+        &["alpha", "beta"],
+        "beta",
+        SupergraphCandidate::Activated(version_id(2)),
+    )
+    .await;
+
+    assert_eq!(
+        failures,
+        vec![
+            failure(
+                "UNSUPPORTED_DIRECTIVE",
+                "Query.projects",
+                &["beta"],
+                "The subgraph beta uses the unsupported federation directive @tag on Query.projects.",
+            ),
+            failure(
+                "NOT_FEDERATION_V2",
+                "schema",
+                &["alpha"],
+                "The subgraph alpha must link the Federation v2 specification with @link.",
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_stored_sdl_that_does_not_parse_is_a_validation_failure() {
     let versions = [version("stub", 2, SpecStatus::Draft, 0, "type Query {")];
     let composition = composition(specs(&versions), registrations(&["stub"]));

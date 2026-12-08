@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use iam_domain::{
     ActorRef, ChangeId, ChangeStatement, DecisionEffect, EntityVersion, FederationStatement,
-    GatewayPrecondition, IamChange, IamChangeParts, IamUnitOfWork, InvalidRoutingUrl,
+    GatewayPrecondition, GuardCheck, IamChange, IamChangeParts, IamUnitOfWork, InvalidRoutingUrl,
     InvalidSubgraphPath, PolicyEpochRepository, PolicyVersion, RoutingUrl, SecurityAuditEvent,
     ServiceName, SubgraphBinding, SubgraphRegistration, SubgraphRegistrationParts,
     SubgraphRegistrationRepository, UpstreamId, UpstreamRepository, WriteMode,
@@ -74,8 +74,12 @@ pub struct SubgraphChangePorts {
 /// the service has an active GraphQL version, the supergraph is composed with the registration
 /// substituted; a composition that fails is [`IamError::CompositionFailed`] and changes nothing.
 /// It commits the registration, the new active supergraph if any and an audit record that names
-/// the service in one transaction; a change that composes a supergraph takes the next policy
-/// version and is guarded by the policy version it was composed against.
+/// the service in one transaction, which takes the next policy version and is guarded by the policy
+/// version read before the registrations and the active versions (FR-8): a concurrent activation
+/// or registration that commits after that read refuses the change as a conflict, so no
+/// registration is left out of the supergraph. A registration that sets or changes the routing URL
+/// asks the unit of work for `iam:upstream:credentials` (NFR-7), because the federation router
+/// forwards the caller's credentials to every subgraph.
 #[derive(Debug)]
 pub struct RegisterSubgraphCommandHandler {
     ports: SubgraphChangePorts,
@@ -105,6 +109,7 @@ impl RegisterSubgraphCommandHandler {
         if let Some(binding) = &binding {
             self.admit_upstream(binding, &command.service).await?;
         }
+        let locked = self.ports.policy_epochs.current().await?.version();
         let stored = self.ports.registrations.find(&command.service).await?;
         if stored
             .as_ref()
@@ -114,7 +119,9 @@ impl RegisterSubgraphCommandHandler {
         }
         let now = self.clock.now();
         let before = stored.as_ref().map(routing_summary);
-        let rebinds = changes_binding(stored.as_ref(), binding.as_ref());
+        let sets_routing_url = stored
+            .as_ref()
+            .is_none_or(|stored| stored.parts().routing_url != routing_url);
         let registration = match stored {
             Some(stored) => stored
                 .with_routing_url(routing_url, now)
@@ -135,7 +142,8 @@ impl RegisterSubgraphCommandHandler {
         let write = RegistrationWrite {
             change: RegistrationChange::Saved(registration.clone()),
             statement: FederationStatement::SaveSubgraph(registration),
-            rebinds,
+            locked,
+            sets_routing_url,
         };
         commit_change(&self.ports, command.change_id, write, audit, now).await
     }
@@ -184,14 +192,6 @@ fn unchanged(
     binding: Option<&SubgraphBinding>,
 ) -> bool {
     stored.routing_url == *routing_url && stored.binding.as_ref() == binding
-}
-
-/// Whether `binding` differs from the binding of the stored registration, if any.
-fn changes_binding(
-    stored: Option<&SubgraphRegistration>,
-    binding: Option<&SubgraphBinding>,
-) -> bool {
-    stored.and_then(|stored| stored.parts().binding.as_ref()) != binding
 }
 
 /// A registration of `service` first made at `at`.
@@ -244,17 +244,22 @@ fn invalid_routing_url(error: InvalidRoutingUrl) -> IamError {
 }
 
 /// A write of a subgraph registration: the change a composition substitutes, the statement that
-/// writes it and whether it changes the binding of the service.
+/// writes it, the policy version that guards it and whether it points the router at a new URL.
 #[derive(Debug)]
 pub(crate) struct RegistrationWrite {
     /// The registration change that the composition substitutes.
     pub(crate) change: RegistrationChange,
     /// The statement that writes the registration change.
     pub(crate) statement: FederationStatement,
-    /// Whether the binding of the service changes: a new or another binding, an unbinding or the
-    /// removal of a bound registration. The manifest of the active supergraph carries the
-    /// bindings (Story 8.4), so such a change takes the next policy version.
-    pub(crate) rebinds: bool,
+    /// The policy version read before the registrations and the active versions that the change
+    /// was decided on (FR-8). Every activation, retirement, registration and removal takes the
+    /// next policy version, so one that commits after the read refuses the change as a conflict.
+    pub(crate) locked: PolicyVersion,
+    /// Whether the change sets the routing URL of a new registration or changes the stored one:
+    /// the federation router forwards the caller's credentials to the routing URL of every
+    /// subgraph, so such a change needs `iam:upstream:credentials`, as an upstream that forwards
+    /// them to a new destination does (NFR-7).
+    pub(crate) sets_routing_url: bool,
 }
 
 /// Composes the supergraph with the registration change substituted and commits the change: the
@@ -271,13 +276,16 @@ pub(crate) async fn commit_change(
     audit: SecurityAuditEvent,
     at: SystemTime,
 ) -> Result<(), IamError> {
-    let locked = ports.policy_epochs.current().await?.version();
     let supergraph = ports
         .supergraph
         .registration_statement(&write.change, at)
         .await?;
-    let statement = (write.statement, write.rebinds);
-    let change = registration_change(change_id, statement, audit, supergraph, locked)?;
+    let change = registration_change(change_id, write.statement, audit, supergraph, write.locked)?;
+    let change = if write.sets_routing_url {
+        change.with_guard(credentials_check())
+    } else {
+        change
+    };
     ports
         .unit_of_work
         .commit(change, WriteMode::Published)
@@ -285,41 +293,46 @@ pub(crate) async fn commit_change(
     Ok(())
 }
 
-/// The change that writes `statement`: with a composed supergraph it affects decisions, is guarded
-/// by the policy version `locked` and activates the supergraph; without one it affects decisions
-/// only when it changes a binding (`rebinds`), which the manifest of the active supergraph carries.
-/// A registration bound to an upstream is first guarded by [`binding_precondition`].
+/// The change that writes `statement` and activates the composed supergraph, if any. It affects
+/// decisions and is guarded by the policy version `locked`, whether or not it composes: a
+/// registration of a service without an active version that committed without the guard would be
+/// missing from the supergraph of a concurrent first activation of the service. The manifest of
+/// the active supergraph carries the bindings, so the change also writes it. A registration bound
+/// to an upstream is first guarded by [`binding_precondition`].
 fn registration_change(
     change_id: ChangeId,
-    (statement, rebinds): (FederationStatement, bool),
+    statement: FederationStatement,
     audit: SecurityAuditEvent,
     supergraph: Option<ChangeStatement>,
     locked: PolicyVersion,
 ) -> Result<IamChange, IamError> {
-    let guard = binding_precondition(&statement);
-    let write = ChangeStatement::SaveFederation(Box::new(statement));
-    let (effect, statements) = match supergraph {
-        Some(activation) => (
-            DecisionEffect::Affected,
-            vec![
-                ChangeStatement::ExpectPolicyVersion(locked),
-                write,
-                activation,
-            ],
-        ),
-        None if rebinds => (DecisionEffect::Affected, vec![write]),
-        None => (DecisionEffect::Unaffected, vec![write]),
-    };
-    let statements = guard.into_iter().chain(statements).collect();
+    let statements = binding_precondition(&statement)
+        .into_iter()
+        .chain([
+            ChangeStatement::ExpectPolicyVersion(locked),
+            ChangeStatement::SaveFederation(Box::new(statement)),
+        ])
+        .chain(supergraph)
+        .collect();
     Ok(IamChange::new(IamChangeParts {
         change_id,
-        effect,
+        effect: DecisionEffect::Affected,
         statements,
         events: Vec::new(),
         audit,
         entity_version: EntityVersion::INITIAL,
         idempotency: None,
     })?)
+}
+
+/// The check that a change of the routing URL asks the unit of work for: `ForwardCredentialsGuard`
+/// (`iam:upstream:credentials`) and no route key, since the routing URL receives the caller's
+/// credentials as an upstream that forwards them does, while the registration names no route.
+const fn credentials_check() -> GuardCheck {
+    GuardCheck::Upstream {
+        services: Vec::new(),
+        credentials_key: true,
+    }
 }
 
 /// The condition that the unit of work checks again under the lock of the policy epoch for a

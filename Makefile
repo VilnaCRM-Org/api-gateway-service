@@ -72,7 +72,7 @@ ARCH_ARGS ?=
 DENY_ARGS ?=
 BATS_PATH ?= tests/CLI/bats
 BATS_ARGS ?=
-DOCKERFILES ?= Dockerfile
+DOCKERFILES ?= Dockerfile deploy/federation-router/Dockerfile
 IMAGE_TO_SCAN ?=
 BMALPH_PLATFORM ?= claude-code
 BMALPH_DRY_RUN ?= false
@@ -474,7 +474,7 @@ lint-shell: ## Lint shell scripts, hooks and Bats files
 	$(REQUIRE_DOCKER)
 	$(DOCKER_RUN) -v "$(CURDIR):/mnt:ro" -w /mnt $(SHELLCHECK_IMAGE) --severity=style $$(git ls-files --cached --others --exclude-standard -- '*.sh' '*.bash' '*.bats' '.githooks/*')
 
-lint-docker: ## Lint the Dockerfile
+lint-docker: ## Lint the Dockerfiles
 	$(REQUIRE_DOCKER)
 	$(DOCKER_RUN) -v "$(CURDIR):/repo:ro" -w /repo $(HADOLINT_IMAGE) hadolint --config .hadolint.yaml $(DOCKERFILES)
 

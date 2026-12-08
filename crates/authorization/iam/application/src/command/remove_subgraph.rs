@@ -38,8 +38,11 @@ impl Command for RemoveSubgraphCommand {
 /// A service without a registration is [`IamError::NotFound`]. Otherwise, when the service has an
 /// active GraphQL version, the supergraph is composed without it; a composition that fails is
 /// [`IamError::CompositionFailed`] and changes nothing. It commits the deletion, the new active
-/// supergraph if any and an audit record that names the service in one transaction; a registration
-/// removed concurrently is not found either.
+/// supergraph if any and an audit record that names the service in one transaction, which takes the
+/// next policy version and is guarded by the policy version read before the registration (FR-8): a
+/// concurrent change that commits after that read, such as a first activation that composed the
+/// removed registration, refuses the removal as a conflict. A registration removed concurrently is
+/// not found either.
 #[derive(Debug)]
 pub struct RemoveSubgraphCommandHandler {
     ports: SubgraphChangePorts,
@@ -63,6 +66,7 @@ impl RemoveSubgraphCommandHandler {
     }
 
     async fn remove(&self, command: RemoveSubgraphCommand) -> Result<(), IamError> {
+        let locked = self.ports.policy_epochs.current().await?.version();
         let stored = self
             .ports
             .registrations
@@ -84,7 +88,8 @@ impl RemoveSubgraphCommandHandler {
         let write = RegistrationWrite {
             change: RegistrationChange::Removed(command.service.clone()),
             statement: FederationStatement::RemoveSubgraph(command.service),
-            rebinds: stored.parts().binding.is_some(),
+            locked,
+            sets_routing_url: false,
         };
         commit_change(&self.ports, command.change_id, write, audit, now).await
     }

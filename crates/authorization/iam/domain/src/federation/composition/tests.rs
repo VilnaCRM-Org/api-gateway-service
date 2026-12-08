@@ -76,11 +76,21 @@ fn input(input_fields: Vec<SubgraphInputValue>) -> SubgraphType {
     }
 }
 
-fn errors_of(subgraphs: &[SubgraphSchema]) -> Vec<CompositionError> {
+/// Every error of the composition, whether or not it is an `UNDEFINED_TYPE`.
+fn all_errors_of(subgraphs: &[SubgraphSchema]) -> Vec<CompositionError> {
     SupergraphComposer::compose(subgraphs)
         .unwrap_err()
         .errors()
         .to_vec()
+}
+
+/// The errors of every rule but the reference rule, so that the fixtures of the other rules need
+/// not define every type they mention; the reference rule has its own tests.
+fn errors_of(subgraphs: &[SubgraphSchema]) -> Vec<CompositionError> {
+    all_errors_of(subgraphs)
+        .into_iter()
+        .filter(|error| error.code() != CompositionCode::UndefinedType)
+        .collect()
 }
 
 fn error(code: CompositionCode, coordinate: &str, services: &[&str]) -> CompositionError {
@@ -89,6 +99,22 @@ fn error(code: CompositionCode, coordinate: &str, services: &[&str]) -> Composit
         coordinate.to_owned(),
         services.iter().map(|&service| name(service)).collect(),
     )
+}
+
+/// The types that `project` and the shared definitions of the compose tests reference, so that
+/// the reference rule has nothing to report.
+fn referenced() -> Vec<(&'static str, SubgraphType)> {
+    ["Task", "Team", "User", "Entity", "Named"]
+        .into_iter()
+        .map(|type_name| (type_name, object(vec![field("id", "ID!", Vec::new())])))
+        .collect()
+}
+
+fn with_referenced(
+    mut types: Vec<(&'static str, SubgraphType)>,
+) -> Vec<(&'static str, SubgraphType)> {
+    types.extend(referenced());
+    types
 }
 
 fn project(name_type: &str, tasks_arguments: Vec<SubgraphInputValue>) -> SubgraphType {
@@ -116,6 +142,7 @@ fn first(default_value: Option<&str>) -> SubgraphInputValue {
 #[case::graph_name_conflict(CompositionCode::GraphNameConflict, "GRAPH_NAME_CONFLICT")]
 #[case::supergraph_too_large(CompositionCode::SupergraphTooLarge, "SUPERGRAPH_TOO_LARGE")]
 #[case::reserved_name(CompositionCode::ReservedName, "RESERVED_NAME")]
+#[case::undefined_type(CompositionCode::UndefinedType, "UNDEFINED_TYPE")]
 fn every_code_prints_as_the_code_of_the_adr(#[case] code: CompositionCode, #[case] text: &str) {
     assert_eq!(code.as_str(), text);
 }
@@ -180,6 +207,11 @@ fn every_code_prints_as_the_code_of_the_adr(#[case] code: CompositionCode, #[cas
     CompositionCode::ReservedName,
     "join__Graph",
     "The subgraphs billing, stub use the name join__Graph, which the supergraph reserves for itself."
+)]
+#[case::undefined_type(
+    CompositionCode::UndefinedType,
+    "Missing",
+    "The subgraphs billing, stub reference the type Missing, which they do not define."
 )]
 fn the_message_names_the_rule_the_coordinate_and_the_sorted_subgraphs(
     #[case] code: CompositionCode,
@@ -544,7 +576,7 @@ fn two_subgraphs_with_the_same_graph_name_are_a_graph_name_conflict() {
 fn identical_shared_definitions_in_any_order_compose_without_error() {
     let stub = schema(
         "stub",
-        vec![
+        with_referenced(vec![
             ("DateTime", SubgraphType::new(SubgraphTypeKind::Scalar)),
             (
                 "Status",
@@ -578,11 +610,11 @@ fn identical_shared_definitions_in_any_order_compose_without_error() {
                     vec![first(Some("10")), value("after", "ID", None)],
                 ),
             ),
-        ],
+        ]),
     );
     let billing = schema(
         "billing",
-        vec![
+        with_referenced(vec![
             ("DateTime", SubgraphType::new(SubgraphTypeKind::Scalar)),
             (
                 "Status",
@@ -620,17 +652,29 @@ fn identical_shared_definitions_in_any_order_compose_without_error() {
                     field("budget", "Int", Vec::new()),
                 ]),
             ),
-        ],
+        ]),
     );
     let iam = schema(
         "iam",
-        vec![(
-            "Project",
-            SubgraphType {
-                implements: vec!["Node".to_owned()],
-                ..object(vec![field("id", "ID!", Vec::new())])
-            },
-        )],
+        with_referenced(vec![
+            (
+                "Node",
+                interface(
+                    &["Entity", "Named"],
+                    vec![
+                        field("id", "ID!", Vec::new()),
+                        field("name", "String", vec![first(Some("1"))]),
+                    ],
+                ),
+            ),
+            (
+                "Project",
+                SubgraphType {
+                    implements: vec!["Node".to_owned()],
+                    ..object(vec![field("id", "ID!", Vec::new())])
+                },
+            ),
+        ]),
     );
 
     let composed = SupergraphComposer::compose(&[stub.clone(), billing.clone(), iam.clone()])
@@ -648,7 +692,7 @@ fn identical_shared_definitions_in_any_order_compose_without_error() {
 
 #[rstest]
 #[case::none(Vec::new())]
-#[case::one(vec![schema("stub", vec![("Project", project("String!", Vec::new()))])])]
+#[case::one(vec![schema("stub", with_referenced(vec![("Project", project("String!", Vec::new()))]))])]
 fn fewer_than_two_subgraphs_compose_without_error(#[case] subgraphs: Vec<SubgraphSchema>) {
     let composed = SupergraphComposer::compose(&subgraphs).expect("the subgraphs compose");
 
@@ -1409,4 +1453,149 @@ fn a_reserved_name_is_reported_once_naming_every_subgraph_that_uses_it() {
         errors_of(&[stub, billing]),
         [reserved("join__Graph", &["billing", "stub"])]
     );
+}
+
+fn undefined(coordinate: &str, services: &[&str]) -> CompositionError {
+    error(CompositionCode::UndefinedType, coordinate, services)
+}
+
+#[rstest]
+#[case::field_type(object(vec![owned("value", "Missing")]))]
+#[case::wrapped_field_type(object(vec![owned("value", "[Missing!]!")]))]
+#[case::argument_type(object(vec![field("value", "String", vec![value("of", "[Missing!]", None)])]))]
+#[case::input_field_type(input(vec![value("of", "Missing!", None)]))]
+#[case::implemented_interface(SubgraphType {
+    implements: vec!["Missing".to_owned()],
+    ..object(Vec::new())
+})]
+#[case::union_member(with_members(SubgraphTypeKind::Union, &["Missing"]))]
+fn a_reference_to_a_type_the_subgraph_does_not_define_is_undefined_type(
+    #[case] definition: SubgraphType,
+) {
+    let subgraphs = [schema("stub", vec![("Holder", definition)])];
+
+    assert_eq!(all_errors_of(&subgraphs), [undefined("Missing", &["stub"])]);
+}
+
+#[test]
+fn a_type_that_only_another_subgraph_defines_is_undefined_in_the_referencing_subgraph() {
+    let stub = schema(
+        "stub",
+        vec![("Holder", object(vec![field("of", "Task", Vec::new())]))],
+    );
+    let billing = schema(
+        "billing",
+        vec![
+            ("Holder", object(vec![field("of", "Task", Vec::new())])),
+            ("Task", object(vec![owned("id", "ID!")])),
+        ],
+    );
+    let audit = schema("audit", vec![("Other", object(vec![owned("of", "Task")]))]);
+
+    assert_eq!(
+        all_errors_of(&[stub, billing, audit]),
+        [undefined("Task", &["audit", "stub"])]
+    );
+}
+
+#[test]
+fn every_undefined_type_is_reported_once_at_its_own_name() {
+    let subgraphs = [schema(
+        "stub",
+        vec![(
+            "Holder",
+            object(vec![
+                owned("a", "Zeta"),
+                owned("b", "Alpha"),
+                owned("c", "Zeta"),
+            ]),
+        )],
+    )];
+
+    assert_eq!(
+        all_errors_of(&subgraphs),
+        [undefined("Alpha", &["stub"]), undefined("Zeta", &["stub"])]
+    );
+}
+
+#[test]
+fn defined_types_and_the_built_in_scalars_are_no_undefined_type() {
+    let subgraphs = [schema(
+        "stub",
+        vec![
+            ("Level", with_members(SubgraphTypeKind::Enum, &["LOW"])),
+            ("Date", SubgraphType::new(SubgraphTypeKind::Scalar)),
+            ("Node", interface(&[], vec![owned("id", "ID!")])),
+            (
+                "Holder",
+                SubgraphType {
+                    implements: vec!["Node".to_owned()],
+                    ..object(vec![
+                        owned("id", "ID!"),
+                        owned("count", "Int"),
+                        owned("ratio", "Float"),
+                        owned("label", "String"),
+                        owned("flag", "Boolean"),
+                        owned("level", "[Level!]"),
+                        field("since", "Date", vec![value("filter", "Filter", None)]),
+                    ])
+                },
+            ),
+            ("Filter", input(vec![value("level", "Level", None)])),
+            ("Either", with_members(SubgraphTypeKind::Union, &["Holder"])),
+        ],
+    )];
+
+    assert!(SupergraphComposer::compose(&subgraphs).is_ok());
+}
+
+#[test]
+fn a_reference_to_the_skipped_field_set_scalar_is_reserved_name_and_no_undefined_type() {
+    let subgraphs = [schema(
+        "stub",
+        vec![("Holder", object(vec![owned("x", "FieldSet")]))],
+    )];
+
+    assert_eq!(all_errors_of(&subgraphs), [reserved("FieldSet", &["stub"])]);
+}
+
+#[test]
+fn a_reference_to_a_missing_type_with_the_federation_prefix_is_undefined_type() {
+    let subgraphs = [schema(
+        "stub",
+        vec![("Holder", object(vec![owned("x", "federation__Scope")]))],
+    )];
+
+    assert_eq!(
+        all_errors_of(&subgraphs),
+        [undefined("federation__Scope", &["stub"])]
+    );
+}
+
+#[test]
+fn the_first_of_two_arguments_with_one_name_is_the_one_that_is_compared() {
+    let first = schema(
+        "stub",
+        vec![(
+            "Holder",
+            object(vec![field(
+                "items",
+                "String",
+                vec![value("first", "Int", None), value("first", "String", None)],
+            )]),
+        )],
+    );
+    let second = schema(
+        "billing",
+        vec![(
+            "Holder",
+            object(vec![field(
+                "items",
+                "String",
+                vec![value("first", "Int", None)],
+            )]),
+        )],
+    );
+
+    assert!(SupergraphComposer::compose(&[first, second]).is_ok());
 }

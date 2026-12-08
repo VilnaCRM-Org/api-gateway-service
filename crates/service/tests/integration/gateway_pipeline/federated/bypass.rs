@@ -64,6 +64,23 @@ async fn answer(
     if contains(&body, b"\"fail\"") {
         return failing_answer();
     }
+    if contains(&body, b"\"big\"") {
+        return (
+            StatusCode::OK,
+            [("content-type", "application/json")],
+            big_answer(),
+        )
+            .into_response();
+    }
+    if contains(&body, b"\"stall\"") {
+        let silence = futures_util::stream::pending::<Result<Bytes, std::convert::Infallible>>();
+        return (
+            StatusCode::OK,
+            [("content-type", "application/json")],
+            Body::from_stream(silence),
+        )
+            .into_response();
+    }
     if contains(&body, b"\"html\"") {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -83,6 +100,14 @@ async fn answer(
         SUBGRAPH_BODY,
     )
         .into_response()
+}
+
+/// A successful answer of 100 KiB, above the 64 KiB request body limit of the route.
+fn big_answer() -> String {
+    format!(
+        r#"{{"data":{{"projects":[{{"name":"{}"}}]}}}}"#,
+        "x".repeat(100 * 1_024)
+    )
 }
 
 /// Whether `needle` occurs in `haystack`.
@@ -613,8 +638,7 @@ fn refused_variables() -> [(&'static str, serde_json::Value); 11] {
     const FIRST: &str = "query Q($n: Int) { projects(first: $n) { id } }";
     const REQUIRED: &str = "query Q($n: Int!) { projects(first: $n) { id } }";
     const AFTER: &str = "query Q($a: ID) { projects(after: $a) { id } }";
-    const IN_FRAGMENT: &str =
-        "query Q($n: Int) { ...P } fragment P on Query { projects(first: $n) { id } }";
+    const IN_FRAGMENT: &str = "query Q($n: Int) { ... { projects(first: $n) { id } } }";
     [
         (FIRST, serde_json::json!({ "n": "abc" })),
         (FIRST, serde_json::json!({ "n": 1.5 })),
@@ -660,7 +684,7 @@ async fn variable_values_that_coerce_to_their_declared_types_still_bypass_the_ro
             serde_json::json!({ "n": 2, "a": 7 }),
         ),
         (
-            "query Q($n: Int) { ...P } fragment P on Query { projects(first: $n) { id } }",
+            "query Q($n: Int) { ... { projects(first: $n) { id } } }",
             serde_json::json!({ "n": 2 }),
         ),
     ];
@@ -747,6 +771,31 @@ async fn a_subgraph_answer_that_is_not_json_is_502_and_never_reaches_the_client(
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let (_status, body) = status_and_body(response).await;
     assert!(!String::from_utf8_lossy(&body).contains("stack trace"));
+}
+
+#[tokio::test]
+async fn a_successful_subgraph_answer_above_the_request_body_limit_is_relayed_byte_for_byte() {
+    let world = bypassing(DEFAULT).await;
+
+    let response = send(&world.gateway, flagged("big")).await;
+
+    assert_eq!(
+        status_and_body(response).await,
+        (StatusCode::OK, Bytes::from(big_answer()))
+    );
+    assert!(world.router.all().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subgraph_that_stalls_its_body_is_cut_off_by_the_relay_deadline_with_502() {
+    let world = bypassing(DEFAULT).await;
+    let started = tokio::time::Instant::now();
+
+    let response = send(&world.gateway, flagged("stall")).await;
+
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(started.elapsed().as_secs(), 30);
+    assert!(world.router.all().is_empty());
 }
 
 // AC3

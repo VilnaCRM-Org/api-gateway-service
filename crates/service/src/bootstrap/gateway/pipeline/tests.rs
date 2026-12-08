@@ -1,4 +1,4 @@
-use axum::http::header::HOST;
+use axum::http::header::{CONTENT_TYPE, HOST};
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
@@ -245,11 +245,38 @@ async fn an_unavailable_audit_lane_is_a_503_problem_that_asks_to_retry() {
 
 #[tokio::test]
 async fn the_response_of_the_upstream_is_the_answer_and_a_failure_is_its_problem() {
-    let relayed = answer(Ok(StatusCode::CREATED.into_response()));
-    let failed = answer(Err(ForwardError::ResponseTimeout));
+    let relayed = answer(Ok(StatusCode::CREATED.into_response()), false);
+    let failed = answer(Err(ForwardError::ResponseTimeout), false);
 
     assert_eq!(relayed.status(), StatusCode::CREATED);
     assert_eq!(failed.status(), StatusCode::GATEWAY_TIMEOUT);
+}
+
+#[tokio::test]
+async fn a_router_that_does_not_answer_in_time_is_a_503_that_asks_to_retry() {
+    for error in [ForwardError::ConnectTimeout, ForwardError::ResponseTimeout] {
+        let unavailable = answer(Err(error), true);
+
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(unavailable.headers().get(RETRY_AFTER).unwrap(), "1");
+        assert_eq!(
+            unavailable.headers().get(CONTENT_TYPE).unwrap(),
+            "application/problem+json"
+        );
+    }
+}
+
+#[test]
+fn only_a_timeout_of_the_router_changes_its_answer() {
+    for (error, status) in [
+        (ForwardError::NotSent, StatusCode::BAD_GATEWAY),
+        (ForwardError::Upstream, StatusCode::BAD_GATEWAY),
+        (ForwardError::Overloaded, StatusCode::SERVICE_UNAVAILABLE),
+        (ForwardError::BodyTooLarge, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        assert_eq!(answer(Err(error), true).status(), status, "{error:?}");
+        assert_eq!(answer(Err(error), false).status(), status, "{error:?}");
+    }
 }
 
 #[test]

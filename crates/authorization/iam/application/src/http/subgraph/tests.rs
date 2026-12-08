@@ -203,6 +203,27 @@ async fn a_registration_that_does_not_compose_is_422_with_the_broken_rules() {
 }
 
 #[tokio::test]
+async fn a_routing_url_change_without_the_credentials_key_is_403_and_a_raced_one_409() {
+    let refusals: [(Refusal, StatusCode); 2] = [
+        (|| IamError::PermissionDenied, StatusCode::FORBIDDEN),
+        (|| IamError::Conflict, StatusCode::CONFLICT),
+    ];
+    for (refusal, expected) in refusals {
+        let answers = Answers {
+            register: Err(refusal),
+            ..Answers::default()
+        };
+        let (app, _commands, queries, _asked) = app(answers);
+
+        let (status, body) = answer(app, put(SERVICE, BODY)).await;
+
+        assert_eq!(status, expected);
+        assert_eq!(body["status"], expected.as_u16());
+        assert_eq!(queries.asked().len(), 0);
+    }
+}
+
+#[tokio::test]
 async fn a_registration_removed_before_the_read_back_is_404() {
     let answers = Answers {
         read: Ok(None),

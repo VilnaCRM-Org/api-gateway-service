@@ -139,10 +139,15 @@ async fn a_refused_registration_carries_the_code_of_its_problem() {
         register: Err(|| IamError::invalid_property("routingUrl", "bad", "format")),
         ..Answers::default()
     };
+    let forbidden = Answers {
+        register: Err(|| IamError::PermissionDenied),
+        ..Answers::default()
+    };
     let bad_service = json!({ "input": { "service": "Stub", "routingUrl": ROUTING_URL } });
 
     let (composition, _asked) = run(refused, Some(principal()), REGISTER, registration()).await;
     let (violation, _asked) = run(invalid, Some(principal()), REGISTER, registration()).await;
+    let (denied, _asked) = run(forbidden, Some(principal()), REGISTER, registration()).await;
     let (service, unsent) = run(Answers::default(), Some(principal()), REGISTER, bad_service).await;
     let (anonymous, asked) = run(Answers::default(), None, REGISTER, registration()).await;
 
@@ -157,6 +162,7 @@ async fn a_refused_registration_carries_the_code_of_its_problem() {
         .unwrap();
     assert_eq!(errors[0]["code"], "KEY_MISMATCH");
     assert_eq!(error_code(&violation), Some(code("VALIDATION_FAILED")));
+    assert_eq!(error_code(&denied), Some(code("FORBIDDEN")));
     assert_eq!(error_code(&service), Some(code("VALIDATION_FAILED")));
     assert!(recorded(&unsent.registrations).is_empty());
     assert_eq!(error_code(&anonymous), Some(code("UNAUTHENTICATED")));

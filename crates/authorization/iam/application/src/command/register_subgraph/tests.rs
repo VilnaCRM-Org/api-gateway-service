@@ -3,22 +3,28 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     ActorRef, ChangeId, ChangeStatement, DecisionEffect, FederationStatement, GatewayPrecondition,
-    GraphQlSpecStatement, IamChange, IamUnitOfWork, PolicyEpochRepository, PolicyVersion,
-    ServiceName, SpecStatus, SubgraphBinding, SubgraphPath, SubgraphRegistration, UpstreamId,
-    UpstreamParts,
+    GraphQlSpecStatement, GuardCheck, IamChange, IamUnitOfWork, PolicyEpochRepository,
+    PolicyVersion, RejectedAttempt, ServiceName, SpecStatus, SubgraphBinding, SubgraphPath,
+    SubgraphRegistration, UpstreamId, UpstreamParts,
 };
 use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::clock::FixedClock;
-use test_support::federation::FakeSubgraphRegistrationRepository;
+use test_support::federation::{FakeSubgraphRegistrationRepository, LengthHasher};
 use test_support::graphql_spec::FakeGraphQlSpecRepository;
 use test_support::id::SequenceUuidGenerator;
 use test_support::policy_epoch::FakePolicyEpochRepository;
+use test_support::role::FakeRoleRepository;
 use test_support::seed::TestRng;
 use test_support::unit_of_work::FakeIamUnitOfWork;
 use test_support::upstream::{FakeUpstreamRepository, upstream};
+use test_support::user_role::FakeUserRoleRepository;
 
 use super::{RegisterSubgraphCommand, RegisterSubgraphCommandHandler, SubgraphChangePorts};
+use crate::compose_supergraph::{ComposeSupergraph, CompositionPorts};
+use crate::concurrency_fixtures::{LiveEpochs, RacingRegistrations};
 use crate::error::IamError;
+use crate::graphql::AsyncGraphQlSubgraphParser;
+use crate::rejected_attempt_fixtures::{FakeRejectedAttemptLog, guarded_reading, policy_holding};
 use crate::supergraph_fixtures::{
     IAM_SDL, STUB_KEY_MISMATCH_SDL, STUB_SDL, activated_by, composition, registration,
     registrations, routing_url, version,
@@ -116,22 +122,65 @@ impl Setup {
     }
 
     fn handler(self) -> (RegisterSubgraphCommandHandler, Arc<FakeIamUnitOfWork>) {
-        let unit_of_work: Arc<dyn IamUnitOfWork> =
-            Arc::<FakeIamUnitOfWork>::clone(&self.unit_of_work);
+        let unit_of_work = Arc::clone(&self.unit_of_work);
+        (handler_over(self.ports()), unit_of_work)
+    }
+
+    /// The ports over what the setup holds, committing to its unit of work.
+    fn ports(self) -> SubgraphChangePorts {
+        let unit_of_work: Arc<dyn IamUnitOfWork> = self.unit_of_work;
         let policy_epochs: Arc<dyn PolicyEpochRepository> = Arc::new(self.epochs);
-        let ports = SubgraphChangePorts {
+        SubgraphChangePorts {
             registrations: Arc::<FakeSubgraphRegistrationRepository>::clone(&self.registered),
             unit_of_work,
             supergraph: composition(specs(&self.versions), Arc::clone(&self.registered)),
             policy_epochs,
             upstreams: Arc::new(self.upstreams),
-        };
-        let handler = RegisterSubgraphCommandHandler::new(
-            ports,
-            Arc::new(FixedClock::at(at())),
-            Arc::new(SequenceUuidGenerator::starting_at(1)),
+        }
+    }
+
+    /// The handler over the setup whose unit of work runs the rights checks for an actor that
+    /// holds `grants`, and the buffer that receives its refusals.
+    fn guarded(self, grants: &[&str]) -> (RegisterSubgraphCommandHandler, Guarded) {
+        let attempts = Arc::new(FakeRejectedAttemptLog::new());
+        let inner = Arc::clone(&self.unit_of_work);
+        let unit_of_work = guarded_reading(
+            Arc::clone(&inner),
+            (
+                Arc::new(FakeRoleRepository::new()),
+                Arc::new(FakeUserRoleRepository::new()),
+            ),
+            &attempts,
+            at(),
+            policy_holding(USER, grants),
         );
-        (handler, self.unit_of_work)
+        let ports = SubgraphChangePorts {
+            unit_of_work,
+            ..self.ports()
+        };
+        (handler_over(ports), Guarded { inner, attempts })
+    }
+}
+
+/// What a guarded unit of work committed and refused.
+struct Guarded {
+    inner: Arc<FakeIamUnitOfWork>,
+    attempts: Arc<FakeRejectedAttemptLog>,
+}
+
+fn handler_over(ports: SubgraphChangePorts) -> RegisterSubgraphCommandHandler {
+    RegisterSubgraphCommandHandler::new(
+        ports,
+        Arc::new(FixedClock::at(at())),
+        Arc::new(SequenceUuidGenerator::starting_at(1)),
+    )
+}
+
+/// The check of a change of the routing URL: `iam:upstream:credentials` and no route key.
+fn credentials_check() -> GuardCheck {
+    GuardCheck::Upstream {
+        services: Vec::new(),
+        credentials_key: true,
     }
 }
 
@@ -175,8 +224,13 @@ async fn a_service_without_an_active_version_is_registered_without_a_composition
     handler.handle(command(&routing_url("stub"))).await.unwrap();
 
     let change = only_change(&unit_of_work);
-    assert_eq!(change.parts().effect, DecisionEffect::Unaffected);
-    assert_eq!(change.parts().statements.len(), 1);
+    assert_eq!(change.parts().effect, DecisionEffect::Affected);
+    assert_eq!(change.parts().statements.len(), 2);
+    assert_eq!(
+        change.parts().statements.first(),
+        Some(&ChangeStatement::ExpectPolicyVersion(PolicyVersion::ZERO))
+    );
+    assert_eq!(change.guard(), Some(&credentials_check()));
     let registration = saved(&change);
     assert_eq!(registration.parts().service, stub());
     assert_eq!(
@@ -403,6 +457,7 @@ async fn binding_a_stored_registration_replaces_its_binding_and_keeps_its_routin
         .unwrap();
 
     let change = only_change(&unit_of_work);
+    assert_eq!(change.guard(), None);
     let saved = saved(&change);
     assert_eq!(saved.parts().routing_url.as_str(), routing_url("stub"));
     assert_eq!(
@@ -523,7 +578,7 @@ async fn a_failing_upstream_read_is_a_storage_failure() {
 }
 
 #[tokio::test]
-async fn a_new_routing_url_with_the_same_binding_and_no_composition_affects_no_decision() {
+async fn a_new_routing_url_with_the_same_binding_and_no_composition_needs_the_credentials_key() {
     let upstreams = stored_upstreams();
     let id = upstream_named(&upstreams, "stub-upstream");
     let registered = Arc::new(FakeSubgraphRegistrationRepository::new());
@@ -541,7 +596,8 @@ async fn a_new_routing_url_with_the_same_binding_and_no_composition_affects_no_d
     handler.handle(bound(MOVED, id, None)).await.unwrap();
 
     let change = only_change(&unit_of_work);
-    assert_eq!(change.parts().effect, DecisionEffect::Unaffected);
+    assert_eq!(change.parts().effect, DecisionEffect::Affected);
+    assert_eq!(change.guard(), Some(&credentials_check()));
 }
 
 #[tokio::test]
@@ -574,4 +630,99 @@ async fn unbinding_a_registration_without_a_composition_takes_a_policy_version()
             .collect::<Vec<_>>(),
         [iam_domain::StateKey::SupergraphManifest]
     );
+}
+
+#[tokio::test]
+async fn a_change_that_commits_after_the_read_of_the_policy_version_refuses_the_registration() {
+    // A first activation of `stub` that commits between the reads of the registration, which then
+    // compose a supergraph without its new SDL: the registration may not commit after it.
+    let setup = Setup::new(&["iam"], active_stub());
+    let unit_of_work = Arc::clone(&setup.unit_of_work);
+    let registered = Arc::clone(&setup.registered);
+    let racing = Arc::new(RacingRegistrations::new(&registered, &unit_of_work));
+    let specs = specs(&setup.versions);
+    let ports = SubgraphChangePorts {
+        registrations: Arc::<RacingRegistrations>::clone(&racing),
+        policy_epochs: Arc::new(LiveEpochs::following(&unit_of_work)),
+        supergraph: Arc::new(ComposeSupergraph::new(CompositionPorts {
+            registrations: racing,
+            specs,
+            parser: Arc::new(AsyncGraphQlSubgraphParser),
+            hasher: Arc::new(LengthHasher),
+        })),
+        ..setup.ports()
+    };
+
+    let error = handler_over(ports)
+        .handle(command(&routing_url("stub")))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, IamError::Conflict), "{error:?}");
+    let committed = unit_of_work.committed();
+    assert_eq!(
+        committed.len(),
+        1,
+        "only the concurrent change: {committed:?}"
+    );
+    assert_ne!(
+        committed[0].parts().change_id,
+        ChangeId::parse(CHANGE).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_new_routing_url_by_a_holder_of_the_credentials_key_commits() {
+    let (handler, guarded) =
+        Setup::new(&["iam", "stub"], Vec::new()).guarded(&["iam:upstream:credentials"]);
+
+    handler.handle(command(MOVED)).await.unwrap();
+
+    let change = only_change(&guarded.inner);
+    assert_eq!(saved(&change).parts().routing_url.as_str(), MOVED);
+    assert_eq!(guarded.attempts.offered(), Vec::<RejectedAttempt>::new());
+}
+
+#[tokio::test]
+async fn a_new_or_changed_routing_url_without_the_credentials_key_is_refused_and_audited() {
+    for (registered, routing_url) in [
+        (&[][..], routing_url("stub")),
+        (&["stub"][..], MOVED.to_owned()),
+    ] {
+        let (handler, guarded) = Setup::new(registered, Vec::new()).guarded(&[]);
+
+        let error = handler.handle(command(&routing_url)).await.unwrap_err();
+
+        assert!(matches!(error, IamError::PermissionDenied), "{error:?}");
+        assert_eq!(guarded.inner.committed(), Vec::<IamChange>::new());
+        let offered = guarded.attempts.offered();
+        assert_eq!(offered.len(), 1, "{offered:?}");
+        assert_eq!(offered[0].reason.as_str(), "forward_credentials_forbidden");
+        assert_eq!(offered[0].action.as_str(), "subgraph.register");
+    }
+}
+
+#[tokio::test]
+async fn a_new_binding_with_the_same_routing_url_needs_no_credentials_key() {
+    let upstreams = stored_upstreams();
+    let id = upstream_named(&upstreams, "stub-upstream");
+    let (handler, guarded) = Setup::new(&["iam", "stub"], Vec::new())
+        .with_upstreams(upstreams)
+        .guarded(&[]);
+
+    handler
+        .handle(bound(&routing_url("stub"), id, None))
+        .await
+        .unwrap();
+
+    let change = only_change(&guarded.inner);
+    assert_eq!(
+        saved(&change)
+            .parts()
+            .binding
+            .as_ref()
+            .map(|binding| binding.upstream_id),
+        Some(id)
+    );
+    assert_eq!(guarded.attempts.offered(), Vec::<RejectedAttempt>::new());
 }

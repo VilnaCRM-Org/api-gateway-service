@@ -15,7 +15,9 @@
 //! path; each representation has its own strong `ETag`, and a request receives the one that
 //! [`encoding::negotiate`] picks from its `Accept-Encoding`, with `Vary: Accept-Encoding`
 //! (Story 2.8). Every compression is counted by [`DocsCatalog::compressions`] and the metric
-//! [`COMPRESSIONS_METRIC`], so that a request is seen to compress nothing.
+//! [`COMPRESSIONS_METRIC`], so that a request is seen to compress nothing. Every build counts in
+//! [`BUILDS_METRIC`], the bytes the set holds are the gauge [`BYTES_METRIC`] and a document above
+//! the cap counts in [`UNAVAILABLE_METRIC`], and its log line names the host (NFR-18).
 
 pub mod encoding;
 pub mod viewer;
@@ -61,6 +63,18 @@ pub const TYPE_DOCS_UNAVAILABLE: &str = "/problems/docs_unavailable";
 
 /// The counter of the encodings the prebuild compressed: one per stored gzip or br encoding.
 pub const COMPRESSIONS_METRIC: &str = "gateway_docs_compressions_total";
+
+/// The counter of the builds of the prebuilt set: one per change of the published documents or of
+/// the route table (NFR-18).
+pub const BUILDS_METRIC: &str = "gateway_docs_builds_total";
+
+/// The gauge of the bytes the prebuilt set holds, every encoding of every document included
+/// (NFR-18).
+pub const BYTES_METRIC: &str = "gateway_docs_bytes";
+
+/// The counter of the documents that were built but are not served because they are above the size
+/// cap, by `host`.
+pub const UNAVAILABLE_METRIC: &str = "gateway_docs_unavailable_total";
 
 /// The name of the task that prebuilds the documents.
 pub const PREBUILD_TASK: &str = "gateway-docs-prebuild";
@@ -121,6 +135,15 @@ struct Ready {
 }
 
 impl Ready {
+    /// The bytes of the document as built and of its stored encodings.
+    fn bytes(&self) -> usize {
+        [Some(&self.identity), self.gzip.as_ref(), self.br.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|representation| representation.body.len())
+            .sum()
+    }
+
     /// The stored representation of `encoding` and its encoding; the document as built when that
     /// encoding is not stored.
     fn representation(&self, encoding: Encoding) -> (&Representation, Encoding) {
@@ -149,6 +172,40 @@ enum Prebuilt {
 struct Built {
     key: BuildKey,
     hosts: Vec<(RouteHost, Prebuilt)>,
+}
+
+impl Built {
+    /// The bytes of every representation of every document that can be served.
+    fn bytes(&self) -> usize {
+        self.hosts
+            .iter()
+            .map(|(_host, prebuilt)| match prebuilt {
+                Prebuilt::Ready(ready) => ready.bytes(),
+                Prebuilt::Unavailable => 0,
+            })
+            .sum()
+    }
+}
+
+/// The metric events of one build: the counter and the gauge of the bytes now held.
+fn emit_built(bytes: usize) {
+    emit_build();
+    emit_bytes(bytes);
+}
+
+fn emit_build() {
+    tracing::info!(
+        metric = BUILDS_METRIC,
+        "the merged OpenAPI documents were built"
+    );
+}
+
+fn emit_bytes(bytes: usize) {
+    tracing::info!(
+        metric = BYTES_METRIC,
+        bytes,
+        "the merged OpenAPI documents weigh this many bytes"
+    );
 }
 
 /// The prebuilt merged documents of the docs hosts.
@@ -225,8 +282,11 @@ impl DocsCatalog {
             .iter()
             .map(|host| (host.clone(), self.build(snapshot, host, &documents)))
             .collect();
-        self.built.store(Some(Arc::new(Built { key, hosts })));
+        let built = Built { key, hosts };
+        let bytes = built.bytes();
+        self.built.store(Some(Arc::new(built)));
         self.builds.fetch_add(1, Ordering::AcqRel);
+        emit_built(bytes);
         true
     }
 
@@ -253,7 +313,7 @@ impl DocsCatalog {
         ready.map_or_else(
             || {
                 tracing::error!(
-                    metric = "gateway_docs_unavailable",
+                    metric = UNAVAILABLE_METRIC,
                     host = %host,
                     max_bytes = self.max_bytes,
                     "the merged OpenAPI document is above the size cap and is not served"

@@ -92,6 +92,20 @@ fn emit_every_metric() {
         "an encoding was compressed"
     );
     tracing::info!(
+        metric = "gateway_docs_builds_total",
+        "the documents were built"
+    );
+    tracing::info!(
+        metric = "gateway_docs_bytes",
+        bytes = 2048_usize,
+        "the documents weigh"
+    );
+    tracing::error!(
+        metric = "gateway_docs_unavailable_total",
+        host = "docs.example.com",
+        "above the cap"
+    );
+    tracing::info!(
         metric = "iam_gateway_supergraph_file_writes_total",
         outcome = "written",
         "the supergraph file was written"
@@ -103,6 +117,8 @@ fn emit_every_metric() {
     );
     tracing::info!(target: "metrics", metric = "iam_gateway_federated_plan_cache_lookups_total", outcome = "hit");
     tracing::info!(target: "metrics", metric = "iam_gateway_federated_plan_cache_evictions_total");
+    tracing::info!(target: "metrics", metric = "iam_gateway_federated_type_graph_lookups_total", outcome = "miss");
+    tracing::info!(target: "metrics", metric = "iam_gateway_federated_type_graph_builds_total", outcome = "built");
     tracing::info!(target: "metrics", metric = "iam_gateway_federated_requests_total", path = "bypass");
     tracing::debug!(target: "metrics", metric = "outbox_oldest_unpublished_seconds", seconds = 1.5_f64);
     tracing::debug!(target: "metrics", metric = "relay_published_offset", offset = 41_i64);
@@ -152,7 +168,7 @@ fn emit_every_metric() {
 }
 
 /// The line of the text that each metric must hold after [`emit_every_metric`].
-const EXPECTED: [&str; 33] = [
+const EXPECTED: [&str; 38] = [
     "gateway_residence_seconds_count 1",
     "gateway_decisions_total{reason=\"allowed\"} 1",
     "policy_applied_version 12",
@@ -172,10 +188,15 @@ const EXPECTED: [&str; 33] = [
     "upstream_rtt_seconds_count{zone=\"zone-a\"} 1",
     "upstream_cross_zone_ratio 0.5",
     "gateway_docs_compressions_total 1",
+    "gateway_docs_builds_total 1",
+    "gateway_docs_bytes 2048",
+    "gateway_docs_unavailable_total 1",
     "iam_gateway_supergraph_file_writes_total{outcome=\"written\"} 1",
     "iam_gateway_supergraph_info{hash=\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"} 1",
     "iam_gateway_federated_plan_cache_lookups_total{outcome=\"hit\"} 1",
     "iam_gateway_federated_plan_cache_evictions_total 1",
+    "iam_gateway_federated_type_graph_lookups_total{outcome=\"miss\"} 1",
+    "iam_gateway_federated_type_graph_builds_total{outcome=\"built\"} 1",
     "iam_gateway_federated_requests_total{path=\"bypass\"} 1",
     "outbox_oldest_unpublished_seconds 1.5",
     "relay_published_offset 41",

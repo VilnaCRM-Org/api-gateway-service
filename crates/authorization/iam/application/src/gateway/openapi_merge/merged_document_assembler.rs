@@ -34,6 +34,9 @@ const OPERATION_METHODS: [(&str, HttpMethod); 7] = [
     ("options", HttpMethod::Options),
 ];
 
+/// The start of a reference to a reusable path item.
+const PATH_ITEMS_POINTER: &str = "#/components/pathItems/";
+
 /// A JSON object of the document.
 type Object = IndexMap<Name, Value>;
 
@@ -95,8 +98,10 @@ pub struct MergedDocument {
 /// Assembles the merged `OpenAPI` document of one docs host.
 ///
 /// Each service document is normalised to 3.1 and has its components prefixed. An operation is
-/// included when the route coverage says a route of its service on the host exposes it; a service
-/// without an included operation contributes nothing. Each included operation carries only its
+/// included when the route coverage says a route of its service on the host exposes it; a path item
+/// given as a local `$ref` to `#/components/pathItems/{name}` is resolved first, and a reference
+/// that cannot be resolved leaves out the operations it stood for and is reported with the
+/// service's unresolved references; a service without an included operation contributes nothing. Each included operation carries only its
 /// service's tag and the security of its route, and inherits the parameters of its path item; the
 /// services' own `info`, `servers`, `tags`, `security` and security schemes are dropped for the
 /// host's own. Operations of different services on the same path share one path item; when two
@@ -104,7 +109,7 @@ pub struct MergedDocument {
 /// operation loses its own `servers` and `callbacks`. A service
 /// contributes only the components its included operations reach, transitively, of the kinds
 /// `schemas`, `responses`, `parameters`, `examples`, `requestBodies`, `headers` and `links`; its
-/// `callbacks`, `pathItems` and unknown kinds, which could describe operations no route exposes, are
+/// `callbacks`, `pathItems` (resolved into the paths that name them) and unknown kinds, which could describe operations no route exposes, are
 /// dropped, as is a root `webhooks`. The services are taken in the order given, so the document is
 /// deterministic for a deterministic input.
 #[derive(Debug, Clone)]
@@ -165,10 +170,22 @@ impl Parts {
         let Value::Object(mut root) = prefixed.document else {
             return;
         };
-        let operations = covered_operations(&service, root.shift_remove("paths"), coverage);
+        let mut unresolved = prefixed.unresolved_references;
+        let mut dropped = BTreeSet::new();
+        let operations = covered_operations(
+            &service,
+            root.shift_remove("paths"),
+            &PathItems(path_items(&root)),
+            coverage,
+            &mut dropped,
+        );
         if operations.is_empty() {
+            if !dropped.is_empty() {
+                self.unresolved_references.insert(service, dropped);
+            }
             return;
         }
+        unresolved.extend(dropped);
         let included: Vec<(Name, Name, Value)> = operations
             .into_iter()
             .filter(|(path, method, _)| !self.has_operation(path, method))
@@ -186,9 +203,8 @@ impl Parts {
                 .insert(method, operation);
         }
         self.tags.push(object([("name", text(service.as_str()))]));
-        if !prefixed.unresolved_references.is_empty() {
-            self.unresolved_references
-                .insert(service, prefixed.unresolved_references);
+        if !unresolved.is_empty() {
+            self.unresolved_references.insert(service, unresolved);
         }
     }
 
@@ -238,11 +254,53 @@ impl Parts {
     }
 }
 
-/// The covered operations of a service's `paths`, as path, method member and completed operation.
+/// The reusable path items of a service document, `components.pathItems`, by their prefixed name.
+struct PathItems<'a>(Option<&'a Object>);
+
+/// The `components.pathItems` of a service document.
+fn path_items(root: &Object) -> Option<&Object> {
+    match root.get("components") {
+        Some(Value::Object(components)) => match components.get("pathItems") {
+            Some(Value::Object(items)) => Some(items),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl PathItems<'_> {
+    /// The path item with its local `$ref` to `#/components/pathItems/{name}` resolved, through
+    /// as many references as the path items chain; a sibling member of the reference overrides the
+    /// member of the target. A reference that leads nowhere, because it is external, names no path
+    /// item or runs in a circle, is recorded in `dropped` and the path item keeps only its other
+    /// members.
+    fn resolve(&self, mut item: Object, dropped: &mut BTreeSet<String>) -> Object {
+        let mut followed = BTreeSet::new();
+        while let Some(Value::String(reference)) = item.shift_remove("$ref") {
+            let target = reference
+                .strip_prefix(PATH_ITEMS_POINTER)
+                .and_then(|name| self.0?.get(name));
+            let Some(Value::Object(target)) = target.filter(|_| followed.insert(reference.clone()))
+            else {
+                dropped.insert(reference);
+                break;
+            };
+            let mut resolved = target.clone();
+            resolved.extend(item);
+            item = resolved;
+        }
+        item
+    }
+}
+
+/// The covered operations of a service's `paths`, as path, method member and completed operation;
+/// the references of the path items that cannot be resolved are added to `dropped`.
 fn covered_operations<C>(
     service: &ServiceName,
     paths: Option<Value>,
+    path_items: &PathItems<'_>,
     coverage: &C,
+    dropped: &mut BTreeSet<String>,
 ) -> Vec<(Name, Name, Value)>
 where
     C: RouteCoverage + ?Sized,
@@ -252,7 +310,13 @@ where
     };
     paths
         .into_iter()
-        .flat_map(|(path, item)| covered_path_operations(service, &path, item, coverage))
+        .flat_map(|(path, item)| {
+            let Value::Object(item) = item else {
+                return Vec::new();
+            };
+            let item = path_items.resolve(item, dropped);
+            covered_path_operations(service, &path, item, coverage)
+        })
         .collect()
 }
 
@@ -260,15 +324,12 @@ where
 fn covered_path_operations<C>(
     service: &ServiceName,
     path: &Name,
-    item: Value,
+    mut item: Object,
     coverage: &C,
 ) -> Vec<(Name, Name, Value)>
 where
     C: RouteCoverage + ?Sized,
 {
-    let Value::Object(mut item) = item else {
-        return Vec::new();
-    };
     let shared = match item.shift_remove("parameters") {
         Some(Value::List(parameters)) => parameters,
         _ => Vec::new(),

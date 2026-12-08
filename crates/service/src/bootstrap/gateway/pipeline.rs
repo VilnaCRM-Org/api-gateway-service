@@ -846,13 +846,11 @@ impl Pipeline {
         subgraph: Option<ServiceName>,
     ) -> Response {
         let coding = EdgeCompression::coding(target.federated(), request.headers());
-        let masking = subgraph.map(|subgraph| bypass::Masking {
-            subgraph,
-            limit: target.body_limit(),
-        });
+        let masking = subgraph.map(bypass::Masking::new);
         bypass::count(&target);
+        let via_router = target.via_router();
         let forwarded = self.forwarder.forward(target, request).await;
-        let response = answer(bypass::answered(masking, forwarded).await);
+        let response = answer(bypass::answered(masking, forwarded).await, via_router);
         self.compression.apply(coding, response).await
     }
 }
@@ -937,8 +935,33 @@ const fn permitted(authorization: Authorization) -> Result<(), Refusal> {
 }
 
 /// The answer of the gateway: the response of the upstream, or the failure of the forwarder.
-fn answer(forwarded: Result<Response, ForwardError>) -> Response {
-    forwarded.unwrap_or_else(failure)
+///
+/// `via_router` is whether the request went to the local router: a router that does not answer in
+/// time is unavailable (503), not a slow upstream (504) (NFR-19).
+fn answer(forwarded: Result<Response, ForwardError>, via_router: bool) -> Response {
+    forwarded.unwrap_or_else(|error| {
+        let timed_out = matches!(
+            error,
+            ForwardError::ConnectTimeout | ForwardError::ResponseTimeout
+        );
+        if via_router && timed_out {
+            router_unavailable()
+        } else {
+            failure(error)
+        }
+    })
+}
+
+/// The answer when the router accepts no connection or sends no answer within the timeout of the
+/// route: 503 with a retry hint, like any other unavailable dependency.
+fn router_unavailable() -> Response {
+    let mut response = Problem::new(StatusCode::SERVICE_UNAVAILABLE)
+        .with_detail("The router did not answer in time.")
+        .into_response();
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from_static("1"));
+    response
 }
 
 /// The router of the public listener: every request goes through the [`Pipeline`].

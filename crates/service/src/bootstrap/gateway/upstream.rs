@@ -57,8 +57,10 @@
 //!
 //! What it adds in Story 5.7 of issue #27:
 //!
-//! - [`HyperUpstreamForwarder::router_ready`] asks the router for its readiness over the same
-//!   pooled HTTP/1.1 client, for the readiness of the pod.
+//! - [`HyperUpstreamForwarder::router_ready`] asks the router for its readiness over a
+//!   pooled HTTP/1.1 client of its own (always HTTP/1.1, whatever `GATEWAY_ROUTER_PROTOCOL` says,
+//!   with its own connect timeout and no idle limit, so not the pool of the federated requests),
+//!   for the readiness of the pod.
 //!
 //! What it adds in Story 11.1 (FR-61):
 //!
@@ -417,7 +419,7 @@ impl HyperUpstreamForwarder {
     }
 
     /// Whether the router of `GATEWAY_ROUTER_URL` answers `GET path` with a 2xx status, asked over
-    /// the pooled HTTP/1.1 client of the federated routes; `false` without a router, when the
+    /// a pooled HTTP/1.1 client of its own, separate from the pool of the federated routes; `false` without a router, when the
     /// request cannot be sent or when any other status comes back (Story 5.7 of issue #27).
     pub async fn router_ready(&self, path: &PathAndQuery) -> bool {
         readiness::router_ready(self, path).await

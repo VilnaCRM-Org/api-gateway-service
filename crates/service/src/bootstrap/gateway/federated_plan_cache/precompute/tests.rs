@@ -303,6 +303,33 @@ impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for Written {
 }
 
 #[test]
+fn a_new_supergraph_without_trusted_documents_still_has_its_type_graph_read_once_off_the_request_path()
+ {
+    let (federated, _plans, _parses) = authorizer(100);
+    let view = Arc::new(SwappedView::default());
+    view.publish(snapshot(7, "a1", &[]));
+    let (_stop, stopping) = running();
+    let run_view = Arc::clone(&view);
+
+    let (refreshed, log) = logged(async move {
+        let mut precompute = PlanPrecompute::new(federated, 100);
+        let first = precompute.refresh(run_view.as_ref(), &stopping).await;
+        let again = precompute.refresh(run_view.as_ref(), &stopping).await;
+        assert_eq!(again, Refresh::Unchanged);
+        first
+    });
+
+    assert_eq!(refreshed, planned(0, 0, 0, 0));
+    assert_eq!(
+        log.matches("iam_gateway_federated_type_graph_builds_total")
+            .count(),
+        1,
+        "{log}"
+    );
+    assert!(log.contains("built"), "{log}");
+}
+
+#[test]
 fn more_documents_than_the_capacity_insert_at_most_the_capacity_and_one_entry_names_the_skipped() {
     let (federated, plans, _parses) = authorizer(2);
     let mut precompute = PlanPrecompute::new(federated, 2);

@@ -179,6 +179,8 @@ fn billing_subgraph() -> SubgraphSchema {
                     "Owner",
                     with_members(SubgraphTypeKind::Union, &["User", "Team"]),
                 ),
+                ("Team", entity("id", true, vec![owned("id", "ID!")])),
+                ("User", entity("id", true, vec![owned("id", "ID!")])),
                 (
                     "Filter",
                     input(vec![
@@ -232,6 +234,8 @@ fn shared_stub_subgraph() -> SubgraphSchema {
                 "Owner",
                 with_members(SubgraphTypeKind::Union, &["Team", "User"]),
             ),
+            ("Team", entity("id", true, vec![owned("id", "ID!")])),
+            ("User", entity("id", true, vec![owned("id", "ID!")])),
             (
                 "Filter",
                 input(vec![

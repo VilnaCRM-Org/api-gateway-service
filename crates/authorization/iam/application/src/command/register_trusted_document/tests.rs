@@ -5,7 +5,8 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     ActorRef, ChangeId, ChangeStatement, ContentHasher as _, DecisionEffect, DocumentHash,
-    FederationStatement, IamUnitOfWork, TrustedDocumentRepository, WriteMode,
+    FederationStatement, IamUnitOfWork, PolicyEpochRepository, PolicyVersion,
+    TrustedDocumentRepository, WriteMode,
 };
 use rstest::rstest;
 use shared_application::http::Violation;
@@ -13,6 +14,7 @@ use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::clock::FixedClock;
 use test_support::federation::LengthHasher;
 use test_support::id::SequenceUuidGenerator;
+use test_support::policy_epoch::FakePolicyEpochRepository;
 use test_support::trusted_document::{FakeTrustedDocumentRepository, trusted_document};
 use test_support::unit_of_work::FakeIamUnitOfWork;
 
@@ -20,6 +22,7 @@ use super::{
     MAX_TRUSTED_DOCUMENTS, RegisterTrustedDocumentCommand, RegisterTrustedDocumentCommandHandler,
     TrustedDocumentChecks,
 };
+use crate::concurrency_fixtures::LiveEpochs;
 use crate::error::IamError;
 use crate::graphql::AsyncGraphQlDocumentAnalyzer;
 
@@ -59,6 +62,16 @@ fn handler(
     repository: FakeTrustedDocumentRepository,
     unit_of_work: &Arc<FakeIamUnitOfWork>,
 ) -> RegisterTrustedDocumentCommandHandler {
+    let epochs = LiveEpochs::following(unit_of_work);
+    handler_reading(repository, unit_of_work, Arc::new(epochs))
+}
+
+/// [`handler`] that reads the policy epoch from `policy_epochs`.
+fn handler_reading(
+    repository: FakeTrustedDocumentRepository,
+    unit_of_work: &Arc<FakeIamUnitOfWork>,
+    policy_epochs: Arc<dyn PolicyEpochRepository>,
+) -> RegisterTrustedDocumentCommandHandler {
     let documents: Arc<dyn TrustedDocumentRepository> = Arc::new(repository);
     let unit_of_work: Arc<dyn IamUnitOfWork> = Arc::<FakeIamUnitOfWork>::clone(unit_of_work);
     RegisterTrustedDocumentCommandHandler::new(
@@ -67,6 +80,7 @@ fn handler(
         TrustedDocumentChecks {
             hasher: Arc::new(LengthHasher),
             analyzer: Arc::new(AsyncGraphQlDocumentAnalyzer),
+            policy_epochs,
         },
         Arc::new(FixedClock::at(at())),
         Arc::new(SequenceUuidGenerator::starting_at(1)),
@@ -110,8 +124,12 @@ async fn a_new_document_commits_its_insert_and_an_audit_record_that_names_the_ha
     assert_eq!(parts.change_id, ChangeId::parse(CHANGE).unwrap());
     assert_eq!(parts.effect, DecisionEffect::Affected);
     assert_eq!(parts.events.len(), 0);
-    let [ChangeStatement::SaveFederation(statement)] = parts.statements.as_slice() else {
-        panic!("one federation statement: {:?}", parts.statements);
+    let [
+        ChangeStatement::ExpectPolicyVersion(PolicyVersion::ZERO),
+        ChangeStatement::SaveFederation(statement),
+    ] = parts.statements.as_slice()
+    else {
+        panic!("a guarded federation statement: {:?}", parts.statements);
     };
     let FederationStatement::SaveTrustedDocument(document) = statement.as_ref() else {
         panic!("a trusted document: {statement:?}");
@@ -240,6 +258,48 @@ async fn a_storage_failure_is_a_storage_error() {
         .await;
 
     assert!(matches!(outcome, Err(IamError::Storage(_))));
+}
+
+#[tokio::test]
+async fn a_registration_that_commits_after_the_count_refuses_the_last_document_below_the_limit() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let racing = Arc::new(LiveEpochs::racing(&unit_of_work));
+
+    let outcome = handler_reading(
+        FakeTrustedDocumentRepository::new().counting(MAX_TRUSTED_DOCUMENTS - 1),
+        &unit_of_work,
+        racing,
+    )
+    .handle(valid())
+    .await;
+
+    assert!(matches!(outcome, Err(IamError::Conflict)), "{outcome:?}");
+    let committed = unit_of_work.committed();
+    assert_eq!(
+        committed.len(),
+        1,
+        "only the concurrent change: {committed:?}"
+    );
+    assert_ne!(
+        committed[0].parts().change_id,
+        ChangeId::parse(CHANGE).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_failing_policy_epoch_read_is_a_storage_error() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+
+    let outcome = handler_reading(
+        FakeTrustedDocumentRepository::new(),
+        &unit_of_work,
+        Arc::new(FakePolicyEpochRepository::failing()),
+    )
+    .handle(valid())
+    .await;
+
+    assert!(matches!(outcome, Err(IamError::Storage(_))), "{outcome:?}");
+    assert_eq!(unit_of_work.committed().len(), 0);
 }
 
 #[tokio::test]

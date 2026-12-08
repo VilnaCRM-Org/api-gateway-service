@@ -7,7 +7,9 @@
 //! [`MASKED_MESSAGE`], `extensions.service` names the subgraph, and `path`, `locations`, the other
 //! members of `extensions` (`code` first among them) and `data` are kept.
 //!
-//! The answer is read whole, up to the body limit of the route, before the edge compression. A
+//! The answer is read whole, up to [`RESPONSE_LIMIT`] (32 MiB, the bound NFR-11 puts on a merged
+//! document, and independent of the request body limit of the route, which is 64 KiB by default
+//! and would refuse an ordinary answer), before the edge compression. A
 //! body that holds neither the key `"errors"` nor a `\u` escape (with which a key could spell
 //! `errors` otherwise) has no error to mask and is relayed as it came, without being parsed; any
 //! other body is parsed, and re-written only when it has an `errors` member.
@@ -15,7 +17,7 @@
 //! The masking fails safe: an answer it cannot inspect is never relayed, because it may carry the
 //! very text the router would hide. A body that is not `application/json` or
 //! `application/graphql-response+json`, that carries a `Content-Encoding` (the subgraph was asked
-//! for `identity`), that is longer than the limit or that fails to read, and a body that may hold
+//! for `identity`), that is longer than [`RESPONSE_LIMIT`] or that fails to read, and a body that may hold
 //! errors but is not a GraphQL response object, are answered 502 like an upstream that failed.
 
 use axum::body::{Body, Bytes, to_bytes};
@@ -31,12 +33,26 @@ pub(in super::super) const MASKED_MESSAGE: &str = "Unexpected error";
 /// The media types of a GraphQL response the masking can read.
 const JSON_TYPES: [&str; 2] = ["application/json", "application/graphql-response+json"];
 
-/// What the masking of one bypassed answer needs: the subgraph it came from and the body limit of
-/// the route.
+/// The longest answer of a subgraph the masking reads: 32 MiB, as the bound of a merged document
+/// (NFR-11). It bounds a response, so it does not follow the request body limit of the route.
+pub(in super::super) const RESPONSE_LIMIT: usize = 32 * 1024 * 1024;
+
+/// What the masking of one bypassed answer needs: the subgraph it came from and the longest answer
+/// it reads.
 #[derive(Debug, Clone)]
 pub(in super::super) struct Masking {
     pub(in super::super) subgraph: ServiceName,
-    pub(in super::super) limit: u64,
+    pub(in super::super) limit: usize,
+}
+
+impl Masking {
+    /// The masking of the answers of `subgraph`, bounded by [`RESPONSE_LIMIT`].
+    pub(in super::super) const fn new(subgraph: ServiceName) -> Self {
+        Self {
+            subgraph,
+            limit: RESPONSE_LIMIT,
+        }
+    }
 }
 
 /// The answer of the subgraph with its error messages masked, or [`ForwardError::Upstream`] (502)
@@ -44,7 +60,7 @@ pub(in super::super) struct Masking {
 ///
 /// # Errors
 ///
-/// [`ForwardError::Upstream`] for a body that is not JSON, is encoded, is above the limit, fails
+/// [`ForwardError::Upstream`] for a body that is not JSON, is encoded, is above [`RESPONSE_LIMIT`], fails
 /// to read or may hold errors without being a GraphQL response object.
 pub(in super::super) async fn mask(
     masking: &Masking,
@@ -54,8 +70,7 @@ pub(in super::super) async fn mask(
     if !readable(&parts.headers) {
         return Err(ForwardError::Upstream);
     }
-    let limit = usize::try_from(masking.limit).unwrap_or(usize::MAX);
-    let bytes = to_bytes(body, limit)
+    let bytes = to_bytes(body, masking.limit)
         .await
         .map_err(|_unreadable| ForwardError::Upstream)?;
     let bytes = masked(bytes, masking.subgraph.as_str())?;

@@ -4,9 +4,9 @@ use axum::response::Response;
 use iam_domain::{ForwardError, ServiceName};
 use serde_json::{Value, json};
 
-use super::{MASKED_MESSAGE, Masking, mask, masked};
+use super::{MASKED_MESSAGE, Masking, RESPONSE_LIMIT, mask, masked};
 
-fn masking(limit: u64) -> Masking {
+fn masking(limit: usize) -> Masking {
     Masking {
         subgraph: ServiceName::new("stub").unwrap(),
         limit,
@@ -139,6 +139,22 @@ async fn a_json_answer_without_errors_keeps_its_body() {
 
     assert_eq!(response.headers()["content-length"], "24");
     assert_eq!(&body_of(response).await[..], body.as_bytes());
+}
+
+#[tokio::test]
+async fn a_successful_answer_above_the_request_body_limit_is_relayed_byte_for_byte() {
+    let projects = "x".repeat(100 * 1_024);
+    let body = format!(r#"{{"data":{{"projects":["{projects}"]}}}}"#);
+    let masking = Masking::new(ServiceName::new("stub").unwrap());
+
+    let response = mask(&masking, answer(Some("application/json"), &body))
+        .await
+        .unwrap();
+
+    assert_eq!(response.headers()["content-length"], body.len().to_string());
+    assert_eq!(&body_of(response).await[..], body.as_bytes());
+    assert_eq!(RESPONSE_LIMIT, 33_554_432);
+    assert_eq!(masking.limit, RESPONSE_LIMIT);
 }
 
 #[tokio::test]

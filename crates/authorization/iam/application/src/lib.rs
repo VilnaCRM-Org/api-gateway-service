@@ -24,6 +24,8 @@ pub mod bulk_role_deletion;
 pub mod caller_rule;
 pub mod command;
 pub mod compose_supergraph;
+#[cfg(test)]
+mod concurrency_fixtures;
 pub mod derived_state_checker;
 #[cfg(test)]
 mod document_cache_fixtures;

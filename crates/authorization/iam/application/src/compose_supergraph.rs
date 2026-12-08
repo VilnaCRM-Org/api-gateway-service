@@ -10,6 +10,12 @@
 //!
 //! A registration that is added, changed or removed composes the full supergraph again in the same
 //! way, with the registration substituted, when its service has an active version.
+//!
+//! The compositions read the registrations and the active versions outside the transaction, so
+//! every caller reads the policy version first and guards its change with it: an activation, a
+//! retirement, a registration and a removal each take the next policy version, so whichever of two
+//! concurrent changes commits second is refused as a conflict instead of committing a supergraph
+//! that misses the other (FR-8).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -114,9 +120,10 @@ impl ComposeSupergraph {
     ///
     /// # Errors
     ///
-    /// [`IamError::CompositionFailed`] with every broken rule: a subgraph that is not Federation
-    /// v2 or uses an unsupported directive, a composition rule, or a printed supergraph above
-    /// 8 MiB; [`IamError::Invalid`] for a stored SDL that does not parse; [`IamError::Storage`]
+    /// [`IamError::CompositionFailed`], sorted by coordinate then code: the parse failures of
+    /// every subgraph that is not Federation v2 or uses an unsupported directive, reported alone
+    /// because the composition rules run only when every subgraph parses; else every broken
+    /// composition rule, or a printed supergraph above 8 MiB; [`IamError::Invalid`] for a stored SDL that does not parse; [`IamError::Storage`]
     /// when a repository fails.
     pub async fn statement(
         &self,
@@ -212,6 +219,9 @@ impl ComposeSupergraph {
         if failures.is_empty() {
             Ok(subgraphs)
         } else {
+            failures.sort_by(|left, right| {
+                (&left.coordinate, &left.code).cmp(&(&right.coordinate, &right.code))
+            });
             Err(IamError::CompositionFailed(failures))
         }
     }

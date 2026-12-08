@@ -386,6 +386,32 @@ async fn a_federated_document_is_cached_under_the_supergraph_hash_alone() {
 }
 
 #[tokio::test]
+async fn only_the_analysis_of_a_federated_route_records_what_the_router_validation_leaves() {
+    let cache = Arc::new(MapDocumentCache::default());
+    let analyzer = analyzer(&cache);
+
+    let federated = analyzer
+        .analyze_in(
+            &supergraph("a1"),
+            "subject",
+            &[operation("{ projects { name } }")],
+        )
+        .await;
+    let per_service = analyzer
+        .analyze(&catalog(), "subject", &[operation("{ orders { id } }")])
+        .await;
+
+    let Analysis::Analyzed(federated) = federated else {
+        panic!("the federated document is analysed: {federated:?}");
+    };
+    let Analysis::Analyzed(per_service) = per_service else {
+        panic!("the per-service document is analysed: {per_service:?}");
+    };
+    assert!(federated.pending_validation().is_some());
+    assert_eq!(per_service.pending_validation(), None);
+}
+
+#[tokio::test]
 async fn a_federated_route_refuses_a_subscription_even_when_the_supergraph_defines_it() {
     let cache = Arc::new(MapDocumentCache::default());
     let analyzer = analyzer(&cache);

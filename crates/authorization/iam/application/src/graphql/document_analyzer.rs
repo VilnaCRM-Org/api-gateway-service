@@ -24,11 +24,31 @@ const MAX_NESTING: usize = 64;
 /// Analyses documents with the parser of `async-graphql`.
 ///
 /// The byte, nesting, fragment, alias, field and depth limits are checked before a field is
-/// resolved against the type graph. A resolved document also carries what the router's
-/// validation still needs from argument definitions, when the analysis vouches for the rest of
-/// it (module `validation`).
+/// resolved against the type graph. The analysis of a federated route
+/// ([`Self::analyze_federated`]) also carries what the router's validation still needs from
+/// argument definitions, when the analysis vouches for the rest of it (module `validation`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AsyncGraphQlDocumentAnalyzer;
+
+impl AsyncGraphQlDocumentAnalyzer {
+    /// [`GraphQlDocumentAnalyzer::analyze`] for a federated route, whose operation may bypass the
+    /// router (FR-26): the analysed document also carries what the router's validation leaves to
+    /// the argument definitions of the supergraph, when the analysis vouches for the rest of it.
+    /// Only the bypass reads it, so the analyses of a GraphQL route and of the decision API never
+    /// pay for that walk (NFR-20).
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`GraphQlDocumentAnalyzer::analyze`].
+    pub fn analyze_federated(
+        document: &str,
+        operation_name: Option<&str>,
+        graph: &GraphQlTypeGraph,
+        limits: &DocumentLimits,
+    ) -> Result<AnalyzedDocument, DocumentRefusal> {
+        analyze(document, operation_name, graph, limits, true)
+    }
+}
 
 impl GraphQlDocumentAnalyzer for AsyncGraphQlDocumentAnalyzer {
     fn analyze(
@@ -38,18 +58,7 @@ impl GraphQlDocumentAnalyzer for AsyncGraphQlDocumentAnalyzer {
         graph: &GraphQlTypeGraph,
         limits: &DocumentLimits,
     ) -> Result<AnalyzedDocument, DocumentRefusal> {
-        check_text(document, limits)?;
-        let Ok(parsed) = parse_query(document) else {
-            return Err(DocumentRefusal::MalformedOperation);
-        };
-        limits::check_counts(&parsed, limits)?;
-        let operation = select_operation(&parsed, operation_name)?;
-        limits::check_depth(&parsed, &operation.node, limits)?;
-        let analyzed = resolution::resolve(&parsed, &operation.node, graph)?;
-        Ok(match validation::pending(&parsed, &operation.node, graph) {
-            Some(pending) => analyzed.with_pending_validation(pending),
-            None => analyzed,
-        })
+        analyze(document, operation_name, graph, limits, false)
     }
 
     fn check_executable(
@@ -83,6 +92,32 @@ pub fn selects_subscription(document: &str, operation_name: Option<&str>) -> boo
     parse_query(document).is_ok_and(|parsed| {
         select_operation(&parsed, operation_name)
             .is_ok_and(|operation| operation.node.ty == OperationType::Subscription)
+    })
+}
+
+/// The analysis of `document`, with what the router's validation still needs when `federated`
+/// asks for it and the analysis vouches for the rest.
+fn analyze(
+    document: &str,
+    operation_name: Option<&str>,
+    graph: &GraphQlTypeGraph,
+    limits: &DocumentLimits,
+    federated: bool,
+) -> Result<AnalyzedDocument, DocumentRefusal> {
+    check_text(document, limits)?;
+    let Ok(parsed) = parse_query(document) else {
+        return Err(DocumentRefusal::MalformedOperation);
+    };
+    limits::check_counts(&parsed, limits)?;
+    let operation = select_operation(&parsed, operation_name)?;
+    limits::check_depth(&parsed, &operation.node, limits)?;
+    let analyzed = resolution::resolve(&parsed, &operation.node, graph)?;
+    if !federated {
+        return Ok(analyzed);
+    }
+    Ok(match validation::pending(&parsed, &operation.node, graph) {
+        Some(pending) => analyzed.with_pending_validation(pending),
+        None => analyzed,
     })
 }
 
