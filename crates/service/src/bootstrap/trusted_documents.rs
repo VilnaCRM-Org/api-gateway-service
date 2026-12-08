@@ -31,6 +31,7 @@ pub(super) fn register_commands(
         TrustedDocumentChecks {
             hasher: Arc::new(Sha256ContentHasher),
             analyzer: Arc::new(AsyncGraphQlDocumentAnalyzer),
+            policy_epochs: Arc::clone(&adapters.policy_epochs),
         },
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),

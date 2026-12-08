@@ -3,10 +3,11 @@
 //!
 //! The first request of a registered hash should be as fast as the second. After the apply thread
 //! publishes a snapshot whose supergraph hash or set of trusted documents differs from the one
-//! precomputed last, the task of [`spawn_precompute`] plans every operation of every trusted
-//! document against the new supergraph and inserts the plans into the plan cache, off the request
-//! path and without blocking the apply thread, which only publishes. A snapshot that changes
-//! neither recomputes nothing.
+//! precomputed last, the task of [`spawn_precompute`] first reads the type graph of the new
+//! supergraph on a blocking thread, whether or not the snapshot holds trusted documents, so that
+//! no request parses it, and then plans every operation of every trusted document against the new
+//! supergraph and inserts the plans into the plan cache, off the request path and without blocking
+//! the apply thread, which only publishes. A snapshot that changes neither recomputes nothing.
 //!
 //! Each plan is stored under the key that a request for the document's hash produces (see
 //! [`FederatedRequestAuthorizer::precompute`]). The documents are taken in hash order until their
@@ -134,6 +135,7 @@ impl PlanPrecompute {
         if self.done.as_ref() == Some(&fingerprint) {
             return Refresh::Unchanged;
         }
+        self.authorizer.prepare(snapshot.as_ref()).await;
         let mut currency = Currency {
             view,
             stopping,

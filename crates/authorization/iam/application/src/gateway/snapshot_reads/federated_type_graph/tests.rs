@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use iam_domain::{
     ChunkId, GqlName, GraphQlCoordinate, PolicyVersion, PublishedSupergraph, ServiceName,
@@ -7,7 +8,7 @@ use test_support::gateway_snapshot::GatewaySnapshot;
 use test_support::log::LogRecorder;
 use tracing::Level;
 
-use super::{FederatedTypeGraph, FederatedTypeGraphCache};
+use super::{BUILDS_METRIC, FederatedTypeGraph, FederatedTypeGraphCache, LOOKUPS_METRIC};
 
 /// The golden supergraph of Story 3.4: the IAM subgraph and the stub service.
 const STUB_AND_IAM: &str = include_str!(
@@ -141,67 +142,142 @@ fn fields_share_equal_owner_sets_and_equal_return_types() {
     assert!(std::ptr::eq(name.return_type(), role_name.return_type()));
 }
 
-#[test]
-fn a_snapshot_without_a_supergraph_has_no_type_graph() {
+const THIRD: &str = "c3";
+
+/// The `outcome` of every event of `metric`, in order.
+fn outcomes(recorder: &LogRecorder, metric: &str) -> Vec<String> {
+    recorder
+        .lines()
+        .iter()
+        .filter(|line| line.field("metric") == Some(metric))
+        .filter_map(|line| line.field("outcome").map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_snapshot_without_a_supergraph_has_no_type_graph() {
     let cache = FederatedTypeGraphCache::new();
 
     assert!(
         cache
             .read(&GatewaySnapshot::at(PolicyVersion::new(1).unwrap()))
+            .await
             .is_none()
     );
 }
 
-#[test]
-fn the_same_supergraph_hash_is_parsed_once_and_shared() {
+#[tokio::test]
+async fn the_same_supergraph_hash_is_parsed_once_and_shared() {
     let cache = FederatedTypeGraphCache::new();
 
-    let first = cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).unwrap();
-    let again = cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).unwrap();
+    let first = cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await.unwrap();
+    let again = cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await.unwrap();
     // A later snapshot with the same hash is not parsed again, whatever text it carries.
-    let later = cache.read(&snapshot(2, FIRST, "not a supergraph")).unwrap();
+    let later = cache
+        .read(&snapshot(2, FIRST, "not a supergraph"))
+        .await
+        .unwrap();
 
     assert!(Arc::ptr_eq(&first, &again));
     assert!(Arc::ptr_eq(&first, &later));
     assert_eq!(names(first.subgraphs()), ["iam", "stub"]);
 }
 
-#[test]
-fn a_new_supergraph_hash_replaces_the_graph() {
+#[tokio::test]
+async fn readers_that_run_together_share_one_parse() {
+    let (recorder, _guard) = LogRecorder::install();
     let cache = FederatedTypeGraphCache::new();
+    let at = snapshot(1, FIRST, STUB_AND_IAM);
 
-    let first = cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).unwrap();
-    let second = cache.read(&snapshot(2, SECOND, EVERY_KIND)).unwrap();
-    let back = cache.read(&snapshot(3, FIRST, STUB_AND_IAM)).unwrap();
+    let (one, two, three) = tokio::join!(cache.read(&at), cache.read(&at), cache.read(&at));
 
-    assert_eq!(second.hash(), &hash(SECOND));
-    assert_eq!(names(second.subgraphs()), ["billing", "stub"]);
-    assert!(!Arc::ptr_eq(&first, &back));
-    assert_eq!(back.hash(), &hash(FIRST));
+    assert!(Arc::ptr_eq(&one.unwrap(), &two.unwrap()));
+    assert!(three.is_some());
+    assert_eq!(outcomes(&recorder, BUILDS_METRIC), ["built"]);
 }
 
-#[test]
-fn a_supergraph_that_does_not_parse_has_no_type_graph_until_another_is_applied() {
+#[tokio::test]
+async fn a_parse_goes_on_when_the_reader_that_started_it_is_dropped() {
+    let (recorder, _guard) = LogRecorder::install();
     let cache = FederatedTypeGraphCache::new();
+    let at = snapshot(1, FIRST, STUB_AND_IAM);
 
-    assert!(cache.read(&snapshot(1, FIRST, "type {")).is_none());
-    assert!(cache.read(&snapshot(2, FIRST, STUB_AND_IAM)).is_none());
+    let dropped = tokio::time::timeout(Duration::ZERO, cache.read(&at)).await;
+    let read = cache.read(&at).await;
 
-    let next = cache.read(&snapshot(3, SECOND, STUB_AND_IAM)).unwrap();
-    assert_eq!(next.hash(), &hash(SECOND));
+    assert!(dropped.is_err());
+    assert!(read.is_some());
+    assert_eq!(outcomes(&recorder, BUILDS_METRIC), ["built"]);
 }
 
-#[test]
-fn a_supergraph_that_does_not_parse_is_logged_once_as_an_error_with_its_hash() {
+#[tokio::test]
+async fn a_new_hash_keeps_the_previous_graph_and_requests_of_either_never_parse_again() {
     let (recorder, _guard) = LogRecorder::install();
     let cache = FederatedTypeGraphCache::new();
 
-    assert!(cache.read(&snapshot(1, FIRST, "type {")).is_none());
-    assert!(cache.read(&snapshot(2, FIRST, "type {")).is_none());
+    let first = cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await.unwrap();
+    let second = cache.read(&snapshot(2, SECOND, EVERY_KIND)).await.unwrap();
+    // A request that still holds the snapshot of the old supergraph, and one of the new.
+    let back = cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await.unwrap();
+    let ahead = cache.read(&snapshot(2, SECOND, EVERY_KIND)).await.unwrap();
 
-    let lines = recorder.lines();
+    assert_eq!(second.hash(), &hash(SECOND));
+    assert_eq!(names(second.subgraphs()), ["billing", "stub"]);
+    assert!(Arc::ptr_eq(&first, &back));
+    assert!(Arc::ptr_eq(&second, &ahead));
+    assert_eq!(outcomes(&recorder, BUILDS_METRIC), ["built", "built"]);
+}
+
+#[tokio::test]
+async fn a_third_hash_pushes_out_the_one_asked_about_least_recently() {
+    let cache = FederatedTypeGraphCache::new();
+
+    let first = cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await.unwrap();
+    let second = cache.read(&snapshot(2, SECOND, EVERY_KIND)).await.unwrap();
+    // The first hash is asked about again, so the second is the least recent.
+    cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await.unwrap();
+    let third = cache.read(&snapshot(3, THIRD, STUB_AND_IAM)).await.unwrap();
+    let first_again = cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await.unwrap();
+    let second_again = cache.read(&snapshot(2, SECOND, EVERY_KIND)).await.unwrap();
+
+    assert_eq!(third.hash(), &hash(THIRD));
+    assert!(Arc::ptr_eq(&first, &first_again));
+    assert!(!Arc::ptr_eq(&second, &second_again));
+}
+
+#[tokio::test]
+async fn a_supergraph_that_does_not_parse_has_no_type_graph_until_another_is_applied() {
+    let cache = FederatedTypeGraphCache::new();
+
+    assert!(cache.read(&snapshot(1, FIRST, "type {")).await.is_none());
+    assert!(
+        cache
+            .read(&snapshot(2, FIRST, STUB_AND_IAM))
+            .await
+            .is_none()
+    );
+
+    let next = cache
+        .read(&snapshot(3, SECOND, STUB_AND_IAM))
+        .await
+        .unwrap();
+    assert_eq!(next.hash(), &hash(SECOND));
+}
+
+#[tokio::test]
+async fn a_supergraph_that_does_not_parse_is_logged_once_as_an_error_with_its_hash() {
+    let (recorder, _guard) = LogRecorder::install();
+    let cache = FederatedTypeGraphCache::new();
+
+    assert!(cache.read(&snapshot(1, FIRST, "type {")).await.is_none());
+    assert!(cache.read(&snapshot(2, FIRST, "type {")).await.is_none());
+
+    let lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .filter(|line| line.level == Level::ERROR)
+        .collect();
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0].level, Level::ERROR);
     assert_eq!(lines[0].field("hash"), Some(FIRST));
     assert!(lines[0].field("error").is_some(), "{lines:?}");
     assert!(
@@ -210,17 +286,46 @@ fn a_supergraph_that_does_not_parse_is_logged_once_as_an_error_with_its_hash() {
             .contains("does not make a federated type graph"),
         "{lines:?}"
     );
+    assert_eq!(outcomes(&recorder, BUILDS_METRIC), ["unreadable"]);
 }
 
-#[test]
-fn a_supergraph_that_parses_logs_nothing() {
+#[tokio::test]
+async fn a_supergraph_that_parses_logs_no_error_and_counts_one_build() {
     let (recorder, _guard) = LogRecorder::install();
 
     assert!(
         FederatedTypeGraphCache::new()
             .read(&snapshot(1, FIRST, STUB_AND_IAM))
+            .await
             .is_some()
     );
 
-    assert_eq!(recorder.lines(), Vec::new());
+    assert!(
+        recorder
+            .lines()
+            .iter()
+            .all(|line| line.level == Level::INFO && line.target == "metrics"),
+        "{:?}",
+        recorder.lines()
+    );
+    assert_eq!(outcomes(&recorder, BUILDS_METRIC), ["built"]);
+}
+
+#[tokio::test]
+async fn every_lookup_counts_as_a_hit_or_a_miss() {
+    let (recorder, _guard) = LogRecorder::install();
+    let cache = FederatedTypeGraphCache::new();
+
+    cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await;
+    cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await;
+    cache.read(&snapshot(2, SECOND, EVERY_KIND)).await;
+    cache.read(&snapshot(1, FIRST, STUB_AND_IAM)).await;
+    cache
+        .read(&GatewaySnapshot::at(PolicyVersion::new(3).unwrap()))
+        .await;
+
+    assert_eq!(
+        outcomes(&recorder, LOOKUPS_METRIC),
+        ["miss", "hit", "miss", "hit"]
+    );
 }

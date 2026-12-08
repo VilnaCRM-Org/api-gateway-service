@@ -17,7 +17,7 @@ type Query {
   orders: [Order]
 }
 interface Node { id: ID }
-type User implements Node { id: ID name: String friend: User }
+type User implements Node { id: ID name: String friend(id: ID): User }
 type Order implements Node { id: ID total: Int }
 union SearchResult = User | Order
 ";
@@ -25,11 +25,15 @@ union SearchResult = User | Order
 /// What the analysis of the operation `name` of `document` leaves to the argument definitions.
 fn pending_of(document: &str, name: Option<&str>) -> Option<PendingValidation> {
     let graph = AsyncGraphQlSchemaParser.parse(SDL).unwrap();
-    AsyncGraphQlDocumentAnalyzer
-        .analyze(document, name, &graph, &DocumentLimits::decision_api())
-        .unwrap()
-        .pending_validation()
-        .cloned()
+    AsyncGraphQlDocumentAnalyzer::analyze_federated(
+        document,
+        name,
+        &graph,
+        &DocumentLimits::decision_api(),
+    )
+    .unwrap()
+    .pending_validation()
+    .cloned()
 }
 
 fn pending(document: &str) -> Option<PendingValidation> {
@@ -81,8 +85,8 @@ fn records_every_field_selection_with_its_arguments_and_the_fields_one_name_merg
 #[test]
 fn records_every_declared_variable_with_its_type_including_one_read_in_a_fragment() {
     let pending = pending(
-        "query($a: ID!, $b: [ID], $c: ID) { node(id: $a) { id } ...F b: node(id: [$b]) { id } } \
-         fragment F on Query { c: node(id: $c) { id } }",
+        "query($a: ID!, $b: [ID], $c: ID) { node(id: $a) { id } me { ...F } b: node(id: [$b]) { id } } \
+         fragment F on User { c: friend(id: $c) { id } }",
     )
     .unwrap();
 
@@ -90,6 +94,23 @@ fn records_every_declared_variable_with_its_type_including_one_read_in_a_fragmen
         pending.variables().collect::<Vec<_>>(),
         [("a", "ID!"), ("b", "[ID]"), ("c", "ID")]
     );
+}
+
+#[test]
+fn only_the_analysis_of_a_federated_route_records_what_the_validation_leaves() {
+    let graph = AsyncGraphQlSchemaParser.parse(SDL).unwrap();
+    let limits = DocumentLimits::decision_api();
+    let document = "{ me { id } }";
+
+    let per_service = AsyncGraphQlDocumentAnalyzer
+        .analyze(document, None, &graph, &limits)
+        .unwrap();
+    let federated =
+        AsyncGraphQlDocumentAnalyzer::analyze_federated(document, None, &graph, &limits).unwrap();
+
+    assert_eq!(per_service.pending_validation(), None);
+    assert!(federated.pending_validation().is_some());
+    assert_eq!(per_service.coordinates(), federated.coordinates());
 }
 
 #[test]
@@ -131,6 +152,8 @@ fn reads_the_kind_of_every_literal() {
 #[case::variable_read_twice("query($a: ID) { node(id: $a) { id } b: node(id: $a) { id } }")]
 #[case::same_arguments_under_one_name("{ node(id: 1) { id } node(id: 1) { __typename } }")]
 #[case::named_single_operation("query One { me { id } }")]
+#[case::typename_below_the_root("{ me { __typename } }")]
+#[case::inline_fragment_without_a_condition_below_the_root("{ me { ... { id } } }")]
 fn vouches_for_a_plain_document(#[case] document: &str) {
     assert!(pending(document).is_some());
 }
@@ -157,6 +180,10 @@ fn vouches_for_a_plain_document(#[case] document: &str) {
 #[case::one_name_with_and_without_arguments("{ node(id: 1) { id } node { id } }")]
 #[case::one_name_for_a_field_and_typename("{ me { id: __typename id } }")]
 #[case::conflict_below_a_merged_field("{ me { a: id } me { a: name } }")]
+#[case::typename_on_the_root("{ __typename me { id } }")]
+#[case::typename_in_an_inline_fragment_on_the_root("{ ... { __typename } me { id } }")]
+#[case::fragment_on_a_root_type("{ ...Q } fragment Q on Query { me { id } }")]
+#[case::inline_fragment_on_a_root_type("{ ... on Query { me { id } } }")]
 fn does_not_vouch_for_a_document_the_router_may_refuse(#[case] document: &str) {
     assert_eq!(pending(document), None);
 }
@@ -208,8 +235,7 @@ fn pending_unbounded(document: &str) -> Option<PendingValidation> {
         coordinates: 4 * MAX_VISITS,
         ..DocumentLimits::decision_api().with_bytes(1 << 20)
     };
-    AsyncGraphQlDocumentAnalyzer
-        .analyze(document, None, &graph, &limits)
+    AsyncGraphQlDocumentAnalyzer::analyze_federated(document, None, &graph, &limits)
         .unwrap()
         .pending_validation()
         .cloned()
@@ -219,4 +245,77 @@ fn pending_unbounded(document: &str) -> Option<PendingValidation> {
 fn the_visit_budget_admits_exactly_max_visits_selections() {
     assert!(pending_unbounded(&flat(MAX_VISITS - 1)).is_some());
     assert_eq!(pending_unbounded(&flat(MAX_VISITS)), None);
+}
+
+/// A literal of exactly `nodes` value nodes (at least two) in the form `shape` names: a list of
+/// integers, an object holding such a list, or a list of the variable `$a`.
+fn literal(shape: &str, nodes: usize) -> String {
+    match shape {
+        "list" => format!("[{}]", "1 ".repeat(nodes.checked_sub(1).unwrap())),
+        "object" => format!("{{ a: [{}] }}", "1 ".repeat(nodes.checked_sub(2).unwrap())),
+        _ => format!("[{}]", "$a ".repeat(nodes.checked_sub(1).unwrap())),
+    }
+}
+
+/// `{ node(id: <literal>) { id } }`, declaring `$a` for the variable shape: the walk visits
+/// `node` and `id` and is charged each value node of the literal, `nodes + 2` in all.
+fn one_literal(shape: &str, nodes: usize) -> String {
+    let declared = if shape == "variables" {
+        "query($a: ID) "
+    } else {
+        ""
+    };
+    format!(
+        "{declared}{{ node(id: {}) {{ id }} }}",
+        literal(shape, nodes)
+    )
+}
+
+#[rstest]
+#[case::list("list")]
+#[case::object("object")]
+#[case::variables("variables")]
+fn each_value_node_of_a_literal_costs_one_visit(#[case] shape: &str) {
+    assert!(pending_unbounded(&one_literal(shape, MAX_VISITS - 2)).is_some());
+    assert_eq!(pending_unbounded(&one_literal(shape, MAX_VISITS - 1)), None);
+}
+
+/// [`doubling`] whose last fragment selects `friend(id: <literal of items integers>) { id }`
+/// instead of `name`, so every one of its `2^levels` selections reads the same literal.
+fn doubling_literal(levels: usize, items: usize) -> String {
+    let mut document = String::from("{ me { ...F0 } } ");
+    for (index, next) in (0..levels).zip(1..) {
+        write!(
+            document,
+            "fragment F{index} on User {{ ...F{next} ...F{next} }} "
+        )
+        .unwrap();
+    }
+    write!(
+        document,
+        "fragment F{levels} on User {{ friend(id: [{}]) {{ id }} }}",
+        "1 ".repeat(items)
+    )
+    .unwrap();
+    document
+}
+
+#[test]
+fn a_literal_that_fragments_select_again_is_charged_on_every_selection() {
+    // 2^11 - 2 spreads, 2^10 `friend` with its empty list, 2^10 `id` and one `me`: within the
+    // budget when each `friend` costs two visits, past it when each costs 102.
+    let levels = 10;
+
+    assert!(pending_unbounded(&doubling_literal(levels, 0)).is_some());
+    assert_eq!(pending_unbounded(&doubling_literal(levels, 100)), None);
+}
+
+#[test]
+fn a_large_literal_spread_by_a_doubling_chain_exhausts_the_budget_at_its_first_selection() {
+    // About 61 KB of text that, read again on each of its 2^12 selections, used to hold over
+    // 2 GiB of literal copies.
+    let document = doubling_literal(12, 30_000);
+    assert!(document.len() < 64 * 1024);
+
+    assert_eq!(pending_unbounded(&document), None);
 }

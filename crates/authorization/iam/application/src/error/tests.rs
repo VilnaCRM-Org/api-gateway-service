@@ -787,6 +787,51 @@ fn a_composition_failure_is_the_422_problem_that_lists_its_errors_and_is_a_refus
     assert_eq!(recorder.lines().len(), 0);
 }
 
+fn failure(code: &str, coordinate: &str, subgraph: &str) -> CompositionFailure {
+    CompositionFailure {
+        code: code.to_owned(),
+        coordinate: coordinate.to_owned(),
+        subgraphs: vec![subgraph.to_owned()],
+        message: format!("{code} at {coordinate}."),
+    }
+}
+
+#[test]
+fn composition_failures_are_sorted_by_coordinate_then_code_whatever_their_order() {
+    let problem = Problem::from(IamError::CompositionFailed(vec![
+        failure("UNSUPPORTED_DIRECTIVE", "Query.zeta", "billing"),
+        failure("UNSUPPORTED_DIRECTIVE", "Query.alpha", "stub"),
+        failure("NOT_FEDERATION_V2", "schema", "audit"),
+        failure("UNSUPPORTED_DIRECTIVE", "Query.alpha", "audit"),
+        failure("KEY_MISMATCH", "Query.alpha", "iam"),
+    ]));
+
+    let order: Vec<(&str, &str, &str)> = problem
+        .errors
+        .as_ref()
+        .unwrap()
+        .0
+        .iter()
+        .map(|item| {
+            (
+                item.coordinate.as_str(),
+                item.code.as_str(),
+                item.subgraphs[0].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("Query.alpha", "KEY_MISMATCH", "iam"),
+            ("Query.alpha", "UNSUPPORTED_DIRECTIVE", "stub"),
+            ("Query.alpha", "UNSUPPORTED_DIRECTIVE", "audit"),
+            ("Query.zeta", "UNSUPPORTED_DIRECTIVE", "billing"),
+            ("schema", "NOT_FEDERATION_V2", "audit"),
+        ]
+    );
+}
+
 #[test]
 fn a_trusted_document_beyond_the_limit_is_the_409_problem_of_its_own_type() {
     let (recorder, _guard) = LogRecorder::install();

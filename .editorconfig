@@ -20,6 +20,10 @@ indent_style = tab
 [*.{bats,bash,sh}]
 indent_size = 2
 
+# GraphQL SDL fixtures, such as the golden supergraphs, use two-space fields, as the printer writes them.
+[*.graphql.txt]
+indent_size = 2
+
 # Gherkin files in features/ use two-space steps, as on main.
 [*.feature]
 indent_size = 2

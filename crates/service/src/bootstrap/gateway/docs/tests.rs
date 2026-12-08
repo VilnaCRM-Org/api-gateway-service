@@ -20,6 +20,7 @@ use iam_domain::{
 use serde_json::{Value as Json, json};
 use sha2::{Digest as _, Sha256};
 use test_support::gateway_snapshot::GatewaySnapshot;
+use test_support::log::LogRecorder;
 use test_support::route::{route, route_draft};
 use test_support::seed::TestRng;
 use test_support::upstream::upstream;
@@ -31,7 +32,10 @@ use tracing_subscriber::layer::{Context, SubscriberExt as _};
 use tracing_subscriber::{Layer, Registry};
 
 use super::viewer::DocsPath;
-use super::{DocsCatalog, MAX_DOCUMENT_BYTES, PREBUILD_TASK, TYPE_DOCS_UNAVAILABLE};
+use super::{
+    BUILDS_METRIC, BYTES_METRIC, DocsCatalog, MAX_DOCUMENT_BYTES, PREBUILD_TASK,
+    TYPE_DOCS_UNAVAILABLE, UNAVAILABLE_METRIC,
+};
 use crate::bootstrap::{TaskMode, TaskSupervisor};
 
 const DOCS: &str = "api.example.test";
@@ -754,6 +758,51 @@ fn a_document_above_the_cap_is_not_compressed() {
 
     assert_eq!(catalog.builds(), 1);
     assert_eq!(catalog.compressions(), 0);
+}
+
+/// The events of `metric` that `recorder` saw.
+fn metric_events(recorder: &LogRecorder, metric: &str) -> Vec<test_support::log::LogLine> {
+    recorder
+        .lines()
+        .into_iter()
+        .filter(|line| line.field("metric") == Some(metric))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_build_counts_once_and_reports_the_bytes_of_every_stored_representation() {
+    let (recorder, _guard) = LogRecorder::install();
+    let snapshot = two_services(7);
+    let catalog = catalog();
+
+    catalog.refresh(&snapshot);
+    catalog.refresh(&two_services(9));
+    let mut stored = 0;
+    for encodings in ["identity", "gzip", "br"] {
+        let response = get(&catalog, &snapshot, &accepting(encodings));
+        stored += body_of(response).await.len();
+    }
+
+    assert_eq!(metric_events(&recorder, BUILDS_METRIC).len(), 1);
+    let bytes = metric_events(&recorder, BYTES_METRIC);
+    assert_eq!(bytes.len(), 1);
+    assert_eq!(bytes[0].field("bytes"), Some(stored.to_string().as_str()));
+    assert_eq!(metric_events(&recorder, UNAVAILABLE_METRIC), Vec::new());
+}
+
+#[test]
+fn a_rebuild_reports_the_bytes_of_the_new_set_and_a_document_above_the_cap_counts_by_host() {
+    let (recorder, _guard) = LogRecorder::install();
+    let catalog = DocsCatalog::new(vec![host(DOCS), host(OTHER)]).capped(1);
+
+    catalog.refresh(&two_services(7));
+
+    assert_eq!(metric_events(&recorder, BUILDS_METRIC).len(), 1);
+    let bytes = metric_events(&recorder, BYTES_METRIC);
+    assert_eq!(bytes[0].field("bytes"), Some("0"));
+    let unavailable = metric_events(&recorder, UNAVAILABLE_METRIC);
+    let hosts: Vec<_> = unavailable.iter().map(|line| line.field("host")).collect();
+    assert_eq!(hosts, [Some(DOCS), Some(OTHER)]);
 }
 
 /// The fields of the warnings that a layer saw, as `name=value` texts with the message first.

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use iam_domain::{
     ActorRef, ChangeId, ChangeStatement, ContentHasher, DecisionEffect, DocumentLimits,
     DocumentRefusal, EntityVersion, FederationStatement, GraphQlDocumentAnalyzer, IamChange,
-    IamChangeParts, IamUnitOfWork, InvalidTrustedDocument, TrustedDocument, TrustedDocumentDraft,
-    TrustedDocumentRepository, WriteMode,
+    IamChangeParts, IamUnitOfWork, InvalidTrustedDocument, PolicyEpochRepository, PolicyVersion,
+    TrustedDocument, TrustedDocumentDraft, TrustedDocumentRepository, WriteMode,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
@@ -55,6 +55,9 @@ pub struct TrustedDocumentChecks {
     pub hasher: Arc<dyn ContentHasher>,
     /// Checks that the document is executable within the decision limits.
     pub analyzer: Arc<dyn GraphQlDocumentAnalyzer>,
+    /// The current policy epoch, read before the count so that the cap of
+    /// [`MAX_TRUSTED_DOCUMENTS`] holds under the lock of the epoch.
+    pub policy_epochs: Arc<dyn PolicyEpochRepository>,
 }
 
 /// Handles [`RegisterTrustedDocumentCommand`].
@@ -65,7 +68,10 @@ pub struct TrustedDocumentChecks {
 /// property. A hash that is registered already returns without a write; a new document beyond
 /// [`MAX_TRUSTED_DOCUMENTS`] is [`IamError::TrustedDocumentLimit`]. Otherwise it commits the
 /// insert and an audit record that names the hash in one transaction, which takes the next policy
-/// version and writes the `trusted-document/{hash}` state record (Story 7.3).
+/// version and writes the `trusted-document/{hash}` state record (Story 7.3). The change is guarded
+/// by the policy version read before the count (FR-22): every registration and removal of a
+/// trusted document takes the next policy version, so one that commits after the count refuses the
+/// change as a conflict and concurrent registrations never pass the cap.
 #[derive(Debug)]
 pub struct RegisterTrustedDocumentCommandHandler {
     documents: Arc<dyn TrustedDocumentRepository>,
@@ -100,10 +106,11 @@ impl RegisterTrustedDocumentCommandHandler {
         if self.documents.find(&document.parts().hash).await?.is_some() {
             return Ok(());
         }
+        let locked = self.checks.policy_epochs.current().await?.version();
         if self.documents.count().await? >= MAX_TRUSTED_DOCUMENTS {
             return Err(IamError::TrustedDocumentLimit);
         }
-        let change = self.change_of(command.change_id, document)?;
+        let change = self.change_of(command.change_id, document, locked)?;
         self.unit_of_work
             .commit(change, WriteMode::Published)
             .await?;
@@ -134,11 +141,13 @@ impl RegisterTrustedDocumentCommandHandler {
         Ok(document)
     }
 
-    /// The change that registers the document: the insert and the audit record.
+    /// The change that registers the document while the policy version is still `locked`: the
+    /// insert and the audit record.
     fn change_of(
         &self,
         change_id: ChangeId,
         document: TrustedDocument,
+        locked: PolicyVersion,
     ) -> Result<IamChange, IamError> {
         let parts = document.parts();
         let record = ChangeRecord {
@@ -155,9 +164,12 @@ impl RegisterTrustedDocumentCommandHandler {
         Ok(IamChange::new(IamChangeParts {
             change_id,
             effect: DecisionEffect::Affected,
-            statements: vec![ChangeStatement::SaveFederation(Box::new(
-                FederationStatement::SaveTrustedDocument(document),
-            ))],
+            statements: vec![
+                ChangeStatement::ExpectPolicyVersion(locked),
+                ChangeStatement::SaveFederation(Box::new(
+                    FederationStatement::SaveTrustedDocument(document),
+                )),
+            ],
             events: Vec::new(),
             audit,
             entity_version: EntityVersion::INITIAL,

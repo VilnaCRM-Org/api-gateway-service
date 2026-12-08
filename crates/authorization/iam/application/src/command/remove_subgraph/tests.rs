@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{
     ActorRef, ChangeId, ChangeStatement, DecisionEffect, FederationStatement, GraphQlSpecStatement,
-    IamChange, IamUnitOfWork, PolicyEpochRepository, ServiceName, SpecStatus,
+    IamChange, IamUnitOfWork, PolicyEpochRepository, PolicyVersion, ServiceName, SpecStatus,
 };
 use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::clock::FixedClock;
@@ -16,6 +16,7 @@ use test_support::upstream::FakeUpstreamRepository;
 
 use super::{RemoveSubgraphCommand, RemoveSubgraphCommandHandler};
 use crate::command::register_subgraph::SubgraphChangePorts;
+use crate::concurrency_fixtures::{LiveEpochs, RacingRegistrations};
 use crate::error::IamError;
 use crate::supergraph_fixtures::{
     IAM_SDL, STUB_SDL, activated_by, composition, registrations, routing_url, version,
@@ -47,19 +48,33 @@ fn handler(
     versions: &[GraphQlSpecStatement],
     unit_of_work: &Arc<FakeIamUnitOfWork>,
 ) -> RemoveSubgraphCommandHandler {
+    let ports = ports(registered, versions, unit_of_work);
+    handler_over(ports)
+}
+
+/// The ports over the registrations, the versions and the unit of work, at the seeded policy
+/// version.
+fn ports(
+    registered: Arc<FakeSubgraphRegistrationRepository>,
+    versions: &[GraphQlSpecStatement],
+    unit_of_work: &Arc<FakeIamUnitOfWork>,
+) -> SubgraphChangePorts {
     let specs = FakeGraphQlSpecRepository::new();
     for statement in versions {
         specs.save(statement).unwrap();
     }
     let unit_of_work: Arc<dyn IamUnitOfWork> = Arc::<FakeIamUnitOfWork>::clone(unit_of_work);
     let policy_epochs: Arc<dyn PolicyEpochRepository> = Arc::new(FakePolicyEpochRepository::new());
-    let ports = SubgraphChangePorts {
+    SubgraphChangePorts {
         registrations: Arc::<FakeSubgraphRegistrationRepository>::clone(&registered),
         unit_of_work,
         supergraph: composition(Arc::new(specs), registered),
         policy_epochs,
         upstreams: Arc::new(FakeUpstreamRepository::new()),
-    };
+    }
+}
+
+fn handler_over(ports: SubgraphChangePorts) -> RemoveSubgraphCommandHandler {
     RemoveSubgraphCommandHandler::new(
         ports,
         Arc::new(FixedClock::at(at())),
@@ -79,13 +94,21 @@ fn removal() -> ChangeStatement {
     ChangeStatement::SaveFederation(Box::new(FederationStatement::RemoveSubgraph(stub())))
 }
 
+/// The statements of a removal without a composition, read at the seeded policy version.
+fn guarded_removal() -> Vec<ChangeStatement> {
+    vec![
+        ChangeStatement::ExpectPolicyVersion(PolicyVersion::ZERO),
+        removal(),
+    ]
+}
+
 #[test]
 fn the_command_is_named_after_its_type() {
     assert_eq!(RemoveSubgraphCommand::NAME, "RemoveSubgraphCommand");
 }
 
 #[tokio::test]
-async fn a_registration_without_an_active_version_is_removed_with_an_audit_record() {
+async fn a_registration_without_an_active_version_is_removed_under_the_policy_version_it_read() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
 
     handler(registrations(&["iam", "stub"]), &[], &unit_of_work)
@@ -94,8 +117,8 @@ async fn a_registration_without_an_active_version_is_removed_with_an_audit_recor
         .unwrap();
 
     let change = only_change(&unit_of_work);
-    assert_eq!(change.parts().effect, DecisionEffect::Unaffected);
-    assert_eq!(change.parts().statements, vec![removal()]);
+    assert_eq!(change.parts().effect, DecisionEffect::Affected);
+    assert_eq!(change.parts().statements, guarded_removal());
     let audit = change.parts().audit.parts();
     assert_eq!(audit.action.as_str(), "subgraph.remove");
     assert_eq!(audit.target.target_type(), "subgraph");
@@ -185,5 +208,30 @@ async fn removing_a_bound_registration_without_an_active_version_takes_a_policy_
 
     let change = only_change(&unit_of_work);
     assert_eq!(change.parts().effect, DecisionEffect::Affected);
-    assert_eq!(change.parts().statements, vec![removal()]);
+    assert_eq!(change.parts().statements, guarded_removal());
+}
+
+#[tokio::test]
+async fn a_change_that_commits_after_the_read_of_the_policy_version_refuses_the_removal() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let registered = registrations(&["iam", "stub"]);
+    let ports = SubgraphChangePorts {
+        registrations: Arc::new(RacingRegistrations::new(&registered, &unit_of_work)),
+        policy_epochs: Arc::new(LiveEpochs::following(&unit_of_work)),
+        ..ports(Arc::clone(&registered), &[], &unit_of_work)
+    };
+
+    let error = handler_over(ports).handle(command()).await.unwrap_err();
+
+    assert!(matches!(error, IamError::Conflict), "{error:?}");
+    let committed = unit_of_work.committed();
+    assert_eq!(
+        committed.len(),
+        1,
+        "only the concurrent change: {committed:?}"
+    );
+    assert_ne!(
+        committed[0].parts().change_id,
+        ChangeId::parse(CHANGE).unwrap()
+    );
 }

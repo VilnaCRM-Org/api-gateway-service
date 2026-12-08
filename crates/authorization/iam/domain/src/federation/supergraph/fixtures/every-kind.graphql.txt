@@ -76,3 +76,11 @@ enum Status @join__type(graph: BILLING) @join__type(graph: STUB) {
 type Subscription @join__type(graph: STUB) {
   projectChanged: Project
 }
+
+type Team @join__type(graph: BILLING, key: "id") @join__type(graph: STUB, key: "id") {
+  id: ID!
+}
+
+type User @join__type(graph: BILLING, key: "id") @join__type(graph: STUB, key: "id") {
+  id: ID!
+}

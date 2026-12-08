@@ -922,3 +922,208 @@ fn exposes_its_host() {
 
     assert_eq!(MergedDocumentAssembler::new(host.clone()).host(), &host);
 }
+
+fn unresolved(service_name: &str, references: &[&str]) -> BTreeMap<ServiceName, BTreeSet<String>> {
+    BTreeMap::from([(
+        service(service_name),
+        references
+            .iter()
+            .map(|&reference| reference.to_owned())
+            .collect(),
+    )])
+}
+
+#[test]
+fn resolves_a_path_item_given_as_a_local_reference_into_its_operations_and_components() {
+    let assembled = only_core_get_a(json!({
+        "paths": {"/a": {"$ref": "#/components/pathItems/A"}},
+        "components": {
+            "pathItems": {"A": {
+                "parameters": [{"name": "id", "in": "query"}],
+                "get": {"responses": {"200": {"content": {"application/json": {
+                    "schema": {"$ref": "#/components/schemas/Used"}
+                }}}}},
+                "post": {"responses": {}}
+            }},
+            "schemas": {"Used": {}, "Unused": {}}
+        }
+    }));
+
+    assert_eq!(
+        assembled["paths"],
+        json!({"/a": {"get": {
+            "parameters": [{"name": "id", "in": "query"}],
+            "responses": {"200": {"content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/core.Used"}
+            }}}},
+            "tags": ["core"],
+            "security": bearer()
+        }}})
+    );
+    assert_eq!(
+        assembled["components"],
+        json!({"schemas": {"core.Used": {}}, "securitySchemes": security_schemes()})
+    );
+}
+
+#[test]
+fn a_reference_chain_of_path_items_resolves_and_the_members_beside_a_reference_win() {
+    let assembled = only_core_get_a(json!({
+        "paths": {"/a": {
+            "$ref": "#/components/pathItems/First",
+            "get": {"operationId": "own"}
+        }},
+        "components": {"pathItems": {
+            "First": {"$ref": "#/components/pathItems/Second", "get": {"operationId": "first"}},
+            "Second": {"get": {"operationId": "second"}, "put": {"operationId": "put"}}
+        }}
+    }));
+
+    assert_eq!(assembled["paths"]["/a"]["get"]["operationId"], json!("own"));
+    assert_eq!(keys(&assembled["paths"]["/a"]), ["get"]);
+}
+
+#[test]
+fn a_chained_path_item_keeps_the_member_of_its_first_reference_over_the_next() {
+    let assembled = only_core_get_a(json!({
+        "paths": {"/a": {"$ref": "#/components/pathItems/First"}},
+        "components": {"pathItems": {
+            "First": {"$ref": "#/components/pathItems/Second", "get": {"operationId": "first"}},
+            "Second": {"get": {"operationId": "second"}}
+        }}
+    }));
+
+    assert_eq!(
+        assembled["paths"]["/a"]["get"]["operationId"],
+        json!("first")
+    );
+}
+
+#[rstest]
+#[case::missing_target(
+    json!({"/a": {"$ref": "#/components/pathItems/Missing"}}),
+    "#/components/pathItems/Missing"
+)]
+#[case::external(
+    json!({"/a": {"$ref": "other.yaml#/A"}}),
+    "other.yaml#/A"
+)]
+#[case::inside_the_document(
+    json!({"/a": {"$ref": "#/paths/~1b"}, "/b": {"get": {}}}),
+    "#/paths/~1b"
+)]
+#[case::other_component_kind(
+    json!({"/a": {"$ref": "#/components/schemas/A"}}),
+    "#/components/schemas/core.A"
+)]
+#[case::target_not_a_map(
+    json!({"/a": {"$ref": "#/components/pathItems/Text"}}),
+    "#/components/pathItems/core.Text"
+)]
+#[case::circle(
+    json!({"/a": {"$ref": "#/components/pathItems/Loop"}}),
+    "#/components/pathItems/core.Loop"
+)]
+fn a_path_item_reference_that_cannot_be_resolved_is_reported_even_when_nothing_else_is_included(
+    #[case] paths: Json,
+    #[case] reference: &str,
+) {
+    let merged = assemble(
+        vec![document(
+            "core",
+            json!({
+                "paths": paths,
+                "components": {
+                    "schemas": {"A": {}},
+                    "pathItems": {
+                        "Text": "text",
+                        "Loop": {"$ref": "#/components/pathItems/Loop"}
+                    }
+                }
+            }),
+        )],
+        &[("core", HttpMethod::Get, "/a", AUTHENTICATED)],
+    );
+
+    assert_eq!(
+        merged.unresolved_references,
+        unresolved("core", &[reference])
+    );
+    let assembled = merged.document.into_json().unwrap();
+    assert_eq!(assembled["paths"], json!({}));
+    assert_eq!(assembled["tags"], json!([]));
+}
+
+#[test]
+fn a_two_step_circle_of_path_items_ends_and_is_reported() {
+    let merged = assemble(
+        vec![document(
+            "core",
+            json!({
+                "paths": {"/a": {"$ref": "#/components/pathItems/One"}},
+                "components": {"pathItems": {
+                    "One": {"$ref": "#/components/pathItems/Two"},
+                    "Two": {"$ref": "#/components/pathItems/One"}
+                }}
+            }),
+        )],
+        &[("core", HttpMethod::Get, "/a", AUTHENTICATED)],
+    );
+
+    assert_eq!(
+        merged.unresolved_references,
+        unresolved("core", &["#/components/pathItems/core.One"])
+    );
+}
+
+#[test]
+fn a_dropped_path_item_reference_is_reported_beside_the_operations_that_are_included() {
+    let merged = assemble(
+        vec![document(
+            "core",
+            json!({
+                "paths": {
+                    "/a": {"get": {"responses": {"200": {"$ref": "#/components/responses/Gone"}}}},
+                    "/b": {"$ref": "#/components/pathItems/Missing", "get": {"operationId": "b"}}
+                },
+                "components": {}
+            }),
+        )],
+        &[
+            ("core", HttpMethod::Get, "/a", AUTHENTICATED),
+            ("core", HttpMethod::Get, "/b", AUTHENTICATED),
+        ],
+    );
+
+    assert_eq!(
+        merged.unresolved_references,
+        unresolved(
+            "core",
+            &[
+                "#/components/pathItems/Missing",
+                "#/components/responses/Gone"
+            ]
+        )
+    );
+    let assembled = merged.document.into_json().unwrap();
+    assert_eq!(assembled["paths"]["/b"]["get"]["operationId"], json!("b"));
+}
+
+#[test]
+fn a_reference_that_is_no_string_is_ignored_and_the_path_item_keeps_its_operations() {
+    let assembled =
+        only_core_get_a(json!({"paths": {"/a": {"$ref": 1, "get": {"operationId": "a"}}}}));
+
+    assert_eq!(assembled["paths"]["/a"]["get"]["operationId"], json!("a"));
+}
+
+#[test]
+fn a_path_item_that_is_no_object_contributes_nothing_and_is_not_reported() {
+    let merged = assemble(
+        vec![document("core", json!({"paths": {"/a": "text"}}))],
+        &[("core", HttpMethod::Get, "/a", AUTHENTICATED)],
+    );
+
+    assert_eq!(merged.unresolved_references, BTreeMap::new());
+    assert_eq!(merged.document.into_json().unwrap()["paths"], json!({}));
+}

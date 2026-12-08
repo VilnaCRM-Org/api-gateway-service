@@ -132,18 +132,15 @@ fn shared_field_mismatches(
             contributors(fields),
         )];
     }
-    let arguments: BTreeSet<&str> = fields
+    let signatures: Vec<Signatures<'_>> =
+        fields.iter().map(|(_, field)| signatures(field)).collect();
+    let arguments: BTreeSet<&str> = signatures
         .iter()
-        .flat_map(|(_, field)| {
-            field
-                .arguments
-                .iter()
-                .map(|argument| argument.name.as_str())
-        })
+        .flat_map(|signatures| signatures.keys().copied())
         .collect();
     arguments
         .into_iter()
-        .filter(|argument| !all_equal(fields.iter().map(|(_, field)| signature(field, argument))))
+        .filter(|argument| !all_equal(signatures.iter().map(|signatures| signatures.get(argument))))
         .map(|argument| {
             CompositionError::new(
                 CompositionCode::ArgumentMismatch,
@@ -154,18 +151,20 @@ fn shared_field_mismatches(
         .collect()
 }
 
-/// The type and default value of an argument of a field, `None` when the field lacks it.
-fn signature<'a>(field: &'a SubgraphField, argument: &str) -> Option<(&'a str, Option<&'a str>)> {
-    field
-        .arguments
-        .iter()
-        .find(|candidate| candidate.name == argument)
-        .map(|candidate| {
-            (
-                candidate.type_ref.as_str(),
-                candidate.default_value.as_deref(),
-            )
-        })
+/// The type and default value of every argument of a field, by argument name.
+type Signatures<'a> = BTreeMap<&'a str, (&'a str, Option<&'a str>)>;
+
+/// The signatures of a field's arguments, built once so that the comparison of a field costs a
+/// lookup per argument and no scan of the argument list.
+fn signatures(field: &SubgraphField) -> Signatures<'_> {
+    let mut signatures = Signatures::new();
+    for argument in &field.arguments {
+        signatures.entry(argument.name.as_str()).or_insert((
+            argument.type_ref.as_str(),
+            argument.default_value.as_deref(),
+        ));
+    }
+    signatures
 }
 
 /// The subgraphs of the definitions.

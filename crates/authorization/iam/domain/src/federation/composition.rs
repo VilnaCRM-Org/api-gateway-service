@@ -10,11 +10,13 @@
 //!   subgraphs define, and one graph name per subgraph;
 //! - the sharing rules: a field of an object that several subgraphs resolve is `@shareable` in
 //!   each of them, unless it is a key field of an entity, and a root field is resolved by one
-//!   subgraph unless it is `@shareable` everywhere;
+//!   subgraph only, `@shareable` or not;
 //! - the entity and key rules: one key field set per entity, a resolvable key in every subgraph
 //!   that adds fields beyond the key, and `@external` on key fields only;
+//! - the reference rule: every named type that a field, argument, input field, interface or union
+//!   references is defined in that subgraph or is a built-in scalar;
 //! - the reserved-name rule: no subgraph defines or references a `join__` or `link__` name, a type
-//!   of the subgraph protocol (`_Any`, `_Entity`, `_Service`) or one of its root fields
+//!   of the subgraph protocol (`_Any`, `_Entity`, `_Service`, `FieldSet`) or one of its root fields
 //!   (`_entities`, `_service`), so the printed supergraph holds one definition of each router
 //!   control type, the printer's own.
 //!
@@ -26,6 +28,7 @@ mod entity_rules;
 mod graph_names;
 mod reserved_names;
 mod sharing_rules;
+mod type_references;
 mod type_rules;
 mod types;
 
@@ -61,6 +64,8 @@ pub enum CompositionCode {
     SupergraphTooLarge,
     /// A subgraph defines or references a name that the supergraph reserves for itself.
     ReservedName,
+    /// A subgraph references a named type that it does not define and that is no built-in scalar.
+    UndefinedType,
 }
 
 impl CompositionCode {
@@ -80,6 +85,7 @@ impl CompositionCode {
             Self::GraphNameConflict => "GRAPH_NAME_CONFLICT",
             Self::SupergraphTooLarge => "SUPERGRAPH_TOO_LARGE",
             Self::ReservedName => "RESERVED_NAME",
+            Self::UndefinedType => "UNDEFINED_TYPE",
         }
     }
 }
@@ -177,6 +183,9 @@ impl CompositionError {
             CompositionCode::ReservedName => format!(
                 "The subgraphs {subgraphs} use the name {coordinate}, which the supergraph reserves for itself."
             ),
+            CompositionCode::UndefinedType => format!(
+                "The subgraphs {subgraphs} reference the type {coordinate}, which they do not define."
+            ),
         }
     }
 }
@@ -224,6 +233,7 @@ impl SupergraphComposer {
         let types = types::by_name(subgraphs);
         let mut errors = graph_names::conflicts(subgraphs);
         errors.extend(reserved_names::violations(subgraphs));
+        errors.extend(type_references::violations(subgraphs));
         errors.extend(type_rules::mismatches(subgraphs));
         errors.extend(sharing_rules::violations(&types));
         errors.extend(entity_rules::violations(&types));

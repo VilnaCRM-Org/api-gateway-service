@@ -14,13 +14,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use iam_domain::{
-    AnalyzedDocument, DecisionReason, DocumentCache, DocumentKey, GraphQlTarget, GraphQlTypeGraph,
-    ServiceCatalog, ServiceName,
+    AnalyzedDocument, DecisionReason, DocumentCache, DocumentKey, DocumentLimits, DocumentRefusal,
+    GraphQlTarget, ServiceCatalog, ServiceName,
 };
 use tokio::time::Instant;
 
 use super::snapshot_reads::FederatedTypeGraph;
-use crate::graphql::document_analyzer::selects_subscription;
+use crate::graphql::document_analyzer::{AsyncGraphQlDocumentAnalyzer, selects_subscription};
 use crate::required_key_resolver::{analyze_versions, refusal_reason};
 
 /// The size above which a document is parsed on the blocking pool: 8 KB.
@@ -231,10 +231,24 @@ impl AnalysisSchema {
         }
     }
 
-    fn graphs(&self) -> &[GraphQlTypeGraph] {
+    /// The analyses of `target` against the type graphs of the schema and the refusals of the
+    /// graphs that refuse it. Only the analysis of a supergraph records what the router's
+    /// validation still needs, which only the router bypass of a federated route reads (FR-26,
+    /// NFR-20).
+    fn analyze(&self, target: &GraphQlTarget) -> (Vec<AnalyzedDocument>, Vec<DocumentRefusal>) {
         match self {
-            Self::Catalog(catalog) => catalog.type_graphs(),
-            Self::Supergraph { graph, .. } => std::slice::from_ref(graph.types()),
+            Self::Catalog(catalog) => analyze_versions(target, catalog.type_graphs()),
+            Self::Supergraph { graph, .. } => {
+                match AsyncGraphQlDocumentAnalyzer::analyze_federated(
+                    target.document(),
+                    target.operation_name(),
+                    graph.types(),
+                    &DocumentLimits::decision_api(),
+                ) {
+                    Ok(analyzed) => (vec![analyzed], Vec::new()),
+                    Err(refusal) => (Vec::new(), vec![refusal]),
+                }
+            }
         }
     }
 }
@@ -472,7 +486,7 @@ fn resolve(
     target: &GraphQlTarget,
     schema: &AnalysisSchema,
 ) -> Result<AnalyzedDocument, DecisionReason> {
-    let (resolved, refusals) = analyze_versions(target, schema.graphs());
+    let (resolved, refusals) = schema.analyze(target);
     if resolved.is_empty() {
         return Err(schema.refusal(target, refusal_reason(&refusals)));
     }

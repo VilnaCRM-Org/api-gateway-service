@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use iam_domain::{DecisionReason, PolicySnapshot};
+use test_support::log::LogRecorder;
 
 use super::plan_cache::{MapPlanCache, Parses, decide_as, other, two_subjects};
 use super::{
@@ -16,6 +17,7 @@ use crate::gateway::graphql_request::{GraphQlRequestAnalyzer, ParseBudgetSetting
 use crate::gateway::request_authorizer::federated::{Precomputed, operation_names};
 use crate::gateway::snapshot_reads::FederatedTypeGraphCache;
 
+const BUILDS_METRIC: &str = "iam_gateway_federated_type_graph_builds_total";
 const PROJECTS: &str = "{ projects { name ownerRole { id } } }";
 
 /// A budget that refuses every parse a subject would cause.
@@ -173,4 +175,29 @@ async fn nothing_is_precomputed_without_a_plan_cache_an_analyzer_or_a_supergraph
 
     assert_eq!(outcomes, [Precomputed::Skipped; 3]);
     assert_eq!((parses.count(), plans.inserts()), (0, 0));
+}
+
+#[tokio::test]
+async fn preparing_a_snapshot_builds_its_type_graph_once_so_that_its_requests_only_read_it() {
+    let (recorder, _guard) = LogRecorder::install();
+    let graphs = Arc::new(FederatedTypeGraphCache::new());
+    let authorizer = FederatedRequestAuthorizer::new(
+        Arc::new(bare_authorizer()),
+        Arc::<FederatedTypeGraphCache>::clone(&graphs),
+    );
+    let with_supergraph = two_subjects("a1", |_catalogues| ());
+    let without_supergraph: Arc<dyn PolicySnapshot> = Arc::new(bare(&["gql:stub:*"]));
+
+    let prepared = authorizer.prepare(with_supergraph.as_ref()).await;
+    let none = authorizer.prepare(without_supergraph.as_ref()).await;
+    let read = graphs.read(with_supergraph.as_ref()).await;
+
+    assert!(prepared && read.is_some());
+    assert!(!none);
+    let builds: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .filter(|line| line.field("metric") == Some(BUILDS_METRIC))
+        .collect();
+    assert_eq!(builds.len(), 1, "{builds:?}");
 }

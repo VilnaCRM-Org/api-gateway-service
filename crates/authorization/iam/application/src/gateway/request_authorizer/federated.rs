@@ -159,7 +159,7 @@ impl FederatedRequestAuthorizer {
         let Some(analyzer) = self.authorizer.graphql.get() else {
             return Some((Authorization::Unavailable.into(), None));
         };
-        let Some((schema, graph)) = self.schema(request) else {
+        let Some((schema, graph)) = self.schema(request).await else {
             return Some((
                 Authorization::Denied(DecisionReason::UnknownService).into(),
                 None,
@@ -219,6 +219,12 @@ impl FederatedRequestAuthorizer {
         Ok(plan)
     }
 
+    /// Reads the type graph of the supergraph of `snapshot` off the request path, so that the
+    /// requests of this supergraph find it built; whether the snapshot has a graph.
+    pub async fn prepare(&self, snapshot: &dyn PolicySnapshot) -> bool {
+        self.graphs.read(snapshot).await.is_some()
+    }
+
     /// Plans `operations` against the supergraph of `snapshot` and caches the plan, unless the
     /// cache holds it already; the parse is charged to no subject and bypasses the document
     /// cache.
@@ -231,7 +237,7 @@ impl FederatedRequestAuthorizer {
         else {
             return Precomputed::Skipped;
         };
-        let Some(graph) = self.graphs.read(snapshot.as_ref()) else {
+        let Some(graph) = self.graphs.read(snapshot.as_ref()).await else {
             return Precomputed::Skipped;
         };
         if plans.contains(operations, graph.hash()) {
@@ -249,11 +255,11 @@ impl FederatedRequestAuthorizer {
 
     /// The schema the documents are analysed against, and the graph of the snapshot's supergraph;
     /// `None` when the snapshot holds no supergraph that makes a graph.
-    fn schema(
+    async fn schema(
         &self,
         request: &RouteRequest<'_>,
     ) -> Option<(AnalysisSchema, Arc<FederatedTypeGraph>)> {
-        let graph = self.graphs.read(request.snapshot.as_ref())?;
+        let graph = self.graphs.read(request.snapshot.as_ref()).await?;
         let schema = AnalysisSchema::Supergraph {
             service: request.service.clone(),
             graph: Arc::clone(&graph),

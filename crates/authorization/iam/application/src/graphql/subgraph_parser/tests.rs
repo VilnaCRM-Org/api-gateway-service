@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use iam_domain::{
-    EntityKey, GraphQlSpec, InvalidSpec, InvalidSubgraph, RootTypes, ServiceName, SpecPosition,
-    SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema, SubgraphSchemaParser as _,
-    SubgraphType, SubgraphTypeKind,
+    CompositionCode, EntityKey, GraphQlSpec, InvalidSpec, InvalidSubgraph, RootTypes, ServiceName,
+    SpecPosition, SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema,
+    SubgraphSchemaParser as _, SubgraphType, SubgraphTypeKind, SupergraphComposer,
 };
 use rstest::rstest;
 
@@ -409,6 +409,40 @@ fn the_federation_built_ins_are_left_out_of_the_model() {
     assert_eq!(
         schema.types["Project"].fields,
         [field("id", "ID!"), field("_service", "Int")]
+    );
+}
+
+#[test]
+fn a_reference_to_a_skipped_built_in_or_a_missing_type_keeps_its_reference_and_does_not_compose() {
+    let schema = parse(&linked(
+        "
+        scalar FieldSet
+        type Query { x: FieldSet y: Missing z: String }
+        ",
+    ))
+    .unwrap();
+
+    assert_eq!(type_names(&schema), ["Query"]);
+    assert_eq!(
+        schema.types["Query"].fields,
+        [
+            field("x", "FieldSet"),
+            field("y", "Missing"),
+            field("z", "String")
+        ]
+    );
+    let errors = SupergraphComposer::compose(&[schema]).unwrap_err();
+    let codes: Vec<(CompositionCode, &str)> = errors
+        .errors()
+        .iter()
+        .map(|error| (error.code(), error.coordinate()))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            (CompositionCode::ReservedName, "FieldSet"),
+            (CompositionCode::UndefinedType, "Missing"),
+        ]
     );
 }
 

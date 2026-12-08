@@ -37,8 +37,9 @@ const SERVICE_PROPERTY: &str = "service";
 ///
 /// The problem of a refused request: 422 for a service, a routing URL or a path that breaks its
 /// rule, for an upstream that is not a stored upstream of the service, or for subgraphs that do
-/// not compose (`/problems/supergraph-composition-failed`), 409 when the upstream is deleted
-/// concurrently, 500 for a storage failure.
+/// not compose (`/problems/supergraph-composition-failed`), 403 for a caller without
+/// `iam:upstream:credentials` that sets or changes the routing URL, 409 when the policy version
+/// changes or the upstream is deleted concurrently, 500 for a storage failure.
 pub(crate) async fn register_subgraph(
     state: &IamState,
     caller: &Principal,
@@ -72,8 +73,8 @@ pub(crate) async fn register_subgraph(
 /// # Errors
 ///
 /// The problem of a refused request: 422 for a service that is not a service name or for
-/// subgraphs that do not compose, 404 for a service without a registration, 500 for a storage
-/// failure.
+/// subgraphs that do not compose, 404 for a service without a registration, 409 when the policy
+/// version changes concurrently, 500 for a storage failure.
 pub(crate) async fn remove_subgraph(
     state: &IamState,
     caller: &Principal,
@@ -105,8 +106,9 @@ pub(crate) async fn list_subgraphs(
 ///
 /// # Errors
 ///
-/// A problem document: 401 without a valid token, 403 without `iam:subgraph:write`, 409 when the
-/// bound upstream is deleted concurrently, 422 for an invalid service, routing URL, path or
+/// A problem document: 401 without a valid token, 403 without `iam:subgraph:write` or, for a new
+/// or changed routing URL, without `iam:upstream:credentials`, 409 when the policy version changes
+/// or the bound upstream is deleted concurrently, 422 for an invalid service, routing URL, path or
 /// upstream or for subgraphs that do not compose, 500 when the storage fails.
 #[utoipa::path(
     put,
@@ -114,7 +116,7 @@ pub(crate) async fn list_subgraphs(
     operation_id = "api_subgraphs_service_put",
     tag = "iam",
     summary = "Registers a subgraph.",
-    description = "Registers the service as a Federation v2 subgraph with the URL the federation router calls for it and, optionally, the gateway upstream that serves it (`upstreamId`, which must serve the catalogue service of the subgraph) and the absolute `path` at which it does (`/graphql` when absent), or replaces the routing URL and the binding of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. A registration with the same routing URL and binding changes nothing. Needs `iam:subgraph:write`.",
+    description = "Registers the service as a Federation v2 subgraph with the URL the federation router calls for it and, optionally, the gateway upstream that serves it (`upstreamId`, which must serve the catalogue service of the subgraph) and the absolute `path` at which it does (`/graphql` when absent), or replaces the routing URL and the binding of its registration, and records an audit record that names the service. The change takes the next policy version. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. A registration with the same routing URL and binding changes nothing. Needs `iam:subgraph:write`, and `iam:upstream:credentials` to set the routing URL of a new registration or to change it, because the federation router forwards the caller's credentials to the routing URL of every subgraph.",
     security(("bearerAuth" = [])),
     params(("service" = String, Path, description = "The registered service: a lower-case service name such as `billing`.")),
     request_body(content = RegisterSubgraphRequest, content_type = "application/json"),
@@ -128,7 +130,8 @@ pub(crate) async fn list_subgraphs(
             content_type = "application/problem+json",
             headers(("www-authenticate" = String, description = "The `Bearer` challenge."))
         ),
-        (status = 409, description = "The policy version changed while the supergraph was composed, or the bound upstream was deleted meanwhile; retry.", body = Problem, content_type = "application/problem+json"),
+        (status = 403, description = "The caller lacks `iam:subgraph:write` or, to set or change the routing URL, `iam:upstream:credentials`.", body = Problem, content_type = "application/problem+json"),
+        (status = 409, description = "The policy version changed after the registration read it, or the bound upstream was deleted meanwhile; retry.", body = Problem, content_type = "application/problem+json"),
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),
         (status = 422, description = "Validation failed: the service, the routing URL or the path breaks its rule, the `upstreamId` is not a stored upstream of the service, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).", body = Problem, content_type = "application/problem+json"),
@@ -150,15 +153,15 @@ pub async fn register(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without `iam:subgraph:write`, 404 for a
-/// service without a registration, 422 for an invalid service or for subgraphs that do not
-/// compose, 500 when the storage fails.
+/// service without a registration, 409 when the policy version changes concurrently, 422 for an
+/// invalid service or for subgraphs that do not compose, 500 when the storage fails.
 #[utoipa::path(
     delete,
     path = "/subgraphs/{service}",
     operation_id = "api_subgraphs_service_delete",
     tag = "iam",
     summary = "Removes a subgraph.",
-    description = "Removes the subgraph registration of the service and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of the other registered services is composed again and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. When no registered service keeps an active GraphQL version, the stored supergraph stays. Needs `iam:subgraph:write`.",
+    description = "Removes the subgraph registration of the service and records an audit record that names the service. The change takes the next policy version. When the service has an active GraphQL version, the supergraph of the other registered services is composed again and stored in the same change; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. When no registered service keeps an active GraphQL version, the stored supergraph stays. Needs `iam:subgraph:write`.",
     security(("bearerAuth" = [])),
     params(("service" = String, Path, description = "The registered service: a lower-case service name such as `billing`.")),
     responses(
@@ -172,7 +175,7 @@ pub async fn register(
             headers(("www-authenticate" = String, description = "The `Bearer` challenge."))
         ),
         (status = 404, description = "The service has no registration.", body = Problem, content_type = "application/problem+json"),
-        (status = 409, description = "The policy version changed while the supergraph was composed; retry.", body = Problem, content_type = "application/problem+json"),
+        (status = 409, description = "The policy version changed after the removal read it; retry.", body = Problem, content_type = "application/problem+json"),
         (status = 422, description = "The service is not a service name, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).", body = Problem, content_type = "application/problem+json"),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json"),
     )

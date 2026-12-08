@@ -1,6 +1,6 @@
 //! The rule that no subgraph uses a name of the supergraph's own namespace: a type named or
 //! referenced with the `join__` or `link__` prefix of the `join` v0.3 and `link` v1.0
-//! specifications, a type of the subgraph protocol (`_Any`, `_Entity`, `_Service`), or a query
+//! specifications, a type of the subgraph protocol (`_Any`, `_Entity`, `_Service`, `FieldSet`), or a query
 //! root field of that protocol (`_entities`, `_service`).
 //!
 //! The printer writes the `join__` and `link__` definitions itself and never the subgraph
@@ -19,8 +19,10 @@ use crate::federation::subgraph::{SubgraphName, SubgraphSchema, SubgraphType, Su
 /// The prefixes of the `join` and `link` namespaces of the supergraph.
 const RESERVED_PREFIXES: [&str; 2] = ["join__", "link__"];
 
-/// The types of the subgraph protocol, which the supergraph never holds.
-const PROTOCOL_TYPES: [&str; 3] = ["_Any", "_Entity", "_Service"];
+/// The types of the subgraph protocol, which the supergraph never holds. `FieldSet` is the scalar
+/// of the `@key` argument: a subgraph parser skips its definition, so a reference to it would
+/// dangle.
+const PROTOCOL_TYPES: [&str; 4] = ["_Any", "_Entity", "_Service", "FieldSet"];
 
 /// The query root fields of the subgraph protocol, which the supergraph never holds.
 const PROTOCOL_ROOT_FIELDS: [&str; 2] = ["_entities", "_service"];
@@ -45,7 +47,7 @@ pub(super) fn violations(subgraphs: &[SubgraphSchema]) -> Vec<CompositionError> 
 }
 
 /// Whether a type name belongs to the supergraph's own namespace.
-fn is_reserved(name: &str) -> bool {
+pub(super) fn is_reserved(name: &str) -> bool {
     RESERVED_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -76,7 +78,7 @@ fn reserved_names(schema: &SubgraphSchema) -> BTreeSet<String> {
 
 /// The name of a type and every type name its definition references: its interfaces, the members
 /// of a union, and the named types of its fields, their arguments and its input fields.
-fn type_names<'a>(type_name: &'a str, definition: &'a SubgraphType) -> Vec<&'a str> {
+pub(super) fn type_names<'a>(type_name: &'a str, definition: &'a SubgraphType) -> Vec<&'a str> {
     let members: &[String] = if definition.kind == SubgraphTypeKind::Union {
         &definition.members
     } else {

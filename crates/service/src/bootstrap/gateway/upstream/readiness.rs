@@ -1,8 +1,9 @@
 //! The readiness request of the router sidecar (Story 5.7 of issue #27).
 //!
 //! The gateway asks the router of `GATEWAY_ROUTER_URL` for `GET <GATEWAY_ROUTER_READY_PATH>` over
-//! the same pooled keep-alive HTTP/1.1 client that carries the requests of federated routes, so a
-//! check reuses an open loopback connection instead of opening one per probe. The caller bounds
+//! a pooled keep-alive HTTP/1.1 client of its own, always HTTP/1.1 whatever `GATEWAY_ROUTER_PROTOCOL`
+//! says and separate from the pool of the requests of federated routes (its own connect timeout, no
+//! idle limit), so a check reuses an open loopback connection instead of opening one per probe. The caller bounds
 //! the whole check with its own timeout.
 
 use axum::http::uri::PathAndQuery;

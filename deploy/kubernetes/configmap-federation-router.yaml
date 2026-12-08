@@ -1,6 +1,6 @@
 # The configuration of the Hive Router sidecar of every gateway pod (ADR 0034, Story 9.1 of issue #27). The key
-# router.config.yaml is deploy/federation-router/router.config.yaml unchanged, byte for byte (no check enforces it
-# yet: change both files together and compare them as docs/operations.md shows), so compose and the cluster run one
+# router.config.yaml is deploy/federation-router/router.config.yaml unchanged, byte for byte (the Bats test of
+# tests/CLI/bats/deploy-manifests.bats compares them: change both files together), so compose and the cluster run one
 # router configuration: loopback 127.0.0.1:4000, the supergraph file that the gateway writes to the shared volume
 # `supergraph`, header propagation by name and the pool of subgraph connections. The comments inside name compose; in the
 # cluster the router shares the pod's network namespace instead. gateway-deployment.yaml mounts the key with subPath

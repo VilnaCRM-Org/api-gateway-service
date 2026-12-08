@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use iam_domain::{
-    AnalyzedDocument, ChunkId, DocumentLimits, GraphQlDocumentAnalyzer as _, PendingValidation,
-    PolicySnapshot, PolicyVersion, PublishedSupergraph, ServiceName, SubgraphBinding, SubgraphPath,
-    UpstreamId,
+    AnalyzedDocument, ChunkId, DocumentLimits, PendingValidation, PolicySnapshot, PolicyVersion,
+    PublishedSupergraph, ServiceName, SubgraphBinding, SubgraphPath, UpstreamId,
 };
 use rstest::rstest;
 use test_support::gateway_snapshot::GatewaySnapshot;
@@ -130,9 +129,13 @@ fn graph(hash: &str, text: &str) -> FederatedTypeGraph {
 /// The plan of `document` over the supergraph `text` whose hash is `hash`.
 fn plan_over(hash: &str, text: &str, document: &str) -> FederatedAuthorizationPlan {
     let graph = graph(hash, text);
-    let analyzed = AsyncGraphQlDocumentAnalyzer
-        .analyze(document, None, graph.types(), &DocumentLimits::default())
-        .unwrap();
+    let analyzed = AsyncGraphQlDocumentAnalyzer::analyze_federated(
+        document,
+        None,
+        graph.types(),
+        &DocumentLimits::default(),
+    )
+    .unwrap();
     FederatedAuthorizationPlan::of(&graph, &analyzed)
 }
 
@@ -272,7 +275,8 @@ fn a_snapshot_of_another_supergraph_or_of_none_gives_no_bypass_target() {
 #[case::same_field_twice_under_one_name(
     r#"{ a: search(text: "a") { id } a: search(text: "a") { label } }"#
 )]
-#[case::used_fragment("{ items { id } ...Q } fragment Q on Query { version }")]
+#[case::used_fragment("{ items { ...I } } fragment I on Item { id label }")]
+#[case::inline_fragment_below_the_root("{ node { ... on Leaf { tag } } }")]
 #[case::same_name_on_disjoint_types_with_the_same_type(
     "{ node { ... on Leaf { id } ... on Branch { id } } }"
 )]
@@ -328,6 +332,10 @@ fn an_operation_of_one_graph_alone_is_bypassable(#[case] document: &str) {
 #[case::one_name_with_two_argument_sets(r#"{ search(text: "a") { id } search(text: "b") { id } }"#)]
 #[case::one_name_for_two_fields_below_the_root("{ items { x: id x: label } }")]
 #[case::typename_under_the_name_of_a_field("{ items { id: __typename id } }")]
+#[case::typename_on_the_query_root("{ version __typename }")]
+#[case::typename_on_the_mutation_root(r#"mutation { __typename rename(name: "x") { id } }"#)]
+#[case::fragment_on_the_query_root("{ items { id } ...Q } fragment Q on Query { version }")]
+#[case::inline_fragment_on_the_query_root("{ ... on Query { version } }")]
 #[case::same_name_on_disjoint_types_with_two_types(
     "{ node { ... on Leaf { tag } ... on Branch { tag } } }"
 )]
@@ -355,14 +363,13 @@ fn an_operation_that_may_need_the_router_has_no_bypass_owner(#[case] document: &
 #[test]
 fn the_bypass_owner_weighs_its_owner_graph_value_and_supergraph_hash() {
     let graph = graph(STUB_HASH, STUB_AND_IAM);
-    let analyzed = AsyncGraphQlDocumentAnalyzer
-        .analyze(
-            "{ projects { id } }",
-            None,
-            graph.types(),
-            &DocumentLimits::default(),
-        )
-        .unwrap();
+    let analyzed = AsyncGraphQlDocumentAnalyzer::analyze_federated(
+        "{ projects { id } }",
+        None,
+        graph.types(),
+        &DocumentLimits::default(),
+    )
+    .unwrap();
     let bypass = BypassOwner::of(&graph, &analyzed).unwrap();
     let plan = FederatedAuthorizationPlan::of(&graph, &analyzed);
 
@@ -394,14 +401,13 @@ fn the_bypass_target_carries_the_declared_variables_the_request_values_are_check
 #[test]
 fn the_bypass_owner_weighs_its_declared_variables_too() {
     let graph = graph(ALPHA_HASH, ALPHA_BETA);
-    let analyzed = AsyncGraphQlDocumentAnalyzer
-        .analyze(
-            "query($text: String!) { search(text: $text) { id } }",
-            None,
-            graph.types(),
-            &DocumentLimits::default(),
-        )
-        .unwrap();
+    let analyzed = AsyncGraphQlDocumentAnalyzer::analyze_federated(
+        "query($text: String!) { search(text: $text) { id } }",
+        None,
+        graph.types(),
+        &DocumentLimits::default(),
+    )
+    .unwrap();
     let bypass = BypassOwner::of(&graph, &analyzed).unwrap();
 
     assert_eq!(
@@ -418,14 +424,13 @@ fn the_bypass_owner_weighs_its_declared_variables_too() {
 #[test]
 fn an_introspection_document_keeps_the_router_even_when_its_validation_is_vouched_for() {
     let graph = graph(STUB_HASH, STUB_AND_IAM);
-    let analyzed = AsyncGraphQlDocumentAnalyzer
-        .analyze(
-            "{ projects { id } }",
-            None,
-            graph.types(),
-            &DocumentLimits::default(),
-        )
-        .unwrap();
+    let analyzed = AsyncGraphQlDocumentAnalyzer::analyze_federated(
+        "{ projects { id } }",
+        None,
+        graph.types(),
+        &DocumentLimits::default(),
+    )
+    .unwrap();
     let pending = analyzed.pending_validation().unwrap().clone();
     let introspection = AnalyzedDocument::new(analyzed.coordinates().clone(), true)
         .with_pending_validation(pending);

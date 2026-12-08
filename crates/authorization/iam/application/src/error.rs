@@ -154,6 +154,10 @@ pub enum IamError {
     Invalid(Vec<Violation>),
     /// The subgraphs of the registered services, with the candidate version substituted, do not
     /// compose into a supergraph; each failure names its rule, coordinate and subgraphs.
+    ///
+    /// The failures are the parse failures of every subgraph that is no Federation v2 subgraph or
+    /// uses an unsupported directive; the composition rules run only when every subgraph parses,
+    /// and then the failures are the broken rules.
     #[error("The subgraphs do not compose into a supergraph.")]
     CompositionFailed(Vec<CompositionFailure>),
     /// The access log store did not answer within `ACCESS_LOG_QUERY_TIMEOUT`; no partial page is
@@ -525,7 +529,14 @@ const fn problem_type(error: &IamError) -> &'static str {
 }
 
 /// The 422 problem of subgraphs that do not compose: its `errors` list the broken rules.
-fn composition_problem(error: &IamError, failures: Vec<CompositionFailure>) -> Problem {
+///
+/// The failures are sorted by coordinate, then code (ADR 0034), whichever stage found them: the
+/// parse failures of the subgraphs arrive in service order and the composition errors in their own
+/// order. The sort is stable, so equal keys keep their order.
+fn composition_problem(error: &IamError, mut failures: Vec<CompositionFailure>) -> Problem {
+    failures.sort_by(|left, right| {
+        (&left.coordinate, &left.code).cmp(&(&right.coordinate, &right.code))
+    });
     Problem {
         r#type: TYPE_SUPERGRAPH_COMPOSITION_FAILED,
         errors: Some(Box::new(CompositionFailures(failures))),

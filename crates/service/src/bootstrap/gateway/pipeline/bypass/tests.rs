@@ -257,12 +257,7 @@ async fn only_the_answer_of_a_bypassed_subgraph_is_restricted_and_masked() {
         headers.insert("content-type", "application/json".parse().unwrap());
         response
     };
-    let masking = || {
-        Some(Masking {
-            subgraph: ServiceName::new("stub").unwrap(),
-            limit: 1_024,
-        })
-    };
+    let masking = || Some(Masking::new(ServiceName::new("stub").unwrap()));
 
     let relayed = answered(None, Ok(answer())).await.unwrap();
     let masked = answered(masking(), Ok(answer())).await.unwrap();

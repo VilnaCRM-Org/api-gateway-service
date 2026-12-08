@@ -134,12 +134,12 @@ pub const BUCKETS: [f64; 17] = [
     60.0, 300.0,
 ];
 
-/// Every metric: 23 of the gateway and 9 of the control plane.
+/// Every metric: 29 of the gateway and 9 of the control plane.
 ///
-/// Those of NFR-27, the compression counter of the merged `OpenAPI` document (FR-27 of issue #27),
-/// the supergraph file of the router sidecar and the federated plan cache (Stories 3.9 and 8.1 of
-/// issue #27).
-pub static CATALOGUE: [Spec; 33] = [
+/// Those of NFR-27, the counters and the size of the prebuilt merged `OpenAPI` documents (FR-27 of
+/// issue #27), the supergraph file of the router sidecar, the federated plan cache and the type
+/// graph cache (Stories 3.9 and 8.1 of issue #27, NFR-18).
+pub static CATALOGUE: [Spec; 38] = [
     histogram(
         "gateway_residence_seconds",
         "Time a request spends in the gateway itself: accept to upstream write, plus upstream first byte to last client byte.",
@@ -259,6 +259,26 @@ pub static CATALOGUE: [Spec; 33] = [
         &[],
     ),
     counter(
+        "gateway_docs_builds_total",
+        "Builds of the prebuilt merged OpenAPI documents of the docs hosts, one per change of the published documents or the route table.",
+        Plane::Gateway,
+        None,
+        &[],
+    ),
+    gauge(
+        "gateway_docs_bytes",
+        "Bytes of the prebuilt merged OpenAPI documents of the docs hosts, with their gzip and br encodings.",
+        Plane::Gateway,
+        "bytes",
+    ),
+    counter(
+        "gateway_docs_unavailable_total",
+        "Builds of a merged OpenAPI document that left it not served because it is above the size cap; the log line names the host.",
+        Plane::Gateway,
+        None,
+        &[],
+    ),
+    counter(
         "iam_gateway_supergraph_file_writes_total",
         "Writes of the supergraph file of the router sidecar, by outcome.",
         Plane::Gateway,
@@ -284,6 +304,20 @@ pub static CATALOGUE: [Spec; 33] = [
         Plane::Gateway,
         None,
         &[],
+    ),
+    counter(
+        "iam_gateway_federated_type_graph_lookups_total",
+        "Lookups of the cache of federated type graphs, by outcome: hit when the graph was built, miss when the lookup built it or waited for the build.",
+        Plane::Gateway,
+        None,
+        &["outcome"],
+    ),
+    counter(
+        "iam_gateway_federated_type_graph_builds_total",
+        "Parses of a supergraph into a federated type graph, by outcome: built or unreadable.",
+        Plane::Gateway,
+        None,
+        &["outcome"],
     ),
     counter(
         "iam_gateway_federated_requests_total",
