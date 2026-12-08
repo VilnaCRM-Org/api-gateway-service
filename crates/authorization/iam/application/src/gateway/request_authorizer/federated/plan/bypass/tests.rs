@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use iam_domain::{
-    ChunkId, DocumentLimits, GraphQlDocumentAnalyzer as _, PendingValidation, PolicySnapshot,
-    PolicyVersion, PublishedSupergraph, ServiceName, SubgraphBinding, SubgraphPath, UpstreamId,
+    AnalyzedDocument, ChunkId, DocumentLimits, GraphQlDocumentAnalyzer as _, PendingValidation,
+    PolicySnapshot, PolicyVersion, PublishedSupergraph, ServiceName, SubgraphBinding, SubgraphPath,
+    UpstreamId,
 };
 use rstest::rstest;
 use test_support::gateway_snapshot::GatewaySnapshot;
@@ -412,4 +413,23 @@ fn the_bypass_owner_weighs_its_declared_variables_too() {
             + bypass.variables.weight()
     );
     assert!(bypass.variables.weight() > 0);
+}
+
+#[test]
+fn an_introspection_document_keeps_the_router_even_when_its_validation_is_vouched_for() {
+    let graph = graph(STUB_HASH, STUB_AND_IAM);
+    let analyzed = AsyncGraphQlDocumentAnalyzer
+        .analyze(
+            "{ projects { id } }",
+            None,
+            graph.types(),
+            &DocumentLimits::default(),
+        )
+        .unwrap();
+    let pending = analyzed.pending_validation().unwrap().clone();
+    let introspection = AnalyzedDocument::new(analyzed.coordinates().clone(), true)
+        .with_pending_validation(pending);
+
+    assert!(BypassOwner::of(&graph, &analyzed).is_some());
+    assert!(BypassOwner::of(&graph, &introspection).is_none());
 }
