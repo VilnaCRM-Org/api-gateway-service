@@ -193,3 +193,30 @@ fn stops_at_the_visit_budget_rather_than_expanding_every_fragment() {
     assert!(pending(&doubling(within.try_into().unwrap())).is_some());
     assert_eq!(pending(&doubling(past.try_into().unwrap())), None);
 }
+
+/// `{ me { name … } }` with `names` selections of `name`: the walk visits `me` and then each
+/// `name` once, so it visits `names + 1` selections.
+fn flat(names: usize) -> String {
+    format!("{{ me {{ {} }} }}", "name ".repeat(names))
+}
+
+/// What the analysis of `document` leaves to the argument definitions, under limits whose byte
+/// and coordinate limits admit documents of tens of thousands of selections.
+fn pending_unbounded(document: &str) -> Option<PendingValidation> {
+    let graph = AsyncGraphQlSchemaParser.parse(SDL).unwrap();
+    let limits = DocumentLimits {
+        coordinates: 4 * MAX_VISITS,
+        ..DocumentLimits::decision_api().with_bytes(1 << 20)
+    };
+    AsyncGraphQlDocumentAnalyzer
+        .analyze(document, None, &graph, &limits)
+        .unwrap()
+        .pending_validation()
+        .cloned()
+}
+
+#[test]
+fn the_visit_budget_admits_exactly_max_visits_selections() {
+    assert!(pending_unbounded(&flat(MAX_VISITS - 1)).is_some());
+    assert_eq!(pending_unbounded(&flat(MAX_VISITS)), None);
+}
