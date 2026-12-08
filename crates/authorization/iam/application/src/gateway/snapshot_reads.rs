@@ -14,7 +14,9 @@ use iam_domain::{
 
 mod federated_type_graph;
 
-pub use federated_type_graph::{FederatedField, FederatedTypeGraph, FederatedTypeGraphCache};
+pub use federated_type_graph::{
+    FederatedArgument, FederatedField, FederatedTypeGraph, FederatedTypeGraphCache,
+};
 
 /// The version of a snapshot a catalogue was derived from: the log epoch and the policy version.
 type Stamp = (LogEpoch, PolicyVersion);

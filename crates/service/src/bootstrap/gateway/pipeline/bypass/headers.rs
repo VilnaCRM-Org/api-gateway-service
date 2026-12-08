@@ -13,10 +13,13 @@
 //! The router answers a client with its own headers, never with those of a subgraph, so a bypassed
 //! answer keeps only the headers that describe its body, [`ANSWERED`]: `Set-Cookie` and every
 //! other header of the subgraph are dropped, before the edge compression adds its own
-//! `Content-Encoding` and `Vary`. The status of the subgraph is kept.
+//! `Content-Encoding`. The status of the subgraph is kept. Every answer of the router varies on
+//! `Accept-Encoding`, compressed by the edge or not, so a bypassed answer carries
+//! `Vary: accept-encoding` too, also below the compression threshold, and a cache keeps the two
+//! paths apart in the same way.
 
-use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderName};
+use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, VARY};
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::Response;
 
 /// The request headers the router propagates to every subgraph; a unit test holds this list equal
@@ -49,9 +52,12 @@ pub(in super::super) fn restrict_request(headers: &mut HeaderMap) {
     });
 }
 
-/// The answer of the subgraph with only the headers that describe its body, and its status.
+/// The answer of the subgraph with only the headers that describe its body, its status and the
+/// `Vary: accept-encoding` of every router answer.
 pub(in super::super) fn restrict_response(mut response: Response) -> Response {
-    retain(response.headers_mut(), |name| ANSWERED.contains(name));
+    let headers = response.headers_mut();
+    retain(headers, |name| ANSWERED.contains(name));
+    headers.insert(VARY, HeaderValue::from_name(ACCEPT_ENCODING));
     response
 }
 

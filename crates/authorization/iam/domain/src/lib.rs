@@ -383,6 +383,7 @@ pub use value_object::log_epoch::LogEpoch;
 pub use value_object::normalized_path::NormalizedPath;
 pub use value_object::path_pattern::{PathPattern, PathSegment};
 pub use value_object::path_template::PathTemplate;
+pub use value_object::pending_validation::{ArgumentUse, ArgumentValue, PendingValidation};
 pub use value_object::permission_flags::PermissionFlags;
 pub use value_object::permission_grant::PermissionGrant;
 pub use value_object::permission_grant_set::PermissionGrantSet;

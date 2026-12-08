@@ -229,7 +229,7 @@ pub use gateway::request_authorizer::{
     RequestAuthorizer, RouteRequest, TracedAuthorization, operation_names,
 };
 pub use gateway::snapshot_reads::{
-    CatalogueCache, FederatedField, FederatedTypeGraph, FederatedTypeGraphCache,
+    CatalogueCache, FederatedArgument, FederatedField, FederatedTypeGraph, FederatedTypeGraphCache,
     LoadedSnapshotReads,
 };
 pub use gateway::stream_reauthorizer::{

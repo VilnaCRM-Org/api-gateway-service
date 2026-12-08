@@ -524,6 +524,60 @@ async fn entities_service_and_unknown_fields_are_unknown_operations(#[case] docu
     );
 }
 
+// QA-1 of issue #27: a federated subscription is an unknown operation whatever the supergraph
+// defines, also when it has no subscription root at all
+
+#[rstest::rstest]
+#[case::known_field("subscription { projects { id } }", &["gql:stub:*", "gql:iam:*"])]
+#[case::unknown_field("subscription { nosuchfield }", &["gql:stub:*", "gql:iam:*"])]
+#[case::subject_without_keys("subscription { projects { id } }", &[])]
+#[case::unknown_field_without_keys("subscription { nosuchfield }", &[])]
+#[tokio::test]
+async fn a_subscription_on_a_supergraph_without_a_subscription_root_is_an_unknown_operation(
+    #[case] document: &str,
+    #[case] grants: &[&str],
+) {
+    let decided = decide(&snapshot(grants), document).await;
+
+    assert_eq!(
+        decided,
+        (denied(DecisionReason::UnknownOperation), Vec::new())
+    );
+}
+
+#[tokio::test]
+async fn the_named_subscription_of_a_document_of_two_is_an_unknown_operation() {
+    let document = "query Q { projects { name } } subscription S { projects { id } }";
+
+    let decided = decide_operations(
+        &federated(),
+        &snapshot(&["gql:stub:*"]),
+        EnforcementMode::Enforce,
+        &[named(document, Some("S"))],
+    )
+    .await;
+
+    assert_eq!(
+        traced(decided).authorization,
+        denied(DecisionReason::UnknownOperation)
+    );
+}
+
+#[rstest::rstest]
+#[case::syntax_error("subscription { projects { id }")]
+#[case::two_operations_without_a_name(
+    "subscription S { projects { id } } query Q { projects { name } }"
+)]
+#[tokio::test]
+async fn an_unreadable_subscription_document_stays_a_malformed_operation(#[case] document: &str) {
+    let decided = decide(&snapshot(&["gql:stub:*"]), document).await;
+
+    assert_eq!(
+        decided,
+        (denied(DecisionReason::MalformedOperation), Vec::new())
+    );
+}
+
 #[tokio::test]
 async fn a_field_that_no_subgraph_owns_is_an_unknown_operation() {
     let snapshot = snapshot_over(SHARED, &["gql:stub:*", "gql:billing:*"]);

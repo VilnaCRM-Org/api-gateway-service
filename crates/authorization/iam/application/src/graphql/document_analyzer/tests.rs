@@ -7,7 +7,7 @@ use iam_domain::{
 };
 use rstest::rstest;
 
-use super::AsyncGraphQlDocumentAnalyzer;
+use super::{AsyncGraphQlDocumentAnalyzer, MAX_NESTING, selects_subscription};
 use crate::graphql::AsyncGraphQlSchemaParser;
 
 const SDL: &str = "
@@ -484,4 +484,34 @@ fn the_depth_of_every_operation_is_checked() {
         check(&document),
         Err(DocumentRefusal::LimitsExceeded(LimitKind::Depth))
     );
+}
+
+#[rstest]
+#[case::a_subscription("subscription { orderChanged { id } }", None, true)]
+#[case::an_unnamed_subscription_of_one("subscription S { x }", None, true)]
+#[case::the_named_subscription("query Q { me { id } } subscription S { x }", Some("S"), true)]
+#[case::the_named_query("query Q { me { id } } subscription S { x }", Some("Q"), false)]
+#[case::a_query("{ me { id } }", None, false)]
+#[case::a_mutation("mutation { pay { id } }", None, false)]
+#[case::a_syntax_error("subscription { x", None, false)]
+#[case::two_operations_without_a_name("subscription S { x } query Q { y }", None, false)]
+#[case::an_unknown_name("subscription S { x }", Some("T"), false)]
+fn the_selected_operation_is_told_a_subscription(
+    #[case] document: &str,
+    #[case] operation_name: Option<&str>,
+    #[case] expected: bool,
+) {
+    assert_eq!(selects_subscription(document, operation_name), expected);
+}
+
+#[test]
+fn a_subscription_nested_past_the_parser_bound_is_not_parsed() {
+    let depth = MAX_NESTING + 1;
+    let document = format!(
+        "subscription {{ x(a: {}1{}) }}",
+        "[".repeat(depth),
+        "]".repeat(depth)
+    );
+
+    assert!(!selects_subscription(&document, None));
 }

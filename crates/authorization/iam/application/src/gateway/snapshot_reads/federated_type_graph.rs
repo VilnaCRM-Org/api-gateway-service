@@ -20,12 +20,43 @@ mod supergraph_reader;
 /// What the supergraph says about one field: the type it returns, as written (`[Project!]!`), the
 /// subgraphs that resolve it, in name order, and whether the router plans it across graphs.
 ///
-/// Fields share the text of equal return types and the list of equal owner sets.
+/// It also holds the arguments the field defines. Fields share the text of equal return types and the list of equal owner sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FederatedField {
     return_type: Arc<str>,
     owners: Arc<[ServiceName]>,
     federation_hints: bool,
+    arguments: Arc<[FederatedArgument]>,
+}
+
+/// One argument a field of the supergraph defines: its name, its type as printed (`[ID!]!`) and
+/// whether it has a default value (QA-2 of issue #27).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FederatedArgument {
+    name: String,
+    type_text: Arc<str>,
+    has_default: bool,
+}
+
+impl FederatedArgument {
+    /// The name of the argument.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The type of the argument, as printed, list and non-null wrappers included.
+    #[must_use]
+    pub fn type_text(&self) -> &str {
+        &self.type_text
+    }
+
+    /// Whether every selection of the field must give it: its type is non-null and it has no
+    /// default value.
+    #[must_use]
+    pub fn is_required(&self) -> bool {
+        !self.has_default && self.type_text.ends_with('!')
+    }
 }
 
 impl FederatedField {
@@ -49,6 +80,12 @@ impl FederatedField {
     #[must_use]
     pub const fn has_federation_hints(&self) -> bool {
         self.federation_hints
+    }
+
+    /// The arguments the field defines, in the order of the supergraph.
+    #[must_use]
+    pub fn arguments(&self) -> &[FederatedArgument] {
+        &self.arguments
     }
 }
 

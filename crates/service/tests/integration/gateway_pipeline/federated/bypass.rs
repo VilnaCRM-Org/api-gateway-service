@@ -422,11 +422,26 @@ async fn the_subgraph_answer_reaches_the_client_with_its_status_and_body_headers
         [
             "content-length",
             "content-type",
+            "vary",
             "x-iam-policy-version",
             "x-request-id"
         ]
     );
     assert!(world.router.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_bypass_answer_below_the_compression_threshold_varies_on_accept_encoding_as_the_router_answer_does()
+ {
+    let world = bypassing(DEFAULT).await;
+
+    let response = send(&world.gateway, accepting_brotli()).await;
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert!(!response.headers().contains_key("content-encoding"));
+    let vary: Vec<_> = response.headers().get_all("vary").iter().collect();
+    assert_eq!(vary, ["accept-encoding"]);
+    assert_eq!(world.subgraph.all().len(), 1);
 }
 
 #[tokio::test]
@@ -556,6 +571,28 @@ async fn a_batch_of_one_bypassable_operation_goes_to_the_router() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(world.subgraph.all().is_empty());
     assert_eq!(world.router.all().len(), 1);
+}
+
+/// QA-2 (FR-26): operations of the stub alone that the router's validation refuses, so the
+/// bypass would answer them differently than the router.
+const INVALID_FOR_THE_ROUTER: [&str; 4] = [
+    "{ projects(first: 1) { id } }",
+    "query($first: Int) { projects { id } }",
+    "{ projects { id } } fragment Unused on Project { name }",
+    "{ projects { x: id x: name } }",
+];
+
+#[tokio::test]
+async fn an_operation_the_router_would_refuse_as_invalid_goes_to_the_router() {
+    for query in INVALID_FOR_THE_ROUTER {
+        let world = bypassing(DEFAULT).await;
+
+        let response = send(&world.gateway, graphql("/graphql", Some(GOOD), query)).await;
+
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        assert!(world.subgraph.all().is_empty(), "{query}");
+        assert_eq!(world.router.all().len(), 1, "{query}");
+    }
 }
 
 #[tokio::test]

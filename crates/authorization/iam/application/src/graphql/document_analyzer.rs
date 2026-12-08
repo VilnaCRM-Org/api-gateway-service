@@ -2,10 +2,13 @@
 
 mod limits;
 mod resolution;
+mod validation;
 
 use async_graphql::parser::Positioned;
 use async_graphql::parser::parse_query;
-use async_graphql::parser::types::{DocumentOperations, ExecutableDocument, OperationDefinition};
+use async_graphql::parser::types::{
+    DocumentOperations, ExecutableDocument, OperationDefinition, OperationType,
+};
 use iam_domain::{
     AnalyzedDocument, DocumentLimits, DocumentRefusal, GraphQlDocumentAnalyzer, GraphQlTypeGraph,
     LimitKind,
@@ -21,7 +24,9 @@ const MAX_NESTING: usize = 64;
 /// Analyses documents with the parser of `async-graphql`.
 ///
 /// The byte, nesting, fragment, alias, field and depth limits are checked before a field is
-/// resolved against the type graph.
+/// resolved against the type graph. A resolved document also carries what the router's
+/// validation still needs from argument definitions, when the analysis vouches for the rest of
+/// it (module `validation`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AsyncGraphQlDocumentAnalyzer;
 
@@ -40,7 +45,11 @@ impl GraphQlDocumentAnalyzer for AsyncGraphQlDocumentAnalyzer {
         limits::check_counts(&parsed, limits)?;
         let operation = select_operation(&parsed, operation_name)?;
         limits::check_depth(&parsed, &operation.node, limits)?;
-        resolution::resolve(&parsed, &operation.node, graph)
+        let analyzed = resolution::resolve(&parsed, &operation.node, graph)?;
+        Ok(match validation::pending(&parsed, &operation.node, graph) {
+            Some(pending) => analyzed.with_pending_validation(pending),
+            None => analyzed,
+        })
     }
 
     fn check_executable(
@@ -58,6 +67,22 @@ impl GraphQlDocumentAnalyzer for AsyncGraphQlDocumentAnalyzer {
             .iter()
             .try_for_each(|(_, operation)| limits::check_depth(&parsed, &operation.node, limits))
     }
+}
+
+/// Whether the operation a request runs from `document` is a subscription; `false` when the text
+/// nests past [`MAX_NESTING`], does not parse or names no single operation, which stay malformed.
+///
+/// A federated route serves no subscription (Story 5.4 of issue #27), so it refuses one as an
+/// unknown operation also when its supergraph has no subscription root to resolve it against.
+#[must_use]
+pub fn selects_subscription(document: &str, operation_name: Option<&str>) -> bool {
+    if nesting_crossing(document, MAX_NESTING).is_some() {
+        return false;
+    }
+    parse_query(document).is_ok_and(|parsed| {
+        select_operation(&parsed, operation_name)
+            .is_ok_and(|operation| operation.node.ty == OperationType::Subscription)
+    })
 }
 
 /// Refuses text over the byte limit or nested past [`MAX_NESTING`].

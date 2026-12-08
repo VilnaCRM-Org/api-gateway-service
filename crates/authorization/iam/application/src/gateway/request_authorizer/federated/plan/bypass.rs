@@ -10,6 +10,14 @@
 //! stub, is one the router may fetch from that graph, so it keeps the operation on the router. The
 //! IAM subgraph is never a bypass target. Any doubt keeps the router.
 //!
+//! The router validates every operation against the supergraph before it plans it, so an operation
+//! bypasses it only when it would pass that validation too (QA-2 of issue #27): the analysis must
+//! vouch for the rules that need no argument definition, and the arguments it records must be
+//! defined on their fields, fit their types and include every required one ([`validation`]). An
+//! operation the router would refuse, `{ projects(first: 1) { id } }` without a `first` argument
+//! among them, goes to the router, which answers its validation error. The check runs once per
+//! plan, so a cached or precomputed plan costs a request nothing more.
+//!
 //! The owner depends on the supergraph alone, so the plan that the cache holds under the operation
 //! and the supergraph hash keeps it. The binding of the owner to a gateway upstream does not: the
 //! supergraph manifest carries the bindings, and a registration that changes only its binding
@@ -23,6 +31,8 @@ use iam_domain::{
 
 use super::super::super::graphql::ROOT_TYPES;
 use crate::gateway::snapshot_reads::FederatedTypeGraph;
+
+mod validation;
 
 /// The root type of subscriptions, which the router serves over its own transport.
 const SUBSCRIPTION_ROOT: &str = "Subscription";
@@ -48,7 +58,10 @@ pub struct BypassTarget {
 impl BypassOwner {
     /// The owner that answers `document` alone over `graph`; `None` when the router is needed.
     pub(super) fn of(graph: &FederatedTypeGraph, document: &AnalyzedDocument) -> Option<Self> {
-        if document.introspection() {
+        let valid = document
+            .pending_validation()
+            .is_some_and(|pending| validation::passes(graph, pending));
+        if document.introspection() || !valid {
             return None;
         }
         let mut coordinates = document.coordinates().iter().map(|(at, _flags)| at);

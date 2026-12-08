@@ -41,7 +41,7 @@ pub(super) fn resolve(
 }
 
 /// The canonical root type of an operation type.
-fn root_type(operation_type: OperationType) -> Result<GqlName, DocumentRefusal> {
+pub(super) fn root_type(operation_type: OperationType) -> Result<GqlName, DocumentRefusal> {
     let name = match operation_type {
         OperationType::Query => QUERY_ROOT,
         OperationType::Mutation => "Mutation",

@@ -99,6 +99,8 @@ fn a_bypassed_answer_keeps_its_status_and_only_the_headers_of_its_body() {
     assert_eq!(restricted.status(), StatusCode::ACCEPTED);
     assert_eq!(
         names(restricted.headers()),
-        BTreeSet::from(["content-encoding", "content-length", "content-type"])
+        BTreeSet::from(["content-encoding", "content-length", "content-type", "vary"])
     );
+    let vary: Vec<_> = restricted.headers().get_all("vary").iter().collect();
+    assert_eq!(vary, ["accept-encoding"]);
 }

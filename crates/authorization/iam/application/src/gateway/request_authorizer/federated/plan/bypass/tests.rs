@@ -54,6 +54,7 @@ type Query @join__type(graph: ALPHA) @join__type(graph: BETA) @join__type(graph:
   orphan: Orphan @join__field(graph: ALPHA)
   lost: Lost @join__field(graph: ALPHA)
   version: String @join__field(graph: ALPHA)
+  search(text: String!, limit: Int = 10, after: ID, ratio: Float, exact: Boolean, tags: [String!]): [Item!]! @join__field(graph: ALPHA)
   whoami: String @join__field(graph: IAM)
 }
 
@@ -78,6 +79,12 @@ interface Node @join__type(graph: ALPHA) {
 
 type Leaf implements Node @join__type(graph: ALPHA) @join__implements(graph: ALPHA, interface: "Node") {
   id: ID!
+  tag: String
+}
+
+type Branch implements Node @join__type(graph: ALPHA) @join__implements(graph: ALPHA, interface: "Node") {
+  id: ID!
+  tag: Int
 }
 
 interface Mixed @join__type(graph: ALPHA) {
@@ -237,6 +244,25 @@ fn a_snapshot_of_another_supergraph_or_of_none_gives_no_bypass_target() {
 #[case::leaf_root_field("{ version }")]
 #[case::mutation(r#"mutation { rename(name: "x") { id } }"#)]
 #[case::interface_of_its_types_alone("{ node { id ... on Leaf { id } } }")]
+#[case::required_argument_literal(r#"{ search(text: "a") { id } }"#)]
+#[case::literals_of_every_builtin_scalar(
+    r#"{ search(text: "a", limit: 2, after: 7, ratio: 1, exact: true) { id } }"#
+)]
+#[case::float_and_id_literals(r#"{ search(text: "a", after: "x", ratio: 1.5) { id } }"#)]
+#[case::null_for_a_nullable_argument(r#"{ search(text: "a", limit: null) { id } }"#)]
+#[case::variables_of_the_argument_types(
+    "query($t: String!, $tags: [String!]) { search(text: $t, tags: $tags) { id } }"
+)]
+#[case::non_null_variable_for_a_nullable_argument(
+    r#"query($a: ID!) { search(text: "x", after: $a) { id } }"#
+)]
+#[case::same_field_twice_under_one_name(
+    r#"{ a: search(text: "a") { id } a: search(text: "a") { label } }"#
+)]
+#[case::used_fragment("{ items { id } ...Q } fragment Q on Query { version }")]
+#[case::same_name_on_disjoint_types_with_the_same_type(
+    "{ node { ... on Leaf { id } ... on Branch { id } } }"
+)]
 fn an_operation_of_one_graph_alone_is_bypassable(#[case] document: &str) {
     let plan = alpha_plan(document);
 
@@ -261,6 +287,32 @@ fn an_operation_of_one_graph_alone_is_bypassable(#[case] document: &str) {
 #[case::iam_root_field("{ whoami }")]
 #[case::two_owners_across_root_fields("{ version whoami }")]
 #[case::refused_plan("{ lost { name } }")]
+#[case::unknown_argument("{ items(first: 1) { id } }")]
+#[case::unknown_argument_of_a_nested_field(r#"{ items { label(lang: "en") } }"#)]
+#[case::missing_required_argument("{ search { id } }")]
+#[case::null_for_a_required_argument("{ search(text: null) { id } }")]
+#[case::int_for_a_string("{ search(text: 1) { id } }")]
+#[case::string_for_an_int(r#"{ search(text: "a", limit: "x") { id } }"#)]
+#[case::float_for_an_int(r#"{ search(text: "a", limit: 1.5) { id } }"#)]
+#[case::int_past_32_bits(r#"{ search(text: "a", limit: 3000000000) { id } }"#)]
+#[case::string_for_a_boolean(r#"{ search(text: "a", exact: "yes") { id } }"#)]
+#[case::list_literal(r#"{ search(text: "a", tags: ["x"]) { id } }"#)]
+#[case::repeated_argument(r#"{ search(text: "a", text: "b") { id } }"#)]
+#[case::undefined_variable("{ search(text: $t) { id } }")]
+#[case::unused_variable("query($t: String) { items { id } }")]
+#[case::repeated_variable("query($t: String!, $t: String!) { search(text: $t) { id } }")]
+#[case::variable_with_a_default(r#"query($t: String! = "a") { search(text: $t) { id } }"#)]
+#[case::nullable_variable_for_a_required_argument("query($t: String) { search(text: $t) { id } }")]
+#[case::variable_of_another_type("query($t: Int!) { search(text: $t) { id } }")]
+#[case::directive("{ items @include(if: true) { id } }")]
+#[case::unused_fragment("{ items { id } } fragment U on Item { label }")]
+#[case::one_name_for_two_fields("{ a: items { id } a: version }")]
+#[case::one_name_with_two_argument_sets(r#"{ search(text: "a") { id } search(text: "b") { id } }"#)]
+#[case::one_name_for_two_fields_below_the_root("{ items { x: id x: label } }")]
+#[case::typename_under_the_name_of_a_field("{ items { id: __typename id } }")]
+#[case::same_name_on_disjoint_types_with_two_types(
+    "{ node { ... on Leaf { tag } ... on Branch { tag } } }"
+)]
 fn an_operation_that_may_need_the_router_has_no_bypass_owner(#[case] document: &str) {
     let plan = alpha_plan(document);
 

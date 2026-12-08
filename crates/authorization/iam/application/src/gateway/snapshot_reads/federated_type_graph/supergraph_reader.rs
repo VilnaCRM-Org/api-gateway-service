@@ -7,15 +7,15 @@ use async_graphql::Name;
 use async_graphql::Value;
 use async_graphql::parser::Positioned;
 use async_graphql::parser::types::{
-    ConstDirective, EnumValueDefinition, FieldDefinition, TypeDefinition, TypeKind,
-    TypeSystemDefinition,
+    ConstDirective, EnumValueDefinition, FieldDefinition, InputValueDefinition, TypeDefinition,
+    TypeKind, TypeSystemDefinition,
 };
 use iam_domain::{
     GqlName, GraphQlCoordinate, GraphQlField, GraphQlTypeGraph, InvalidSpec, PermissionFlags,
     ServiceName,
 };
 
-use super::FederatedField;
+use super::{FederatedArgument, FederatedField};
 use crate::graphql::schema_parser::{graph_name, malformed, named_type, parse_within_nesting};
 
 /// The enum whose values are the subgraphs of the supergraph.
@@ -300,10 +300,16 @@ impl<'a> Reader<'a> {
         } else {
             Arc::clone(type_owners)
         };
+        let arguments = node
+            .arguments
+            .iter()
+            .map(|argument| self.argument(&argument.node))
+            .collect();
         let federated = FederatedField {
             return_type: self.interner.text(node.ty.node.to_string()),
             owners,
             federation_hints: carries_federation_hints(&node.directives),
+            arguments,
         };
         self.federated.insert(coordinate.clone(), federated);
         self.fields.push((
@@ -314,6 +320,15 @@ impl<'a> Reader<'a> {
             },
         ));
         Ok(())
+    }
+
+    /// The name, the type and the presence of a default value of one argument of a field.
+    fn argument(&mut self, argument: &InputValueDefinition) -> FederatedArgument {
+        FederatedArgument {
+            name: argument.name.node.to_string(),
+            type_text: self.interner.text(argument.ty.node.to_string()),
+            has_default: argument.default_value.is_some(),
+        }
     }
 
     fn finish(self) -> Result<SupergraphParts, InvalidSpec> {

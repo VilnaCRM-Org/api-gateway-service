@@ -411,6 +411,52 @@ async fn a_federated_route_refuses_a_subscription_even_when_the_supergraph_defin
 }
 
 #[tokio::test]
+async fn a_federated_route_refuses_a_subscription_its_supergraph_has_no_root_for() {
+    let cache = Arc::new(MapDocumentCache::default());
+    let analyzer = analyzer(&cache);
+    let schema = supergraph("a1");
+    let unknown = Analysis::Refused(DecisionReason::UnknownOperation);
+    let malformed = Analysis::Refused(DecisionReason::MalformedOperation);
+
+    for document in [
+        "subscription { projects { id } }",
+        "subscription { nosuchfield }",
+    ] {
+        let refused = analyzer
+            .analyze_in(&schema, "subject", &[operation(document)])
+            .await;
+        assert_eq!(refused, unknown, "{document}");
+    }
+    let unreadable = analyzer
+        .analyze_in(&schema, "subject", &[operation("subscription {")])
+        .await;
+    let unknown_root = analyzer
+        .analyze_in(&schema, "subject", &[operation("mutation { nosuchfield }")])
+        .await;
+    assert_eq!(unreadable, malformed);
+    assert_eq!(unknown_root, malformed, "only a subscription is remapped");
+    assert_eq!(cache.len(), 0, "a refused analysis is never cached");
+}
+
+#[tokio::test]
+async fn a_graphql_route_without_a_subscription_root_keeps_a_subscription_malformed() {
+    let cache = Arc::new(MapDocumentCache::default());
+
+    let analysis = analyzer(&cache)
+        .analyze(
+            &catalog(),
+            "subject",
+            &[operation("subscription { orders { id } }")],
+        )
+        .await;
+
+    assert_eq!(
+        analysis,
+        Analysis::Refused(DecisionReason::MalformedOperation)
+    );
+}
+
+#[tokio::test]
 async fn a_graphql_route_keeps_serving_its_subscriptions() {
     let field = |coordinate: &str, return_type: &str| {
         (

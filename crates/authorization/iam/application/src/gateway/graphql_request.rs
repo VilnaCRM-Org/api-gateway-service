@@ -20,6 +20,7 @@ use iam_domain::{
 use tokio::time::Instant;
 
 use super::snapshot_reads::FederatedTypeGraph;
+use crate::graphql::document_analyzer::selects_subscription;
 use crate::required_key_resolver::{analyze_versions, refusal_reason};
 
 /// The size above which a document is parsed on the blocking pool: 8 KB.
@@ -209,6 +210,21 @@ impl AnalysisSchema {
         }
     }
 
+    /// The reason a document that no graph accepts is refused for: on a federated route a
+    /// subscription that cannot be resolved, because the supergraph has no subscription root, is
+    /// an unknown operation as one it defines is ([`Self::serves`]); every other refusal stands.
+    fn refusal(&self, target: &GraphQlTarget, reason: DecisionReason) -> DecisionReason {
+        match self {
+            Self::Supergraph { .. }
+                if reason == DecisionReason::MalformedOperation
+                    && selects_subscription(target.document(), target.operation_name()) =>
+            {
+                DecisionReason::UnknownOperation
+            }
+            Self::Catalog(_) | Self::Supergraph { .. } => reason,
+        }
+    }
+
     fn graphs(&self) -> &[GraphQlTypeGraph] {
         match self {
             Self::Catalog(catalog) => catalog.type_graphs(),
@@ -312,7 +328,7 @@ impl GraphQlRequestAnalyzer {
         let mut merged = AnalyzedDocument::default();
         for operation in operations {
             match self.analyze_one(schema, charge, operation).await {
-                Analysis::Analyzed(analyzed) => merged = merge(&merged, &analyzed),
+                Analysis::Analyzed(analyzed) => merged = merged.merged(&analyzed),
                 refused
                 @ (Analysis::Refused(_) | Analysis::RateLimited | Analysis::Unavailable) => {
                     return refused;
@@ -383,12 +399,12 @@ impl GraphQlRequestAnalyzer {
         let observer = self.observer.clone();
         if bytes <= BLOCKING_THRESHOLD_BYTES {
             observe(observer.as_ref(), ParseSite::Worker, bytes);
-            return Some(resolve(&target, schema.graphs()));
+            return Some(resolve(&target, schema));
         }
         let schema = schema.clone();
         tokio::task::spawn_blocking(move || {
             observe(observer.as_ref(), ParseSite::BlockingPool, bytes);
-            resolve(&target, schema.graphs())
+            resolve(&target, &schema)
         })
         .await
         .ok()
@@ -444,28 +460,22 @@ fn usable(analyzed: &AnalyzedDocument) -> bool {
     !analyzed.coordinates().is_empty() || analyzed.introspection()
 }
 
-/// Analyses `target` against every graph of the schema (the active versions of a catalogue, or one
+/// Analyses `target` against every graph of `schema` (the active versions of a catalogue, or one
 /// supergraph) and merges what the graphs that accept it found; the reason of the refusal when none
 /// accepts it.
 fn resolve(
     target: &GraphQlTarget,
-    graphs: &[GraphQlTypeGraph],
+    schema: &AnalysisSchema,
 ) -> Result<AnalyzedDocument, DecisionReason> {
-    let (resolved, refusals) = analyze_versions(target, graphs);
+    let (resolved, refusals) = analyze_versions(target, schema.graphs());
     if resolved.is_empty() {
-        return Err(refusal_reason(&refusals));
+        return Err(schema.refusal(target, refusal_reason(&refusals)));
     }
     Ok(resolved
         .iter()
         .fold(AnalyzedDocument::default(), |merged, analyzed| {
-            merge(&merged, analyzed)
+            merged.merged(analyzed)
         }))
-}
-
-/// The coordinates of both documents and whether either one is an introspection query.
-fn merge(left: &AnalyzedDocument, right: &AnalyzedDocument) -> AnalyzedDocument {
-    let coordinates = left.coordinates().union(right.coordinates());
-    AnalyzedDocument::new(coordinates, left.introspection() || right.introspection())
 }
 
 #[cfg(test)]
