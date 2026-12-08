@@ -1,4 +1,4 @@
-use axum::http::header::{CONNECTION, CONTENT_LENGTH, HOST};
+use axum::http::header::{ACCEPT_ENCODING, CONNECTION, CONTENT_LENGTH, HOST};
 use axum::http::{HeaderName, HeaderValue};
 use iam_application::{EndpointDirectory, ZoneSource};
 use iam_domain::{
@@ -210,7 +210,11 @@ fn hop_by_hop_headers_and_the_headers_the_connection_names_are_removed() {
 }
 
 fn template_of(request: Request, target: &UpstreamTarget) -> Template {
-    Template::of(request.into_parts().0, target)
+    Template::of(
+        request.into_parts().0,
+        target,
+        protocol_of(target, RouterTransport::default()),
+    )
 }
 
 #[test]
@@ -595,4 +599,175 @@ fn endpoint_ids_are_equal_only_with_the_same_address_and_port() {
     assert!(id_of(&one) != id_of(&other_port));
     assert!(id_of(&one) != id_of(&other_address));
     assert!(Borrow::<dyn EndpointId>::borrow(&key) != id_of(&other_address));
+}
+
+/// The target of a federated route on an upstream that speaks `protocol`.
+fn federated_target(protocol: UpstreamProtocol) -> UpstreamTarget {
+    let settings = UpstreamSettings::new(&UpstreamSettingsDraft {
+        namespace: "vilnacrm".to_owned(),
+        service_name: "user-service".to_owned(),
+        catalog_service: "federation".to_owned(),
+        port: 8080,
+        protocol,
+        forward_credentials: true,
+        connect_timeout_ms: 250,
+        response_timeout_ms: 10_000,
+        concurrency_limit: 100,
+        retry_budget_percent: 10,
+        outlier_threshold: 5,
+    })
+    .unwrap();
+    let flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
+    let draft = RouteDraft {
+        service: "federation".to_owned(),
+        methods: vec![HttpMethod::Post],
+        ..route_draft(flags, RetryPolicy::None)
+    };
+    UpstreamTarget::new(
+        UpstreamName::new("router").unwrap(),
+        RouteId::from_uuid(Uuid::parse("00000000-0000-0000-0000-000000000003").unwrap()),
+    )
+    .with_settings(&settings)
+    .with_route(&RouteFields::new(&draft).unwrap())
+}
+
+#[test]
+fn a_federated_route_is_offered_only_the_router_and_other_routes_only_their_service() {
+    let router: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+    let forwarder = forwarder_over(vec![endpoint("10.0.0.7", 8080)]).with_router(Some(router));
+    let federated = federated_target(UpstreamProtocol::Http1);
+
+    assert_eq!(forwarder.offered(&federated), [endpoint("127.0.0.1", 4000)]);
+    assert_eq!(forwarder.offered(&target()), [endpoint("10.0.0.7", 8080)]);
+    assert_eq!(
+        forwarder.choose(&federated, None).unwrap(),
+        endpoint("127.0.0.1", 4000)
+    );
+}
+
+#[test]
+fn an_ipv6_router_is_reached_through_its_bracketed_authority() {
+    let router: SocketAddr = "[::1]:4000".parse().unwrap();
+    let forwarder = forwarder_over(Vec::new()).with_router(Some(router));
+
+    let chosen = forwarder
+        .choose(&federated_target(UpstreamProtocol::Http1), None)
+        .unwrap();
+
+    assert_eq!(authority_of(&chosen).unwrap().as_str(), "[::1]:4000");
+}
+
+#[test]
+fn without_a_router_a_federated_route_has_no_endpoint_even_when_its_service_has_some() {
+    let forwarder = forwarder_over(vec![endpoint("10.0.0.7", 8080)]).with_router(None);
+
+    assert_eq!(
+        forwarder.choose(&federated_target(UpstreamProtocol::Http1), None),
+        Err(ForwardError::NoEndpoint)
+    );
+}
+
+#[test]
+fn the_router_is_spoken_to_over_http_1_1_by_default_whatever_the_upstream_names() {
+    let default = RouterTransport::default();
+    assert_eq!(
+        protocol_of(&federated_target(UpstreamProtocol::H2c), default),
+        UpstreamProtocol::Http1
+    );
+    assert_eq!(protocol_of(&target(), default), UpstreamProtocol::Http1);
+    let h2c = federated_target(UpstreamProtocol::H2c);
+    let parts = axum::http::Request::post("/graphql")
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0;
+
+    assert_eq!(
+        Template::of(parts, &h2c, protocol_of(&h2c, default)).version,
+        Version::HTTP_11
+    );
+}
+
+#[test]
+fn the_router_transport_names_the_protocol_of_the_router_hop_and_nothing_else() {
+    let h2c = RouterTransport {
+        protocol: UpstreamProtocol::H2c,
+        pool_idle: 4,
+    };
+    let forwarder = forwarder_over(Vec::new()).with_router_transport(h2c);
+    let routed = federated_target(UpstreamProtocol::Http1);
+    let bypassing = federated_target(UpstreamProtocol::Http1).bypassing_router();
+
+    assert_eq!(protocol_of(&routed, h2c), UpstreamProtocol::H2c);
+    assert_eq!(protocol_of(&bypassing, h2c), UpstreamProtocol::Http1);
+    assert_eq!(protocol_of(&target(), h2c), UpstreamProtocol::Http1);
+    assert!(!Arc::ptr_eq(
+        &forwarder.client(&routed),
+        &forwarder.client(&bypassing)
+    ));
+    assert!(Arc::ptr_eq(
+        &forwarder.client(&routed),
+        &forwarder.client(&routed)
+    ));
+}
+
+// Story 8.8 of issue #27: the router compresses nothing, the gateway compresses at the edge.
+
+#[test]
+fn a_federated_request_asks_the_router_for_identity_whatever_the_client_accepts() {
+    for accepted in [Some("br"), Some("zstd, br, gzip;q=0.5"), None] {
+        let mut request = axum::http::Request::post("/graphql");
+        if let Some(accepted) = accepted {
+            request = request.header(ACCEPT_ENCODING, accepted);
+        }
+        let template = template_of(
+            request.body(Body::empty()).unwrap(),
+            &federated_target(UpstreamProtocol::Http1),
+        );
+
+        let sent: Vec<&HeaderValue> = template.headers.get_all(ACCEPT_ENCODING).iter().collect();
+        assert_eq!(
+            sent,
+            [&HeaderValue::from_static("identity")],
+            "{accepted:?}"
+        );
+    }
+}
+
+#[test]
+fn a_request_of_another_route_keeps_the_encodings_of_the_client() {
+    let request = axum::http::Request::get("/users")
+        .header(ACCEPT_ENCODING, "br")
+        .body(Body::empty())
+        .unwrap();
+
+    let template = template_of(request, &target());
+
+    assert_eq!(template.headers[ACCEPT_ENCODING], "br");
+}
+
+// Story 8.6 of issue #27: a request that bypasses the router goes to its upstream like any other.
+
+#[test]
+fn a_request_that_bypasses_the_router_is_offered_its_service_in_its_protocol_and_asks_for_identity()
+{
+    let router: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+    let forwarder = forwarder_over(vec![endpoint("10.0.0.7", 8080)]).with_router(Some(router));
+    let bypassing = federated_target(UpstreamProtocol::H2c).bypassing_router();
+    let request = axum::http::Request::post("/graphql")
+        .header(ACCEPT_ENCODING, "br")
+        .body(Body::empty())
+        .unwrap();
+
+    let template = template_of(request, &bypassing);
+
+    assert_eq!(forwarder.offered(&bypassing), [endpoint("10.0.0.7", 8080)]);
+    assert_eq!(
+        protocol_of(&bypassing, RouterTransport::default()),
+        UpstreamProtocol::H2c
+    );
+    assert_eq!(template.version, Version::HTTP_2);
+    assert_eq!(template.headers[ACCEPT_ENCODING], "identity");
 }

@@ -41,6 +41,7 @@ pub mod log_epoch;
 pub mod normalized_path;
 pub mod path_pattern;
 pub mod path_template;
+pub mod pending_validation;
 pub mod permission_flags;
 pub mod permission_grant;
 pub mod permission_grant_set;

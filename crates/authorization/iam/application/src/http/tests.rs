@@ -240,7 +240,25 @@ fn the_router_documents_the_role_operations_under_the_iam_tag_behind_the_bearer_
             .get
             .is_some()
     );
-    assert_eq!(document.paths.paths.len(), 39);
+    assert!(document.paths.paths["/trusted-documents"].get.is_some());
+    assert!(
+        document.paths.paths["/trusted-documents/{hash}"]
+            .put
+            .is_some()
+    );
+    assert!(
+        document.paths.paths["/trusted-documents/{hash}"]
+            .delete
+            .is_some()
+    );
+    assert!(document.paths.paths["/subgraphs"].get.is_some());
+    assert!(document.paths.paths["/subgraphs/{service}"].put.is_some());
+    assert!(
+        document.paths.paths["/subgraphs/{service}"]
+            .delete
+            .is_some()
+    );
+    assert_eq!(document.paths.paths.len(), 43);
 }
 
 #[test]

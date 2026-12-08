@@ -54,6 +54,7 @@ jobs:
     timeout-minutes: 20
     env:
       APP_IMAGE: service-under-test:prod
+      ROUTER_IMAGE: federation-router-under-test:ci
       BUILD_IMAGE: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,6 +70,14 @@ jobs:
           cache-from: type=gha,scope=prod-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=prod-image,mode=max' || '' }}
       - run: make image-scan
+      # The Hive Router sidecar of the gateway (ADR 0034, Story 5.6): the image that the compose service
+      # `federation-router` builds, held to the same zero HIGH and CRITICAL bar as the service image.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: deploy/federation-router
+          load: true
+          tags: ${{ env.ROUTER_IMAGE }}
+      - run: make image-scan IMAGE_TO_SCAN="$ROUTER_IMAGE"
 
   codeql:
     name: CodeQL

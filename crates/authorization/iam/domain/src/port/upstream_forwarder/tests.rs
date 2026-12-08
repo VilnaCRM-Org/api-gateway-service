@@ -105,21 +105,24 @@ fn route_fields(flags: RouteFlags, retry: RetryPolicy, request_timeout_ms: i64) 
     RouteFields::new(&draft).unwrap()
 }
 
-fn settings_with(response_timeout_ms: i64) -> UpstreamSettings {
-    UpstreamSettings::new(&UpstreamSettingsDraft {
+fn draft_with(response_timeout_ms: i64, forward_credentials: bool) -> UpstreamSettingsDraft {
+    UpstreamSettingsDraft {
         namespace: "vilnacrm".to_owned(),
         service_name: "user-service".to_owned(),
         catalog_service: "user-service".to_owned(),
         port: 8080,
         protocol: UpstreamProtocol::Http1,
-        forward_credentials: false,
+        forward_credentials,
         connect_timeout_ms: 250,
         response_timeout_ms,
         concurrency_limit: 2,
         retry_budget_percent: 25,
         outlier_threshold: 3,
-    })
-    .unwrap()
+    }
+}
+
+fn settings_with(response_timeout_ms: i64) -> UpstreamSettings {
+    UpstreamSettings::new(&draft_with(response_timeout_ms, false)).unwrap()
 }
 
 #[test]
@@ -186,4 +189,76 @@ fn a_graphql_route_waits_thirty_seconds_for_headers_unless_its_upstream_override
             .headers_timeout_ms(),
         4_000
     );
+}
+
+#[test]
+fn only_a_target_of_a_federated_route_goes_to_the_router() {
+    let mut draft = fixtures::draft("api.example.test", "/graphql", &[HttpMethod::Post]);
+    draft.service = "federation".to_owned();
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
+    let graphql = RouteFlags::default().with(RouteFlag::Graphql, true);
+
+    let federated = target().with_route(&RouteFields::new(&draft).unwrap());
+    let plain = target().with_route(&route_fields(graphql, RetryPolicy::None, 60_000));
+
+    assert!(federated.federated());
+    assert!(federated.graphql());
+    assert!(!plain.federated());
+    assert!(!target().federated());
+}
+
+fn federated_target() -> UpstreamTarget {
+    let mut draft = fixtures::draft("api.example.test", "/graphql", &[HttpMethod::Post]);
+    draft.service = "federation".to_owned();
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
+    target().with_route(&RouteFields::new(&draft).unwrap())
+}
+
+#[test]
+fn a_federated_target_goes_to_the_router_until_it_bypasses_it() {
+    let routed = federated_target();
+    let bypassed = federated_target().bypassing_router();
+
+    assert!(routed.via_router());
+    assert!(!routed.bypasses_router());
+    assert!(!bypassed.via_router());
+    assert!(bypassed.bypasses_router());
+    assert!(bypassed.federated());
+}
+
+#[test]
+fn a_target_of_a_route_that_is_not_federated_never_goes_to_the_router() {
+    let bypassed = target().bypassing_router();
+
+    assert!(!target().via_router());
+    assert!(!target().bypasses_router());
+    assert!(!bypassed.via_router());
+    assert!(!bypassed.bypasses_router());
+}
+
+fn forwarding(forward_credentials: bool) -> UpstreamTarget {
+    let settings = UpstreamSettings::new(&draft_with(30_000, forward_credentials)).unwrap();
+    federated_target().with_settings(&settings)
+}
+
+#[test]
+fn credentials_are_forwarded_only_when_both_flags_allow_them() {
+    for (upstream, allowed, expected) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+    ] {
+        let target = forwarding(upstream).with_credentials_only_if(allowed);
+
+        assert_eq!(
+            target.forward_credentials(),
+            expected,
+            "upstream {upstream}, allowed {allowed}"
+        );
+    }
 }

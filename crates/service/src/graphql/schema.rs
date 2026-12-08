@@ -7,8 +7,11 @@
 use async_graphql::{
     EmptySubscription, MergedObject, ObjectType, SDLExportOptions, Schema, SchemaBuilder,
 };
+pub use entities_limit::{EntitiesLimit, MAX_ENTITY_REPRESENTATIONS};
 use iam_application::graphql::{IamMutation, IamQuery};
 use some_module_application::graphql::{ExampleApiResourceMutation, ExampleApiResourceQuery};
+
+mod entities_limit;
 
 /// Query root.
 #[derive(Debug, MergedObject, Default)]
@@ -31,19 +34,25 @@ pub const MAX_QUERY_DEPTH: usize = 20;
 /// through aliases.
 pub const MAX_QUERY_COMPLEXITY: usize = 2_000;
 
-/// A builder for the schema with the depth and complexity limits; the caller adds the state of
-/// every context with `.data(..)`: the `SomeModuleState` and the `IamState`.
+/// A builder for the schema with the depth, complexity and entity limits and Apollo Federation v2.
+///
+/// Federation adds `_service` and `_entities` (FR-17); the complexity limit counts `_entities` as
+/// one field whatever its list, so [`EntitiesLimit`] caps its representations at
+/// [`MAX_ENTITY_REPRESENTATIONS`] per request. The caller adds the state of every context with
+/// `.data(..)`: the `SomeModuleState` and the `IamState`.
 #[must_use]
 pub fn builder() -> SchemaBuilder<Query, Mutation, EmptySubscription> {
     Schema::build(Query::default(), Mutation::default(), EmptySubscription)
+        .enable_federation()
         .limit_depth(MAX_QUERY_DEPTH)
         .limit_complexity(MAX_QUERY_COMPLEXITY)
+        .extension(EntitiesLimit)
 }
 
 /// The schema definition language of the schema, sorted so that it is byte-stable (AD-17).
 #[must_use]
 pub fn sdl() -> String {
-    sorted_sdl(&builder().finish())
+    sorted_sdl(&builder().finish(), SDLExportOptions::new())
 }
 
 /// The IAM query root alone, under the name `Query` that the served schema gives it.
@@ -56,13 +65,15 @@ struct IamOwnQuery(IamQuery);
 #[graphql(name = "Mutation")]
 struct IamOwnMutation(IamMutation);
 
-/// The SDL of the GraphQL operations that IAM owns, which IAM registers as its own specification
-/// at startup (FR-4, FR-45).
+/// The Federation v2 subgraph SDL of the GraphQL operations that IAM owns, which IAM registers as
+/// its own specification at startup (FR-4, FR-17, FR-45).
 ///
-/// Its roots are named `Query` and `Mutation` like those of the served schema, so the registered
-/// coordinates are the `Query.x` and `Mutation.y` that a decision names. It is sorted so that it
-/// is byte-stable: the same build always registers the same document, so its content hash finds
-/// the version it registered before.
+/// It carries the federation `@link` and `type Role @key(fields: "id")`, and leaves out
+/// `_service` and `_entities` as the federation form does, so neither is an operation of IAM's
+/// catalogue. Its roots are named `Query` and `Mutation` like those of the served schema, so the
+/// registered coordinates are the `Query.x` and `Mutation.y` that a decision names. It is sorted
+/// so that it is byte-stable: the same build always registers the same document, so its content
+/// hash finds the version it registered before.
 #[must_use]
 pub fn iam_sdl() -> String {
     sorted_sdl(
@@ -71,18 +82,20 @@ pub fn iam_sdl() -> String {
             IamOwnMutation::default(),
             EmptySubscription,
         )
+        .enable_federation()
         .finish(),
+        SDLExportOptions::new().federation(),
     )
 }
 
-/// The sorted, byte-stable SDL of a schema without subscriptions.
-fn sorted_sdl<Q, M>(schema: &Schema<Q, M, EmptySubscription>) -> String
+/// The sorted, byte-stable SDL of a schema without subscriptions, exported with `options`.
+fn sorted_sdl<Q, M>(schema: &Schema<Q, M, EmptySubscription>, options: SDLExportOptions) -> String
 where
     Q: ObjectType + 'static,
     M: ObjectType + 'static,
 {
     schema.sdl_with_options(
-        SDLExportOptions::new()
+        options
             .sorted_fields()
             .sorted_arguments()
             .sorted_enum_items()

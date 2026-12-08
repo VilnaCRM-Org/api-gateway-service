@@ -40,12 +40,15 @@ pub enum GatewayPrecondition {
     /// No route that is not deleted references the upstream; a reference refuses the change as
     /// [`ReferencedByRoute`](crate::error::ReferencedByRoute).
     UpstreamUnreferenced(UpstreamId),
+    /// No subgraph registration is bound to the upstream (Story 8.4); a binding refuses the
+    /// change as [`BoundToSubgraph`](crate::error::BoundToSubgraph), naming the bound services.
+    UpstreamUnbound(UpstreamId),
     /// No route that is not deleted names the rate policy; a reference refuses the change as
     /// [`ReferencedByRoute`](crate::error::ReferencedByRoute).
     RatePolicyUnreferenced(RatePolicyId),
-    /// The upstream of a route is stored, is not deleted and serves `service`, and every rate
-    /// policy of the route is stored and not deleted; anything else refuses the change as a
-    /// conflict.
+    /// The upstream of a route, or of a subgraph binding, is stored, is not deleted and serves
+    /// `service`, and every rate policy of the route is stored and not deleted; anything else
+    /// refuses the change as a conflict.
     RouteTargets {
         /// The upstream the route forwards to.
         upstream_id: UpstreamId,

@@ -32,7 +32,15 @@ macro_rules! entries {
         SELECT service FROM iam_rest_permissions WHERE active
         UNION
         SELECT service FROM iam_graphql_permissions WHERE active
-    ) AS services"
+        UNION
+        SELECT service FROM iam_openapi_specs WHERE status = 'active'
+        UNION
+        SELECT service FROM iam_openapi_published
+    ) AS services
+    UNION ALL
+    SELECT 7, 'trusted-document', hash, '' FROM iam_trusted_documents
+    UNION ALL
+    SELECT 8, 'supergraph', 'manifest', '' FROM iam_supergraphs WHERE active"
     };
 }
 

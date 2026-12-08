@@ -68,6 +68,14 @@ pub enum ReservedPermission {
     UpstreamCredentials,
     /// `iam:route:{service}` or `iam:route:*` (every service except `iam`).
     Route(ServiceScope),
+    /// `iam:trusted-document:read`: listing the trusted documents.
+    TrustedDocumentRead,
+    /// `iam:trusted-document:write`: registering and removing trusted documents.
+    TrustedDocumentWrite,
+    /// `iam:subgraph:read`: listing the subgraph registrations.
+    SubgraphRead,
+    /// `iam:subgraph:write`: registering and removing subgraphs.
+    SubgraphWrite,
 }
 
 impl ReservedPermission {
@@ -93,6 +101,10 @@ impl ReservedPermission {
             ("policy", "resync") => Ok(Self::PolicyResync),
             ("route", "anonymous") => Ok(Self::RouteAnonymous),
             ("upstream", "credentials") => Ok(Self::UpstreamCredentials),
+            ("trusted-document", "read") => Ok(Self::TrustedDocumentRead),
+            ("trusted-document", "write") => Ok(Self::TrustedDocumentWrite),
+            ("subgraph", "read") => Ok(Self::SubgraphRead),
+            ("subgraph", "write") => Ok(Self::SubgraphWrite),
             ("validate", scope) => ServiceScope::parse(scope).map(Self::Validate),
             ("grant", scope) => ServiceScope::parse(scope).map(Self::Grant),
             ("spec", scope) => ServiceScope::parse(scope).map(Self::Spec),
@@ -120,7 +132,11 @@ impl ReservedPermission {
             | Self::RevokeGlobal
             | Self::PolicyResync
             | Self::RouteAnonymous
-            | Self::UpstreamCredentials => false,
+            | Self::UpstreamCredentials
+            | Self::TrustedDocumentRead
+            | Self::TrustedDocumentWrite
+            | Self::SubgraphRead
+            | Self::SubgraphWrite => false,
         }
     }
 
@@ -157,6 +173,10 @@ impl std::fmt::Display for ReservedPermission {
             Self::RouteAnonymous => f.write_str("iam:route:anonymous"),
             Self::UpstreamCredentials => f.write_str("iam:upstream:credentials"),
             Self::Route(scope) => write!(f, "iam:route:{scope}"),
+            Self::TrustedDocumentRead => f.write_str("iam:trusted-document:read"),
+            Self::TrustedDocumentWrite => f.write_str("iam:trusted-document:write"),
+            Self::SubgraphRead => f.write_str("iam:subgraph:read"),
+            Self::SubgraphWrite => f.write_str("iam:subgraph:write"),
         }
     }
 }

@@ -12,6 +12,12 @@ use iam_domain::{
     RoleAssignment, RoleId, ServiceCatalog, ServiceName, SubjectPolicy, SubjectRef,
 };
 
+mod federated_type_graph;
+
+pub use federated_type_graph::{
+    FederatedArgument, FederatedField, FederatedTypeGraph, FederatedTypeGraphCache,
+};
+
 /// The version of a snapshot a catalogue was derived from: the log epoch and the policy version.
 type Stamp = (LogEpoch, PolicyVersion);
 
@@ -76,15 +82,7 @@ impl LoadedSnapshotReads {
     }
 
     fn epoch(&self) -> Result<PolicyEpoch, RepositoryError> {
-        PolicyEpoch::new(
-            self.snapshot.version(),
-            self.snapshot.digest(),
-            self.snapshot.log_epoch(),
-            RelayEpoch::ZERO,
-            0,
-        )
-        .ok()
-        .ok_or(RepositoryError::NotFound)
+        snapshot_epoch(self.snapshot.as_ref()).ok_or(RepositoryError::NotFound)
     }
 
     fn subject_policy(&self, subject: &SubjectRef) -> Result<SubjectPolicy, RepositoryError> {
@@ -130,6 +128,18 @@ impl PolicyReadRepository for LoadedSnapshotReads {
     ) -> Result<Option<ServiceCatalog>, RepositoryError> {
         self.service_catalog(service)
     }
+}
+
+/// The epoch of `snapshot`: its version, digest and log epoch.
+pub(crate) fn snapshot_epoch(snapshot: &dyn PolicySnapshot) -> Option<PolicyEpoch> {
+    PolicyEpoch::new(
+        snapshot.version(),
+        snapshot.digest(),
+        snapshot.log_epoch(),
+        RelayEpoch::ZERO,
+        0,
+    )
+    .ok()
 }
 
 /// The assignment of the decision rule: an expiry before 1970 is read as the epoch itself, which
@@ -198,7 +208,7 @@ fn typed_field(
         GraphQlCoordinate::new(type_name, field),
         GraphQlField {
             return_type,
-            flags: flags(entry),
+            flags: entry_flags(entry),
         },
     ))
 }
@@ -213,7 +223,7 @@ fn operation(service: &ServiceName, entry: &CatalogueEntryState) -> Option<RestO
         method,
         template,
         label: None,
-        flags: flags(entry),
+        flags: entry_flags(entry),
     })
 }
 
@@ -231,7 +241,8 @@ fn rest_key(service: &ServiceName, key: &str) -> Option<(HttpMethod, PathTemplat
     Some((method, PathTemplate::from_stored(template.as_str())?))
 }
 
-const fn flags(entry: &CatalogueEntryState) -> PermissionFlags {
+/// The sensitive and always-audit marks of `entry`.
+pub(crate) const fn entry_flags(entry: &CatalogueEntryState) -> PermissionFlags {
     let flags = if entry.sensitive {
         PermissionFlags::NONE.with_sensitive()
     } else {

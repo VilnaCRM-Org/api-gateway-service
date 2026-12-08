@@ -87,6 +87,23 @@ fn emit_every_metric() {
     tracing::warn!(target: "metrics", metric = "access_log_dropped_total", lane = "audit", class = "error", value = 1_u64);
     tracing::debug!(target: "metrics", metric = "upstream_rtt_seconds", seconds = 0.01_f64, zone = "zone-a");
     tracing::debug!(target: "metrics", metric = "upstream_cross_zone_ratio", value = 0.5_f64);
+    tracing::debug!(
+        metric = "gateway_docs_compressions_total",
+        "an encoding was compressed"
+    );
+    tracing::info!(
+        metric = "iam_gateway_supergraph_file_writes_total",
+        outcome = "written",
+        "the supergraph file was written"
+    );
+    tracing::info!(
+        metric = "iam_gateway_supergraph_info",
+        hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "the supergraph file holds this supergraph"
+    );
+    tracing::info!(target: "metrics", metric = "iam_gateway_federated_plan_cache_lookups_total", outcome = "hit");
+    tracing::info!(target: "metrics", metric = "iam_gateway_federated_plan_cache_evictions_total");
+    tracing::info!(target: "metrics", metric = "iam_gateway_federated_requests_total", path = "bypass");
     tracing::debug!(target: "metrics", metric = "outbox_oldest_unpublished_seconds", seconds = 1.5_f64);
     tracing::debug!(target: "metrics", metric = "relay_published_offset", offset = 41_i64);
     tracing::info!(
@@ -135,7 +152,7 @@ fn emit_every_metric() {
 }
 
 /// The line of the text that each metric must hold after [`emit_every_metric`].
-const EXPECTED: [&str; 27] = [
+const EXPECTED: [&str; 33] = [
     "gateway_residence_seconds_count 1",
     "gateway_decisions_total{reason=\"allowed\"} 1",
     "policy_applied_version 12",
@@ -154,6 +171,12 @@ const EXPECTED: [&str; 27] = [
     "access_log_dropped_total{lane=\"audit\",class=\"error\"} 1",
     "upstream_rtt_seconds_count{zone=\"zone-a\"} 1",
     "upstream_cross_zone_ratio 0.5",
+    "gateway_docs_compressions_total 1",
+    "iam_gateway_supergraph_file_writes_total{outcome=\"written\"} 1",
+    "iam_gateway_supergraph_info{hash=\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"} 1",
+    "iam_gateway_federated_plan_cache_lookups_total{outcome=\"hit\"} 1",
+    "iam_gateway_federated_plan_cache_evictions_total 1",
+    "iam_gateway_federated_requests_total{path=\"bypass\"} 1",
     "outbox_oldest_unpublished_seconds 1.5",
     "relay_published_offset 41",
     "user_events_consumer_lag_seconds_count 1",

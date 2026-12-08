@@ -1,9 +1,10 @@
 //! The published snapshot: the working state at one version, frozen.
 
 use iam_domain::{
-    AssignmentState, BootInstant, CatalogueEntryState, CompiledRoleSet, FreshnessProof,
-    GlobalRevocationState, HttpMethod, LogEpoch, PolicyDigestValue, PolicySnapshot, PolicyVersion,
-    RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteState, ServiceName, SessionId,
+    AssignmentState, BootInstant, CatalogueEntryState, CompiledRoleSet, DocumentHash,
+    FreshnessProof, GlobalRevocationState, HttpMethod, LogEpoch, OpenApiDocument,
+    PolicyDigestValue, PolicySnapshot, PolicyVersion, PublishedSupergraph, RatePolicyId,
+    RatePolicyState, RoleId, RouteHost, RouteState, ServiceName, SessionId, SubgraphBinding,
     SubjectRef, UpstreamId, UpstreamName, UpstreamState, UserRevocationState,
 };
 use shared_domain::Uuid;
@@ -74,6 +75,10 @@ impl PolicySnapshot for SnapshotData {
         }
     }
 
+    fn route_table_version(&self) -> PolicyVersion {
+        self.working.route_table_version
+    }
+
     fn route(&self, host: &RouteHost, method: HttpMethod, path: &str) -> Option<&RouteState> {
         self.working.route(host, method, path)
     }
@@ -108,6 +113,30 @@ impl PolicySnapshot for SnapshotData {
 
     fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]> {
         self.working.catalogue(service)
+    }
+
+    fn openapi_document(&self, service: &ServiceName) -> Option<&OpenApiDocument> {
+        self.working.openapi_document(service)
+    }
+
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)> {
+        self.working.openapi_documents()
+    }
+
+    fn trusted_document(&self, hash: &DocumentHash) -> Option<&str> {
+        self.working.trusted_document(hash)
+    }
+
+    fn trusted_documents(&self) -> Vec<(&DocumentHash, &str)> {
+        self.working.trusted_documents()
+    }
+
+    fn supergraph(&self) -> Option<&PublishedSupergraph> {
+        self.working.supergraph()
+    }
+
+    fn subgraph_binding(&self, graph: &str) -> Option<&SubgraphBinding> {
+        self.working.subgraph_binding(graph)
     }
 
     fn session_revoked(&self, session: &SessionId) -> bool {

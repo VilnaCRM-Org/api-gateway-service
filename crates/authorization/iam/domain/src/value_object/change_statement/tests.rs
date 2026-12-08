@@ -527,3 +527,61 @@ fn a_decision_basis_is_checked_by_the_storage_and_changes_no_state() {
     assert_eq!(guard.republished_keys().len(), 0);
     assert_eq!(guard.epoch_change(), None);
 }
+
+#[test]
+fn a_federation_write_holds_and_names_the_record_of_a_trusted_document_or_the_supergraph() {
+    use crate::federation::active_supergraph::SupergraphActivation;
+    use crate::federation::registration::SubgraphRegistration;
+    use crate::federation::statement::FederationStatement;
+    use crate::trusted_document::{
+        ClientName, DocumentHash, TrustedDocument, TrustedDocumentParts,
+    };
+    use crate::value_object::actor_ref::SystemComponent;
+    use crate::value_object::content_hash::ContentHash;
+
+    let hash = DocumentHash::new(&"ab".repeat(32)).unwrap();
+    let registration = SubgraphRegistration::register(
+        ServiceName::new("stub").unwrap(),
+        "http://federation-stub:4001/graphql",
+        SystemTime::UNIX_EPOCH,
+    )
+    .unwrap();
+    let statements = [
+        ChangeStatement::SaveFederation(Box::new(FederationStatement::SaveSubgraph(registration))),
+        ChangeStatement::SaveFederation(Box::new(FederationStatement::ActivateSupergraph(
+            SupergraphActivation {
+                content_hash: ContentHash::new(&[0x22; 32]).unwrap(),
+                sdl: "schema { query: Query }".to_owned(),
+                created_at: SystemTime::UNIX_EPOCH,
+            },
+        ))),
+        ChangeStatement::SaveFederation(Box::new(FederationStatement::SaveTrustedDocument(
+            TrustedDocument::restore(TrustedDocumentParts {
+                hash: hash.clone(),
+                client_name: ClientName::new("web-app").unwrap(),
+                document: "{ me { id } }".to_owned(),
+                created_by: ActorRef::System(SystemComponent::Startup),
+                created_at: SystemTime::UNIX_EPOCH,
+            }),
+        ))),
+        ChangeStatement::SaveFederation(Box::new(FederationStatement::RemoveTrustedDocument(
+            hash.clone(),
+        ))),
+    ];
+    let trusted = vec![StateKey::TrustedDocument(hash)];
+    let expected = [
+        vec![StateKey::SupergraphManifest],
+        vec![StateKey::SupergraphManifest],
+        trusted.clone(),
+        trusted,
+    ];
+
+    for (statement, keys) in statements.iter().zip(expected) {
+        assert!(statement.holds(PolicyVersion::new(7).unwrap()));
+        assert_eq!(statement.state_keys(), keys);
+        assert_eq!(statement.catalogue_service(), None);
+        assert_eq!(statement.republished_services(), Vec::<ServiceName>::new());
+        assert_eq!(statement.epoch_change(), None);
+        assert_eq!(statement.republished_keys(), Vec::<StateKey>::new());
+    }
+}

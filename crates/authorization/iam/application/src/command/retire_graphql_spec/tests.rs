@@ -4,13 +4,14 @@ use std::time::{Duration, SystemTime};
 use iam_domain::{
     ActorRef, AuditOutcome, ChangeId, ChangeStatement, ContentHash, DecisionEffect, EntityVersion,
     GqlName, GrantRecord, GrantStatus, GraphQlCoordinate, GraphQlField, GraphQlPermission,
-    GraphQlSpec, GraphQlSpecContent, GraphQlSpecParts, GraphQlSpecStatement, GraphQlTypeGraph,
-    IdempotencyKey, IdempotencyRequest, PermissionFlags, PermissionId, PermissionKey,
-    PermissionKeyKind, PolicyVersion, RequestDigest, RoleId, ServiceName, SpecId, SpecStatus,
-    SystemComponent,
+    GraphQlSpec, GraphQlSpecContent, GraphQlSpecParts, GraphQlSpecRepository, GraphQlSpecStatement,
+    GraphQlTypeGraph, IdempotencyKey, IdempotencyRequest, PermissionFlags, PermissionId,
+    PermissionKey, PermissionKeyKind, PolicyVersion, RequestDigest, RoleId, ServiceName, SpecId,
+    SpecStatus, SystemComponent,
 };
 use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::clock::FixedClock;
+use test_support::federation::FakeSubgraphRegistrationRepository;
 use test_support::graphql_permission::FakeGraphQlPermissionRepository;
 use test_support::graphql_spec::FakeGraphQlSpecRepository;
 use test_support::id::SequenceUuidGenerator;
@@ -21,6 +22,10 @@ use test_support::unit_of_work::FakeIamUnitOfWork;
 use super::{RetireGraphQlSpecCommand, RetireGraphQlSpecCommandHandler};
 use crate::command::create_graphql_permissions::ActivationReads;
 use crate::error::{Confirmation, IamError};
+use crate::supergraph_fixtures::{
+    IAM_SDL, STUB_KEY_MISMATCH_SDL, STUB_SDL, activated_by, composition, registration, version,
+    version_id,
+};
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -123,6 +128,7 @@ struct World {
     permissions: FakeGraphQlPermissionRepository,
     roles: FakeRoleRepository,
     epochs: FakePolicyEpochRepository,
+    registrations: Arc<FakeSubgraphRegistrationRepository>,
     unit_of_work: Arc<FakeIamUnitOfWork>,
 }
 
@@ -137,6 +143,7 @@ impl World {
             permissions: FakeGraphQlPermissionRepository::new(),
             roles: FakeRoleRepository::new(),
             epochs: FakePolicyEpochRepository::new(),
+            registrations: Arc::new(FakeSubgraphRegistrationRepository::new()),
             unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
         }
     }
@@ -153,11 +160,13 @@ impl World {
 
     fn handler(self) -> (RetireGraphQlSpecCommandHandler, Arc<FakeIamUnitOfWork>) {
         let unit_of_work = Arc::clone(&self.unit_of_work);
+        let specs: Arc<dyn GraphQlSpecRepository> = Arc::new(self.specs);
         let reads = ActivationReads {
-            specs: Arc::new(self.specs),
+            specs: Arc::clone(&specs),
             permissions: Arc::new(self.permissions),
             roles: Arc::new(self.roles),
             policy_epochs: Arc::new(self.epochs),
+            supergraph: composition(specs, self.registrations),
         };
         let handler = RetireGraphQlSpecCommandHandler::new(
             reads,
@@ -536,4 +545,68 @@ async fn a_retirement_asks_for_the_specification_scope_check_of_its_service() {
             flag_downgrade: false,
         })
     );
+}
+
+fn stub_retirement(number: u8) -> RetireGraphQlSpecCommand {
+    RetireGraphQlSpecCommand {
+        spec_id: version_id(number),
+        ..command(1)
+    }
+}
+
+#[tokio::test]
+async fn the_retirement_of_a_registered_subgraph_activates_the_supergraph_without_it() {
+    let world = World::new(&[
+        version("iam", 1, SpecStatus::Active, 1, IAM_SDL),
+        version("stub", 2, SpecStatus::Active, 2, STUB_SDL),
+    ]);
+    world.registrations.save(registration("iam"));
+    world.registrations.save(registration("stub"));
+    let (handler, unit_of_work) = world.handler();
+
+    handler.handle(stub_retirement(2)).await.unwrap();
+
+    let committed = unit_of_work.committed();
+    let [change] = committed.as_slice() else {
+        panic!("one change expected: {committed:?}");
+    };
+    assert_eq!(change.parts().statements.len(), 3);
+    let supergraph = activated_by(change).unwrap();
+    assert!(supergraph.sdl.contains("IAM @join__graph"));
+    assert!(!supergraph.sdl.contains("STUB @join__graph"));
+    assert_eq!(unit_of_work.policy_version(), 1);
+}
+
+#[tokio::test]
+async fn a_retirement_whose_remaining_subgraphs_do_not_compose_is_refused_and_commits_nothing() {
+    let world = World::new(&[
+        version("iam", 1, SpecStatus::Active, 1, IAM_SDL),
+        version("stub", 2, SpecStatus::Active, 2, STUB_KEY_MISMATCH_SDL),
+        version("stub", 3, SpecStatus::Active, 3, STUB_SDL),
+    ]);
+    world.registrations.save(registration("iam"));
+    world.registrations.save(registration("stub"));
+    let (handler, unit_of_work) = world.handler();
+
+    let error = handler.handle(stub_retirement(3)).await.unwrap_err();
+
+    assert!(matches!(
+        &error,
+        IamError::CompositionFailed(failures)
+            if failures.iter().any(|failure| failure.code == "KEY_MISMATCH")
+    ));
+    assert_eq!(unit_of_work.committed().len(), 0);
+}
+
+#[tokio::test]
+async fn the_retirement_of_a_service_that_is_not_registered_composes_nothing() {
+    let world = World::new(&[spec(1, SpecStatus::Active, &[("Query.invoices", PLAIN)])]);
+    world.registrations.save(registration("iam"));
+    let (handler, unit_of_work) = world.handler();
+
+    handler.handle(command(1)).await.unwrap();
+
+    let committed = unit_of_work.committed();
+    assert_eq!(committed[0].parts().statements.len(), 2);
+    assert_eq!(activated_by(&committed[0]), None);
 }

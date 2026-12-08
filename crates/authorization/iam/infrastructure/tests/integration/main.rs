@@ -28,6 +28,8 @@ mod maintenance_store;
 #[cfg(test)]
 mod migration;
 #[cfg(test)]
+mod openapi_document_state;
+#[cfg(test)]
 mod openapi_spec_repository;
 #[cfg(test)]
 mod outbox_listener;
@@ -70,9 +72,19 @@ mod startup_lock;
 #[cfg(test)]
 mod state_rows;
 #[cfg(test)]
+mod subgraph_binding_state;
+#[cfg(test)]
+mod subgraph_federation;
+#[cfg(test)]
+mod supergraph_state;
+#[cfg(test)]
 mod token_lifetime_floor;
 #[cfg(test)]
 mod token_resolution;
+#[cfg(test)]
+mod trusted_document_state;
+#[cfg(test)]
+mod trusted_documents;
 #[cfg(test)]
 mod unit_of_work;
 #[cfg(test)]

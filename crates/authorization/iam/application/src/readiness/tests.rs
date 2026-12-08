@@ -317,3 +317,38 @@ fn the_pod_that_left_the_load_balancer_for_its_peers_says_so() {
         "the pod is stale while its peers are fresh"
     );
 }
+
+#[test]
+fn a_failed_supergraph_file_write_makes_the_pod_not_ready_until_a_write_succeeds() {
+    let pod = bootstrapped();
+    prove(&pod);
+    assert!(!pod.status.is_supergraph_file_failed());
+
+    pod.status.mark_supergraph_file_failed();
+    assert!(pod.status.is_supergraph_file_failed());
+    assert_eq!(pod.probes.startup(), Ok(()));
+    assert_eq!(pod.probes.ready(), Err(NotReady::SupergraphFileNotWritten));
+
+    pod.status.mark_supergraph_file_written();
+    assert!(!pod.status.is_supergraph_file_failed());
+    assert_eq!(pod.probes.ready(), Ok(()));
+}
+
+#[test]
+fn with_peer_readiness_a_failed_supergraph_file_write_still_makes_the_pod_not_ready() {
+    use crate::peer_readiness::ReadinessGate;
+
+    let pod = bootstrapped();
+    prove(&pod);
+    let probes = pod
+        .probes
+        .clone()
+        .with_peer_readiness(Arc::new(ReadinessGate::new()));
+    pod.status.mark_supergraph_file_failed();
+
+    assert_eq!(probes.ready(), Err(NotReady::SupergraphFileNotWritten));
+    assert_eq!(
+        NotReady::SupergraphFileNotWritten.to_string(),
+        "the supergraph file of the router could not be written"
+    );
+}

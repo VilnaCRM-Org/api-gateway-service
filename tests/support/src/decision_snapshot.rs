@@ -88,6 +88,10 @@ impl PolicySnapshot for DecisionSnapshot {
         }
     }
 
+    fn route_table_version(&self) -> PolicyVersion {
+        PolicyVersion::ZERO
+    }
+
     fn route(&self, _host: &RouteHost, _method: HttpMethod, _path: &str) -> Option<&RouteState> {
         None
     }
@@ -122,6 +126,30 @@ impl PolicySnapshot for DecisionSnapshot {
 
     fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]> {
         self.catalogues.get(service).map(Vec::as_slice)
+    }
+
+    fn openapi_document(&self, _service: &ServiceName) -> Option<&iam_domain::OpenApiDocument> {
+        None
+    }
+
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &iam_domain::OpenApiDocument)> {
+        Vec::new()
+    }
+
+    fn trusted_document(&self, _hash: &iam_domain::DocumentHash) -> Option<&str> {
+        None
+    }
+
+    fn trusted_documents(&self) -> Vec<(&iam_domain::DocumentHash, &str)> {
+        Vec::new()
+    }
+
+    fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
+        None
+    }
+
+    fn subgraph_binding(&self, _graph: &str) -> Option<&iam_domain::SubgraphBinding> {
+        None
     }
 
     fn session_revoked(&self, _session: &SessionId) -> bool {

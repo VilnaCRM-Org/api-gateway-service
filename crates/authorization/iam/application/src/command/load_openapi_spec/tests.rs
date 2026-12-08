@@ -189,6 +189,27 @@ async fn the_reserved_service_is_refused_to_every_actor_but_the_startup_registra
 }
 
 #[tokio::test]
+async fn the_reserved_service_federation_is_refused_to_every_actor() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let service = ActorRef::Service(ServiceName::new("billing").unwrap());
+
+    for actor in [
+        user(),
+        service,
+        ActorRef::System(SystemComponent::Bootstrap),
+        ActorRef::System(SystemComponent::Startup),
+    ] {
+        let error = handler(&unit_of_work)
+            .handle(command("federation", DOCUMENT_FIXTURE, actor))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, IamError::Forbidden));
+    }
+
+    assert_eq!(unit_of_work.committed().len(), 0);
+}
+
+#[tokio::test]
 async fn the_startup_registration_may_load_the_reserved_service() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
     let startup = ActorRef::System(SystemComponent::Startup);

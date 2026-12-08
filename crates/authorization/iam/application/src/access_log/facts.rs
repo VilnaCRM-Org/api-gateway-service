@@ -73,8 +73,12 @@ pub struct RouteFacts {
     pub id: Option<Uuid>,
     /// The path template of the route; never the concrete path.
     pub template: String,
-    /// The registered name of the upstream.
+    /// The registered name of the upstream that answered: for a federated operation that
+    /// bypassed the router, the subgraph's bound upstream.
     pub upstream: Option<String>,
+    /// The subgraph whose operation bypassed the router (Story 8.6 of issue #27); `None` for
+    /// every other request.
+    pub subgraph: Option<String>,
 }
 
 /// What was decided.

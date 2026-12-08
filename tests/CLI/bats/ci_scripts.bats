@@ -207,10 +207,10 @@ shards_of() {
   printf 'shards=%s]' "${line}"
 }
 
-@test "mutation-plan: on a pull request 0, 1, 30, 31 and 1300 mutants give 0, 1, 1, 2 and 20 shards" {
+@test "mutation-plan: on a pull request 0, 1, 15, 16, 1300 and 2000 mutants give 0, 1, 1, 2, 87 and 120 shards" {
   make_plan_copy
   local pair count shards
-  for pair in 0:0 1:1 30:1 31:2 1300:20; do
+  for pair in 0:0 1:1 15:1 16:2 1300:87 2000:120; do
     count="${pair%%:*}"
     shards="${pair#*:}"
     plan EVENT_NAME=pull_request BASE_REF=main DIFF_OUTPUT=$'Listing mutants\n'"${count}"$'\n'
@@ -240,7 +240,7 @@ shards_of() {
   make_plan_copy
   plan EVENT_NAME=push CARGO_LINES=31
   assert_success
-  assert_output "count=31"$'\n'"$(shards_of 2)"
+  assert_output "count=31"$'\n'"$(shards_of 3)"
   run cat "${scratch}/cargo.log"
   assert_output 'mutants --workspace --list'
   assert_file_not_exists "${scratch}/diff.log"

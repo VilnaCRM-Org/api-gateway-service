@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE iam_supergraphs SET active = false WHERE active AND content_hash <> $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ba0b0469b9962a34406ae05fe372d351993e00e626ec804a6eefb51f442713d7"
+}

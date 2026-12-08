@@ -26,6 +26,7 @@ pub mod rest_activation;
 pub mod rest_permission;
 pub mod revocation_read;
 pub mod role_deletion;
+mod role_entity;
 pub mod role_permission;
 pub mod route;
 pub mod route_configuration;
@@ -33,22 +34,27 @@ pub mod schema_parser;
 pub mod security_audit_event;
 pub mod session_revocation;
 pub mod spec_retirement;
+pub mod subgraph;
+pub mod subgraph_parser;
+pub mod trusted_document;
 pub mod upstream;
 pub mod user_role;
 pub mod user_role_permission;
 
+use async_graphql::indexmap::IndexMap;
 use async_graphql::{
-    ComplexObject, Context, Error, ErrorExtensions as _, ID, InputObject, MaybeUndefined, Object,
-    SimpleObject,
+    ComplexObject, Context, Error, ErrorExtensions as _, ID, InputObject, MaybeUndefined, Name,
+    Object, SimpleObject, Value,
 };
 use iam_domain::{EntityVersion, IdempotencyKey};
 use shared_application::graphql::{problem_to_error, violations_value};
-use shared_application::http::{Problem, Violation};
+use shared_application::http::{CompositionFailure, Problem, Violation};
 use validator::Validate as _;
 
 use crate::command::update_role::DescriptionUpdate;
 use crate::error::{
     IamError, TYPE_FLAG_DOWNGRADE_CONFIRMATION, TYPE_LAST_ADMINISTRATOR, TYPE_ORPHAN_CONFIRMATION,
+    TYPE_SUPERGRAPH_COMPOSITION_FAILED,
 };
 use crate::http::IamState;
 use crate::http::dto::{
@@ -135,6 +141,15 @@ use spec_retirement::{
     RetireGraphQlSpecInput, RetireOpenApiSpecInput, SpecRetirementObject,
     retire_graphql_spec_field, retire_openapi_spec_field,
 };
+use subgraph::{
+    RegisterSubgraphInput, RemoveSubgraphInput, RemovedSubgraphObject, SubgraphObject,
+    SubgraphPageObject, register_subgraph_field, remove_subgraph_field, subgraphs_field,
+};
+use trusted_document::{
+    RegisterTrustedDocumentInput, RemoveTrustedDocumentInput, RemovedTrustedDocumentObject,
+    TrustedDocumentObject, TrustedDocumentPageObject, register_trusted_document_field,
+    remove_trusted_document_field, trusted_documents_field,
+};
 use upstream::{
     CreateUpstreamInput, DeleteUpstreamInput, DeleteUpstreamPayload, UpdateUpstreamInput,
     UpstreamObject, UpstreamPageObject, create_upstream_field, delete_upstream_field,
@@ -150,6 +165,7 @@ use user_role_permission::{UserRolePermissionsObject, user_role_permissions_fiel
 pub use authorization::{GraphQlRequestId, IamAuthorizationExtension};
 pub use document_analyzer::AsyncGraphQlDocumentAnalyzer;
 pub use schema_parser::AsyncGraphQlSchemaParser;
+pub use subgraph_parser::AsyncGraphQlSubgraphParser;
 
 /// Query root of the IAM context.
 #[derive(Debug, Default)]
@@ -451,7 +467,7 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Changes the settings named in the input when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change, and `iam:upstream:credentials` to turn `forwardCredentials` on; a system upstream and one of the `iam` service are refused with `CONFLICT`.
+    /// Changes the settings named in the input when `expectedVersion` is the current version, increases the version, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change, and `iam:upstream:credentials` to turn `forwardCredentials` on; a system upstream and one of the `iam` service are refused with `CONFLICT`, and so is a change of the namespace, Service name, port, protocol or catalogue service of an upstream that subgraph registrations are bound to (the message names them).
     async fn update_upstream(
         &self,
         ctx: &Context<'_>,
@@ -462,7 +478,7 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Deletes an upstream when `expectedVersion` is the current version and no route references it: its state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. An upstream that a route references is refused with `CONFLICT`, and so are a system upstream and one of the `iam` service.
+    /// Deletes an upstream when `expectedVersion` is the current version, no route references it and no subgraph registration is bound to it: its state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. An upstream that a route references is refused with `CONFLICT`, and so are an upstream that subgraphs are bound to (the message names them), a system upstream and one of the `iam` service.
     async fn delete_upstream(
         &self,
         ctx: &Context<'_>,
@@ -605,6 +621,50 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
+    /// Registers the GraphQL document under its sha256 `hash` for the client `clientName` and records an audit record that names the hash. The document must be an executable GraphQL document within the limits of the decision API: 65,536 bytes, depth 15 and 500 coordinates. A hash that is registered already returns the stored document and changes nothing; a new document beyond 10,000 fails with `CONFLICT`. Needs `iam:trusted-document:write`.
+    async fn register_trusted_document(
+        &self,
+        ctx: &Context<'_>,
+        input: RegisterTrustedDocumentInput,
+    ) -> async_graphql::Result<TrustedDocumentObject> {
+        register_trusted_document_field(ctx, input)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Removes the trusted document with the hash and records an audit record that names the hash; an unknown hash fails with `NOT_FOUND`. Needs `iam:trusted-document:write`.
+    async fn remove_trusted_document(
+        &self,
+        ctx: &Context<'_>,
+        input: RemoveTrustedDocumentInput,
+    ) -> async_graphql::Result<RemovedTrustedDocumentObject> {
+        remove_trusted_document_field(ctx, input)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Registers the service as a Federation v2 subgraph with the URL the federation router calls for it, or replaces the routing URL of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose fail with `VALIDATION_FAILED` and the broken rules in `extensions.errors` and change nothing. A registration with the same routing URL changes nothing. Needs `iam:subgraph:write`.
+    async fn register_subgraph(
+        &self,
+        ctx: &Context<'_>,
+        input: RegisterSubgraphInput,
+    ) -> async_graphql::Result<SubgraphObject> {
+        register_subgraph_field(ctx, input)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Removes the subgraph registration of the service and records an audit record that names the service; a service without a registration fails with `NOT_FOUND`. When the service has an active GraphQL version, the supergraph of the other registered services is composed again and stored in the same change; subgraphs that do not compose fail with `VALIDATION_FAILED` and change nothing. Needs `iam:subgraph:write`.
+    async fn remove_subgraph(
+        &self,
+        ctx: &Context<'_>,
+        input: RemoveSubgraphInput,
+    ) -> async_graphql::Result<RemovedSubgraphObject> {
+        remove_subgraph_field(ctx, input)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
     /// Replaces the whole grant set of a role when `expectedVersion` is the current version: every key must be in an active catalogue, be a reserved `iam:` key (no catalogue lists it) or be one of the four wildcard forms of a service that has a catalogue, and at most 5,000 keys are accepted; unknown keys fail with `VALIDATION_FAILED` and one violation per key. The change increases the version, updates the grant count, takes the next policy version and records `iam.role_permissions.changed` with the added and removed keys; an added wildcard is audited with `coversFutureElements=true`.
     async fn set_role_permissions(
         &self,
@@ -616,7 +676,7 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Activates a draft GraphQL specification version and makes its fields grantable permissions: the catalogue of the service becomes the union of its active versions, the next policy version is taken and `iam.graphql_permissions.created` is recorded. An activation that would remove the sensitive or always-audit flag from a key fails with `FLAG_DOWNGRADE_CONFIRMATION_REQUIRED` unless `confirmFlagDowngrade` is true, and one that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED` unless `confirmOrphans` is true. A version that is active already is a no-op.
+    /// Activates a draft GraphQL specification version and makes its fields grantable permissions: the catalogue of the service becomes the union of its active versions, the next policy version is taken and `iam.graphql_permissions.created` is recorded. An activation that would remove the sensitive or always-audit flag from a key fails with `FLAG_DOWNGRADE_CONFIRMATION_REQUIRED` unless `confirmFlagDowngrade` is true, and one that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED` unless `confirmOrphans` is true. When the service is registered as a subgraph, the supergraph is composed with the version substituted and stored in the same change; a composition that fails is `VALIDATION_FAILED` with the broken rules in `extensions.errors` (`code`, `coordinate`, `subgraphs`, `message`) and changes nothing. A version that is active already is a no-op.
     async fn create_graphql_permissions(
         &self,
         ctx: &Context<'_>,
@@ -671,7 +731,7 @@ impl IamMutation {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Retires an active GraphQL specification version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED` unless `confirmOrphans` is true; with the confirmation the grants become inactive and `iam.permissions.orphaned` is recorded.
+    /// Retires an active GraphQL specification version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants fails with `ORPHAN_CONFIRMATION_REQUIRED` unless `confirmOrphans` is true; with the confirmation the grants become inactive and `iam.permissions.orphaned` is recorded. When the service is registered as a subgraph, the supergraph is composed without the version and stored in the same change; a composition that fails is `VALIDATION_FAILED` with the broken rules in `extensions.errors` and changes nothing.
     async fn retire_graphql_spec(
         &self,
         ctx: &Context<'_>,
@@ -721,6 +781,19 @@ impl IamQuery {
     /// Retrieves a role by id; null when it is unknown or deleted.
     async fn role(&self, ctx: &Context<'_>, id: ID) -> async_graphql::Result<Option<RoleObject>> {
         role_field(ctx, &id)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Resolves a `Role` representation of the federation router by its key `id`, with the rule of
+    /// `Query.role`; null when the role is unknown or deleted.
+    #[graphql(entity)]
+    async fn find_role_by_id(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+    ) -> async_graphql::Result<Option<RoleObject>> {
+        role_entity::role_entity_field(ctx, &id)
             .await
             .map_err(iam_problem_to_graphql_error)
     }
@@ -1026,6 +1099,32 @@ impl IamQuery {
             .map_err(iam_problem_to_graphql_error)
     }
 
+    /// Retrieves one page of trusted documents in the order of their hashes. Needs `iam:trusted-document:read`.
+    #[graphql(complexity = "page_complexity(first, child_complexity)")]
+    async fn trusted_documents(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(default = 30, desc = "Page size, from 1 to 100.")] first: Option<i32>,
+        #[graphql(desc = "The nextCursor of the previous page.")] after: Option<String>,
+    ) -> async_graphql::Result<TrustedDocumentPageObject> {
+        trusted_documents_field(ctx, first, after)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
+    /// Retrieves one page of subgraph registrations in the order of their services. Needs `iam:subgraph:read`.
+    #[graphql(complexity = "page_complexity(first, child_complexity)")]
+    async fn subgraphs(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(default = 30, desc = "Page size, from 1 to 100.")] first: Option<i32>,
+        #[graphql(desc = "The nextCursor of the previous page.")] after: Option<String>,
+    ) -> async_graphql::Result<SubgraphPageObject> {
+        subgraphs_field(ctx, first, after)
+            .await
+            .map_err(iam_problem_to_graphql_error)
+    }
+
     /// Retrieves a GraphQL specification version by id; null when it is unknown. The fields `sdl` and `diff` are read only when the query selects them.
     async fn graphql_spec(
         &self,
@@ -1234,10 +1333,24 @@ fn access_page_complexity(first: Option<i32>, child_complexity: usize) -> usize 
 ///
 /// Its `extensions.code` follows `architecture.md` section 5.5: the client errors keep their detail (or their title) as the
 /// message, a confirmation problem keeps the items it lists as `extensions.violations` (the
-/// orphaned grants, for example), a 422 is `VALIDATION_FAILED` with its violations, and every other status is
-/// `INTERNAL_SERVER_ERROR` without detail, as the shared `problem_to_error` builds them.
+/// orphaned grants, for example), a 422 is `VALIDATION_FAILED` with its violations, or with the
+/// broken composition rules as `extensions.errors` for `/problems/supergraph-composition-failed`,
+/// and every other status is `INTERNAL_SERVER_ERROR` without detail, as the shared
+/// `problem_to_error` builds them.
 #[must_use]
-pub fn iam_problem_to_graphql_error(problem: Problem) -> Error {
+pub fn iam_problem_to_graphql_error(mut problem: Problem) -> Error {
+    if problem.r#type == TYPE_SUPERGRAPH_COMPOSITION_FAILED {
+        let failures = problem
+            .errors
+            .take()
+            .map(|errors| errors.0)
+            .unwrap_or_default();
+        let message = problem.detail.unwrap_or_else(|| problem.title.to_owned());
+        return Error::new(message).extend_with(|_error, extensions| {
+            extensions.set("code", "VALIDATION_FAILED");
+            extensions.set("errors", composition_failures_value(failures));
+        });
+    }
     let Some(code) = confirmation_code(problem.r#type).or_else(|| client_code(problem.status))
     else {
         return problem_to_error(problem);
@@ -1250,6 +1363,27 @@ pub fn iam_problem_to_graphql_error(problem: Problem) -> Error {
             extensions.set("violations", violations_value(violations));
         }
     })
+}
+
+/// The broken composition rules as the list that `extensions.errors` holds: one object with
+/// `code`, `coordinate`, `subgraphs` and `message` per rule, as the `errors` member of the problem.
+fn composition_failures_value(failures: Vec<CompositionFailure>) -> Value {
+    Value::List(
+        failures
+            .into_iter()
+            .map(|failure| {
+                Value::Object(IndexMap::from_iter([
+                    (Name::new("code"), Value::String(failure.code)),
+                    (Name::new("coordinate"), Value::String(failure.coordinate)),
+                    (
+                        Name::new("subgraphs"),
+                        Value::List(failure.subgraphs.into_iter().map(Value::String).collect()),
+                    ),
+                    (Name::new("message"), Value::String(failure.message)),
+                ]))
+            })
+            .collect(),
+    )
 }
 
 /// The GraphQL code of the 409 problem that asks for a confirmation; none for any other type.

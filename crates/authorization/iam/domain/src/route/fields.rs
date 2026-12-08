@@ -68,7 +68,9 @@ impl RouteFields {
     /// # Errors
     ///
     /// Every violation, in the order host, methods, path pattern, service, body limit, timeouts,
-    /// rate policies, CORS policy.
+    /// rate policies, CORS policy, then the rules of a federated route: it serves GraphQL and
+    /// belongs to the reserved service `federation`, and only a federated route accepts only
+    /// trusted documents (ADR 0034).
     pub fn new(draft: &RouteDraft) -> Result<Self, Vec<InvalidRoute>> {
         Self::checked(draft, CorsPolicy::new)
     }
@@ -109,10 +111,12 @@ impl RouteFields {
         let mut found = Vec::new();
         let target = target_of(draft, &mut found);
         let limits = limits_of(draft, cors_rule, &mut found);
-        match (target, limits) {
+        let federation = federation_rule(draft, &mut found);
+        match (target, limits, federation) {
             (
                 Some((host, methods, path_pattern, service)),
                 Some((body_limit, timeouts, rate_policies, cors)),
+                Some(()),
             ) => Ok(Self {
                 host,
                 methods,
@@ -229,6 +233,14 @@ impl RouteFields {
                 "anonymous",
                 self.flags.anonymous() != other.flags.anonymous(),
             ),
+            (
+                "federated",
+                self.flags.federated() != other.flags.federated(),
+            ),
+            (
+                "trustedDocumentsOnly",
+                self.flags.trusted_documents_only() != other.flags.trusted_documents_only(),
+            ),
             ("enforcement", self.enforcement != other.enforcement),
             ("bodyLimit", self.body_limit != other.body_limit),
             ("timeouts", self.timeouts != other.timeouts),
@@ -278,6 +290,27 @@ fn limits_of(
     let rate_policies = gather(rate_policies_of(draft.rate_policies.clone()), found);
     let cors = gather_all(draft.cors.clone().map(cors_rule).transpose(), found);
     Some((body_limit?, timeouts?, rate_policies?, cors?))
+}
+
+/// Whether the draft keeps the rules of a federated route: it serves GraphQL and, when its service
+/// is a valid name, belongs to the service `federation`; a route that accepts only trusted
+/// documents is federated. The violations are added to `found` otherwise.
+fn federation_rule(draft: &RouteDraft, found: &mut Vec<InvalidRoute>) -> Option<()> {
+    if !draft.flags.federated() {
+        if draft.flags.trusted_documents_only() {
+            found.push(InvalidRoute::TrustedDocumentsNeedFederated);
+            return None;
+        }
+        return Some(());
+    }
+    let before = found.len();
+    if !draft.flags.graphql() {
+        found.push(InvalidRoute::FederatedNeedsGraphql);
+    }
+    if ServiceName::new(&draft.service).is_ok_and(|service| !service.is_federation()) {
+        found.push(InvalidRoute::FederatedService);
+    }
+    (found.len() == before).then_some(())
 }
 
 /// The value of a result; its violation is added to `found` otherwise.

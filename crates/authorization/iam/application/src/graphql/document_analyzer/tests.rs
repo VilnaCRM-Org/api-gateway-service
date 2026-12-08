@@ -7,7 +7,7 @@ use iam_domain::{
 };
 use rstest::rstest;
 
-use super::AsyncGraphQlDocumentAnalyzer;
+use super::{AsyncGraphQlDocumentAnalyzer, MAX_NESTING, selects_subscription};
 use crate::graphql::AsyncGraphQlSchemaParser;
 
 const SDL: &str = "
@@ -414,4 +414,104 @@ fn accepts_a_short_fragment_chain_with_inline_fragments() {
         coordinates(&analyze(&document).unwrap()),
         ["Query.me", "User.id"]
     );
+}
+
+fn check(document: &str) -> Result<(), DocumentRefusal> {
+    AsyncGraphQlDocumentAnalyzer.check_executable(document, &DocumentLimits::decision_api())
+}
+
+/// A query whose selection sets nest `levels` fields deep.
+fn nested_fields(levels: usize) -> String {
+    let mut document = String::new();
+    for level in 0..levels {
+        write!(document, "{{ f{level} ").unwrap();
+    }
+    document.push_str(&"}".repeat(levels));
+    document
+}
+
+#[rstest]
+#[case::a_query_of_fields_no_schema_declares("query Orders { orders { id total } }")]
+#[case::several_operations("query A { a } mutation B { b } subscription C { c }")]
+#[case::fragments_of_any_type(
+    "{ ...F } fragment F on Anything { x { ...G } } fragment G on Y { z }"
+)]
+#[case::depth_at_the_limit(&nested_fields(15))]
+fn an_executable_document_within_the_limits_passes_without_a_schema(#[case] document: &str) {
+    assert_eq!(check(document), Ok(()));
+}
+
+#[rstest]
+#[case::not_graphql("not a document")]
+#[case::a_type_definition("type Query { me: String }")]
+#[case::an_undefined_fragment("{ ...Missing }")]
+#[case::a_fragment_cycle("{ ...A } fragment A on Q { ...B } fragment B on Q { ...A }")]
+#[case::a_cycle_in_the_second_operation(
+    "query One { a } query Two { ...A } fragment A on Q { ...A }"
+)]
+fn a_document_that_is_not_executable_is_malformed(#[case] document: &str) {
+    assert_eq!(check(document), Err(DocumentRefusal::MalformedOperation));
+}
+
+#[test]
+fn a_document_over_a_limit_is_refused_with_the_limit() {
+    let bytes = format!("{{ a }}{}", " ".repeat(DocumentLimits::DECISION_API_BYTES));
+    let mut coordinates = String::from("{");
+    for field in 0..=500 {
+        write!(coordinates, " f{field}").unwrap();
+    }
+    coordinates.push_str(" }");
+
+    assert_eq!(
+        check(&bytes),
+        Err(DocumentRefusal::LimitsExceeded(LimitKind::Bytes))
+    );
+    assert_eq!(
+        check(&nested_fields(16)),
+        Err(DocumentRefusal::LimitsExceeded(LimitKind::Depth))
+    );
+    assert_eq!(
+        check(&coordinates),
+        Err(DocumentRefusal::LimitsExceeded(LimitKind::Coordinates))
+    );
+}
+
+#[test]
+fn the_depth_of_every_operation_is_checked() {
+    let document = format!("query Shallow {{ a }} query Deep {}", nested_fields(16));
+
+    assert_eq!(
+        check(&document),
+        Err(DocumentRefusal::LimitsExceeded(LimitKind::Depth))
+    );
+}
+
+#[rstest]
+#[case::a_subscription("subscription { orderChanged { id } }", None, true)]
+#[case::an_unnamed_subscription_of_one("subscription S { x }", None, true)]
+#[case::the_named_subscription("query Q { me { id } } subscription S { x }", Some("S"), true)]
+#[case::the_named_query("query Q { me { id } } subscription S { x }", Some("Q"), false)]
+#[case::a_query("{ me { id } }", None, false)]
+#[case::a_mutation("mutation { pay { id } }", None, false)]
+#[case::a_syntax_error("subscription { x", None, false)]
+#[case::two_operations_without_a_name("subscription S { x } query Q { y }", None, false)]
+#[case::an_unknown_name("subscription S { x }", Some("T"), false)]
+fn the_selected_operation_is_told_a_subscription(
+    #[case] document: &str,
+    #[case] operation_name: Option<&str>,
+    #[case] expected: bool,
+) {
+    assert_eq!(selects_subscription(document, operation_name), expected);
+}
+
+#[test]
+fn a_subscription_nested_past_the_parser_bound_is_not_parsed() {
+    let depth = MAX_NESTING + 1;
+    let document = format!(
+        "subscription {{ x(a: {}1{}) }}",
+        "[".repeat(depth),
+        "]".repeat(depth)
+    );
+
+    assert!(!selects_subscription(&document, None));
 }

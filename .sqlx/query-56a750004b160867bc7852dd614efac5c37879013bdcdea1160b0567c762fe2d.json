@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO iam_trusted_documents (hash, client_name, document, created_by, created_at)\n        VALUES ($1, $2, $3, $4, $5)\n        ON CONFLICT (hash) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "56a750004b160867bc7852dd614efac5c37879013bdcdea1160b0567c762fe2d"
+}

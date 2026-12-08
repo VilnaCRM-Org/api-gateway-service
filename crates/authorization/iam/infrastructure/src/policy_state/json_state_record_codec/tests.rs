@@ -1,12 +1,16 @@
+use std::sync::Arc;
+
 use iam_domain::{
     AssignmentScope, AssignmentState, CatalogueChunk, CatalogueEntryState, CatalogueManifest,
-    ChunkId, CorsDraft, EnforcementMode, EntityVersion, GlobalRevocationState, GrantState,
-    HttpMethod, InvalidStateRecord, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion,
-    ProjectId, RateFallback, RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId,
-    RatePolicyState, RetryPolicy, RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag,
-    RouteFlags, RouteId, RouteState, ServiceName, SessionId, SessionRevocationState, StateKey,
-    StateRecordCodec as _, SubjectRef, SubjectState, UpstreamFields, UpstreamId, UpstreamProtocol,
-    UpstreamSettingsDraft, UpstreamState, UserRevocationState,
+    ChunkId, ClientName, CorsDraft, DocumentHash, EnforcementMode, EntityVersion,
+    GlobalRevocationState, GrantState, HttpMethod, InvalidStateRecord, OpenApiDocumentChunk,
+    OpenApiDocumentManifest, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, ProjectId,
+    RateFallback, RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId, RatePolicyState,
+    RetryPolicy, RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag, RouteFlags,
+    RouteId, RouteState, ServiceName, SessionId, SessionRevocationState, StateKey,
+    StateRecordCodec as _, SubjectRef, SubjectState, SupergraphChunk, SupergraphManifest,
+    TrustedDocumentState, UpstreamFields, UpstreamId, UpstreamProtocol, UpstreamSettingsDraft,
+    UpstreamState, UserRevocationState,
 };
 use rstest::rstest;
 use serde_json::Value as Json;
@@ -96,6 +100,37 @@ fn chunk() -> PolicyState {
     })
 }
 
+fn openapi_manifest() -> PolicyState {
+    PolicyState::OpenApiManifest(OpenApiDocumentManifest {
+        service: service(),
+        document: ChunkId::new("0a0b").unwrap(),
+        chunks: vec![ChunkId::new("00ff").unwrap(), ChunkId::new("a1").unwrap()],
+    })
+}
+
+fn openapi_chunk() -> PolicyState {
+    PolicyState::OpenApiChunk(OpenApiDocumentChunk {
+        service: service(),
+        document: ChunkId::new("0a0b").unwrap(),
+        text: r#"{"openapi":"3.1.0","info":{"title":"é"}}"#.to_owned(),
+    })
+}
+
+fn supergraph_manifest() -> PolicyState {
+    PolicyState::SupergraphManifest(SupergraphManifest {
+        supergraph: ChunkId::new("0c0d").unwrap(),
+        chunks: vec![ChunkId::new("00ff").unwrap(), ChunkId::new("a1").unwrap()],
+        bindings: iam_domain::SubgraphBindings::default(),
+    })
+}
+
+fn supergraph_chunk() -> PolicyState {
+    PolicyState::SupergraphChunk(SupergraphChunk {
+        supergraph: ChunkId::new("0c0d").unwrap(),
+        text: Arc::from("schema @link(url: \"é\") { query: Query }\n"),
+    })
+}
+
 const UPSTREAM: &str = "5b2e9c1a-7d3f-4a6b-8c0d-1e2f3a4b5c6d";
 const POLICY_ONE: &str = "6c3f0d2b-8e4a-4b7c-9d1e-2f3a4b5c6d7e";
 const POLICY_TWO: &str = "7d4f1e3c-9f5b-4c8d-8e2f-3a4b5c6d7e8f";
@@ -171,6 +206,27 @@ fn route() -> PolicyState {
     route_with(&route_draft())
 }
 
+fn federated_route() -> PolicyState {
+    route_with(&RouteDraft {
+        service: "federation".to_owned(),
+        flags: RouteFlags::default()
+            .with(RouteFlag::Graphql, true)
+            .with(RouteFlag::Federated, true),
+        ..route_draft()
+    })
+}
+
+fn trusted_documents_only_route() -> PolicyState {
+    route_with(&RouteDraft {
+        service: "federation".to_owned(),
+        flags: RouteFlags::default()
+            .with(RouteFlag::Graphql, true)
+            .with(RouteFlag::Federated, true)
+            .with(RouteFlag::TrustedDocumentsOnly, true),
+        ..route_draft()
+    })
+}
+
 fn rate_policy() -> PolicyState {
     PolicyState::RatePolicy(RatePolicyState {
         id: RatePolicyId::parse(POLICY_ONE).unwrap(),
@@ -184,6 +240,16 @@ fn rate_policy() -> PolicyState {
         })
         .unwrap(),
         version: EntityVersion::new(1).unwrap(),
+    })
+}
+
+const TRUSTED_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn trusted_document() -> PolicyState {
+    PolicyState::TrustedDocument(TrustedDocumentState {
+        hash: DocumentHash::new(TRUSTED_HASH).unwrap(),
+        client_name: ClientName::new("web-app").unwrap(),
+        document: "query Me { me { name(locale: \"é\") } }".into(),
     })
 }
 
@@ -202,12 +268,26 @@ fn key_of(state: &PolicyState) -> StateKey {
         PolicyState::Chunk(chunk) => {
             StateKey::chunk(chunk.service.clone(), ChunkId::new("00ff").unwrap())
         }
+        PolicyState::OpenApiManifest(manifest) => {
+            StateKey::OpenApiManifest(manifest.service.clone())
+        }
+        PolicyState::OpenApiChunk(chunk) => StateKey::OpenApiChunk {
+            service: chunk.service.clone(),
+            document: chunk.document.clone(),
+            chunk: ChunkId::new("00ff").unwrap(),
+        },
         PolicyState::Upstream(upstream) => StateKey::Upstream(upstream.name.clone()),
         PolicyState::Route(route) => StateKey::Route(route.id),
         PolicyState::RatePolicy(policy) => StateKey::RatePolicy(policy.id),
         PolicyState::SessionRevocation(state) => StateKey::SessionRevocation(state.session.clone()),
         PolicyState::UserRevocation(state) => StateKey::UserRevocation(state.user),
         PolicyState::GlobalRevocation(_) => StateKey::GlobalRevocation,
+        PolicyState::TrustedDocument(state) => StateKey::TrustedDocument(state.hash.clone()),
+        PolicyState::SupergraphManifest(_) => StateKey::SupergraphManifest,
+        PolicyState::SupergraphChunk(chunk) => StateKey::SupergraphChunk {
+            supergraph: chunk.supergraph.clone(),
+            chunk: ChunkId::new("00ff").unwrap(),
+        },
         PolicyState::Head(_) => StateKey::Head,
     }
 }
@@ -217,9 +297,14 @@ fn key_of(state: &PolicyState) -> StateKey {
 #[case::subject(subject())]
 #[case::manifest(manifest())]
 #[case::chunk(chunk())]
+#[case::openapi_manifest(openapi_manifest())]
+#[case::openapi_chunk(openapi_chunk())]
 #[case::upstream(upstream())]
 #[case::route(route())]
 #[case::rate_policy(rate_policy())]
+#[case::trusted_document(trusted_document())]
+#[case::supergraph_manifest(supergraph_manifest())]
+#[case::supergraph_chunk(supergraph_chunk())]
 #[case::head(head())]
 fn each_kind_round_trips_to_the_same_state_and_the_same_bytes(#[case] state: PolicyState) {
     let key = key_of(&state);
@@ -277,6 +362,94 @@ fn a_route_encodes_to_canonical_json_with_its_methods_in_order_and_its_rate_poli
             r#""upstreamId":"5b2e9c1a-7d3f-4a6b-8c0d-1e2f3a4b5c6d","version":5}"#
         )
     );
+}
+
+#[test]
+fn a_federated_route_writes_the_flag_and_decodes_federated() {
+    let key = StateKey::Route(RouteId::parse(ROUTE).unwrap());
+    let encoded = JsonStateRecordCodec.encode(&federated_route()).unwrap();
+
+    assert!(encoded.contains(
+        r#""flags":{"anonymous":false,"federated":true,"graphql":true,"streaming":false}"#
+    ));
+    let decoded = JsonStateRecordCodec.decode(&key, &encoded).unwrap();
+    assert_eq!(decoded, federated_route());
+}
+
+#[test]
+fn a_route_that_is_not_federated_writes_no_federated_member() {
+    let encoded = JsonStateRecordCodec.encode(&route()).unwrap();
+
+    assert!(!encoded.contains("federated"));
+    assert!(!encoded.contains("trustedDocumentsOnly"));
+}
+
+#[test]
+fn a_trusted_documents_only_route_writes_the_flag_and_decodes_it() {
+    let key = StateKey::Route(RouteId::parse(ROUTE).unwrap());
+    let encoded = JsonStateRecordCodec
+        .encode(&trusted_documents_only_route())
+        .unwrap();
+
+    assert!(encoded.contains(concat!(
+        r#""flags":{"anonymous":false,"federated":true,"graphql":true,"streaming":false,"#,
+        r#""trustedDocumentsOnly":true}"#
+    )));
+    let decoded = JsonStateRecordCodec.decode(&key, &encoded).unwrap();
+    assert_eq!(decoded, trusted_documents_only_route());
+}
+
+#[test]
+fn a_federated_route_that_accepts_inline_documents_writes_no_trusted_member() {
+    let encoded = JsonStateRecordCodec.encode(&federated_route()).unwrap();
+
+    assert!(!encoded.contains("trustedDocumentsOnly"));
+}
+
+#[test]
+fn a_route_record_written_before_the_federated_flag_decodes_not_federated() {
+    let key = StateKey::Route(RouteId::parse(ROUTE).unwrap());
+    let legacy = concat!(
+        r#"{"bodyLimit":1048576,"cors":null,"enforcement":"enforce","#,
+        r#""flags":{"anonymous":false,"graphql":true,"streaming":false},"#,
+        r#""host":"api.example.com","id":"0192f6a0-0000-7000-8000-0000000000a1","#,
+        r#""idleTimeoutMs":60000,"methods":["POST"],"pathPattern":"/graphql","#,
+        r#""ratePolicies":[],"requestTimeoutMs":30000,"retry":"none","schemaVersion":1,"#,
+        r#""service":"federation","system":false,"#,
+        r#""upstreamId":"5b2e9c1a-7d3f-4a6b-8c0d-1e2f3a4b5c6d","version":1}"#
+    );
+
+    let decoded = JsonStateRecordCodec.decode(&key, legacy).unwrap();
+
+    let PolicyState::Route(state) = &decoded else {
+        panic!("a route record decodes to a route");
+    };
+    assert!(!state.fields.flags().federated());
+    assert!(state.fields.flags().graphql());
+    assert_eq!(JsonStateRecordCodec.encode(&decoded).unwrap(), legacy);
+}
+
+#[test]
+fn a_federated_route_record_written_before_trusted_documents_decodes_accepting_inline_documents() {
+    let key = StateKey::Route(RouteId::parse(ROUTE).unwrap());
+    let legacy = concat!(
+        r#"{"bodyLimit":65536,"cors":null,"enforcement":"enforce","#,
+        r#""flags":{"anonymous":false,"federated":true,"graphql":true,"streaming":false},"#,
+        r#""host":"api.example.com","id":"0192f6a0-0000-7000-8000-0000000000a1","#,
+        r#""idleTimeoutMs":60000,"methods":["POST"],"pathPattern":"/graphql","#,
+        r#""ratePolicies":[],"requestTimeoutMs":30000,"retry":"none","schemaVersion":1,"#,
+        r#""service":"federation","system":false,"#,
+        r#""upstreamId":"5b2e9c1a-7d3f-4a6b-8c0d-1e2f3a4b5c6d","version":1}"#
+    );
+
+    let decoded = JsonStateRecordCodec.decode(&key, legacy).unwrap();
+
+    let PolicyState::Route(state) = &decoded else {
+        panic!("a route record decodes to a route");
+    };
+    assert!(state.fields.flags().federated());
+    assert!(!state.fields.flags().trusted_documents_only());
+    assert_eq!(JsonStateRecordCodec.encode(&decoded).unwrap(), legacy);
 }
 
 #[test]
@@ -652,6 +825,11 @@ fn edited(state: &PolicyState, edit: fn(&mut Json)) -> String {
 #[case::route_rate_policy_not_an_id(route(), |v: &mut Json| v["ratePolicies"][0] = "nope".into(), "ratePolicies")]
 #[case::route_flag_not_boolean(route(), |v: &mut Json| v["flags"]["graphql"] = 1.into(), "graphql")]
 #[case::route_flags_not_an_object(route(), |v: &mut Json| v["flags"] = 1.into(), "flags")]
+#[case::route_federated_not_boolean(federated_route(), |v: &mut Json| v["flags"]["federated"] = "yes".into(), "federated")]
+#[case::route_trusted_documents_only_not_boolean(trusted_documents_only_route(), |v: &mut Json| v["flags"]["trustedDocumentsOnly"] = 1.into(), "trustedDocumentsOnly")]
+#[case::route_trusted_documents_only_not_federated(trusted_documents_only_route(), |v: &mut Json| v["flags"]["federated"] = false.into(), "route")]
+#[case::route_federated_of_another_service(federated_route(), |v: &mut Json| v["service"] = "core".into(), "route")]
+#[case::route_federated_without_graphql(federated_route(), |v: &mut Json| v["flags"]["graphql"] = false.into(), "route")]
 #[case::route_cors_not_an_object(route(), |v: &mut Json| v["cors"] = 1.into(), "cors")]
 #[case::route_cors_origins_not_a_list(route(), |v: &mut Json| v["cors"]["origins"] = 1.into(), "origins")]
 #[case::route_configuration_invalid(route(), |v: &mut Json| v["bodyLimit"] = 0.into(), "route")]
@@ -680,7 +858,7 @@ fn a_route_record_logged_with_a_plain_http_cors_origin_still_decodes() {
     let decoded = JsonStateRecordCodec.decode(&key, &legacy).unwrap();
 
     let PolicyState::Route(state) = &decoded else {
-        panic!("a route record decodes to a route: {decoded:?}");
+        panic!("a route record decodes to a route");
     };
     assert_eq!(
         state.fields.cors().unwrap().origins(),
@@ -702,4 +880,155 @@ fn a_route_record_with_an_origin_that_was_never_exact_is_refused(#[case] origin:
         JsonStateRecordCodec.decode(&key, &invalid),
         Err(InvalidStateRecord::Field { field: "route" })
     );
+}
+
+#[test]
+fn an_openapi_manifest_and_chunk_encode_to_canonical_json_with_their_schema_version() {
+    let manifest = JsonStateRecordCodec.encode(&openapi_manifest()).unwrap();
+    let chunk = JsonStateRecordCodec.encode(&openapi_chunk()).unwrap();
+
+    assert_eq!(
+        manifest,
+        r#"{"chunks":["00ff","a1"],"document":"0a0b","schemaVersion":1,"service":"user-service"}"#
+    );
+    assert_eq!(
+        chunk,
+        r#"{"document":"0a0b","schemaVersion":1,"service":"user-service","text":"{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"é\"}}"}"#
+    );
+}
+
+#[rstest]
+#[case::bad_document(r#"{"chunks":[],"document":"XY","schemaVersion":1,"service":"user-service"}"#)]
+#[case::missing_document(r#"{"chunks":[],"schemaVersion":1,"service":"user-service"}"#)]
+#[case::bad_chunk(
+    r#"{"chunks":["XY"],"document":"0a","schemaVersion":1,"service":"user-service"}"#
+)]
+#[case::other_service(r#"{"chunks":[],"document":"0a","schemaVersion":1,"service":"orders"}"#)]
+fn an_openapi_manifest_that_breaks_an_invariant_is_refused(#[case] payload: &str) {
+    let key = StateKey::OpenApiManifest(service());
+
+    assert!(JsonStateRecordCodec.decode(&key, payload).is_err());
+}
+
+#[rstest]
+#[case::missing_text(r#"{"document":"0a0b","schemaVersion":1,"service":"user-service"}"#)]
+#[case::text_not_text(r#"{"document":"0a0b","schemaVersion":1,"service":"user-service","text":1}"#)]
+#[case::other_document(
+    r#"{"document":"0c0d","schemaVersion":1,"service":"user-service","text":"x"}"#
+)]
+fn an_openapi_chunk_that_breaks_an_invariant_is_refused(#[case] payload: &str) {
+    let key = StateKey::OpenApiChunk {
+        service: service(),
+        document: ChunkId::new("0a0b").unwrap(),
+        chunk: ChunkId::new("00ff").unwrap(),
+    };
+
+    assert!(JsonStateRecordCodec.decode(&key, payload).is_err());
+}
+
+#[test]
+fn a_supergraph_manifest_and_chunk_encode_to_canonical_json_with_their_schema_version() {
+    let manifest = JsonStateRecordCodec.encode(&supergraph_manifest()).unwrap();
+    let chunk = JsonStateRecordCodec.encode(&supergraph_chunk()).unwrap();
+
+    assert_eq!(
+        manifest,
+        r#"{"chunks":["00ff","a1"],"schemaVersion":1,"supergraph":"0c0d"}"#
+    );
+    assert_eq!(
+        chunk,
+        r#"{"schemaVersion":1,"supergraph":"0c0d","text":"schema @link(url: \"é\") { query: Query }\n"}"#
+    );
+}
+
+#[rstest]
+#[case::bad_hash(
+    r#"{"chunks":[],"schemaVersion":1,"supergraph":"XY"}"#,
+    InvalidStateRecord::Field { field: "supergraph" }
+)]
+#[case::missing_hash(
+    r#"{"chunks":[],"schemaVersion":1}"#,
+    InvalidStateRecord::Field { field: "supergraph" }
+)]
+#[case::bad_chunk(
+    r#"{"chunks":["XY"],"schemaVersion":1,"supergraph":"0c"}"#,
+    InvalidStateRecord::ChunkId
+)]
+#[case::chunks_not_a_list(
+    r#"{"chunks":1,"schemaVersion":1,"supergraph":"0c"}"#,
+    InvalidStateRecord::Field { field: "chunks" }
+)]
+fn a_supergraph_manifest_that_breaks_an_invariant_is_refused(
+    #[case] payload: &str,
+    #[case] expected: InvalidStateRecord,
+) {
+    let error = JsonStateRecordCodec
+        .decode(&StateKey::SupergraphManifest, payload)
+        .unwrap_err();
+
+    assert_eq!(error, expected);
+}
+
+#[rstest]
+#[case::missing_text(r#"{"schemaVersion":1,"supergraph":"0c0d"}"#, "text")]
+#[case::text_not_text(r#"{"schemaVersion":1,"supergraph":"0c0d","text":1}"#, "text")]
+#[case::bad_hash(r#"{"schemaVersion":1,"supergraph":"XY","text":"x"}"#, "supergraph")]
+#[case::other_supergraph(r#"{"schemaVersion":1,"supergraph":"0e0f","text":"x"}"#, "key")]
+fn a_supergraph_chunk_that_breaks_an_invariant_is_refused(
+    #[case] payload: &str,
+    #[case] field: &'static str,
+) {
+    let key = StateKey::SupergraphChunk {
+        supergraph: ChunkId::new("0c0d").unwrap(),
+        chunk: ChunkId::new("00ff").unwrap(),
+    };
+
+    let error = JsonStateRecordCodec.decode(&key, payload).unwrap_err();
+
+    assert_eq!(error, InvalidStateRecord::Field { field });
+}
+
+#[test]
+fn a_trusted_document_encodes_to_canonical_json_with_its_schema_version() {
+    assert_eq!(
+        JsonStateRecordCodec.encode(&trusted_document()).unwrap(),
+        concat!(
+            r#"{"clientName":"web-app","document":"query Me { me { name(locale: \"é\") } }","#,
+            r#""hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
+            r#""schemaVersion":1}"#
+        )
+    );
+}
+
+#[rstest]
+#[case::bad_hash(
+    r#"{"clientName":"web","document":"{ a }","hash":"0A","schemaVersion":1}"#,
+    "hash"
+)]
+#[case::bad_client(
+    r#"{"clientName":"Web App","document":"{ a }","hash":"HASH","schemaVersion":1}"#,
+    "clientName"
+)]
+#[case::no_document(r#"{"clientName":"web","hash":"HASH","schemaVersion":1}"#, "document")]
+fn a_trusted_document_with_an_invalid_field_is_refused(
+    #[case] payload: &str,
+    #[case] field: &'static str,
+) {
+    let key = StateKey::TrustedDocument(DocumentHash::new(TRUSTED_HASH).unwrap());
+
+    let error = JsonStateRecordCodec
+        .decode(&key, &payload.replace("HASH", TRUSTED_HASH))
+        .unwrap_err();
+
+    assert_eq!(error, InvalidStateRecord::Field { field });
+}
+
+#[test]
+fn a_trusted_document_is_refused_for_the_key_of_another_hash() {
+    let encoded = JsonStateRecordCodec.encode(&trusted_document()).unwrap();
+    let other = StateKey::TrustedDocument(DocumentHash::new(&"ab".repeat(32)).unwrap());
+
+    let error = JsonStateRecordCodec.decode(&other, &encoded).unwrap_err();
+
+    assert_eq!(error, InvalidStateRecord::Field { field: "key" });
 }

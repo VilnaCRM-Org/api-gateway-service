@@ -138,7 +138,8 @@ fn record_of(facts: AccessFacts, kind: AccessDecision) -> AccessRecord {
         verdict,
         response,
     } = facts;
-    let (route_id, route_template, upstream) = route.map_or((None, None, None), split_route);
+    let (route_id, route_template, upstream, subgraph) =
+        route.map_or((None, None, None, None), split_route);
     AccessRecord {
         decision_id,
         occurred_at,
@@ -148,6 +149,7 @@ fn record_of(facts: AccessFacts, kind: AccessDecision) -> AccessRecord {
         route_template,
         status: response.status,
         upstream,
+        subgraph,
         latency_us: response.latency_us,
         bytes_in: request.bytes_in,
         bytes_out: response.bytes_out,
@@ -164,10 +166,20 @@ fn record_of(facts: AccessFacts, kind: AccessDecision) -> AccessRecord {
     }
 }
 
-type RouteParts = (Option<shared_domain::Uuid>, Option<String>, Option<String>);
+type RouteParts = (
+    Option<shared_domain::Uuid>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 fn split_route(route: RouteFacts) -> RouteParts {
-    (route.id, Some(route.template), route.upstream)
+    (
+        route.id,
+        Some(route.template),
+        route.upstream,
+        route.subgraph,
+    )
 }
 
 #[cfg(test)]

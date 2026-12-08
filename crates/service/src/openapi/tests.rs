@@ -153,7 +153,13 @@ fn documents_exactly_the_twenty_four_operations() {
             "get /api/session-revocations",
             "post /api/session-revocations",
             "get /api/session-revocations/{id}",
+            "get /api/subgraphs",
+            "put /api/subgraphs/{service}",
+            "delete /api/subgraphs/{service}",
             "post /api/token-resolutions",
+            "get /api/trusted-documents",
+            "put /api/trusted-documents/{hash}",
+            "delete /api/trusted-documents/{hash}",
             "get /api/upstreams",
             "post /api/upstreams",
             "get /api/upstreams/{id}",
@@ -432,6 +438,123 @@ fn documents_the_rate_policy_operations_with_the_bearer_requirement_and_the_iam_
             );
         }
     }
+}
+
+#[test]
+fn documents_the_trusted_document_operations_with_the_bearer_requirement_and_the_iam_tag() {
+    let json = json_document();
+    let cases = [
+        (
+            "/api/trusted-documents",
+            "get",
+            "api_trusted_documents_get",
+            ["200", "400", "401", "422", "default"].as_slice(),
+        ),
+        (
+            "/api/trusted-documents/{hash}",
+            "put",
+            "api_trusted_documents_hash_put",
+            [
+                "200", "201", "400", "401", "409", "413", "415", "422", "default",
+            ]
+            .as_slice(),
+        ),
+        (
+            "/api/trusted-documents/{hash}",
+            "delete",
+            "api_trusted_documents_hash_delete",
+            ["200", "400", "401", "404", "422", "default"].as_slice(),
+        ),
+    ];
+
+    for (path, method, operation_id, statuses) in cases {
+        let operation = &json["paths"][path][method];
+        assert_eq!(operation["operationId"], operation_id);
+        assert_eq!(operation["tags"], json!(["iam"]), "{operation_id}");
+        assert_eq!(
+            operation["security"],
+            json!([{ "bearerAuth": [] }]),
+            "{operation_id}"
+        );
+        let mut documented: Vec<&str> = operation["responses"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        documented.sort_unstable();
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
+    }
+    let schemas = &json["components"]["schemas"];
+    assert_eq!(
+        schemas["RegisterTrustedDocumentRequest"]["required"],
+        json!(["document", "clientName"])
+    );
+    assert_eq!(
+        schemas["RegisterTrustedDocumentRequest"]["additionalProperties"],
+        false
+    );
+}
+
+#[test]
+fn documents_the_subgraph_operations_with_the_bearer_requirement_and_the_iam_tag() {
+    let json = json_document();
+    let cases = [
+        (
+            "/api/subgraphs",
+            "get",
+            "api_subgraphs_get",
+            ["200", "400", "401", "422", "default"].as_slice(),
+        ),
+        (
+            "/api/subgraphs/{service}",
+            "put",
+            "api_subgraphs_service_put",
+            ["200", "400", "401", "409", "413", "415", "422", "default"].as_slice(),
+        ),
+        (
+            "/api/subgraphs/{service}",
+            "delete",
+            "api_subgraphs_service_delete",
+            ["200", "400", "401", "404", "409", "422", "default"].as_slice(),
+        ),
+    ];
+
+    for (path, method, operation_id, statuses) in cases {
+        let operation = &json["paths"][path][method];
+        assert_eq!(operation["operationId"], operation_id);
+        assert_eq!(operation["tags"], json!(["iam"]), "{operation_id}");
+        assert_eq!(
+            operation["security"],
+            json!([{ "bearerAuth": [] }]),
+            "{operation_id}"
+        );
+        let mut documented: Vec<&str> = operation["responses"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        documented.sort_unstable();
+        assert_eq!(
+            documented,
+            with_problem_statuses(statuses),
+            "{operation_id}"
+        );
+    }
+    let schemas = &json["components"]["schemas"];
+    assert_eq!(
+        schemas["RegisterSubgraphRequest"]["required"],
+        json!(["routingUrl"])
+    );
+    assert_eq!(
+        schemas["RegisterSubgraphRequest"]["additionalProperties"],
+        false
+    );
 }
 
 #[test]
@@ -1410,6 +1533,7 @@ fn defines_exactly_the_documented_schemas() {
             "BulkOperation",
             "BulkOperationPage",
             "BulkOperationPropagation",
+            "CompositionFailure",
             "CoordinateFlags",
             "CreateExampleApiResourceRequest",
             "CreateGraphQlPermissionsRequest",
@@ -1449,8 +1573,12 @@ fn defines_exactly_the_documented_schemas() {
             "Problem",
             "RatePolicy",
             "RatePolicyPage",
+            "RegisterSubgraphRequest",
+            "RegisterTrustedDocumentRequest",
             "RemovedGrant",
             "RemovedOperationGrant",
+            "RemovedSubgraph",
+            "RemovedTrustedDocument",
             "RestPermission",
             "RestPermissionPage",
             "RestPermissionsActivation",
@@ -1469,6 +1597,7 @@ fn defines_exactly_the_documented_schemas() {
             "RouteCorsPolicy",
             "RouteDeclaration",
             "RouteEnforcement",
+            "RouteFederation",
             "RouteMethod",
             "RoutePage",
             "RouteRetryPolicy",
@@ -1481,8 +1610,12 @@ fn defines_exactly_the_documented_schemas() {
             "SetGlobalTokenCutoffRequest",
             "SetRolePermissionsRequest",
             "SpecRetirement",
+            "Subgraph",
+            "SubgraphPage",
             "TokenResolution",
             "TokenResolutionRequest",
+            "TrustedDocument",
+            "TrustedDocumentPage",
             "UpdateRatePolicyRequest",
             "UpdateRoleRequest",
             "UpdateRouteRequest",
@@ -2279,6 +2412,23 @@ fn the_route_schemas_name_the_members_of_fr_57() {
     for member in ["graphql", "streaming"] {
         assert!(traffic[member].is_object(), "{member}");
     }
+    assert!(
+        parts
+            .iter()
+            .any(|part| part["$ref"] == "#/components/schemas/RouteFederation")
+    );
+    assert_eq!(
+        schemas["RouteFederation"]["properties"]["federated"]["type"],
+        json!("boolean")
+    );
+    assert_eq!(
+        schemas["RouteFederation"]["properties"]["trustedDocumentsOnly"]["type"],
+        json!("boolean")
+    );
+    assert_eq!(
+        schemas["RouteFederation"]["required"],
+        json!(["federated", "trustedDocumentsOnly"])
+    );
     assert_eq!(
         json["paths"]["/api/routes/{id}"]["get"]["responses"]["200"]["content"]["application/json"]
             ["schema"]["$ref"],
@@ -2485,7 +2635,7 @@ fn every_iam_operation_documents_the_problem_responses() {
             );
         }
     }
-    assert_eq!(checked, 65);
+    assert_eq!(checked, 71);
 }
 
 #[test]
@@ -2567,7 +2717,7 @@ type CapabilityRow = (
     &'static [&'static str],
 );
 
-const CAPABILITIES: [CapabilityRow; 48] = [
+const CAPABILITIES: [CapabilityRow; 54] = [
     (
         "Validate access",
         &["post /api/access-validations"],
@@ -2775,6 +2925,36 @@ const CAPABILITIES: [CapabilityRow; 48] = [
         "Delete rate policy",
         &["delete /api/rate-policies/{id}"],
         &["Mutation.deleteRatePolicy"],
+    ),
+    (
+        "Register trusted document",
+        &["put /api/trusted-documents/{hash}"],
+        &["Mutation.registerTrustedDocument"],
+    ),
+    (
+        "List trusted documents",
+        &["get /api/trusted-documents"],
+        &["Query.trustedDocuments"],
+    ),
+    (
+        "Remove trusted document",
+        &["delete /api/trusted-documents/{hash}"],
+        &["Mutation.removeTrustedDocument"],
+    ),
+    (
+        "Register subgraph",
+        &["put /api/subgraphs/{service}"],
+        &["Mutation.registerSubgraph"],
+    ),
+    (
+        "List subgraphs",
+        &["get /api/subgraphs"],
+        &["Query.subgraphs"],
+    ),
+    (
+        "Remove subgraph",
+        &["delete /api/subgraphs/{service}"],
+        &["Mutation.removeSubgraph"],
     ),
     (
         "Revoke sessions",

@@ -39,8 +39,11 @@ impl ForwardCredentialsGuard {
             && (!before.forward_credentials() || Self::moves_destination(before, after))
     }
 
-    /// Whether the update points the upstream at another destination.
-    fn moves_destination(before: &UpstreamSettings, after: &UpstreamSettings) -> bool {
+    /// Whether the update points the upstream at another destination: another namespace, Service
+    /// name, port, protocol or catalogue service. Such an update is also refused while a subgraph
+    /// registration is bound to the upstream (security audit of Stories 8.5 and 8.6 of issue #27).
+    #[must_use]
+    pub fn moves_destination(before: &UpstreamSettings, after: &UpstreamSettings) -> bool {
         before.namespace() != after.namespace()
             || before.service_name() != after.service_name()
             || before.port() != after.port()

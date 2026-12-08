@@ -10,11 +10,11 @@ use iam_domain::{
     ChangeStatement, CorsDraft, EntityVersion, HttpMethod, IamChange, IamUnitOfWork as _,
     PolicyState, RateFallback, RateKeyKind, RatePolicy, RatePolicyDraft, RatePolicyFields,
     RatePolicyId, RatePolicyPageQuery, RatePolicyParts, RatePolicyRepository as _, RatePolicyState,
-    RatePolicyStatement, RepositoryError, Route, RouteFields, RouteHost, RouteId, RoutePageQuery,
-    RouteParts, RouteRepository as _, RouteState, RouteStatement, ServiceName, StateKey,
-    StateRecordCodec as _, Upstream, UpstreamFields, UpstreamId, UpstreamName, UpstreamPageQuery,
-    UpstreamParts, UpstreamProtocol, UpstreamRepository as _, UpstreamSettingsDraft, UpstreamState,
-    UpstreamStatement,
+    RatePolicyStatement, RepositoryError, Route, RouteFields, RouteFlag, RouteFlags, RouteHost,
+    RouteId, RoutePageQuery, RouteParts, RouteRepository as _, RouteState, RouteStatement,
+    ServiceName, StateKey, StateRecordCodec as _, Upstream, UpstreamFields, UpstreamId,
+    UpstreamName, UpstreamPageQuery, UpstreamParts, UpstreamProtocol, UpstreamRepository as _,
+    UpstreamSettingsDraft, UpstreamState, UpstreamStatement,
 };
 use iam_infrastructure::{
     JsonStateRecordCodec, PgIamUnitOfWork, PgRatePolicyRepository, PgRouteRepository,
@@ -283,6 +283,127 @@ async fn a_route_with_three_rate_policies_reads_them_back_in_their_stored_order(
     assert_eq!(routes.count_by_rate_policy(ids[0]).await.unwrap(), 0);
     assert_eq!(routes.count_by_rate_policy(ids[1]).await.unwrap(), 1);
     assert_eq!(routes.count_by_upstream(core.parts().id).await.unwrap(), 1);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_federated_route_is_read_back_and_its_state_record_carries_the_flag(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    let router = upstream(&mut rng, "router", "federation");
+    let mut draft = route_draft(
+        "api.example.com",
+        "/graphql",
+        &[HttpMethod::Post],
+        "federation",
+        router.parts().id,
+    );
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
+    let created = route(&mut rng, &draft);
+    let route_key = StateKey::Route(created.parts().id);
+
+    commit(
+        &pool,
+        gateway_change(
+            &mut rng,
+            vec![insert_upstream(&router), insert_route(&created)],
+        ),
+    )
+    .await
+    .unwrap();
+
+    let found = stored_route(&pool, created.parts().id).await.unwrap();
+    assert_eq!(&found, created.parts());
+    assert!(found.fields.flags().federated());
+    assert_state(
+        &pool,
+        &route_key,
+        Some(PolicyState::Route(RouteState::of(created.parts()))),
+    )
+    .await;
+
+    draft.flags = draft.flags.with(RouteFlag::Federated, false);
+    let cleared = Route::restore(RouteParts {
+        fields: RouteFields::new(&draft).unwrap(),
+        version: version(2),
+        updated_at: later(created.parts().updated_at),
+        ..created.parts().clone()
+    });
+    commit(
+        &pool,
+        route_change(&mut rng, vec![RouteStatement::update(&cleared, version(1))]),
+    )
+    .await
+    .unwrap();
+
+    let updated = stored_route(&pool, created.parts().id).await.unwrap();
+    assert!(!updated.fields.flags().federated());
+    assert!(updated.fields.flags().graphql());
+    assert_state(
+        &pool,
+        &route_key,
+        Some(PolicyState::Route(RouteState::of(cleared.parts()))),
+    )
+    .await;
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_trusted_documents_only_route_is_read_back_and_its_state_record_carries_the_flag(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let router = upstream(&mut rng, "router", "federation");
+    let mut draft = route_draft(
+        "api.example.com",
+        "/graphql",
+        &[HttpMethod::Post],
+        "federation",
+        router.parts().id,
+    );
+    draft.flags = RouteFlags::default()
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true)
+        .with(RouteFlag::TrustedDocumentsOnly, true);
+    let created = route(&mut rng, &draft);
+    let route_key = StateKey::Route(created.parts().id);
+
+    commit(
+        &pool,
+        gateway_change(
+            &mut rng,
+            vec![insert_upstream(&router), insert_route(&created)],
+        ),
+    )
+    .await
+    .unwrap();
+
+    let found = stored_route(&pool, created.parts().id).await.unwrap();
+    assert_eq!(&found, created.parts());
+    assert!(found.fields.flags().trusted_documents_only());
+    assert_state(
+        &pool,
+        &route_key,
+        Some(PolicyState::Route(RouteState::of(created.parts()))),
+    )
+    .await;
+
+    draft.flags = draft.flags.with(RouteFlag::TrustedDocumentsOnly, false);
+    let cleared = Route::restore(RouteParts {
+        fields: RouteFields::new(&draft).unwrap(),
+        version: version(2),
+        updated_at: later(created.parts().updated_at),
+        ..created.parts().clone()
+    });
+    commit(
+        &pool,
+        route_change(&mut rng, vec![RouteStatement::update(&cleared, version(1))]),
+    )
+    .await
+    .unwrap();
+
+    let updated = stored_route(&pool, created.parts().id).await.unwrap();
+    assert!(!updated.fields.flags().trusted_documents_only());
+    assert!(updated.fields.flags().federated());
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]

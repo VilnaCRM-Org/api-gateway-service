@@ -46,3 +46,18 @@ Feature: Gateway request forwarding
     And the response header "location" should contain "/api/roles/"
     And the JSON pointer "/name" should equal "Gateway administrator"
     And the role "Gateway administrator" should be stored once
+
+  Scenario: The federation fields of IAM's subgraph are refused on the IAM host through the gateway
+    Given the first administrator is bootstrapped with the IAM host "iam.example.test"
+    When the bootstrapped administrator sends POST request to "/api/graphql" of the host "iam.example.test" through the gateway built from the state rows with body:
+      """
+      {"query": "{ _service { sdl } }"}
+      """
+    Then the response status code should be 403
+    And the response header "content-type" should contain "application/problem+json"
+    When the bootstrapped administrator sends POST request to "/api/graphql" of the host "iam.example.test" through the gateway built from the state rows with body:
+      """
+      {"query": "query($r: [_Any!]!) { _entities(representations: $r) { ... on Role { id name } } }", "variables": {"r": [{"__typename": "Role", "id": "0190f2a8-7b3c-7d4e-8f10-1234567890cd"}]}}
+      """
+    Then the response status code should be 403
+    And the response header "content-type" should contain "application/problem+json"

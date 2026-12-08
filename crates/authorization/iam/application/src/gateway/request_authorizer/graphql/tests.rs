@@ -359,6 +359,81 @@ async fn a_subject_without_the_root_field_key_is_denied_on_iam() {
     );
 }
 
+#[rstest::rstest]
+#[case::entities("query($r: [_Any!]!) { _entities(representations: $r) { __typename } }")]
+#[case::service("{ _service { sdl } }")]
+#[case::beside_a_root_field("{ roles _service { sdl } }")]
+#[tokio::test]
+async fn a_federation_field_on_the_iam_host_is_an_unknown_operation(#[case] document: &str) {
+    let snapshot = snapshot(&["gql:iam:*"]);
+
+    let decided = decide(
+        &authorizer(ParseBudgetSettings::default()),
+        &snapshot,
+        "iam",
+        &[document],
+    )
+    .await;
+
+    assert_eq!(
+        authorization(decided),
+        Authorization::Denied(DecisionReason::UnknownOperation)
+    );
+}
+
+/// The entries of `iam` if its catalogue held the federation fields: they still have no row.
+fn iam_with_federation_fields() -> Vec<CatalogueEntryState> {
+    let field = |key: &str, return_type: &str| CatalogueEntryState {
+        key: key.to_owned(),
+        sensitive: false,
+        audit_always: false,
+        return_type: Some(return_type.to_owned()),
+        possible_types: Vec::new(),
+    };
+    let mut entries = iam();
+    entries.push(field("gql:iam:Query._service", "_Service"));
+    entries.push(field("gql:iam:_Service.sdl", "String"));
+    entries
+}
+
+#[tokio::test]
+async fn a_federation_field_in_the_iam_catalogue_has_no_rule_and_is_denied() {
+    let role = RoleId::parse(ROLE).unwrap();
+    let set = CompiledRoleSet::compile(std::iter::once((
+        PermissionGrant::parse("gql:iam:*").unwrap(),
+        GrantStatus::Active,
+    )));
+    let snapshot: Arc<dyn PolicySnapshot> = Arc::new(
+        GatewaySnapshot::at(version())
+            .with_assignments(
+                SubjectRef::user(Uuid::parse(USER).unwrap()),
+                vec![AssignmentState {
+                    role,
+                    scope: AssignmentScope::Global,
+                    expires_at_micros: None,
+                }],
+            )
+            .with_role_set(role, set)
+            .with_catalogue(
+                ServiceName::new("iam").unwrap(),
+                iam_with_federation_fields(),
+            ),
+    );
+
+    let decided = decide(
+        &authorizer(ParseBudgetSettings::default()),
+        &snapshot,
+        "iam",
+        &["{ _service { sdl } }"],
+    )
+    .await;
+
+    assert_eq!(
+        authorization(decided),
+        Authorization::Denied(DecisionReason::PermissionMissing)
+    );
+}
+
 #[tokio::test]
 async fn an_introspection_query_of_iam_has_no_rule_and_is_denied() {
     let snapshot = snapshot(&["gql:iam:*", "gql:iam:__introspection"]);

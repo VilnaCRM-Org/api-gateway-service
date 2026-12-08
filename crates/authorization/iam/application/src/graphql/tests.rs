@@ -9,7 +9,7 @@ use iam_domain::{
 };
 use rstest::rstest;
 use serde_json::json;
-use shared_application::http::{Problem, Violation};
+use shared_application::http::{CompositionFailure, Problem, Violation};
 use shared_domain::{CommandBus, QueryBus, Uuid};
 use test_support::bus::{FakeCommandBus, FakeQueryBus};
 use test_support::clock::FixedClock;
@@ -431,4 +431,56 @@ fn the_input_is_read_from_a_graphql_object_and_rejects_other_values() {
     let wrong_type =
         Value::Object(std::iter::once((Name::new("credential"), Value::Boolean(true))).collect());
     assert!(ResolveTokenInput::parse(Some(wrong_type)).is_err());
+}
+
+#[test]
+fn a_composition_failure_is_validation_failed_with_the_errors_of_the_problem() {
+    let problem = Problem::from(IamError::CompositionFailed(vec![CompositionFailure {
+        code: "KEY_MISMATCH".to_owned(),
+        coordinate: "Role".to_owned(),
+        subgraphs: vec!["iam".to_owned(), "stub".to_owned()],
+        message: "The entity Role has different key field sets.".to_owned(),
+    }]));
+
+    let graphql = iam_problem_to_graphql_error(problem);
+
+    assert_eq!(code(&graphql), Some(code_of("VALIDATION_FAILED")));
+    assert_eq!(
+        graphql.message,
+        "The subgraphs do not compose into a supergraph."
+    );
+    let errors = graphql
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get("errors"))
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        errors.into_json().unwrap(),
+        json!([{
+            "code": "KEY_MISMATCH",
+            "coordinate": "Role",
+            "subgraphs": ["iam", "stub"],
+            "message": "The entity Role has different key field sets.",
+        }])
+    );
+}
+
+#[test]
+fn a_composition_problem_without_errors_or_detail_keeps_its_title_and_an_empty_list() {
+    let problem = Problem {
+        r#type: crate::error::TYPE_SUPERGRAPH_COMPOSITION_FAILED,
+        ..Problem::new(StatusCode::UNPROCESSABLE_ENTITY)
+    };
+
+    let graphql = iam_problem_to_graphql_error(problem);
+
+    assert_eq!(code(&graphql), Some(code_of("VALIDATION_FAILED")));
+    assert_eq!(graphql.message, "Unprocessable Entity");
+    let errors = graphql
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get("errors"))
+        .cloned();
+    assert_eq!(errors, Some(Value::List(Vec::new())));
 }

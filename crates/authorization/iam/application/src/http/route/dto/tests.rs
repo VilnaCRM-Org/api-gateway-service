@@ -1,8 +1,10 @@
 use iam_domain::{
-    EnforcementMode, EntityVersion, HttpMethod, RatePolicyId, RetryPolicy, RouteFlag, RouteId,
+    EnforcementMode, EntityVersion, HttpMethod, RatePolicyId, RetryPolicy, RouteDraft, RouteFields,
+    RouteFlag, RouteFlags, RouteId,
 };
 use rstest::rstest;
 use serde_json::json;
+use test_support::route::route_draft;
 use validator::Validate as _;
 
 use super::{
@@ -13,7 +15,7 @@ use super::{
 use crate::command::update_route::{CorsChange, RoutePatch};
 use crate::error::IamError;
 use crate::query::list_routes::RoutePage;
-use crate::route_fixtures::{ROUTE, UPSTREAM, route, route_id};
+use crate::route_fixtures::{ROUTE, UPSTREAM, route, route_id, upstream_id};
 
 const POLICY: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ae";
 
@@ -71,6 +73,8 @@ fn a_creation_without_the_optional_members_takes_the_defaults() {
     assert!(!draft.flags.anonymous());
     assert!(!draft.flags.graphql());
     assert!(!draft.flags.streaming());
+    assert!(!draft.flags.federated());
+    assert!(!draft.flags.trusted_documents_only());
     assert_eq!(draft.enforcement, EnforcementMode::Enforce);
     assert_eq!(draft.body_limit, 1_048_576);
     assert_eq!(draft.request_timeout_ms, 30_000);
@@ -123,6 +127,8 @@ fn a_creation_with_every_member_becomes_a_draft_with_every_member() {
         "graphql": true,
         "streaming": true,
         "anonymous": true,
+        "federated": true,
+        "trustedDocumentsOnly": true,
         "enforcement": "audit",
         "bodyLimitBytes": 2048,
         "requestTimeoutMs": 1000,
@@ -139,6 +145,8 @@ fn a_creation_with_every_member_becomes_a_draft_with_every_member() {
     assert!(draft.flags.has(RouteFlag::Graphql));
     assert!(draft.flags.has(RouteFlag::Streaming));
     assert!(draft.flags.has(RouteFlag::Anonymous));
+    assert!(draft.flags.has(RouteFlag::Federated));
+    assert!(draft.flags.has(RouteFlag::TrustedDocumentsOnly));
     assert_eq!(draft.enforcement, EnforcementMode::Audit);
     assert_eq!(draft.retry, RetryPolicy::Idempotent);
     assert_eq!(draft.rate_policies, [RatePolicyId::parse(POLICY).unwrap()]);
@@ -233,6 +241,8 @@ fn an_update_with_every_member_becomes_a_patch_with_every_member() {
         "graphql": true,
         "streaming": false,
         "anonymous": true,
+        "federated": false,
+        "trustedDocumentsOnly": true,
         "enforcement": "audit",
         "bodyLimitBytes": 10,
         "requestTimeoutMs": 11,
@@ -253,6 +263,8 @@ fn an_update_with_every_member_becomes_a_patch_with_every_member() {
     assert_eq!(patch.graphql, Some(true));
     assert_eq!(patch.streaming, Some(false));
     assert_eq!(patch.anonymous, Some(true));
+    assert_eq!(patch.federated, Some(false));
+    assert_eq!(patch.trusted_documents_only, Some(true));
     assert_eq!(patch.enforcement, Some(EnforcementMode::Audit));
     assert_eq!(patch.body_limit, Some(10));
     assert_eq!(patch.request_timeout_ms, Some(11));
@@ -312,6 +324,8 @@ fn a_stored_route_is_shown_with_every_field_in_the_names_of_the_wire() {
             "upstreamId": UPSTREAM,
             "graphql": false,
             "streaming": false,
+            "federated": false,
+            "trustedDocumentsOnly": false,
             "anonymous": false,
             "enforcement": "enforce",
             "bodyLimitBytes": 1_048_576,
@@ -328,14 +342,44 @@ fn a_stored_route_is_shown_with_every_field_in_the_names_of_the_wire() {
 }
 
 #[test]
+fn a_federated_route_is_shown_federated() {
+    let mut stored = route(3);
+    stored.fields = RouteFields::new(&RouteDraft {
+        service: "federation".to_owned(),
+        flags: RouteFlags::default()
+            .with(RouteFlag::Graphql, true)
+            .with(RouteFlag::Federated, true)
+            .with(RouteFlag::TrustedDocumentsOnly, true),
+        ..route_draft(
+            "app.example.test",
+            "/graphql",
+            &[HttpMethod::Post],
+            "federation",
+            upstream_id(),
+        )
+    })
+    .unwrap();
+
+    let response = RouteResponse::from(stored);
+
+    assert!(response.federation.federated);
+    assert!(response.federation.trusted_documents_only);
+    assert!(response.traffic.graphql);
+    let wire = serde_json::to_value(&response).unwrap();
+    assert_eq!(wire["federated"], json!(true));
+    assert_eq!(wire["trustedDocumentsOnly"], json!(true));
+    assert_eq!(wire["graphql"], json!(true));
+}
+
+#[test]
 fn a_route_with_a_cors_policy_shows_the_policy_unchanged() {
     let mut stored = route(1);
-    let mut draft = test_support::route::route_draft(
+    let mut draft = route_draft(
         "app.example.test",
         "/api/orders/{id}",
         &[HttpMethod::Get],
         "core",
-        crate::route_fixtures::upstream_id(),
+        upstream_id(),
     );
     draft.cors = Some(
         serde_json::from_value::<CorsPolicyDto>(json!({
@@ -348,7 +392,7 @@ fn a_route_with_a_cors_policy_shows_the_policy_unchanged() {
         .unwrap()
         .into(),
     );
-    stored.fields = iam_domain::RouteFields::new(&draft).unwrap();
+    stored.fields = RouteFields::new(&draft).unwrap();
 
     let value = serde_json::to_value(RouteResponse::from(stored)).unwrap();
 

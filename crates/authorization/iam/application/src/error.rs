@@ -2,13 +2,15 @@
 
 use axum::http::StatusCode;
 use iam_domain::{
-    AccessLogQueryError, ConfigChangeRefused, InvalidCatalogueEntry, InvalidEventEnvelope,
-    InvalidIamValue, InvalidRole, InvalidRoute, InvalidSpec, InvalidUpstream, InvalidUserRole,
-    LastAdministratorRefused, ReferencedByRoute, RepositoryError, RoleChangeRefused, RouteConflict,
-    RouteScopeRefused, TokenRejection, UpstreamChangeRefused, UserRoleChangeRefused,
-    VersionConflict,
+    AccessLogQueryError, BoundToSubgraph, ConfigChangeRefused, InvalidCatalogueEntry,
+    InvalidEventEnvelope, InvalidIamValue, InvalidRole, InvalidRoute, InvalidSpec, InvalidUpstream,
+    InvalidUserRole, LastAdministratorRefused, ReferencedByRoute, RepositoryError,
+    RoleChangeRefused, RouteConflict, RouteScopeRefused, TokenRejection, UpstreamChangeRefused,
+    UserRoleChangeRefused, VersionConflict,
 };
-use shared_application::http::{Problem, Violation};
+use shared_application::http::{
+    CompositionFailure, CompositionFailures, Problem, TYPE_BLANK, Violation,
+};
 use shared_domain::BoxError;
 
 /// The `type` of the 409 problem of an activation that would remove a flag without confirmation.
@@ -27,9 +29,21 @@ pub const TYPE_SYSTEM_ENTRY: &str = "/problems/system-entry";
 /// The `type` of the 409 problem of a deletion of an upstream that a route still references.
 pub const TYPE_REFERENCED_BY_ROUTE: &str = "/problems/referenced-by-route";
 
+/// The `type` of the 409 problem of a deletion of an upstream that subgraph registrations are still
+/// bound to (Story 8.4).
+pub const TYPE_BOUND_TO_SUBGRAPH: &str = "/problems/bound-to-subgraph";
+
 /// The `type` of the 409 problem of a route whose host and pattern conflict with a stored route, or
 /// whose candidate route table the gateway could not build.
 pub const TYPE_ROUTE_TABLE_CONFLICT: &str = "/problems/route-table-conflict";
+
+/// The `type` of the 409 problem of a new trusted document beyond the limit of registered
+/// documents (ADR 0034).
+pub const TYPE_TRUSTED_DOCUMENT_LIMIT: &str = "/problems/trusted-document-limit";
+
+/// The `type` of the 422 problem of an activation or a retirement whose subgraphs do not compose
+/// into a supergraph (ADR 0034).
+pub const TYPE_SUPERGRAPH_COMPOSITION_FAILED: &str = "/problems/supergraph-composition-failed";
 
 /// What an activation needs the caller to confirm before it changes the catalogue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +120,12 @@ pub enum IamError {
     /// The upstream is still referenced by a route.
     #[error("The upstream is still referenced by a route.")]
     ReferencedByRoute,
+    /// Subgraph registrations are still bound to the upstream; the refusal names them.
+    #[error(transparent)]
+    BoundToSubgraph(BoundToSubgraph),
+    /// A new trusted document would exceed the limit of registered documents.
+    #[error("10000 trusted documents are registered; remove one before registering another.")]
+    TrustedDocumentLimit,
     /// The route conflicts with another route of its host: the same host and pattern with a
     /// method in common, an anonymous route that shadows a protected one, or a candidate route
     /// table that the gateway could not build.
@@ -132,6 +152,10 @@ pub enum IamError {
     /// property.
     #[error("The request holds invalid values.")]
     Invalid(Vec<Violation>),
+    /// The subgraphs of the registered services, with the candidate version substituted, do not
+    /// compose into a supergraph; each failure names its rule, coordinate and subgraphs.
+    #[error("The subgraphs do not compose into a supergraph.")]
+    CompositionFailed(Vec<CompositionFailure>),
     /// The access log store did not answer within `ACCESS_LOG_QUERY_TIMEOUT`; no partial page is
     /// returned.
     #[error("The access log store did not answer within the time a query may take.")]
@@ -260,6 +284,7 @@ impl From<RepositoryError> for IamError {
             RepositoryError::LastAdministrator => Self::LastAdministrator,
             RepositoryError::AlreadyExists | RepositoryError::Conflict => Self::Conflict,
             RepositoryError::ReferencedByRoute(refusal) => Self::from(refusal),
+            RepositoryError::BoundToSubgraph(refusal) => Self::BoundToSubgraph(refusal),
             RepositoryError::RouteTable(conflict) => Self::from(conflict),
             refused @ RepositoryError::Refused(_) => Self::Internal(Box::new(refused)),
             unavailable @ RepositoryError::Unavailable(_) => Self::Storage(Box::new(unavailable)),
@@ -429,7 +454,13 @@ impl From<IamError> for Problem {
             IamError::Unauthenticated => StatusCode::UNAUTHORIZED,
             IamError::Forbidden | IamError::PermissionDenied => StatusCode::FORBIDDEN,
             IamError::NotFound => StatusCode::NOT_FOUND,
-            IamError::Conflict => StatusCode::CONFLICT,
+            IamError::Conflict
+            | IamError::LastAdministrator
+            | IamError::SystemEntry
+            | IamError::SeedConflict(_)
+            | IamError::ReferencedByRoute
+            | IamError::BoundToSubgraph(_)
+            | IamError::TrustedDocumentLimit => StatusCode::CONFLICT,
             IamError::AccessLogTimeout => StatusCode::GATEWAY_TIMEOUT,
             IamError::AccessLogUnavailable | IamError::PropagationUnavailable => {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -437,24 +468,6 @@ impl From<IamError> for Problem {
             IamError::IdempotencyMismatch => StatusCode::UNPROCESSABLE_ENTITY,
             IamError::PreconditionRequired => StatusCode::PRECONDITION_REQUIRED,
             IamError::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
-            IamError::LastAdministrator => {
-                return Self {
-                    r#type: TYPE_LAST_ADMINISTRATOR,
-                    ..Self::new(StatusCode::CONFLICT).with_detail(error.to_string())
-                };
-            }
-            IamError::SystemEntry | IamError::SeedConflict(_) => {
-                return Self {
-                    r#type: TYPE_SYSTEM_ENTRY,
-                    ..Self::new(StatusCode::CONFLICT).with_detail(error.to_string())
-                };
-            }
-            IamError::ReferencedByRoute => {
-                return Self {
-                    r#type: TYPE_REFERENCED_BY_ROUTE,
-                    ..Self::new(StatusCode::CONFLICT).with_detail(error.to_string())
-                };
-            }
             IamError::RouteTableConflict { code } => {
                 return Self {
                     r#type: TYPE_ROUTE_TABLE_CONFLICT,
@@ -463,6 +476,9 @@ impl From<IamError> for Problem {
                 };
             }
             IamError::Invalid(violations) => return Self::validation_failed(violations.clone()),
+            IamError::CompositionFailed(failures) => {
+                return composition_problem(&error, failures.clone());
+            }
             IamError::ConfirmationRequired(confirmation, items) => {
                 return Self {
                     r#type: confirmation.problem_type(),
@@ -472,7 +488,48 @@ impl From<IamError> for Problem {
             }
             IamError::Storage(_) | IamError::Internal(_) => return Self::internal(&error),
         };
-        Self::new(status).with_detail(error.to_string())
+        Self {
+            r#type: problem_type(&error),
+            ..Self::new(status).with_detail(error.to_string())
+        }
+    }
+}
+
+/// The `type` of a problem that only its status and detail describe: the relative reference of a
+/// 409 that clients branch on, `about:blank` for every other error.
+const fn problem_type(error: &IamError) -> &'static str {
+    match error {
+        IamError::LastAdministrator => TYPE_LAST_ADMINISTRATOR,
+        IamError::SystemEntry | IamError::SeedConflict(_) => TYPE_SYSTEM_ENTRY,
+        IamError::ReferencedByRoute => TYPE_REFERENCED_BY_ROUTE,
+        IamError::BoundToSubgraph(_) => TYPE_BOUND_TO_SUBGRAPH,
+        IamError::TrustedDocumentLimit => TYPE_TRUSTED_DOCUMENT_LIMIT,
+        IamError::Unauthenticated
+        | IamError::Forbidden
+        | IamError::PermissionDenied
+        | IamError::NotFound
+        | IamError::Conflict
+        | IamError::RouteTableConflict { .. }
+        | IamError::ConfirmationRequired(..)
+        | IamError::IdempotencyMismatch
+        | IamError::PreconditionRequired
+        | IamError::PreconditionFailed
+        | IamError::Invalid(_)
+        | IamError::CompositionFailed(_)
+        | IamError::AccessLogTimeout
+        | IamError::AccessLogUnavailable
+        | IamError::PropagationUnavailable
+        | IamError::Storage(_)
+        | IamError::Internal(_) => TYPE_BLANK,
+    }
+}
+
+/// The 422 problem of subgraphs that do not compose: its `errors` list the broken rules.
+fn composition_problem(error: &IamError, failures: Vec<CompositionFailure>) -> Problem {
+    Problem {
+        r#type: TYPE_SUPERGRAPH_COMPOSITION_FAILED,
+        errors: Some(Box::new(CompositionFailures(failures))),
+        ..Problem::new(StatusCode::UNPROCESSABLE_ENTITY).with_detail(error.to_string())
     }
 }
 

@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
-use iam_domain::{AnalyzedDocument, DocumentCache, DocumentKey, ServiceName};
+use iam_domain::{AnalyzedDocument, DocumentCache, DocumentKey, PendingValidation, ServiceName};
 
-/// What each coordinate of a stored analysis is counted as, in bytes, besides its document text.
+/// What each coordinate and each pending validation record of a stored analysis is counted as,
+/// in bytes, besides its document text.
 const COORDINATE_WEIGHT: usize = 96;
 
 /// The size and idle lifetime of the cache (`GRAPHQL_DOCUMENT_CACHE_BYTES`,
@@ -12,7 +13,7 @@ const COORDINATE_WEIGHT: usize = 96;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocumentCacheSettings {
     /// The weight the cache may hold: the bytes of the stored documents plus a fixed weight per
-    /// coordinate.
+    /// coordinate and per pending validation record.
     pub capacity_bytes: u64,
     /// How long an entry that nobody asks for stays.
     pub time_to_idle: Duration,
@@ -57,11 +58,15 @@ impl MokaDocumentCache {
 }
 
 fn weight(stored: &Stored) -> u32 {
-    let coordinates = stored.analyzed.coordinates().len();
+    let pending = stored
+        .analyzed
+        .pending_validation()
+        .map_or(0, PendingValidation::len);
+    let records = stored.analyzed.coordinates().len().saturating_add(pending);
     let bytes = stored
         .document
         .len()
-        .saturating_add(coordinates.saturating_mul(COORDINATE_WEIGHT));
+        .saturating_add(records.saturating_mul(COORDINATE_WEIGHT));
     u32::try_from(bytes).unwrap_or(u32::MAX)
 }
 

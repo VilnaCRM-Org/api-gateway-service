@@ -15,6 +15,7 @@ pub mod derived_check;
 pub mod endpoint;
 pub mod entity;
 pub mod error;
+pub mod federation;
 pub mod freshness;
 pub mod gateway_seed;
 pub mod gateway_statement;
@@ -39,6 +40,7 @@ pub mod security_audit_search;
 pub mod snapshot;
 pub mod state;
 pub mod sync_fence;
+pub mod trusted_document;
 pub mod upstream;
 pub mod user_event;
 pub mod user_role;
@@ -81,6 +83,10 @@ pub use entity::security_audit_event::{
     SecurityAuditEvent, SecurityAuditEventParts, StoredSecurityAuditEvent,
 };
 pub use error::{
+    BoundToSubgraph, InvalidRoutingUrl, InvalidSubgraph, InvalidSubgraphPath,
+    InvalidTrustedDocument,
+};
+pub use error::{
     ConfigChangeRefused, InvalidRatePolicy, InvalidRoute, InvalidUpstream, ReferencedByRoute,
     RouteConflict, UpstreamChangeRefused,
 };
@@ -90,6 +96,19 @@ pub use error::{
 };
 pub use error::{InvalidCatalogueEntry, InvalidStateRecord, RenameRefused};
 pub use error::{InvalidSpec, SpecPosition, SpecTransitionRefused};
+pub use federation::active_supergraph::{ActiveSupergraph, SupergraphActivation};
+pub use federation::composition::{
+    ComposedSupergraph, CompositionCode, CompositionError, CompositionErrors, SupergraphComposer,
+};
+pub use federation::registration::{
+    RoutingUrl, SubgraphBinding, SubgraphPath, SubgraphRegistration, SubgraphRegistrationParts,
+};
+pub use federation::statement::FederationStatement;
+pub use federation::subgraph::{
+    EntityKey, RootTypes, SubgraphField, SubgraphInputValue, SubgraphName, SubgraphSchema,
+    SubgraphType, SubgraphTypeKind,
+};
+pub use federation::supergraph::{MAX_SUPERGRAPH_BYTES, Supergraph, SupergraphPrintError};
 pub use freshness::hysteresis::{
     RESTORE_AFTER, ReadinessHysteresis, ReadinessPressure, ReadinessTransition, SHED_AFTER,
 };
@@ -165,6 +184,7 @@ pub use port::bulk_chunk_committer::{BulkChunkCommitter, ChunkCommitError, Commi
 pub use port::bulk_operation_repository::BulkOperationRepository;
 pub use port::bulk_role_target_store::BulkRoleTargetStore;
 pub use port::change_receipt_repository::ChangeReceiptRepository;
+pub use port::content_hasher::ContentHasher;
 pub use port::document_cache::DocumentCache;
 pub use port::endpoint_watch::{
     EndpointListing, EndpointSlice, EndpointWatch, EndpointWatchError, SliceChange, WatchBatch,
@@ -221,10 +241,14 @@ pub use port::startup_lock::{
     ADMINISTRATORS_LOCK, BOOTSTRAP_LOCK, LockGuard, OWN_SPECIFICATIONS_LOCK, StartupLock,
 };
 pub use port::state_record_codec::StateRecordCodec;
+pub use port::subgraph_registration_repository::SubgraphRegistrationRepository;
+pub use port::subgraph_schema_parser::SubgraphSchemaParser;
+pub use port::supergraph_repository::SupergraphRepository;
 pub use port::task_state_repository::{TaskState, TaskStateRepository};
 pub use port::token_lifetime_floor::TokenLifetimeFloor;
 pub use port::token_memo::{TokenMemo, Verification};
 pub use port::token_repository::TokenRepository;
+pub use port::trusted_document_repository::{TrustedDocumentPageQuery, TrustedDocumentRepository};
 pub use port::upstream_forwarder::{ForwardError, UpstreamForwarder, UpstreamTarget};
 pub use port::upstream_repository::{UpstreamPageQuery, UpstreamRepository};
 pub use port::user_event_lag::{KafkaMetadataUnavailable, UserEventLagReader};
@@ -284,11 +308,19 @@ pub use state::key::{CATALOGUE_CHUNK_VERSION, ChunkId, StateKey};
 pub use state::layout::{CatalogueLayout, MAX_CHUNK_BYTES};
 pub use state::model::{
     AssignmentState, CatalogueChunk, CatalogueEntryState, CatalogueManifest, GlobalRevocationState,
-    GrantState, PolicyHead, PolicyState, RatePolicyState, RoleState, RouteState,
-    SessionRevocationState, StateRecord, SubjectState, UpstreamState, UserRevocationState,
+    GrantState, OpenApiDocument, OpenApiDocumentChunk, OpenApiDocumentManifest, PolicyHead,
+    PolicyState, RatePolicyState, RoleState, RouteState, SessionRevocationState, StateRecord,
+    SubjectState, TrustedDocumentState, UpstreamState, UserRevocationState,
 };
+pub use state::openapi_layout::{OpenApiDocumentLayout, OpenApiDocumentSource};
 pub use state::shadow::{ShadowState, ShadowVerdict};
+pub use state::supergraph::{
+    PublishedSupergraph, SubgraphBindings, SupergraphChunk, SupergraphLayout, SupergraphManifest,
+};
 pub use sync_fence::{ContainerState, FenceOutcome, FencePlan, FenceStatus, GatewayPod};
+pub use trusted_document::{
+    ClientName, DocumentHash, TrustedDocument, TrustedDocumentDraft, TrustedDocumentParts,
+};
 pub use upstream::event::{UpstreamCreated, UpstreamDeleted, UpstreamUpdated};
 pub use upstream::settings::{
     UpstreamFields, UpstreamProtocol, UpstreamSettings, UpstreamSettingsDraft,
@@ -351,6 +383,7 @@ pub use value_object::log_epoch::LogEpoch;
 pub use value_object::normalized_path::NormalizedPath;
 pub use value_object::path_pattern::{PathPattern, PathSegment};
 pub use value_object::path_template::PathTemplate;
+pub use value_object::pending_validation::{ArgumentUse, ArgumentValue, PendingValidation};
 pub use value_object::permission_flags::PermissionFlags;
 pub use value_object::permission_grant::PermissionGrant;
 pub use value_object::permission_grant_set::PermissionGrantSet;

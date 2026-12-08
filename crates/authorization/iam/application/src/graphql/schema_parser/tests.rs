@@ -133,6 +133,30 @@ fn renamed_root_types_get_the_root_coordinates() {
 }
 
 #[test]
+fn a_federation_v2_subgraph_sdl_yields_the_coordinates_of_its_types() {
+    let graph = parse(
+        "extend schema @link(url: \"https://specs.apollo.dev/federation/v2.5\",
+            import: [\"@key\", \"@shareable\", \"@external\", \"@requires\"])
+         type Query { projects: [Project!]! }
+         type Project @key(fields: \"id\") @shareable { id: ID! name: String! owner: Role }
+         type Role @key(fields: \"id\", resolvable: false) { id: ID! @external }",
+    )
+    .unwrap();
+
+    let coordinates: Vec<String> = graph.fields().map(|(key, _)| key.to_string()).collect();
+    assert_eq!(
+        coordinates,
+        [
+            "Project.id",
+            "Project.name",
+            "Project.owner",
+            "Query.projects",
+            "Role.id"
+        ]
+    );
+}
+
+#[test]
 fn an_extension_adds_fields_to_its_type() {
     let graph = parse("type Query { a: Int } extend type Query { b: Int }").unwrap();
 

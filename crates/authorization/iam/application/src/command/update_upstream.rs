@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iam_domain::{
-    ActorRef, ChangeId, DecisionEffect, EntityVersion, ForwardCredentialsGuard, GuardCheck,
-    IamChange, IamChangeParts, IamGatewaySeed, IamUnitOfWork, IdempotencyRequest,
-    RejectedAttemptLog, RouteScopeGuard, ServiceName, Upstream, UpstreamFields, UpstreamId,
-    UpstreamParts, UpstreamProtocol, UpstreamRepository, UpstreamSettingsDraft, UpstreamStamp,
-    UpstreamStatement,
+    ActorRef, ChangeId, ChangeStatement, DecisionEffect, EntityVersion, ForwardCredentialsGuard,
+    GatewayPrecondition, GuardCheck, IamChange, IamChangeParts, IamGatewaySeed, IamUnitOfWork,
+    IdempotencyRequest, RejectedAttemptLog, RouteScopeGuard, ServiceName, Upstream, UpstreamFields,
+    UpstreamId, UpstreamParts, UpstreamProtocol, UpstreamRepository, UpstreamSettingsDraft,
+    UpstreamStamp, UpstreamStatement,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
@@ -123,7 +123,9 @@ impl Command for UpdateUpstreamCommand {
 /// its audit record through the unit of work in one transaction. The change asks the unit of work
 /// to check `RouteScopeGuard` for the catalogue service of the upstream before and after the
 /// change and, for an update that turns `forwardCredentials` on, `ForwardCredentialsGuard`
-/// (`iam:upstream:credentials`).
+/// (`iam:upstream:credentials`). An update that moves the destination of the upstream (namespace,
+/// Service name, port, protocol or catalogue service) also asks it to check that no subgraph
+/// registration is bound to the upstream (409 `bound-to-subgraph`).
 #[derive(Debug)]
 pub struct UpdateUpstreamCommandHandler {
     upstreams: Arc<dyn UpstreamRepository>,
@@ -204,6 +206,7 @@ impl UpdateUpstreamCommandHandler {
             return Err(self.refuse(upstream_id, &actor, now));
         }
         let guard = guard_of(&before, &fields);
+        let moves = ForwardCredentialsGuard::moves_destination(&before.settings, fields.settings());
         let stamp = self.stamp(&actor, now);
         upstream.update(Some(expected), fields, stamp)?;
         let events = upstream.pull_envelopes()?;
@@ -223,7 +226,7 @@ impl UpdateUpstreamCommandHandler {
         let change = IamChange::new(IamChangeParts {
             change_id,
             effect: DecisionEffect::Affected,
-            statements: vec![statement.into()],
+            statements: statements_of(upstream_id, statement, moves),
             events,
             audit,
             entity_version: upstream.parts().version,
@@ -270,6 +273,25 @@ impl UpdateUpstreamCommandHandler {
             },
         )
     }
+}
+
+/// The statements of the update: the update itself, after the check that no subgraph registration
+/// is bound to the upstream when the update moves its destination. The bypass of the router sends
+/// a subgraph's operations to the upstream its registration binds, so a bound upstream may not be
+/// pointed at another Service or catalogue service behind the registration's back (security audit
+/// of Stories 8.5 and 8.6 of issue #27); the unit of work refuses it 409 `bound-to-subgraph`,
+/// naming the bound services, as it refuses the deletion of a bound upstream.
+fn statements_of(
+    upstream_id: UpstreamId,
+    statement: UpstreamStatement,
+    moves: bool,
+) -> Vec<ChangeStatement> {
+    let mut statements = Vec::with_capacity(2);
+    if moves {
+        statements.push(GatewayPrecondition::UpstreamUnbound(upstream_id).into());
+    }
+    statements.push(statement.into());
+    statements
 }
 
 /// The state of an upstream that its audit record keeps: the catalogue service and the version.

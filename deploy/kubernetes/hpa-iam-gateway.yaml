@@ -1,4 +1,7 @@
-# Autoscaling of the gateway (architecture.md section 17.7): CPU at 50% of the request, 2 pods per zone at the floor.
+# Autoscaling of the gateway (architecture.md section 17.7), 2 pods per zone at the floor. The CPU utilization of a
+# Resource metric is the pod's CPU use over the sum of its containers' requests, which includes the router sidecar's
+# (Story 9.5 of issue #27): gateway 1 + router 0.25 = 1.25 CPU, so 40% scales out at 0.5 CPU per pod, the point
+# that 50% of the gateway's request alone set before the sidecar (docs/operations.md, "Gateway pod sizing").
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -20,7 +23,7 @@ spec:
         name: cpu
         target:
           type: Utilization
-          averageUtilization: 50
+          averageUtilization: 40
   behavior:
     scaleUp:
       stabilizationWindowSeconds: 0

@@ -10,6 +10,8 @@
 31aee37f7da02d7995ced0745b2143b9c40c5543:crates/service/tests/integration/gateway_graphql_ws/smuggling.rs:generic-api-key:276
 804a96b5127831e0c118aa809d8d3290900e7810:crates/service/src/bootstrap/gateway/upstream/stream/tests.rs:generic-api-key:60
 804a96b5127831e0c118aa809d8d3290900e7810:crates/service/tests/integration/gateway_streams.rs:generic-api-key:419
+e1305b135c4fce2763f9cff5fac4af856d78b650:crates/service/tests/integration/gateway_pipeline/federated.rs:generic-api-key:604
+crates/service/tests/integration/gateway_pipeline/federated.rs:generic-api-key:667
 804a96b5127831e0c118aa809d8d3290900e7810:tests/e2e/gateway_streams.rs:generic-api-key:485
 crates/service/src/bootstrap/gateway/pipeline/socket/tests.rs:generic-api-key:297
 crates/service/src/bootstrap/gateway/upstream/stream/tests.rs:generic-api-key:63

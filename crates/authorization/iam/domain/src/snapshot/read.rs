@@ -4,10 +4,13 @@
 use crate::policy::compiled_role_set::CompiledRoleSet;
 use shared_domain::Uuid;
 
+use crate::federation::registration::SubgraphBinding;
 use crate::state::model::{
-    AssignmentState, CatalogueEntryState, GlobalRevocationState, RatePolicyState, RouteState,
-    UpstreamState, UserRevocationState,
+    AssignmentState, CatalogueEntryState, GlobalRevocationState, OpenApiDocument, RatePolicyState,
+    RouteState, UpstreamState, UserRevocationState,
 };
+use crate::state::supergraph::PublishedSupergraph;
+use crate::trusted_document::DocumentHash;
 use crate::value_object::boot_instant::BootInstant;
 use crate::value_object::http_method::HttpMethod;
 use crate::value_object::identifier::{RatePolicyId, RoleId, UpstreamId};
@@ -54,6 +57,11 @@ pub trait PolicySnapshot: std::fmt::Debug + Send + Sync {
     /// The proof of freshness.
     fn freshness_proof(&self) -> FreshnessProof;
 
+    /// The policy version that last changed the route table: the version of the last applied
+    /// version that wrote or deleted a route, or the version of the last full rebuild. Two
+    /// snapshots with the same route-table version route every request alike (ADR 0033).
+    fn route_table_version(&self) -> PolicyVersion;
+
     /// The route that serves `method` and `path` on `host`.
     fn route(&self, host: &RouteHost, method: HttpMethod, path: &str) -> Option<&RouteState>;
 
@@ -80,6 +88,31 @@ pub trait PolicySnapshot: std::fmt::Debug + Send + Sync {
 
     /// The entries of the catalogue of `service`, once its manifest and every chunk are present.
     fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]>;
+
+    /// The `OpenAPI` document that `service` publishes, once its manifest and every chunk are
+    /// present (ADR 0033).
+    fn openapi_document(&self, service: &ServiceName) -> Option<&OpenApiDocument>;
+
+    /// Every published `OpenAPI` document with its service, in service order.
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)>;
+
+    /// The trusted document registered under `hash`, once its record is applied (ADR 0034): a
+    /// gateway resolves a persisted-query hash without a database read.
+    fn trusted_document(&self, hash: &DocumentHash) -> Option<&str>;
+
+    /// Every applied trusted document with its hash, in hash order: what a gateway precomputes
+    /// the plans of after a new supergraph or a new set of documents (Story 8.2 of issue #27).
+    fn trusted_documents(&self) -> Vec<(&DocumentHash, &str)>;
+
+    /// The active supergraph, once its manifest and every chunk are applied and it hashes to the
+    /// hash of its manifest (ADR 0034); none before IAM composed one.
+    fn supergraph(&self) -> Option<&PublishedSupergraph>;
+
+    /// The upstream and the path that the graph whose `join__Graph` value is `graph` is bound to
+    /// in the manifest of the active supergraph (Story 8.4), so that a gateway resolves a bypass
+    /// target without a database read; none for an unbound graph and without an active
+    /// supergraph.
+    fn subgraph_binding(&self, graph: &str) -> Option<&SubgraphBinding>;
 
     /// Whether `session` has a revocation record in the revocation sets.
     fn session_revoked(&self, session: &SessionId) -> bool;

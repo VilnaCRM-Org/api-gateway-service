@@ -45,6 +45,7 @@ mod anonymous;
 mod cors;
 mod edge;
 mod faults;
+mod federated;
 mod graphql;
 mod headers;
 mod mesh;

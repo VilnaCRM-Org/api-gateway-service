@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use iam_domain::{
-    AssignmentState, CatalogueEntryState, CompiledRoleSet, GlobalRevocationState, HttpMethod,
-    LogEpoch, PolicyDigestValue, PolicyState, PolicyVersion, RatePolicyId, RatePolicyState, RoleId,
-    RouteHost, RouteId, RouteMatcher, RouteState, ServiceName, SessionId, StateKey, SubjectRef,
-    UpstreamId, UpstreamName, UpstreamState, UserRevocationState,
+    AssignmentState, CatalogueEntryState, CompiledRoleSet, DocumentHash, GlobalRevocationState,
+    HttpMethod, LogEpoch, OpenApiDocument, PolicyDigestValue, PolicyState, PolicyVersion,
+    PublishedSupergraph, RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteId, RouteMatcher,
+    RouteState, ServiceName, SessionId, StateKey, SubgraphBinding, SubgraphBindings, SubjectRef,
+    SupergraphChunk, SupergraphManifest, UpstreamId, UpstreamName, UpstreamState,
+    UserRevocationState,
 };
 use shared_domain::Uuid;
 
@@ -33,6 +35,8 @@ pub(super) struct HostRoutes {
 pub(super) struct Working {
     pub(super) shards: Shards,
     pub(super) version: PolicyVersion,
+    /// The version that last changed the route table (ADR 0033).
+    pub(super) route_table_version: PolicyVersion,
     pub(super) digest: PolicyDigestValue,
     pub(super) derived_hash: PolicyDigestValue,
     pub(super) log_epoch: LogEpoch,
@@ -40,6 +44,15 @@ pub(super) struct Working {
     pub(super) upstream_ids: Arc<BTreeMap<UpstreamId, UpstreamName>>,
     pub(super) role_subjects: Arc<BTreeMap<RoleId, Arc<BTreeSet<SubjectRef>>>>,
     pub(super) catalogues: Arc<BTreeMap<ServiceName, Arc<[CatalogueEntryState]>>>,
+    pub(super) openapi_documents: Arc<BTreeMap<ServiceName, Arc<OpenApiDocument>>>,
+    /// The trusted documents by hash; each text is shared with the raw record it comes from.
+    pub(super) trusted_documents: Arc<BTreeMap<DocumentHash, Arc<str>>>,
+    /// The active supergraph, verified against its hash; a supergraph of one chunk shares the text
+    /// of its raw record.
+    pub(super) supergraph: Option<PublishedSupergraph>,
+    /// The bindings of the graphs of the active supergraph, from its manifest (Story 8.4); none
+    /// without an active supergraph.
+    pub(super) supergraph_bindings: Arc<SubgraphBindings>,
 }
 
 impl Working {
@@ -48,6 +61,7 @@ impl Working {
         Self {
             shards: Shards::new(),
             version: PolicyVersion::ZERO,
+            route_table_version: PolicyVersion::ZERO,
             digest: PolicyDigestValue::ZERO,
             derived_hash: PolicyDigestValue::ZERO,
             log_epoch,
@@ -55,6 +69,10 @@ impl Working {
             upstream_ids: Arc::default(),
             role_subjects: Arc::default(),
             catalogues: Arc::default(),
+            openapi_documents: Arc::default(),
+            trusted_documents: Arc::default(),
+            supergraph: None,
+            supergraph_bindings: Arc::default(),
         }
     }
 
@@ -174,12 +192,123 @@ impl Working {
             .values()
             .map(|subjects| subjects.len().saturating_mul(size_of::<SubjectRef>()))
             .fold(0_usize, usize::saturating_add);
-        entries.saturating_add(index)
+        let documents = self
+            .trusted_documents
+            .values()
+            .map(|document| document.len())
+            .fold(0_usize, usize::saturating_add);
+        let supergraph = self
+            .supergraph
+            .as_ref()
+            .map_or(0, |supergraph| supergraph.text.len());
+        entries
+            .saturating_add(index)
+            .saturating_add(documents)
+            .saturating_add(supergraph)
     }
 
     pub(super) fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]> {
         self.catalogues.get(service).map(AsRef::as_ref)
     }
+
+    pub(super) fn openapi_document(&self, service: &ServiceName) -> Option<&OpenApiDocument> {
+        self.openapi_documents.get(service).map(AsRef::as_ref)
+    }
+
+    /// The `OpenAPI` document of `service` assembled from the raw records alone, when its manifest
+    /// and every chunk of it are present.
+    pub(super) fn assembled_openapi_document(
+        &self,
+        service: &ServiceName,
+    ) -> Option<OpenApiDocument> {
+        let PolicyState::OpenApiManifest(manifest) = &self
+            .shards
+            .get(&StateKey::OpenApiManifest(service.clone()))?
+            .state
+        else {
+            return None;
+        };
+        let mut text = String::new();
+        for chunk in &manifest.chunks {
+            let key = StateKey::OpenApiChunk {
+                service: service.clone(),
+                document: manifest.document.clone(),
+                chunk: chunk.clone(),
+            };
+            let PolicyState::OpenApiChunk(stored) = &self.shards.get(&key)?.state else {
+                return None;
+            };
+            text.push_str(&stored.text);
+        }
+        Some(OpenApiDocument {
+            hash: manifest.document.clone(),
+            text,
+        })
+    }
+
+    pub(super) fn trusted_document(&self, hash: &DocumentHash) -> Option<&str> {
+        self.trusted_documents.get(hash).map(AsRef::as_ref)
+    }
+
+    pub(super) fn trusted_documents(&self) -> Vec<(&DocumentHash, &str)> {
+        self.trusted_documents
+            .iter()
+            .map(|(hash, document)| (hash, document.as_ref()))
+            .collect()
+    }
+
+    pub(super) const fn supergraph(&self) -> Option<&PublishedSupergraph> {
+        self.supergraph.as_ref()
+    }
+
+    /// The binding of the graph whose `join__Graph` value is `graph`, while a supergraph is active.
+    pub(super) fn subgraph_binding(&self, graph: &str) -> Option<&SubgraphBinding> {
+        self.supergraph.as_ref()?;
+        self.supergraph_bindings.get(graph)
+    }
+
+    /// The manifest of the supergraph and its chunks in order, from the raw records alone, when the
+    /// manifest and every chunk of it are present.
+    pub(super) fn raw_supergraph(&self) -> Option<SupergraphRecords<'_>> {
+        supergraph_records(&|key| self.shards.get(key).map(|entry| &entry.state))
+    }
+
+    pub(super) fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)> {
+        self.openapi_documents
+            .iter()
+            .map(|(service, document)| (service, document.as_ref()))
+            .collect()
+    }
+}
+
+/// The manifest of a supergraph and its chunks, in the order of the manifest.
+pub(super) type SupergraphRecords<'a> = (&'a SupergraphManifest, Vec<&'a SupergraphChunk>);
+
+/// The manifest of the supergraph and its chunks in order, as `state_of` gives the state of a key,
+/// when the manifest and every chunk of it are present.
+pub(super) fn supergraph_records<'a>(
+    state_of: &dyn Fn(&StateKey) -> Option<&'a PolicyState>,
+) -> Option<SupergraphRecords<'a>> {
+    let Some(PolicyState::SupergraphManifest(manifest)) = state_of(&StateKey::SupergraphManifest)
+    else {
+        return None;
+    };
+    let chunks = manifest
+        .chunks
+        .iter()
+        .map(|chunk| {
+            let key = StateKey::SupergraphChunk {
+                supergraph: manifest.supergraph.clone(),
+                chunk: chunk.clone(),
+            };
+            if let PolicyState::SupergraphChunk(stored) = state_of(&key)? {
+                Some(stored)
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((manifest, chunks))
 }
 
 #[cfg(test)]

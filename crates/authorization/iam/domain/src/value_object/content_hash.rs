@@ -19,6 +19,12 @@ impl ContentHash {
         <[u8; Self::LENGTH]>::try_from(bytes).ok().map(Self)
     }
 
+    /// Wraps the 32 bytes that a hash function produced, which cannot have another length.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; Self::LENGTH]) -> Self {
+        Self(bytes)
+    }
+
     /// The bytes of the hash.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; Self::LENGTH] {

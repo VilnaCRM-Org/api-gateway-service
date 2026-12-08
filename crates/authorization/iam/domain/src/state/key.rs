@@ -5,6 +5,7 @@ use std::fmt;
 use shared_domain::Uuid;
 
 use crate::error::InvalidStateRecord;
+use crate::trusted_document::DocumentHash;
 use crate::value_object::identifier::{RatePolicyId, RoleId, RouteId};
 use crate::value_object::policy_digest_value::PolicyDigestValue;
 use crate::value_object::service_name::ServiceName;
@@ -78,6 +79,18 @@ pub enum StateKey {
         /// The content address of the chunk.
         chunk: ChunkId,
     },
+    /// `openapi/<service>/manifest`: the document of the most recently activated active `OpenAPI`
+    /// version of a service and the chunks that hold it (ADR 0033).
+    OpenApiManifest(ServiceName),
+    /// `openapi/<service>/<hash>/<chunk>`: one content-addressed chunk of that document.
+    OpenApiChunk {
+        /// The service.
+        service: ServiceName,
+        /// The content hash of the whole document.
+        document: ChunkId,
+        /// The content address of the chunk.
+        chunk: ChunkId,
+    },
     /// `route/<id>`.
     Route(RouteId),
     /// `upstream/<name>`.
@@ -90,6 +103,18 @@ pub enum StateKey {
     UserRevocation(Uuid),
     /// `revocation/global`.
     GlobalRevocation,
+    /// `trusted-document/<hash>`: one trusted document of the fast path, named by its sha256
+    /// (ADR 0034).
+    TrustedDocument(DocumentHash),
+    /// `supergraph/manifest`: the active supergraph and the chunks that hold it (ADR 0034).
+    SupergraphManifest,
+    /// `supergraph/<hash>/<chunk>`: one content-addressed chunk of that supergraph.
+    SupergraphChunk {
+        /// The sha256 of the whole supergraph SDL.
+        supergraph: ChunkId,
+        /// The content address of the chunk.
+        chunk: ChunkId,
+    },
     /// `__head`: the version and the digest the transaction ended with.
     Head,
 }
@@ -122,8 +147,15 @@ impl StateKey {
             ["upstream", name] => UpstreamName::new(name).ok().map(Self::Upstream),
             ["ratepolicy", id] => RatePolicyId::parse(id).ok().map(Self::RatePolicy),
             ["catalog", service, rest @ ..] => Self::catalogue(service, rest),
+            ["openapi", service, rest @ ..] => Self::openapi(service, rest),
             ["revocation", "user", user] => Uuid::parse(user).ok().map(Self::UserRevocation),
             ["revocation", "global"] => Some(Self::GlobalRevocation),
+            ["trusted-document", hash] => DocumentHash::new(hash).ok().map(Self::TrustedDocument),
+            ["supergraph", "manifest"] => Some(Self::SupergraphManifest),
+            ["supergraph", supergraph, chunk] => Some(Self::SupergraphChunk {
+                supergraph: ChunkId::new(supergraph).ok()?,
+                chunk: ChunkId::new(chunk).ok()?,
+            }),
             _ => None,
         }
     }
@@ -135,6 +167,19 @@ impl StateKey {
             [version, chunk] => Some(Self::CatalogueChunk {
                 service,
                 version: version.parse().ok()?,
+                chunk: ChunkId::new(chunk).ok()?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn openapi(service: &str, rest: &[&str]) -> Option<Self> {
+        let service = ServiceName::new(service).ok()?;
+        match rest {
+            ["manifest"] => Some(Self::OpenApiManifest(service)),
+            [document, chunk] => Some(Self::OpenApiChunk {
+                service,
+                document: ChunkId::new(document).ok()?,
                 chunk: ChunkId::new(chunk).ok()?,
             }),
             _ => None,
@@ -165,12 +210,23 @@ impl fmt::Display for StateKey {
                 version,
                 chunk,
             } => write!(f, "catalog/{service}/{version}/{chunk}"),
+            Self::OpenApiManifest(service) => write!(f, "openapi/{service}/manifest"),
+            Self::OpenApiChunk {
+                service,
+                document,
+                chunk,
+            } => write!(f, "openapi/{service}/{document}/{chunk}"),
             Self::Route(id) => write!(f, "route/{id}"),
             Self::Upstream(name) => write!(f, "upstream/{name}"),
             Self::RatePolicy(id) => write!(f, "ratepolicy/{id}"),
             Self::SessionRevocation(session) => write!(f, "revocation/session/{session}"),
             Self::UserRevocation(user) => write!(f, "revocation/user/{user}"),
             Self::GlobalRevocation => f.write_str("revocation/global"),
+            Self::TrustedDocument(hash) => write!(f, "trusted-document/{hash}"),
+            Self::SupergraphManifest => f.write_str("supergraph/manifest"),
+            Self::SupergraphChunk { supergraph, chunk } => {
+                write!(f, "supergraph/{supergraph}/{chunk}")
+            }
             Self::Head => f.write_str(HEAD),
         }
     }

@@ -10,10 +10,15 @@ use super::*;
 
 mod derived_audit;
 mod history;
+mod openapi_document;
 mod revocation_tombstone;
+mod route_table_version;
 mod size;
+mod supergraph;
+mod supergraph_bindings;
 mod support;
 mod touch;
+mod trusted_document;
 
 use support::route_with_pattern;
 use support::{

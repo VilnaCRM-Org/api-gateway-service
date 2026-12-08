@@ -3,10 +3,13 @@
 //! The states are plain data: the order of every list is canonical, so that the same entity always
 //! has the same state, and so the same encoded bytes and the same entity hash.
 
+use std::sync::Arc;
+
 use shared_domain::Uuid;
 
 use crate::error::InvalidStateRecord;
 use crate::micros;
+use crate::port::content_hasher::ContentHasher;
 use crate::rate_policy::RatePolicyParts;
 use crate::rate_policy::fields::RatePolicyFields;
 use crate::revocation::global_token_cutoff::GlobalTokenCutoff;
@@ -15,6 +18,8 @@ use crate::revocation::user_token_cutoff::UserTokenCutoff;
 use crate::route::RouteParts;
 use crate::route::fields::RouteFields;
 use crate::state::key::{ChunkId, StateKey};
+use crate::state::supergraph::{SupergraphChunk, SupergraphManifest};
+use crate::trusted_document::{ClientName, DocumentHash, TrustedDocumentParts};
 use crate::upstream::UpstreamParts;
 use crate::upstream::settings::UpstreamSettings;
 use crate::value_object::assignment_scope::AssignmentScope;
@@ -142,6 +147,39 @@ pub struct CatalogueManifest {
     pub catalog_epoch: i64,
     /// The chunks, in the order of their entries.
     pub chunks: Vec<ChunkId>,
+}
+
+/// The manifest of the `OpenAPI` document a service publishes: the document of its most recently
+/// activated active version (ADR 0033). A service without an active version has no manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApiDocumentManifest {
+    /// The service.
+    pub service: ServiceName,
+    /// The content hash of the whole document.
+    pub document: ChunkId,
+    /// The chunks that hold the text of the document, in order.
+    pub chunks: Vec<ChunkId>,
+}
+
+/// One content-addressed chunk of the text of an `OpenAPI` document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApiDocumentChunk {
+    /// The service.
+    pub service: ServiceName,
+    /// The content hash of the whole document the chunk belongs to.
+    pub document: ChunkId,
+    /// The text of the chunk: a piece of the document that ends on a character boundary.
+    pub text: String,
+}
+
+/// The `OpenAPI` document of a service as a snapshot holds it, once its manifest and every chunk
+/// are present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApiDocument {
+    /// The content hash of the document.
+    pub hash: ChunkId,
+    /// The text of the document.
+    pub text: String,
 }
 
 /// The state of an upstream that is not deleted: a deleted upstream is a tombstone.
@@ -319,6 +357,46 @@ impl GlobalRevocationState {
     }
 }
 
+/// The state of a registered trusted document (ADR 0034): a removed document is a tombstone. The
+/// key of the record carries the hash as well.
+///
+/// The document is shared: the snapshot of a gateway resolves a hash to the same text the record
+/// holds, so each document is kept in memory once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedDocumentState {
+    /// The sha256 of the document, in lower-case hexadecimal.
+    pub hash: DocumentHash,
+    /// The client that sends the document.
+    pub client_name: ClientName,
+    /// The GraphQL document.
+    pub document: Arc<str>,
+}
+
+impl TrustedDocumentState {
+    /// The state of a stored trusted document.
+    #[must_use]
+    pub fn of(parts: &TrustedDocumentParts) -> Self {
+        Self {
+            hash: parts.hash.clone(),
+            client_name: parts.client_name.clone(),
+            document: Arc::from(parts.document.as_str()),
+        }
+    }
+
+    /// Checks that the document hashes to its hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidStateRecord::TrustedDocumentDigest`] when `hasher` gives another sha256.
+    pub fn verify(&self, hasher: &dyn ContentHasher) -> Result<(), InvalidStateRecord> {
+        if DocumentHash::from(hasher.hash(self.document.as_bytes())) == self.hash {
+            Ok(())
+        } else {
+            Err(InvalidStateRecord::TrustedDocumentDigest)
+        }
+    }
+}
+
 /// The version and the digest that a versioned transaction ended with: the last record of the
 /// version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,6 +418,10 @@ pub enum PolicyState {
     Manifest(CatalogueManifest),
     /// A chunk of a service catalogue.
     Chunk(CatalogueChunk),
+    /// The manifest of the `OpenAPI` document of a service.
+    OpenApiManifest(OpenApiDocumentManifest),
+    /// A chunk of the `OpenAPI` document of a service.
+    OpenApiChunk(OpenApiDocumentChunk),
     /// An upstream.
     Upstream(UpstreamState),
     /// A route.
@@ -352,6 +434,12 @@ pub enum PolicyState {
     UserRevocation(UserRevocationState),
     /// The global cut-off.
     GlobalRevocation(GlobalRevocationState),
+    /// A trusted document.
+    TrustedDocument(TrustedDocumentState),
+    /// The manifest of the active supergraph.
+    SupergraphManifest(SupergraphManifest),
+    /// A chunk of the active supergraph.
+    SupergraphChunk(SupergraphChunk),
     /// The head of a version.
     Head(PolicyHead),
 }
@@ -369,6 +457,15 @@ impl PolicyState {
             (Self::Chunk(chunk), StateKey::CatalogueChunk { service, .. }) => {
                 chunk.service == *service
             }
+            (Self::OpenApiManifest(manifest), StateKey::OpenApiManifest(service)) => {
+                manifest.service == *service
+            }
+            (
+                Self::OpenApiChunk(chunk),
+                StateKey::OpenApiChunk {
+                    service, document, ..
+                },
+            ) => chunk.service == *service && chunk.document == *document,
             (Self::Upstream(upstream), StateKey::Upstream(name)) => upstream.name == *name,
             (Self::Route(route), StateKey::Route(id)) => route.id == *id,
             (Self::RatePolicy(policy), StateKey::RatePolicy(id)) => policy.id == *id,
@@ -376,7 +473,12 @@ impl PolicyState {
                 state.session == *session
             }
             (Self::UserRevocation(state), StateKey::UserRevocation(user)) => state.user == *user,
+            (Self::TrustedDocument(state), StateKey::TrustedDocument(hash)) => state.hash == *hash,
+            (Self::SupergraphChunk(chunk), StateKey::SupergraphChunk { supergraph, .. }) => {
+                chunk.supergraph == *supergraph
+            }
             (Self::GlobalRevocation(_), StateKey::GlobalRevocation)
+            | (Self::SupergraphManifest(_), StateKey::SupergraphManifest)
             | (Self::Head(_), StateKey::Head) => true,
             _ => false,
         }

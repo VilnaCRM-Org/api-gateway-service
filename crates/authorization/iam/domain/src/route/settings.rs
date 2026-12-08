@@ -12,6 +12,11 @@ pub enum RouteFlag {
     Streaming,
     /// The route is served without authentication.
     Anonymous,
+    /// The route is the federated GraphQL endpoint, authorized against the supergraph (ADR 0034).
+    Federated,
+    /// The federated route accepts only registered trusted documents, never an inline document
+    /// (ADR 0034).
+    TrustedDocumentsOnly,
 }
 
 impl RouteFlag {
@@ -22,19 +27,24 @@ impl RouteFlag {
             Self::Graphql => "graphql",
             Self::Streaming => "streaming",
             Self::Anonymous => "anonymous",
+            Self::Federated => "federated",
+            Self::TrustedDocumentsOnly => "trustedDocumentsOnly",
         }
     }
 
     const fn bit(self) -> u8 {
         match self {
-            Self::Graphql => 0b001,
-            Self::Streaming => 0b010,
-            Self::Anonymous => 0b100,
+            Self::Graphql => 0b0_0001,
+            Self::Streaming => 0b0_0010,
+            Self::Anonymous => 0b0_0100,
+            Self::Federated => 0b0_1000,
+            Self::TrustedDocumentsOnly => 0b1_0000,
         }
     }
 }
 
-/// The flags `graphql`, `streaming` and `anonymous` of a route, all off by default.
+/// The flags `graphql`, `streaming`, `anonymous`, `federated` and `trustedDocumentsOnly` of a
+/// route, all off by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RouteFlags(u8);
 
@@ -74,6 +84,18 @@ impl RouteFlags {
     #[must_use]
     pub const fn anonymous(self) -> bool {
         self.has(RouteFlag::Anonymous)
+    }
+
+    /// Whether the route is the federated GraphQL endpoint.
+    #[must_use]
+    pub const fn federated(self) -> bool {
+        self.has(RouteFlag::Federated)
+    }
+
+    /// Whether the federated route accepts only registered trusted documents.
+    #[must_use]
+    pub const fn trusted_documents_only(self) -> bool {
+        self.has(RouteFlag::TrustedDocumentsOnly)
     }
 }
 

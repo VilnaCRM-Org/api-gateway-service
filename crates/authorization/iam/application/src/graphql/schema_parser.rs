@@ -1,8 +1,8 @@
 //! The `async-graphql` adapter of the [`GraphQlSchemaParser`] port.
 
 use async_graphql::parser::types::{
-    BaseType, ConstDirective, FieldDefinition, SchemaDefinition, Type, TypeDefinition, TypeKind,
-    TypeSystemDefinition,
+    BaseType, ConstDirective, FieldDefinition, SchemaDefinition, ServiceDocument, Type,
+    TypeDefinition, TypeKind, TypeSystemDefinition,
 };
 use async_graphql::parser::{Pos, Positioned, parse_schema};
 use iam_domain::{
@@ -26,19 +26,7 @@ pub struct AsyncGraphQlSchemaParser;
 
 impl GraphQlSchemaParser for AsyncGraphQlSchemaParser {
     fn parse(&self, sdl: &str) -> Result<GraphQlTypeGraph, InvalidSpec> {
-        if sdl.len() > GraphQlSpec::MAX_SDL_BYTES {
-            return Err(InvalidSpec::TooLarge {
-                limit: GraphQlSpec::MAX_SDL_BYTES,
-            });
-        }
-        check_nesting(sdl)?;
-        let document = parse_schema(sdl).map_err(|error| {
-            let position = error
-                .positions()
-                .next()
-                .unwrap_or(Pos { line: 1, column: 1 });
-            malformed(error.to_string(), position)
-        })?;
+        let document = parse_document(sdl)?;
         let roots = RootNames::of(&document.definitions);
         let mut collector = Collector::default();
         for definition in &document.definitions {
@@ -48,6 +36,29 @@ impl GraphQlSchemaParser for AsyncGraphQlSchemaParser {
         }
         GraphQlTypeGraph::new(collector.fields, collector.possible_types)
     }
+}
+
+/// Parses SDL after the size and nesting limits: the first step of every SDL parser of the context.
+pub(super) fn parse_document(sdl: &str) -> Result<ServiceDocument, InvalidSpec> {
+    if sdl.len() > GraphQlSpec::MAX_SDL_BYTES {
+        return Err(InvalidSpec::TooLarge {
+            limit: GraphQlSpec::MAX_SDL_BYTES,
+        });
+    }
+    parse_within_nesting(sdl)
+}
+
+/// Parses SDL after the nesting limit only: for a document whose size another limit bounds, such
+/// as the supergraph a policy snapshot assembled (ADR 0034).
+pub(crate) fn parse_within_nesting(sdl: &str) -> Result<ServiceDocument, InvalidSpec> {
+    check_nesting(sdl)?;
+    parse_schema(sdl).map_err(|error| {
+        let position = error
+            .positions()
+            .next()
+            .unwrap_or(Pos { line: 1, column: 1 });
+        malformed(error.to_string(), position)
+    })
 }
 
 /// The names of the root types, which a `schema` definition may change.
@@ -295,7 +306,7 @@ fn position_of(sdl: &str, index: usize) -> Pos {
 }
 
 /// The named type below the list wrappers of a type.
-fn named_type(mut ty: &Type) -> &str {
+pub(crate) fn named_type(mut ty: &Type) -> &str {
     loop {
         match &ty.base {
             BaseType::Named(name) => return name.as_str(),
@@ -316,7 +327,7 @@ fn flags_of(directives: &[Positioned<ConstDirective>]) -> PermissionFlags {
         })
 }
 
-fn graph_name(value: &str, pos: Pos) -> Result<GqlName, InvalidSpec> {
+pub(crate) fn graph_name(value: &str, pos: Pos) -> Result<GqlName, InvalidSpec> {
     GqlName::parse(value).ok_or_else(|| {
         malformed(
             format!("The name {value} is not allowed in a coordinate."),
@@ -325,7 +336,7 @@ fn graph_name(value: &str, pos: Pos) -> Result<GqlName, InvalidSpec> {
     })
 }
 
-fn malformed(message: String, pos: Pos) -> InvalidSpec {
+pub(crate) fn malformed(message: String, pos: Pos) -> InvalidSpec {
     InvalidSpec::Malformed {
         message,
         position: SpecPosition::LineColumn {

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -440,4 +441,253 @@ async fn a_single_check_without_a_text_service_needs_the_wildcard() {
 
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
     assert_eq!(refusals(&recorded)[0].action.as_str(), "access.validate");
+}
+
+const HASH_PATH: &str =
+    "/api/trusted-documents/2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab";
+
+/// The trusted-document routes under the guard, with handlers that count the requests they serve.
+fn trusted_document_app(
+    guard: Arc<IamAccessGuard>,
+    authenticated: bool,
+) -> (Router, Arc<AtomicUsize>) {
+    let served = Arc::new(AtomicUsize::new(0));
+    let (list, write, remove) = (
+        Arc::clone(&served),
+        Arc::clone(&served),
+        Arc::clone(&served),
+    );
+    let routes = Router::new()
+        .route(
+            "/api/trusted-documents",
+            get(async move || {
+                list.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }),
+        )
+        .route(
+            "/api/trusted-documents/{hash}",
+            axum::routing::put(async move || {
+                write.fetch_add(1, Ordering::SeqCst);
+                StatusCode::CREATED
+            })
+            .delete(async move || {
+                remove.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }),
+        )
+        .route_layer(from_fn_with_state(guard, require_operation));
+    let routes = if authenticated {
+        routes.route_layer(from_fn_with_state(principal(), put_principal))
+    } else {
+        routes
+    };
+    (routes, served)
+}
+
+fn served_count(served: &AtomicUsize) -> usize {
+    served.load(Ordering::SeqCst)
+}
+
+#[rstest::rstest]
+#[case::list_without_keys(Method::GET, "/api/trusted-documents", &[], "trusted_document.list")]
+#[case::list_with_the_write_key(Method::GET, "/api/trusted-documents", &["iam:trusted-document:write"], "trusted_document.list")]
+#[case::register_with_the_read_key(Method::PUT, HASH_PATH, &["iam:trusted-document:read"], "trusted_document.register")]
+#[case::register_with_the_catalogue_wildcard(Method::PUT, HASH_PATH, &["rest:iam:*"], "trusted_document.register")]
+#[case::remove_with_the_read_key(Method::DELETE, HASH_PATH, &["iam:trusted-document:read"], "trusted_document.remove")]
+#[case::remove_without_keys(Method::DELETE, HASH_PATH, &[], "trusted_document.remove")]
+#[tokio::test]
+async fn a_trusted_document_operation_without_its_reserved_key_is_a_403_problem_and_never_runs(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] grants: &[&str],
+    #[case] action: &str,
+) {
+    let (guard, recorded) = guard_over(repository(grants));
+    let (app, served) = trusted_document_app(guard, true);
+
+    let answer = call(app, method, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        answer.content_type.as_deref(),
+        Some("application/problem+json")
+    );
+    assert_eq!(served_count(&served), 0);
+    let offered = refusals(&recorded);
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].action.as_str(), action);
+}
+
+#[rstest::rstest]
+#[case::list(
+    Method::GET,
+    "/api/trusted-documents",
+    "iam:trusted-document:read",
+    StatusCode::OK
+)]
+#[case::register(
+    Method::PUT,
+    HASH_PATH,
+    "iam:trusted-document:write",
+    StatusCode::CREATED
+)]
+#[case::remove(
+    Method::DELETE,
+    HASH_PATH,
+    "iam:trusted-document:write",
+    StatusCode::OK
+)]
+#[tokio::test]
+async fn a_trusted_document_operation_reaches_its_handler_with_its_reserved_key(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] grant: &str,
+    #[case] status: StatusCode,
+) {
+    let (guard, recorded) = guard_over(repository(&[grant]));
+    let (app, served) = trusted_document_app(guard, true);
+
+    let answer = call(app, method, path, None).await;
+
+    assert_eq!(answer.status, status);
+    assert_eq!(served_count(&served), 1);
+    assert!(refusals(&recorded).is_empty());
+}
+
+#[rstest::rstest]
+#[case::list(Method::GET, "/api/trusted-documents")]
+#[case::register(Method::PUT, HASH_PATH)]
+#[case::remove(Method::DELETE, HASH_PATH)]
+#[tokio::test]
+async fn a_trusted_document_operation_without_a_principal_is_a_401_problem_and_never_runs(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let (guard, recorded) = guard_over(repository(&[
+        "iam:trusted-document:read",
+        "iam:trusted-document:write",
+    ]));
+    let (app, served) = trusted_document_app(guard, false);
+
+    let answer = call(app, method, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        answer.content_type.as_deref(),
+        Some("application/problem+json")
+    );
+    assert_eq!(served_count(&served), 0);
+    assert!(refusals(&recorded).is_empty());
+}
+
+const SUBGRAPH_PATH: &str = "/api/subgraphs/stub";
+
+/// The subgraph routes under the guard, with handlers that count the requests they serve.
+fn subgraph_app(guard: Arc<IamAccessGuard>, authenticated: bool) -> (Router, Arc<AtomicUsize>) {
+    let served = Arc::new(AtomicUsize::new(0));
+    let (list, write, remove) = (
+        Arc::clone(&served),
+        Arc::clone(&served),
+        Arc::clone(&served),
+    );
+    let routes = Router::new()
+        .route(
+            "/api/subgraphs",
+            get(async move || {
+                list.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }),
+        )
+        .route(
+            "/api/subgraphs/{service}",
+            axum::routing::put(async move || {
+                write.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            })
+            .delete(async move || {
+                remove.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }),
+        )
+        .route_layer(from_fn_with_state(guard, require_operation));
+    let routes = if authenticated {
+        routes.route_layer(from_fn_with_state(principal(), put_principal))
+    } else {
+        routes
+    };
+    (routes, served)
+}
+
+#[rstest::rstest]
+#[case::list_without_keys(Method::GET, "/api/subgraphs", &[], "subgraph.list")]
+#[case::list_with_the_write_key(Method::GET, "/api/subgraphs", &["iam:subgraph:write"], "subgraph.list")]
+#[case::register_with_the_read_key(Method::PUT, SUBGRAPH_PATH, &["iam:subgraph:read"], "subgraph.register")]
+#[case::register_with_the_catalogue_wildcard(Method::PUT, SUBGRAPH_PATH, &["rest:iam:*"], "subgraph.register")]
+#[case::remove_with_the_read_key(Method::DELETE, SUBGRAPH_PATH, &["iam:subgraph:read"], "subgraph.remove")]
+#[case::remove_without_keys(Method::DELETE, SUBGRAPH_PATH, &[], "subgraph.remove")]
+#[tokio::test]
+async fn a_subgraph_operation_without_its_reserved_key_is_a_403_problem_and_never_runs(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] grants: &[&str],
+    #[case] action: &str,
+) {
+    let (guard, recorded) = guard_over(repository(grants));
+    let (app, served) = subgraph_app(guard, true);
+
+    let answer = call(app, method, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        answer.content_type.as_deref(),
+        Some("application/problem+json")
+    );
+    assert_eq!(served_count(&served), 0);
+    let offered = refusals(&recorded);
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].action.as_str(), action);
+}
+
+#[rstest::rstest]
+#[case::list(Method::GET, "/api/subgraphs", "iam:subgraph:read")]
+#[case::register(Method::PUT, SUBGRAPH_PATH, "iam:subgraph:write")]
+#[case::remove(Method::DELETE, SUBGRAPH_PATH, "iam:subgraph:write")]
+#[tokio::test]
+async fn a_subgraph_operation_reaches_its_handler_with_its_reserved_key(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] grant: &str,
+) {
+    let (guard, recorded) = guard_over(repository(&[grant]));
+    let (app, served) = subgraph_app(guard, true);
+
+    let answer = call(app, method, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(served_count(&served), 1);
+    assert!(refusals(&recorded).is_empty());
+}
+
+#[rstest::rstest]
+#[case::list(Method::GET, "/api/subgraphs")]
+#[case::register(Method::PUT, SUBGRAPH_PATH)]
+#[case::remove(Method::DELETE, SUBGRAPH_PATH)]
+#[tokio::test]
+async fn a_subgraph_operation_without_a_principal_is_a_401_problem_and_never_runs(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
+    let (guard, recorded) = guard_over(repository(&["iam:subgraph:read", "iam:subgraph:write"]));
+    let (app, served) = subgraph_app(guard, false);
+
+    let answer = call(app, method, path, None).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        answer.content_type.as_deref(),
+        Some("application/problem+json")
+    );
+    assert_eq!(served_count(&served), 0);
+    assert!(refusals(&recorded).is_empty());
 }

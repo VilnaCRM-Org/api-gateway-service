@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use iam_domain::{
     AssignmentState, BootInstant, CatalogueEntryState, CompiledRoleSet, FreshnessProof,
-    GlobalRevocationState, HttpMethod, LogEpoch, PathSegment, PolicyDigestValue, PolicySnapshot,
-    PolicyVersion, PolicyView, RatePolicyId, RatePolicyState, RoleId, RouteHost, RouteState,
-    ServiceName, SessionId, SubjectRef, UpstreamId, UpstreamName, UpstreamState,
+    GlobalRevocationState, HttpMethod, LogEpoch, OpenApiDocument, PathSegment, PolicyDigestValue,
+    PolicySnapshot, PolicyVersion, PolicyView, RatePolicyId, RatePolicyState, RoleId, RouteHost,
+    RouteState, ServiceName, SessionId, SubjectRef, UpstreamId, UpstreamName, UpstreamState,
     UserRevocationState,
 };
 use shared_domain::Uuid;
@@ -22,6 +22,7 @@ use shared_domain::Uuid;
 #[derive(Debug, Clone)]
 pub struct GatewaySnapshot {
     version: PolicyVersion,
+    route_table_version: PolicyVersion,
     routes: Vec<RouteState>,
     upstreams: Vec<UpstreamState>,
     rate_policies: Vec<RatePolicyState>,
@@ -29,9 +30,13 @@ pub struct GatewaySnapshot {
     role_sets: BTreeMap<RoleId, CompiledRoleSet>,
     role_holders: BTreeMap<RoleId, Vec<SubjectRef>>,
     catalogues: BTreeMap<ServiceName, Vec<CatalogueEntryState>>,
+    openapi_documents: BTreeMap<ServiceName, OpenApiDocument>,
     revoked_sessions: Vec<SessionId>,
     user_cutoffs: Vec<UserRevocationState>,
     global_cutoff: Option<GlobalRevocationState>,
+    supergraph: Option<iam_domain::PublishedSupergraph>,
+    subgraph_bindings: BTreeMap<String, iam_domain::SubgraphBinding>,
+    trusted_documents: BTreeMap<iam_domain::DocumentHash, String>,
 }
 
 impl GatewaySnapshot {
@@ -40,6 +45,7 @@ impl GatewaySnapshot {
     pub const fn at(version: PolicyVersion) -> Self {
         Self {
             version,
+            route_table_version: version,
             routes: Vec::new(),
             upstreams: Vec::new(),
             rate_policies: Vec::new(),
@@ -47,9 +53,13 @@ impl GatewaySnapshot {
             role_sets: BTreeMap::new(),
             role_holders: BTreeMap::new(),
             catalogues: BTreeMap::new(),
+            openapi_documents: BTreeMap::new(),
             revoked_sessions: Vec::new(),
             user_cutoffs: Vec::new(),
             global_cutoff: None,
+            supergraph: None,
+            subgraph_bindings: BTreeMap::new(),
+            trusted_documents: BTreeMap::new(),
         }
     }
 
@@ -103,6 +113,51 @@ impl GatewaySnapshot {
         entries: Vec<CatalogueEntryState>,
     ) -> Self {
         self.catalogues.insert(service, entries);
+        self
+    }
+
+    /// The same snapshot that also holds the published `OpenAPI` document of `service`.
+    #[must_use]
+    pub fn with_openapi_document(
+        mut self,
+        service: ServiceName,
+        document: OpenApiDocument,
+    ) -> Self {
+        self.openapi_documents.insert(service, document);
+        self
+    }
+
+    /// The same snapshot that also holds the published `supergraph`.
+    #[must_use]
+    pub fn with_supergraph(mut self, supergraph: iam_domain::PublishedSupergraph) -> Self {
+        self.supergraph = Some(supergraph);
+        self
+    }
+
+    /// The same snapshot whose supergraph manifest also binds the graph whose `join__Graph` value
+    /// is `graph` to `binding`; like a real snapshot, it reads as unbound without a supergraph.
+    #[must_use]
+    pub fn with_subgraph_binding(
+        mut self,
+        graph: &str,
+        binding: iam_domain::SubgraphBinding,
+    ) -> Self {
+        self.subgraph_bindings.insert(graph.to_owned(), binding);
+        self
+    }
+
+    /// The same snapshot that also holds the trusted `document` registered under `hash`.
+    #[must_use]
+    pub fn with_trusted_document(mut self, hash: iam_domain::DocumentHash, document: &str) -> Self {
+        self.trusted_documents.insert(hash, document.to_owned());
+        self
+    }
+
+    /// The same snapshot whose route table was last changed at `version`; without it, the route
+    /// table version is the version of the snapshot.
+    #[must_use]
+    pub const fn with_route_table_version(mut self, version: PolicyVersion) -> Self {
+        self.route_table_version = version;
         self
     }
 
@@ -170,6 +225,10 @@ impl PolicySnapshot for GatewaySnapshot {
         }
     }
 
+    fn route_table_version(&self) -> PolicyVersion {
+        self.route_table_version
+    }
+
     fn route(&self, host: &RouteHost, method: HttpMethod, path: &str) -> Option<&RouteState> {
         self.routes.iter().find(|route| {
             route.fields.host() == host
@@ -210,6 +269,34 @@ impl PolicySnapshot for GatewaySnapshot {
 
     fn catalogue(&self, service: &ServiceName) -> Option<&[CatalogueEntryState]> {
         self.catalogues.get(service).map(Vec::as_slice)
+    }
+
+    fn openapi_document(&self, service: &ServiceName) -> Option<&OpenApiDocument> {
+        self.openapi_documents.get(service)
+    }
+
+    fn openapi_documents(&self) -> Vec<(&ServiceName, &OpenApiDocument)> {
+        self.openapi_documents.iter().collect()
+    }
+
+    fn trusted_document(&self, hash: &iam_domain::DocumentHash) -> Option<&str> {
+        self.trusted_documents.get(hash).map(String::as_str)
+    }
+
+    fn trusted_documents(&self) -> Vec<(&iam_domain::DocumentHash, &str)> {
+        self.trusted_documents
+            .iter()
+            .map(|(hash, document)| (hash, document.as_str()))
+            .collect()
+    }
+
+    fn supergraph(&self) -> Option<&iam_domain::PublishedSupergraph> {
+        self.supergraph.as_ref()
+    }
+
+    fn subgraph_binding(&self, graph: &str) -> Option<&iam_domain::SubgraphBinding> {
+        self.supergraph.as_ref()?;
+        self.subgraph_bindings.get(graph)
     }
 
     fn session_revoked(&self, session: &SessionId) -> bool {

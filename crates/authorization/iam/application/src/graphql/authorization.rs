@@ -28,6 +28,7 @@ use async_graphql::parser::types::{
 };
 use async_graphql::{Name, Request, ServerError, ServerResult, Value, Variables};
 use async_trait::async_trait;
+use tokio::sync::OnceCell;
 
 use crate::caller_rule::{UNREADABLE_SERVICE, target_services};
 use crate::error::IamError;
@@ -93,17 +94,57 @@ impl GraphQlRequestId {
 /// [`IamAuthorizationExtension`] so that the resolver of `validateAccess` and
 /// `validateAccessBatch` can decide it again on the input it coerced.
 ///
-/// A schema without the extension carries none, and the resolvers refuse such a request.
+/// A schema without the extension carries none, and the resolvers refuse such a request. The
+/// extension builds one check per request, so the entity-read decision it keeps holds for that
+/// request only.
 #[derive(Debug, Clone)]
 pub(crate) struct CallerRuleCheck {
     guard: Arc<IamAccessGuard>,
+    /// The decision of the entity reads of the request, made by the first of them.
+    entity_read: Arc<OnceCell<Result<(), Problem>>>,
 }
 
 impl CallerRuleCheck {
     /// A check that decides with `guard`.
     #[must_use]
-    pub(crate) const fn new(guard: Arc<IamAccessGuard>) -> Self {
-        Self { guard }
+    pub(crate) fn new(guard: Arc<IamAccessGuard>) -> Self {
+        Self {
+            guard,
+            entity_read: Arc::default(),
+        }
+    }
+
+    /// Lets `principal` read the entities of the request when the row of `coordinate` admits it,
+    /// deciding once for every representation of every `_entities` field of the request: the
+    /// first read decides (and offers a refusal to the audit log), the concurrent and later reads
+    /// wait for that decision and share it. Every entity read of a request names the same
+    /// coordinate, the read rule of the one entity type.
+    ///
+    /// # Errors
+    ///
+    /// The problem of the refusal, as [`Self::enforce`] gives it.
+    pub(crate) async fn enforce_entity_read(
+        &self,
+        principal: &Principal,
+        coordinate: &str,
+        request_id: Option<&str>,
+    ) -> Result<(), Problem> {
+        self.entity_read
+            .get_or_init(|| self.decide_entity_read(principal, coordinate, request_id))
+            .await
+            .clone()
+    }
+
+    /// The decision of [`Self::enforce_entity_read`].
+    async fn decide_entity_read(
+        &self,
+        principal: &Principal,
+        coordinate: &str,
+        request_id: Option<&str>,
+    ) -> Result<(), Problem> {
+        self.enforce(principal, coordinate, &[], request_id)
+            .await
+            .map_err(Problem::from)
     }
 
     /// Lets `principal` through when the row of `coordinate` admits it for every service of

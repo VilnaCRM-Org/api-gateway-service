@@ -12,7 +12,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::{CATALOGUE, Kind, Metrics, Plane, route_of};
 
-const GATEWAY: [&str; 18] = [
+const GATEWAY: [&str; 24] = [
     "gateway_residence_seconds",
     "gateway_decisions_total",
     "policy_applied_version",
@@ -31,6 +31,12 @@ const GATEWAY: [&str; 18] = [
     "access_log_dropped_total",
     "upstream_rtt_seconds",
     "upstream_cross_zone_ratio",
+    "gateway_docs_compressions_total",
+    "iam_gateway_supergraph_file_writes_total",
+    "iam_gateway_supergraph_info",
+    "iam_gateway_federated_plan_cache_lookups_total",
+    "iam_gateway_federated_plan_cache_evictions_total",
+    "iam_gateway_federated_requests_total",
 ];
 
 const CONTROL: [&str; 9] = [
@@ -87,6 +93,8 @@ fn every_label_is_one_of_the_words_that_name_a_bounded_set() {
         "kind",
         "digest",
         "derived_hash",
+        "hash",
+        "path",
     ]);
     let used: BTreeSet<&str> = CATALOGUE
         .iter()
@@ -357,9 +365,14 @@ fn the_rendered_label_names_are_the_words_of_the_catalogue_only() {
 
     let text = metrics.render(Plane::Gateway);
 
-    for name in ["subject_id", "path", "client_ip", "someone", "somewhere"] {
+    for name in ["subject_id", "client_ip", "someone", "somewhere"] {
         assert!(!text.contains(name), "{name} reached\n{text}");
     }
+    let decisions: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("gateway_decisions_total"))
+        .collect();
+    assert_eq!(decisions, ["gateway_decisions_total{reason=\"allowed\"} 1"]);
 }
 
 #[test]

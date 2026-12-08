@@ -35,6 +35,7 @@ use tower::ServiceExt as _;
 
 use crate::administrator_policy::AdministratorCallerPolicy;
 use crate::events_topic::{self, EventRecord};
+use crate::gateway_federated::FederatedGateway;
 use crate::gateway_proxy::{GatewayHarness, GatewayPlan};
 use crate::gateway_state::StateGateway;
 use crate::gateway_streams::{StreamsHarness, StreamsPlan};
@@ -137,6 +138,10 @@ pub(crate) struct AppWorld {
     pub(crate) gateway_plan: Option<GatewayPlan>,
     /// The in-process gateway with its fake upstream, built at the first request.
     pub(crate) gateway: Option<GatewayHarness>,
+    /// The keys the subject of a federated scenario holds, until its first request.
+    pub(crate) federated_keys: Option<Vec<String>>,
+    /// The in-process federated gateway with its fake router, built at the first request.
+    pub(crate) federated: Option<FederatedGateway>,
     /// The in-process gateway that is built from the state rows of the scenario database, at the
     /// first request of the bootstrapped administrator through it.
     state_gateway: Option<StateGateway>,
@@ -148,6 +153,8 @@ pub(crate) struct AppWorld {
     relay_stopped: bool,
     /// The address of the second gateway pod of the scenario when it never answers.
     paused_pod: Option<std::net::SocketAddr>,
+    /// What a scenario against the compose stack remembered (Story 6.1 of issue #27).
+    pub(crate) stack: crate::federation_stack::StackMemory,
 }
 
 /// The configuration as the binary reads it from the environment.
@@ -1375,6 +1382,19 @@ impl AppWorld {
         self.remember_gateway_reply(answer);
     }
 
+    /// Sends `GET path` to the docs host `host` of an in-process public gateway whose snapshot is
+    /// rebuilt from the state rows of the scenario database at this step, and keeps the answer as
+    /// the last reply.
+    ///
+    /// # Panics
+    ///
+    /// When the scenario database holds no policy state.
+    pub(crate) async fn get_from_docs_host(&mut self, host: &str, path: &str) {
+        let config = self.config().await;
+        let answer = crate::gateway_state::docs_reply(&config, host, path).await;
+        self.remember_gateway_reply(answer);
+    }
+
     /// The in-process gateway of the scenario, started on first use.
     async fn started_gateway(&mut self) -> &GatewayHarness {
         if self.gateway.is_none() {
@@ -1402,12 +1422,40 @@ impl AppWorld {
             .expect("the streaming gateway is built")
     }
 
+    /// Posts `body` to the federated route `path` of the in-process federated gateway, with the
+    /// subject's bearer token when `authenticated`, and keeps the answer as the last reply.
+    ///
+    /// # Panics
+    ///
+    /// When the scenario described no federated gateway.
+    pub(crate) async fn send_through_federated_gateway(
+        &mut self,
+        path: &str,
+        authenticated: bool,
+        body: &str,
+    ) {
+        if self.federated.is_none() {
+            let keys = self
+                .federated_keys
+                .as_deref()
+                .expect("a federated gateway was described");
+            self.federated = Some(FederatedGateway::start(keys).await);
+        }
+        let gateway = self.federated.as_ref().expect("the gateway is built");
+        let answer = gateway.post(path, authenticated, body).await;
+        self.remember_gateway_reply(answer);
+    }
+
     fn remember_gateway_reply(&mut self, answer: crate::gateway_proxy::GatewayReply) {
-        let reply = Reply {
+        self.remember_reply(Reply {
             status: answer.status,
             headers: answer.headers,
             body: answer.body,
-        };
+        });
+    }
+
+    /// Makes `reply` the last response, as a request through the application does.
+    pub(crate) fn remember_reply(&mut self, reply: Reply) {
         self.history.push(reply.clone());
         self.reply = Some(reply);
     }

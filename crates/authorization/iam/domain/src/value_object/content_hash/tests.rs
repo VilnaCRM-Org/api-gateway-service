@@ -36,3 +36,11 @@ fn a_request_digest_becomes_the_hash_with_the_same_bytes() {
 
     assert_eq!(hash, ContentHash::new(&[9; 32]).unwrap());
 }
+
+#[test]
+fn the_32_bytes_of_a_hash_function_are_the_hash() {
+    assert_eq!(
+        Some(ContentHash::from_bytes([9; 32])),
+        ContentHash::new(&[9; 32])
+    );
+}

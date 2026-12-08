@@ -49,6 +49,13 @@ fn an_invalid_upstream_names_its_property_and_code(
 #[case(InvalidRoute::CorsOriginFormat, "cors.origins", "format")]
 #[case(InvalidRoute::CorsHeaderFormat, "cors.headers", "format")]
 #[case(InvalidRoute::CorsMaxAgeRange, "cors.maxAgeSeconds", "range")]
+#[case(InvalidRoute::FederatedNeedsGraphql, "federated", "graphql_required")]
+#[case(InvalidRoute::FederatedService, "service", "federation_required")]
+#[case(
+    InvalidRoute::TrustedDocumentsNeedFederated,
+    "trustedDocumentsOnly",
+    "federated_required"
+)]
 fn an_invalid_route_names_its_property_and_code(
     #[case] violation: InvalidRoute,
     #[case] path: &str,

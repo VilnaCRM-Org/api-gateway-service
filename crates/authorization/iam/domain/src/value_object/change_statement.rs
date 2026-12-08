@@ -2,6 +2,7 @@
 
 use crate::bulk_operation::statement::BulkProgressStatement;
 use crate::catalogue_statement::CatalogueStatement;
+use crate::federation::statement::FederationStatement;
 use crate::gateway_statement::{GatewayPrecondition, GatewayStatement};
 use crate::graphql_spec::statement::GraphQlSpecStatement;
 use crate::openapi_spec::statement::OpenApiSpecStatement;
@@ -71,6 +72,10 @@ pub enum ChangeStatement {
     /// Record a revoked session or set a user or the global cut-off; the storage keeps the first
     /// record of a session and never moves a cut-off back.
     SaveRevocation(Box<RevocationStatement>),
+    /// Save a subgraph registration, replacing the routing URL of a registered service, store a
+    /// new active supergraph under the policy version of the change, or save a trusted document,
+    /// which a second save of the same hash leaves as it is.
+    SaveFederation(Box<FederationStatement>),
 }
 
 impl ChangeStatement {
@@ -91,7 +96,8 @@ impl ChangeStatement {
             | Self::SaveBulkProgress(_)
             | Self::StartResync(_)
             | Self::RepublishState(_)
-            | Self::SaveRevocation(_) => true,
+            | Self::SaveRevocation(_)
+            | Self::SaveFederation(_) => true,
         }
     }
 
@@ -108,6 +114,7 @@ impl ChangeStatement {
             | Self::SaveOpenApiSpec(_)
             | Self::SaveBulkProgress(_)
             | Self::StartResync(_) => Vec::new(),
+            Self::SaveFederation(statement) => vec![statement.state_key()],
             Self::RepublishState(republication) => republication.keys().to_vec(),
             Self::SaveRole(statement) => vec![StateKey::Role(statement.role().id)],
             Self::SaveUserRole(statement) => {
@@ -150,7 +157,8 @@ impl ChangeStatement {
             | Self::SaveBulkProgress(_)
             | Self::StartResync(_)
             | Self::RepublishState(_)
-            | Self::SaveRevocation(_) => None,
+            | Self::SaveRevocation(_)
+            | Self::SaveFederation(_) => None,
         }
     }
 
@@ -170,7 +178,8 @@ impl ChangeStatement {
             | Self::ExpectGateway(_)
             | Self::SaveBulkProgress(_)
             | Self::StartResync(_)
-            | Self::SaveRevocation(_) => &[],
+            | Self::SaveRevocation(_)
+            | Self::SaveFederation(_) => &[],
         }
     }
 
@@ -190,7 +199,8 @@ impl ChangeStatement {
             | Self::ExpectGateway(_)
             | Self::SaveBulkProgress(_)
             | Self::RepublishState(_)
-            | Self::SaveRevocation(_) => None,
+            | Self::SaveRevocation(_)
+            | Self::SaveFederation(_) => None,
         }
     }
 

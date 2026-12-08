@@ -29,6 +29,7 @@ fn record(counter: u32, seconds: u64) -> AccessRecord {
         route_template: Some("/api/orders/{id}".to_owned()),
         status: 403,
         upstream: Some("orders".to_owned()),
+        subgraph: None,
         latency_us: 750,
         bytes_in: 10,
         bytes_out: 20,

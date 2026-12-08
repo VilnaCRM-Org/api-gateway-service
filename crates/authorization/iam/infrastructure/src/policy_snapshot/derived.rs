@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use iam_domain::{
-    AssignmentState, CompiledRoleSet, GrantStatus, InvalidStateRecord, PermissionGrant,
-    PolicyState, RoleId, StateKey,
+    AssignmentState, ChunkId, CompiledRoleSet, DocumentHash, GrantStatus, InvalidStateRecord,
+    OpenApiDocument, PermissionGrant, PolicyState, RoleId, ServiceName, StateKey, SubgraphBindings,
 };
 
 use super::shards::Derived;
@@ -73,14 +73,44 @@ pub(super) fn derive(
         }
         PolicyState::Manifest(_)
         | PolicyState::Chunk(_)
+        | PolicyState::OpenApiManifest(_)
+        | PolicyState::OpenApiChunk(_)
         | PolicyState::Upstream(_)
         | PolicyState::Route(_)
         | PolicyState::RatePolicy(_)
         | PolicyState::SessionRevocation(_)
         | PolicyState::UserRevocation(_)
         | PolicyState::GlobalRevocation(_)
+        | PolicyState::TrustedDocument(_)
+        | PolicyState::SupergraphManifest(_)
+        | PolicyState::SupergraphChunk(_)
         | PolicyState::Head(_) => Ok(Derived::Nothing),
     }
+}
+
+/// The text of the derived item that the published `OpenAPI` document of `service` stands for.
+pub(super) fn document_line(service: &ServiceName, document: &OpenApiDocument) -> String {
+    format!("openapi|{service}|{}|{}", document.hash, document.text)
+}
+
+/// The text of the derived item that the trusted document of `hash` stands for: its hash and its
+/// length. The decode of the record already checked that the document hashes to its hash, so the
+/// text itself is not hashed again; the derived-state check compares the index with the records by
+/// these items and by the identity of the shared text.
+pub(super) fn trusted_line(hash: &DocumentHash, document: &str) -> String {
+    format!("trusted-document|{hash}|{}", document.len())
+}
+
+/// The text of the derived item that the supergraph of `hash` stands for: its hash, its length and
+/// the bindings of its graphs. The snapshot verified the text against its hash when it assembled
+/// it, so the text itself is not hashed again; the derived-state check compares the supergraph and
+/// its bindings with its records by this item.
+pub(super) fn supergraph_line(
+    hash: &ChunkId,
+    length: usize,
+    bindings: &SubgraphBindings,
+) -> String {
+    format!("supergraph|{hash}|{length}|{bindings}")
 }
 
 /// The distinct roles of an assignment list.
@@ -114,6 +144,9 @@ pub(super) fn items(key: &StateKey, state: &PolicyState, derived: &Derived) -> V
         )],
         (PolicyState::Upstream(upstream), _) => {
             vec![format!("upstream|{}|{}", upstream.id, upstream.name)]
+        }
+        (PolicyState::TrustedDocument(state), _) => {
+            vec![trusted_line(&state.hash, &state.document)]
         }
         _ => Vec::new(),
     }

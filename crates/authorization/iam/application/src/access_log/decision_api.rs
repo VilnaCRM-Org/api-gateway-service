@@ -85,6 +85,7 @@ impl DecisionAccessLog {
                 id: None,
                 template: call.template.to_owned(),
                 upstream: None,
+                subgraph: None,
             }),
             verdict: VerdictFacts {
                 decision: outcome.decision(),

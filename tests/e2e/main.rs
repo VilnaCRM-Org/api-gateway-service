@@ -5,7 +5,11 @@ mod administrator_policy;
 #[cfg(test)]
 mod events_topic;
 #[cfg(test)]
+mod federation_stack;
+#[cfg(test)]
 mod fence_pods;
+#[cfg(test)]
+mod gateway_federated;
 #[cfg(test)]
 mod gateway_proxy;
 #[cfg(test)]
@@ -20,7 +24,23 @@ mod tokens;
 mod world;
 
 use cucumber::World as _;
+use cucumber::gherkin::{Feature, Rule, Scenario};
 use world::AppWorld;
+
+/// The tag of the scenarios that run against the compose stack (Story 6.1 of issue #27).
+const STACK_TAG: &str = "federation";
+
+/// Whether a scenario runs in the default run: every scenario but those tagged `@federation`, on the
+/// feature, the rule or the scenario. A `--tags` or `--name` filter on the command line replaces this
+/// one, so `--tags @federation` selects exactly the scenarios against the stack.
+fn in_default_run(feature: &Feature, rule: Option<&Rule>, scenario: &Scenario) -> bool {
+    !feature
+        .tags
+        .iter()
+        .chain(rule.iter().flat_map(|rule| &rule.tags))
+        .chain(&scenario.tags)
+        .any(|tag| tag == STACK_TAG)
+}
 
 #[tokio::main]
 async fn main() {
@@ -41,6 +61,9 @@ async fn main() {
                 }
             })
         })
-        .run_and_exit(concat!(env!("CARGO_MANIFEST_DIR"), "/../../features"))
+        .filter_run_and_exit(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../features"),
+            in_default_run,
+        )
         .await;
 }

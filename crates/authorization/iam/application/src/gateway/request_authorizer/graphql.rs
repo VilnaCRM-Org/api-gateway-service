@@ -19,7 +19,7 @@ use crate::iam_access_guard::{GraphQlOperationRequest, IamAccessGuard};
 use crate::principal::Principal;
 
 /// The types whose fields are the root fields of an operation.
-const ROOT_TYPES: [&str; 3] = ["Query", "Mutation", "Subscription"];
+pub(super) const ROOT_TYPES: [&str; 3] = ["Query", "Mutation", "Subscription"];
 
 /// What authorizing a GraphQL request found.
 #[derive(Debug, PartialEq, Eq)]

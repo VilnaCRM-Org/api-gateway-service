@@ -29,6 +29,13 @@ impl StateRecordCodec for TextCodec {
                 format!("manifest {} {:?}", manifest.catalog_epoch, manifest.chunks)
             }
             PolicyState::Chunk(chunk) => format!("chunk {:?}", chunk.entries),
+            PolicyState::OpenApiManifest(manifest) => {
+                format!(
+                    "openapi manifest {} {:?}",
+                    manifest.document, manifest.chunks
+                )
+            }
+            PolicyState::OpenApiChunk(chunk) => format!("openapi chunk {:?}", chunk.text),
             PolicyState::Upstream(upstream) => format!(
                 "upstream {} v{}",
                 upstream.settings.catalog_service(),
@@ -51,6 +58,16 @@ impl StateRecordCodec for TextCodec {
             PolicyState::GlobalRevocation(state) => {
                 format!("global cutoff {}", state.tokens_valid_after_micros)
             }
+            PolicyState::TrustedDocument(state) => {
+                format!("trusted document {} {}", state.client_name, state.document)
+            }
+            PolicyState::SupergraphManifest(manifest) => {
+                format!(
+                    "supergraph manifest {} {:?}",
+                    manifest.supergraph, manifest.chunks
+                )
+            }
+            PolicyState::SupergraphChunk(chunk) => format!("supergraph chunk {:?}", chunk.text),
             PolicyState::Head(head) => {
                 format!("head {} {:?}", head.version.value(), head.digest.as_bytes())
             }

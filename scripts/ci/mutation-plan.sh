@@ -5,15 +5,15 @@
 # Reads EVENT_NAME and BASE_REF. On a pull request it counts the mutants of the changed code
 # (`scripts/mutation-diff.sh "origin/$BASE_REF" --list -- cargo mutants --workspace`); otherwise it counts the
 # mutants of the whole scope (`cargo mutants --workspace --list`). Prints `count=<n>` and `shards=<JSON>`: one
-# `{"index":k,"shard":"<k-1>/n"}` object per shard, n being the count divided by 30 rounded up, at least 1 and
-# at most 20; `shards=[]` for 0 mutants. `index` counts from 1 (it names the artifact and picks the shard that
+# `{"index":k,"shard":"<k-1>/n"}` object per shard, n being the count divided by 15 rounded up, at least 1 and
+# at most 120; `shards=[]` for 0 mutants. `index` counts from 1 (it names the artifact and picks the shard that
 # saves the Rust cache); `shard` is the value of `cargo mutants --shard`, whose first shard is 0.
 # Run it at the root of the repository (the directory above scripts/).
 # Exit status: 0; 2 the mutants could not be counted (a base ref that cannot be resolved, a missing variable).
 set -euo pipefail
 
-per_shard=30
-max_shards=20
+per_shard=15
+max_shards=120
 
 fail() {
   echo "mutation-plan.sh: $1" >&2

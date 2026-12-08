@@ -349,3 +349,37 @@ Feature: IAM routes
     And the audit log should hold 1 route-scope-denied "route.create" record within one second
     And the audit log should hold 1 system-entry "route.update" record in a second
     And the routes of the host "payment.example.test" should number 0
+
+  Scenario: A route that is not federated cannot accept only trusted documents
+    Given a caller authenticated as the bootstrapped administrator
+    And an upstream exists with name "router" of the catalogue service "federation"
+    When POST request is sent to "/api/routes" for the upstream "router" with body:
+      """
+      {"host": "app.example.test", "methods": ["POST"], "pathPattern": "/graphql", "service": "federation", "upstreamId": "UPSTREAM", "graphql": true, "federated": false, "trustedDocumentsOnly": true}
+      """
+    Then the response status code should be 422
+    And the response header "content-type" should contain "application/problem+json"
+    And the JSON pointer "/violations/0/propertyPath" should equal "trustedDocumentsOnly"
+    And the JSON pointer "/violations/0/code" should equal "federated_required"
+    And the routes of the host "app.example.test" should number 0
+
+  Scenario: A trusted-only federated route reads back the flag over REST and GraphQL and in its state record
+    Given a caller authenticated as the bootstrapped administrator
+    And an upstream exists with name "router" of the catalogue service "federation"
+    When POST request is sent to "/api/routes" for the upstream "router" with body:
+      """
+      {"host": "app.example.test", "methods": ["POST"], "pathPattern": "/graphql", "service": "federation", "upstreamId": "UPSTREAM", "graphql": true, "federated": true, "trustedDocumentsOnly": true}
+      """
+    Then the response status code should be 201
+    And the JSON boolean at "/trustedDocumentsOnly" should be true
+    When GET request is sent to "/api/routes/{id}"
+    Then the response status code should be 200
+    And the JSON boolean at "/federated" should be true
+    And the JSON boolean at "/trustedDocumentsOnly" should be true
+    When the GraphQL operation is sent:
+      """
+      query { route(id: "{id}") { federated trustedDocumentsOnly } }
+      """
+    Then the GraphQL response should have no errors
+    And the JSON boolean at "/data/route/trustedDocumentsOnly" should be true
+    And the state record of the remembered route should carry the flag "trustedDocumentsOnly"

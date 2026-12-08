@@ -23,10 +23,13 @@ use crate::config::GatewayConfig;
 
 pub mod access_log;
 pub mod apply_thread;
+pub mod compression;
 pub mod decision;
+pub mod docs;
 pub mod drain;
 pub mod edge;
 pub mod endpoints;
+pub mod federated_plan_cache;
 pub mod freshness;
 pub mod graphql_ws;
 pub mod internal;
@@ -36,8 +39,10 @@ pub mod pipeline;
 pub mod policy;
 pub mod probe;
 pub mod readiness;
+pub mod router_readiness;
 pub mod shedding;
 pub mod streams;
+pub mod supergraph_file;
 pub mod upstream;
 
 /// Every driven port of the gateway.

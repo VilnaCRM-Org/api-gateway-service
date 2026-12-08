@@ -101,6 +101,7 @@ fn record(subject: &str, occurred_at: SystemTime) -> AccessRecord {
         route_template: Some("/api/users/{id}".to_owned()),
         status: 403,
         upstream: Some("user-service".to_owned()),
+        subgraph: None,
         latency_us: 10,
         bytes_in: 0,
         bytes_out: 0,

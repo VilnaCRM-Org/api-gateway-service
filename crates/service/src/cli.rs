@@ -53,6 +53,16 @@ pub enum Mode {
     Gateway,
 }
 
+/// The probe that `service healthcheck --mode gateway` requests on the probe listener.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum Probe {
+    /// `/ping`: the process runs (the default).
+    #[default]
+    Live,
+    /// `/internal/ready`: the pod, and its router sidecar when it has one, may receive traffic.
+    Ready,
+}
+
 /// What `service migrate` does besides applying the pending migrations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
 pub enum MigrateAction {
@@ -529,6 +539,78 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_proxy_protocol: Option<String>,
+    /// The comma-separated hosts on which the public listener serves the merged `OpenAPI`
+    /// document itself (default none).
+    #[arg(
+        long = "gateway-docs-hosts",
+        env = "GATEWAY_DOCS_HOSTS",
+        hide_env_values = true
+    )]
+    pub gateway_docs_hosts: Option<String>,
+    /// The file the gateway writes the supergraph of its snapshot to, for its router sidecar
+    /// (default none: no file is written).
+    #[arg(
+        long = "gateway-supergraph-file",
+        env = "GATEWAY_SUPERGRAPH_FILE",
+        hide_env_values = true
+    )]
+    pub gateway_supergraph_file: Option<String>,
+    /// The loopback URL of the federation router sidecar that the requests of federated routes
+    /// are forwarded to, `http://127.0.0.1:<port>` (default none: federated routes have no
+    /// endpoint and answer 502).
+    #[arg(
+        long = "gateway-router-url",
+        env = "GATEWAY_ROUTER_URL",
+        hide_env_values = true
+    )]
+    pub gateway_router_url: Option<String>,
+    /// The path of the readiness endpoint of the router sidecar, which startup and readiness also
+    /// require to answer 2xx when `GATEWAY_ROUTER_URL` is set (default `/readiness`).
+    #[arg(
+        long = "gateway-router-ready-path",
+        env = "GATEWAY_ROUTER_READY_PATH",
+        hide_env_values = true
+    )]
+    pub gateway_router_ready_path: Option<String>,
+    /// The most idle connections per host that the pool of the router hop keeps, from 1 to 1024
+    /// (default 32).
+    #[arg(
+        long = "gateway-router-pool-idle",
+        env = "GATEWAY_ROUTER_POOL_IDLE",
+        hide_env_values = true
+    )]
+    pub gateway_router_pool_idle: Option<String>,
+    /// The protocol of the router hop, `http1` (default) or `h2c`.
+    #[arg(
+        long = "gateway-router-protocol",
+        env = "GATEWAY_ROUTER_PROTOCOL",
+        hide_env_values = true
+    )]
+    pub gateway_router_protocol: Option<String>,
+    /// The most authorization plans of federated operations the gateway keeps, from 1 to 1000000
+    /// (default 10000).
+    #[arg(
+        long = "gateway-federated-plan-cache-capacity",
+        env = "GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY",
+        hide_env_values = true
+    )]
+    pub gateway_federated_plan_cache_capacity: Option<String>,
+    /// The smallest response of a federated route, in bytes, that the gateway compresses with
+    /// zstd, br or gzip for a client that accepts one, from 1 to 16777216 (default 1024).
+    #[arg(
+        long = "gateway-compression-min-bytes",
+        env = "GATEWAY_COMPRESSION_MIN_BYTES",
+        hide_env_values = true
+    )]
+    pub gateway_compression_min_bytes: Option<String>,
+    /// Whether an operation that one subgraph answers alone goes straight to the upstream that
+    /// subgraph is bound to instead of the router (default `true`).
+    #[arg(
+        long = "gateway-federation-bypass",
+        env = "GATEWAY_FEDERATION_BYPASS",
+        hide_env_values = true
+    )]
+    pub gateway_federation_bypass: Option<String>,
     /// Whether requests prefer the endpoints of the gateway's own zone (default `true`).
     #[arg(
         long = "upstream-zone-aware",
@@ -1001,6 +1083,11 @@ pub struct HealthcheckArgs {
     /// probes `/ping` on the probe listener.
     #[arg(long, value_enum, default_value_t = Mode::Control)]
     pub mode: Mode,
+    /// With `--mode gateway`, the probe to request: `live` requests `/ping` (the default), `ready`
+    /// requests `/internal/ready`, which follows the readiness of the pod, its router sidecar
+    /// included (Story 5.7 of issue #27).
+    #[arg(long, value_enum, default_value_t = Probe::Live)]
+    pub probe: Probe,
     /// Address of the probe listener of the gateway (default `0.0.0.0:9092`).
     #[arg(
         long = "gateway-probe-listen",

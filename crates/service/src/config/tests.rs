@@ -9,9 +9,17 @@ use crate::cli::{AccessLogQueryArgs, RouteConfigurationArgs, SyncFenceArgs};
 mod access_log;
 mod access_log_query;
 mod audit_lane;
+mod compression;
+mod docs_hosts;
 mod endpoints;
+mod federated_plan_cache;
+mod federation_bypass;
 mod proxy_protocol;
 mod rate_limit;
+mod router_ready_path;
+mod router_transport;
+mod router_url;
+mod supergraph_file;
 
 fn valid() -> ServeArgs {
     ServeArgs {

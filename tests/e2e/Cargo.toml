@@ -18,6 +18,7 @@ cucumber.workspace = true
 health-check-domain.workspace = true
 http-body-util.workspace = true
 humantime.workspace = true
+hyper-util.workspace = true
 iam-application.workspace = true
 iam-domain.workspace = true
 iam-infrastructure.workspace = true

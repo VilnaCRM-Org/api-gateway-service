@@ -5,17 +5,20 @@
 
 use iam_domain::{
     AssignmentScope, AssignmentState, CatalogueChunk, CatalogueEntryState, CatalogueManifest,
-    ChunkId, CorsDraft, CorsPolicy, EnforcementMode, EntityVersion, GlobalRevocationState,
-    GrantState, HttpMethod, InvalidStateRecord, PolicyDigestValue, PolicyHead, PolicyState,
-    PolicyVersion, ProjectId, RateFallback, RateKeyKind, RatePolicyDraft, RatePolicyFields,
-    RatePolicyId, RatePolicyState, RetryPolicy, RoleId, RoleKind, RoleState, RouteDraft,
-    RouteFields, RouteFlag, RouteFlags, RouteId, RouteState, ServiceName, SessionId,
-    SessionRevocationState, StateKey, StateRecordCodec, SubjectKind, SubjectRef, SubjectState,
-    UpstreamFields, UpstreamId, UpstreamProtocol, UpstreamSettingsDraft, UpstreamState,
-    UserRevocationState,
+    ChunkId, ClientName, CorsDraft, CorsPolicy, DocumentHash, EnforcementMode, EntityVersion,
+    GlobalRevocationState, GrantState, HttpMethod, InvalidStateRecord, OpenApiDocumentChunk,
+    OpenApiDocumentManifest, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, ProjectId,
+    RateFallback, RateKeyKind, RatePolicyDraft, RatePolicyFields, RatePolicyId, RatePolicyState,
+    RetryPolicy, RoleId, RoleKind, RoleState, RouteDraft, RouteFields, RouteFlag, RouteFlags,
+    RouteId, RouteState, ServiceName, SessionId, SessionRevocationState, StateKey,
+    StateRecordCodec, SubjectKind, SubjectRef, SubjectState, SupergraphChunk, SupergraphManifest,
+    TrustedDocumentState, UpstreamFields, UpstreamId, UpstreamProtocol, UpstreamSettingsDraft,
+    UpstreamState, UserRevocationState,
 };
 use serde_json::{Map, Value};
 use shared_domain::Uuid;
+
+mod supergraph_bindings;
 
 /// The schema version that this release writes and reads.
 pub const SCHEMA_VERSION: i64 = 1;
@@ -143,18 +146,62 @@ fn encode_chunk(chunk: &CatalogueChunk) -> Value {
 fn encode_manifest(manifest: &CatalogueManifest) -> Value {
     object([
         ("catalogEpoch", Value::from(manifest.catalog_epoch)),
-        (
-            "chunks",
-            Value::Array(
-                manifest
-                    .chunks
-                    .iter()
-                    .map(|chunk| Value::String(chunk.to_string()))
-                    .collect(),
-            ),
-        ),
+        ("chunks", chunk_list(&manifest.chunks)),
         ("schemaVersion", Value::from(SCHEMA_VERSION)),
         ("service", Value::String(manifest.service.to_string())),
+    ])
+}
+
+fn chunk_list(chunks: &[ChunkId]) -> Value {
+    Value::Array(
+        chunks
+            .iter()
+            .map(|chunk| Value::String(chunk.to_string()))
+            .collect(),
+    )
+}
+
+fn encode_openapi_manifest(manifest: &OpenApiDocumentManifest) -> Value {
+    object([
+        ("chunks", chunk_list(&manifest.chunks)),
+        ("document", Value::String(manifest.document.to_string())),
+        ("schemaVersion", Value::from(SCHEMA_VERSION)),
+        ("service", Value::String(manifest.service.to_string())),
+    ])
+}
+
+fn encode_openapi_chunk(chunk: &OpenApiDocumentChunk) -> Value {
+    object([
+        ("document", Value::String(chunk.document.to_string())),
+        ("schemaVersion", Value::from(SCHEMA_VERSION)),
+        ("service", Value::String(chunk.service.to_string())),
+        ("text", Value::String(chunk.text.clone())),
+    ])
+}
+
+/// The manifest of the supergraph; the bindings only when a graph is bound (Story 8.4).
+fn encode_supergraph_manifest(manifest: &SupergraphManifest) -> Value {
+    let mut members = Map::new();
+    if !manifest.bindings.is_empty() {
+        members.insert(
+            supergraph_bindings::MEMBER.to_owned(),
+            supergraph_bindings::encode(&manifest.bindings),
+        );
+    }
+    members.insert("chunks".to_owned(), chunk_list(&manifest.chunks));
+    members.insert("schemaVersion".to_owned(), Value::from(SCHEMA_VERSION));
+    members.insert(
+        "supergraph".to_owned(),
+        Value::String(manifest.supergraph.to_string()),
+    );
+    Value::Object(members)
+}
+
+fn encode_supergraph_chunk(chunk: &SupergraphChunk) -> Value {
+    object([
+        ("schemaVersion", Value::from(SCHEMA_VERSION)),
+        ("supergraph", Value::String(chunk.supergraph.to_string())),
+        ("text", Value::String(chunk.text.to_string())),
     ])
 }
 
@@ -230,6 +277,23 @@ fn encode_cors(cors: &CorsPolicy) -> Value {
     ])
 }
 
+/// The flags of a route; `federated` and `trustedDocumentsOnly` are written only when they are on,
+/// so that the record of every other route keeps the encoding it had before the flags existed
+/// (ADR 0034).
+fn encode_flags(flags: RouteFlags) -> Value {
+    let mut members = Map::new();
+    members.insert("anonymous".to_owned(), Value::Bool(flags.anonymous()));
+    if flags.federated() {
+        members.insert("federated".to_owned(), Value::Bool(true));
+    }
+    members.insert("graphql".to_owned(), Value::Bool(flags.graphql()));
+    members.insert("streaming".to_owned(), Value::Bool(flags.streaming()));
+    if flags.trusted_documents_only() {
+        members.insert("trustedDocumentsOnly".to_owned(), Value::Bool(true));
+    }
+    Value::Object(members)
+}
+
 fn encode_route(route: &RouteState) -> Value {
     let fields = &route.fields;
     let flags = fields.flags();
@@ -240,14 +304,7 @@ fn encode_route(route: &RouteState) -> Value {
             "enforcement",
             Value::String(fields.enforcement().as_str().to_owned()),
         ),
-        (
-            "flags",
-            object([
-                ("anonymous", Value::Bool(flags.anonymous())),
-                ("graphql", Value::Bool(flags.graphql())),
-                ("streaming", Value::Bool(flags.streaming())),
-            ]),
-        ),
+        ("flags", encode_flags(flags)),
         ("host", Value::String(fields.host().as_str().to_owned())),
         ("id", Value::String(route.id.to_string())),
         ("idleTimeoutMs", Value::from(fields.timeouts().idle_ms())),
@@ -335,6 +392,15 @@ fn encode_global_revocation(state: &GlobalRevocationState) -> Value {
     ])
 }
 
+fn encode_trusted_document(state: &TrustedDocumentState) -> Value {
+    object([
+        ("clientName", Value::String(state.client_name.to_string())),
+        ("document", Value::String(state.document.to_string())),
+        ("hash", Value::String(state.hash.to_string())),
+        ("schemaVersion", Value::from(SCHEMA_VERSION)),
+    ])
+}
+
 fn encode_head(head: &PolicyHead) -> Value {
     object([
         ("digest", Value::String(head.digest.to_hex())),
@@ -375,6 +441,13 @@ fn flag(fields: &Fields, name: &'static str) -> Result<bool, InvalidStateRecord>
     get(fields, name)?
         .as_bool()
         .ok_or_else(|| field_error(name))
+}
+
+/// A flag that a record written before it existed leaves out: absent is `false`.
+fn optional_flag(fields: &Fields, name: &'static str) -> Result<bool, InvalidStateRecord> {
+    fields.get(name).map_or(Ok(false), |value| {
+        value.as_bool().ok_or_else(|| field_error(name))
+    })
 }
 
 fn number(fields: &Fields, name: &'static str) -> Result<i64, InvalidStateRecord> {
@@ -469,8 +542,8 @@ fn service(fields: &Fields) -> Result<ServiceName, InvalidStateRecord> {
     ServiceName::new(&text(fields, "service")?).map_err(|_error| field_error("service"))
 }
 
-fn decode_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
-    let chunks = get(fields, "chunks")?
+fn chunk_ids(fields: &Fields) -> Result<Vec<ChunkId>, InvalidStateRecord> {
+    get(fields, "chunks")?
         .as_array()
         .ok_or_else(|| field_error("chunks"))?
         .iter()
@@ -480,11 +553,53 @@ fn decode_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
                 .ok_or_else(|| field_error("chunks"))
                 .and_then(ChunkId::new)
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+fn decode_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
     Ok(PolicyState::Manifest(CatalogueManifest {
         service: service(fields)?,
         catalog_epoch: number(fields, "catalogEpoch")?,
-        chunks,
+        chunks: chunk_ids(fields)?,
+    }))
+}
+
+fn document_hash(fields: &Fields) -> Result<ChunkId, InvalidStateRecord> {
+    ChunkId::new(&text(fields, "document")?).map_err(|_error| field_error("document"))
+}
+
+fn decode_openapi_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::OpenApiManifest(OpenApiDocumentManifest {
+        service: service(fields)?,
+        document: document_hash(fields)?,
+        chunks: chunk_ids(fields)?,
+    }))
+}
+
+fn decode_openapi_chunk(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::OpenApiChunk(OpenApiDocumentChunk {
+        service: service(fields)?,
+        document: document_hash(fields)?,
+        text: text(fields, "text")?,
+    }))
+}
+
+fn supergraph_hash(fields: &Fields) -> Result<ChunkId, InvalidStateRecord> {
+    ChunkId::new(&text(fields, "supergraph")?).map_err(|_error| field_error("supergraph"))
+}
+
+fn decode_supergraph_manifest(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::SupergraphManifest(SupergraphManifest {
+        supergraph: supergraph_hash(fields)?,
+        chunks: chunk_ids(fields)?,
+        bindings: supergraph_bindings::decode(fields)?,
+    }))
+}
+
+fn decode_supergraph_chunk(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::SupergraphChunk(SupergraphChunk {
+        supergraph: supergraph_hash(fields)?,
+        text: text(fields, "text")?.into(),
     }))
 }
 
@@ -610,7 +725,12 @@ fn decode_flags(fields: &Fields) -> Result<RouteFlags, InvalidStateRecord> {
     Ok(RouteFlags::default()
         .with(RouteFlag::Graphql, flag(flags, "graphql")?)
         .with(RouteFlag::Streaming, flag(flags, "streaming")?)
-        .with(RouteFlag::Anonymous, flag(flags, "anonymous")?))
+        .with(RouteFlag::Anonymous, flag(flags, "anonymous")?)
+        .with(RouteFlag::Federated, optional_flag(flags, "federated")?)
+        .with(
+            RouteFlag::TrustedDocumentsOnly,
+            optional_flag(flags, "trustedDocumentsOnly")?,
+        ))
 }
 
 fn decode_route(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
@@ -684,6 +804,15 @@ fn decode_global_revocation(fields: &Fields) -> Result<PolicyState, InvalidState
     }))
 }
 
+fn decode_trusted_document(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
+    Ok(PolicyState::TrustedDocument(TrustedDocumentState {
+        hash: DocumentHash::new(&text(fields, "hash")?).map_err(|_error| field_error("hash"))?,
+        client_name: ClientName::new(&text(fields, "clientName")?)
+            .map_err(|_error| field_error("clientName"))?,
+        document: text(fields, "document")?.into(),
+    }))
+}
+
 fn decode_head(fields: &Fields) -> Result<PolicyState, InvalidStateRecord> {
     Ok(PolicyState::Head(PolicyHead {
         version: PolicyVersion::new(number(fields, "version")?)
@@ -700,12 +829,17 @@ impl StateRecordCodec for JsonStateRecordCodec {
             PolicyState::Subject(subject) => encode_subject(subject.clone()),
             PolicyState::Manifest(manifest) => encode_manifest(manifest),
             PolicyState::Chunk(chunk) => encode_chunk(chunk),
+            PolicyState::OpenApiManifest(manifest) => encode_openapi_manifest(manifest),
+            PolicyState::OpenApiChunk(chunk) => encode_openapi_chunk(chunk),
             PolicyState::Upstream(upstream) => encode_upstream(upstream),
             PolicyState::Route(route) => encode_route(route),
             PolicyState::RatePolicy(policy) => encode_rate_policy(policy),
             PolicyState::SessionRevocation(state) => encode_session_revocation(state),
             PolicyState::UserRevocation(state) => encode_user_revocation(state),
             PolicyState::GlobalRevocation(state) => encode_global_revocation(state),
+            PolicyState::TrustedDocument(state) => encode_trusted_document(state),
+            PolicyState::SupergraphManifest(manifest) => encode_supergraph_manifest(manifest),
+            PolicyState::SupergraphChunk(chunk) => encode_supergraph_chunk(chunk),
             PolicyState::Head(head) => encode_head(head),
         };
         Ok(value.to_string())
@@ -724,6 +858,8 @@ impl StateRecordCodec for JsonStateRecordCodec {
             StateKey::Subject(_) => decode_subject(fields),
             StateKey::CatalogueManifest(_) => decode_manifest(fields),
             StateKey::CatalogueChunk { .. } => decode_chunk(fields),
+            StateKey::OpenApiManifest(_) => decode_openapi_manifest(fields),
+            StateKey::OpenApiChunk { .. } => decode_openapi_chunk(fields),
             StateKey::Head => decode_head(fields),
             StateKey::Upstream(_) => decode_upstream(fields),
             StateKey::Route(_) => decode_route(fields),
@@ -731,6 +867,9 @@ impl StateRecordCodec for JsonStateRecordCodec {
             StateKey::SessionRevocation(_) => decode_session_revocation(fields),
             StateKey::UserRevocation(_) => decode_user_revocation(fields),
             StateKey::GlobalRevocation => decode_global_revocation(fields),
+            StateKey::TrustedDocument(_) => decode_trusted_document(fields),
+            StateKey::SupergraphManifest => decode_supergraph_manifest(fields),
+            StateKey::SupergraphChunk { .. } => decode_supergraph_chunk(fields),
         }?;
         if state.belongs_to(key) {
             Ok(state)

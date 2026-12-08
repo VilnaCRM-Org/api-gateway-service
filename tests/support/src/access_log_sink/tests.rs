@@ -18,6 +18,7 @@ fn record() -> AccessRecord {
         route_template: None,
         status: 200,
         upstream: None,
+        subgraph: None,
         latency_us: 1,
         bytes_in: 0,
         bytes_out: 0,

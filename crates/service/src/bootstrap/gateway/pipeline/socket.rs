@@ -99,7 +99,7 @@ pub(super) fn opens(
         && graphql_ws::asks_for_websocket(&parts.headers)
         && super::route_of(snapshot, parts, method, path).is_some_and(|route| {
             let flags = route.fields.flags();
-            flags.graphql() && flags.streaming()
+            flags.graphql() && flags.streaming() && !flags.federated()
         })
 }
 
@@ -125,6 +125,7 @@ pub(super) fn admit(
         body: Body::empty(),
         stream: None,
         socket: Some(handshake),
+        subgraph: None,
     })
 }
 
@@ -748,6 +749,7 @@ const fn ending_of(refusal: Refusal) -> Ending {
         | Refusal::MalformedPath
         | Refusal::CorsRejected
         | Refusal::CsrfRejected
+        | Refusal::TrustedDocumentRequired
         | Refusal::Forbidden(_) => Ending::Close(CLOSE_FORBIDDEN, "forbidden"),
         Refusal::RateLimited(_) => RATE_LIMITED_CLOSE,
         Refusal::ConnectionLimit => Ending::Close(CLOSE_TOO_MANY, "too many connections"),
@@ -755,6 +757,7 @@ const fn ending_of(refusal: Refusal) -> Ending {
         | Refusal::Propagating
         | Refusal::AuditUnavailable
         | Refusal::BadRequest(_)
+        | Refusal::PersistedQueryNotFound
         | Refusal::MethodNotAllowed
         | Refusal::UnsupportedMediaType
         | Refusal::PayloadTooLarge

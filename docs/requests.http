@@ -472,7 +472,7 @@ Content-Type: application/json
   "variables": { "first": 30, "filter": { "namePrefix": "bill", "kind": "custom" } }
 }
 
-### Load a GraphQL specification over REST: a draft version with its hash, coordinate count and the diff against the active versions (201); the same SDL again returns that version (200). The service iam is reserved (403); a body is limited to 6 MiB (413)
+### Load a GraphQL specification over REST: a draft version with its hash, coordinate count and the diff against the active versions (201); the same SDL again returns that version (200). The services iam and federation are reserved (403); a body is limited to 6 MiB (413)
 POST {{baseUrl}}/api/graphql-specs
 Authorization: Bearer <caller token>
 Content-Type: application/json
@@ -492,7 +492,7 @@ Content-Type: application/json
   "variables": { "input": { "service": "billing", "sdl": "type Query { invoices: [String!]! }" } }
 }
 
-### Load an OpenAPI specification over REST: a draft version with its hash, operation count and the diff against the active versions (201); the same document again returns that version (200). The document is JSON text of at most 5 MiB with internal references only; a violation carries the JSON pointer of the fault (422). The service iam is reserved (403); a body is limited to 6 MiB (413)
+### Load an OpenAPI specification over REST: a draft version with its hash, operation count and the diff against the active versions (201); the same document again returns that version (200). The document is JSON text of at most 5 MiB with internal references only; a violation carries the JSON pointer of the fault (422). The services iam and federation are reserved (403); a body is limited to 6 MiB (413)
 POST {{baseUrl}}/api/openapi-specs
 Authorization: Bearer <caller token>
 Content-Type: application/json
@@ -911,6 +911,122 @@ Content-Type: application/json
   "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1 } }
 }
 
+### Register a trusted document over REST: 201 with the stored document, 200 when the hash is registered already; the hash is the lower-case hexadecimal sha256 of the document; needs iam:trusted-document:write (403 otherwise); 422 naming document for a document that is not executable or exceeds 65,536 bytes, depth 15 or 500 coordinates, or naming hash for a hash that is not its sha256; 409 for a new document beyond 10,000; 401 without a valid bearer token
+PUT {{baseUrl}}/api/trusted-documents/2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "document": "query Me { me { id } }",
+  "clientName": "web-app"
+}
+
+### Register a trusted document over GraphQL: the same data as the REST operation; the error codes CONFLICT, VALIDATION_FAILED, FORBIDDEN and UNAUTHENTICATED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RegisterTrustedDocumentInput!) { registerTrustedDocument(input: $input) { hash clientName document createdBy createdAt } }",
+  "variables": { "input": { "hash": "2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab", "clientName": "web-app", "document": "query Me { me { id } }" } }
+}
+
+### List trusted documents over REST: a page of 1 to 100 trusted documents in the order of their hashes with the nextCursor of the next page; needs iam:trusted-document:read
+GET {{baseUrl}}/api/trusted-documents?limit=30
+Authorization: Bearer <caller token>
+
+### List trusted documents over GraphQL: the same page; pass the nextCursor as after for the next page
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String) { trustedDocuments(first: $first, after: $after) { items { hash clientName createdBy createdAt } nextCursor } }",
+  "variables": { "first": 30 }
+}
+
+### Remove a trusted document over REST: 200 with the hash and an audit record that names it; 404 for an unknown hash; needs iam:trusted-document:write
+DELETE {{baseUrl}}/api/trusted-documents/2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab
+Authorization: Bearer <caller token>
+
+### Remove a trusted document over GraphQL: the hash; the error codes NOT_FOUND, VALIDATION_FAILED and FORBIDDEN
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RemoveTrustedDocumentInput!) { removeTrustedDocument(input: $input) { hash } }",
+  "variables": { "input": { "hash": "2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab" } }
+}
+
+### Register a subgraph over REST: 200 with the stored registration and an audit record that names the service; when the service has an active GraphQL version the supergraph of every registered service is composed again in the same change; 422 /problems/supergraph-composition-failed with the broken rules in errors when the subgraphs do not compose (nothing changes), 422 naming routingUrl for a URL that is not http or https with a host; needs iam:subgraph:write (403 otherwise); 401 without a valid bearer token
+PUT {{baseUrl}}/api/subgraphs/stub
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "routingUrl": "http://federation-stub:4001/graphql"
+}
+
+### Register a subgraph over GraphQL: the same data as the REST operation; the error codes VALIDATION_FAILED (with extensions.errors for a composition), FORBIDDEN and UNAUTHENTICATED
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RegisterSubgraphInput!) { registerSubgraph(input: $input) { service routingUrl createdAt updatedAt } }",
+  "variables": { "input": { "service": "stub", "routingUrl": "http://federation-stub:4001/graphql" } }
+}
+
+### Bind a subgraph to a gateway upstream over REST: upstreamId names a stored upstream that serves the catalogue service of the subgraph and path the absolute path at which it serves it (/graphql when absent); the answer carries both, an unbound registration answers null for both; a change of the binding takes the next policy version and the supergraph manifest of that version carries the binding of the graph; 422 naming upstreamId for an unknown upstream or one of another service, 422 naming path for a path that is not absolute or comes without upstreamId; 409 when the upstream is deleted meanwhile
+PUT {{baseUrl}}/api/subgraphs/stub
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "routingUrl": "http://federation-stub:4001/graphql",
+  "upstreamId": "<upstream id>",
+  "path": "/graphql"
+}
+
+### Bind a subgraph to a gateway upstream over GraphQL: the same data as the REST operation
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RegisterSubgraphInput!) { registerSubgraph(input: $input) { service routingUrl upstreamId path createdAt updatedAt } }",
+  "variables": { "input": { "service": "stub", "routingUrl": "http://federation-stub:4001/graphql", "upstreamId": "<upstream id>", "path": "/graphql" } }
+}
+
+### List subgraphs over REST: a page of 1 to 100 registrations in the order of their services with the nextCursor of the next page; needs iam:subgraph:read
+GET {{baseUrl}}/api/subgraphs?limit=30
+Authorization: Bearer <caller token>
+
+### List subgraphs over GraphQL: the same page; pass the nextCursor as after for the next page
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "query ($first: Int, $after: String) { subgraphs(first: $first, after: $after) { items { service routingUrl createdAt updatedAt } nextCursor } }",
+  "variables": { "first": 30 }
+}
+
+### Remove a subgraph over REST: 200 with the service and an audit record that names it; the supergraph is composed again without it; 404 for a service without a registration; needs iam:subgraph:write
+DELETE {{baseUrl}}/api/subgraphs/stub
+Authorization: Bearer <caller token>
+
+### Remove a subgraph over GraphQL: the service; the error codes NOT_FOUND, VALIDATION_FAILED and FORBIDDEN
+POST {{baseUrl}}/api/graphql
+Authorization: Bearer <caller token>
+Content-Type: application/json
+
+{
+  "query": "mutation ($input: RemoveSubgraphInput!) { removeSubgraph(input: $input) { service } }",
+  "variables": { "input": { "service": "stub" } }
+}
+
 ### Create an upstream over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{catalogService} or iam:route:* (403 otherwise); 409 for a duplicate name or an upstream of the service iam (system-entry, audited); 422 for invalid fields; forwardCredentials defaults to false, connectTimeoutMs to 250, responseTimeoutMs to 10000, concurrencyLimit to 256, retryBudgetPercent to 10 and outlierConsecutiveErrors to 5
 POST {{baseUrl}}/api/upstreams
 Authorization: Bearer <caller token>
@@ -985,7 +1101,7 @@ Content-Type: application/json
   "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1, "port": 9090, "protocol": "http1" } }
 }
 
-### Delete an upstream over REST: 204 with the final ETag and Iam-Policy-Version, and a tombstone state record; 409 while a route references the upstream (referenced-by-route) and for a system upstream (system-entry); 428 without If-Match; 412 for a stale If-Match; 404 for an unknown or deleted id
+### Delete an upstream over REST: 204 with the final ETag and Iam-Policy-Version, and a tombstone state record; 409 while a route references the upstream (referenced-by-route), while subgraph registrations are bound to it (bound-to-subgraph, naming them) and for a system upstream (system-entry); 428 without If-Match; 412 for a stale If-Match; 404 for an unknown or deleted id
 DELETE {{baseUrl}}/api/upstreams/01a1c6b5-cb86-7134-868a-7608036facfe
 Authorization: Bearer <caller token>
 If-Match: "1"
@@ -1000,7 +1116,7 @@ Content-Type: application/json
   "variables": { "input": { "id": "01a1c6b5-cb86-7134-868a-7608036facfe", "expectedVersion": 1 } }
 }
 
-### Create a route over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{service} or iam:route:* (403 otherwise) and iam:route:anonymous for an anonymous or audit-only route (403 otherwise, audited); the service must equal the catalogService of the upstream (422); 409 for a route that overlaps another route of its host, for a candidate route table that the gateway could not build (route-table-conflict) and for a route of the service iam (system-entry, audited); 422 for an unknown upstream or rate policy, an invalid pattern or an origin that is not an exact https origin; the flags default to false, enforcement to enforce, bodyLimitBytes to 65536 on a GraphQL route and 1048576 otherwise, requestTimeoutMs to 30000, idleTimeoutMs to 60000 and retryPolicy to none
+### Create a route over REST: 201 with Location, ETag and Iam-Policy-Version; the caller needs iam:route:{service} or iam:route:* (403 otherwise) and iam:route:anonymous for an anonymous or audit-only route (403 otherwise, audited); the service must equal the catalogService of the upstream (422); 409 for a route that overlaps another route of its host, for a candidate route table that the gateway could not build (route-table-conflict) and for a route of the service iam (system-entry, audited); 422 for an unknown upstream or rate policy, an invalid pattern or an origin that is not an exact https origin; the flag federated needs graphql and the reserved service federation (422 naming federated or service); the flag trustedDocumentsOnly needs federated (422 naming trustedDocumentsOnly); the flags default to false, enforcement to enforce, bodyLimitBytes to 65536 on a GraphQL route and 1048576 otherwise, requestTimeoutMs to 30000, idleTimeoutMs to 60000 and retryPolicy to none
 POST {{baseUrl}}/api/routes
 Authorization: Bearer <caller token>
 Idempotency-Key: create-orders-route
@@ -1027,7 +1143,7 @@ Authorization: Bearer <caller token>
 Content-Type: application/json
 
 {
-  "query": "mutation ($input: CreateRouteInput!) { createRoute(input: $input) { id host methods pathPattern service upstreamId graphql streaming anonymous enforcement bodyLimitBytes requestTimeoutMs idleTimeoutMs retryPolicy ratePolicyIds cors { origins methods headers allowCredentials maxAgeSeconds } system version createdAt updatedAt propagation { status policyVersion } } }",
+  "query": "mutation ($input: CreateRouteInput!) { createRoute(input: $input) { id host methods pathPattern service upstreamId graphql streaming federated trustedDocumentsOnly anonymous enforcement bodyLimitBytes requestTimeoutMs idleTimeoutMs retryPolicy ratePolicyIds cors { origins methods headers allowCredentials maxAgeSeconds } system version createdAt updatedAt propagation { status policyVersion } } }",
   "variables": { "input": { "host": "app.example.test", "methods": ["GET"], "pathPattern": "/api/orders/{id}", "service": "core", "upstreamId": "01a1c6b5-cb86-7134-868a-7608036facfe", "idempotencyKey": "create-orders-route-gql" } }
 }
 

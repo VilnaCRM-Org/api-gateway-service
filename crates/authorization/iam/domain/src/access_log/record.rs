@@ -29,8 +29,12 @@ pub struct AccessRecord {
     pub route_template: Option<String>,
     /// The status of the answer.
     pub status: u16,
-    /// The registered name of the upstream, when the request had one.
+    /// The registered name of the upstream, when the request had one: for a federated operation
+    /// that bypassed the router, the subgraph's bound upstream that answered it.
     pub upstream: Option<String>,
+    /// The subgraph whose operation went straight to `upstream` instead of the router (Story 8.6
+    /// of issue #27); absent for every other request.
+    pub subgraph: Option<String>,
     /// Microseconds from the receipt of the request to the end of the response.
     pub latency_us: u64,
     /// The bytes of the request body that were announced.

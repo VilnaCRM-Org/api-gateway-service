@@ -42,16 +42,20 @@ impl Command for LoadGraphQlSpecCommand {
 
 /// The service of a specification that `actor` may load.
 ///
-/// The specifications of the reserved service `iam` come from the startup registration only.
+/// The specifications of the reserved service `iam` come from the startup registration only, and
+/// the reserved service `federation` of the federated routes holds no specification (ADR 0034).
 ///
 /// # Errors
 ///
 /// [`IamError::Invalid`] with a violation of `service` for an invalid name and
-/// [`IamError::Forbidden`] for `iam` loaded by any actor other than `system:startup`.
+/// [`IamError::Forbidden`] for `iam` loaded by any actor other than `system:startup` and for
+/// `federation` loaded by any actor.
 pub(crate) fn loadable_service(name: &str, actor: &ActorRef) -> Result<ServiceName, IamError> {
     let service = ServiceName::new(name)
         .map_err(|error| IamError::invalid_property("service", &error.to_string(), "format"))?;
-    if service.is_iam() && *actor != ActorRef::System(SystemComponent::Startup) {
+    if service.is_federation()
+        || (service.is_iam() && *actor != ActorRef::System(SystemComponent::Startup))
+    {
         return Err(IamError::Forbidden);
     }
     Ok(service)

@@ -28,6 +28,20 @@ pub enum InvalidStateRecord {
     /// The state cannot be written in its canonical form.
     #[error("The state cannot be encoded.")]
     Encoding,
+    /// The content of a content-addressed chunk does not hash to the address its key carries.
+    #[error("The content of a chunk does not match its address.")]
+    ChunkDigest,
+    /// The document of a trusted-document record does not hash to the hash its key carries.
+    #[error("The document of a trusted-document record does not match its hash.")]
+    TrustedDocumentDigest,
+    /// The supergraph that the chunks of a supergraph manifest hold does not hash to the hash the
+    /// manifest carries.
+    #[error("The supergraph of the policy state does not match its hash.")]
+    SupergraphDigest,
+    /// The supergraph that the chunks of a supergraph manifest hold is larger than a supergraph may
+    /// be.
+    #[error("The supergraph of the policy state is larger than a supergraph may be.")]
+    SupergraphTooLarge,
     /// One catalogue entry is larger than a chunk can hold.
     #[error("A catalogue entry is larger than a chunk of the policy state.")]
     EntryTooLarge,

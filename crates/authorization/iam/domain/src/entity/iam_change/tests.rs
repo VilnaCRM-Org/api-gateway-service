@@ -230,6 +230,26 @@ fn a_change_can_expect_the_policy_version_its_check_was_decided_against() {
 }
 
 #[test]
+fn a_change_runs_an_appended_statement_after_its_own() {
+    let change = IamChange::new(parts(DecisionEffect::Affected)).unwrap();
+    let before = change.parts().statements.clone();
+
+    let appended = change.with_statement(ChangeStatement::ExpectPolicyVersion(
+        PolicyVersion::new(9).unwrap(),
+    ));
+
+    let statements = &appended.parts().statements;
+    assert_eq!(statements.get(..before.len()), Some(before.as_slice()));
+    assert_eq!(
+        statements.last(),
+        Some(&ChangeStatement::ExpectPolicyVersion(
+            PolicyVersion::new(9).unwrap()
+        ))
+    );
+    assert_eq!(statements.len(), before.len() + 1);
+}
+
+#[test]
 fn a_change_can_expect_the_basis_its_check_was_decided_on() {
     use std::collections::BTreeMap;
 

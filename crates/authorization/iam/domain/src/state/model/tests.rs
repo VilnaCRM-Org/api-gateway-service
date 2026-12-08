@@ -1,6 +1,8 @@
 use shared_domain::Uuid;
 
 use super::*;
+use crate::value_object::actor_ref::{ActorRef, SystemComponent};
+use crate::value_object::content_hash::ContentHash;
 
 fn role_id(last: u8) -> RoleId {
     RoleId::from_uuid(
@@ -497,4 +499,128 @@ fn the_test_codec_names_the_revocation_states() {
         "user cutoff 5000000"
     );
     assert_eq!(TextCodec.encode(&global).unwrap(), "global cutoff 7");
+}
+
+#[test]
+fn an_openapi_manifest_and_chunk_belong_to_their_service_and_document_only() {
+    let service = ServiceName::new("core").unwrap();
+    let other = ServiceName::new("billing").unwrap();
+    let document = ChunkId::new("0a0b").unwrap();
+    let other_document = ChunkId::new("0c0d").unwrap();
+    let chunk_id = ChunkId::new("00ff").unwrap();
+    let manifest = PolicyState::OpenApiManifest(OpenApiDocumentManifest {
+        service: service.clone(),
+        document: document.clone(),
+        chunks: vec![chunk_id.clone()],
+    });
+    let chunk = PolicyState::OpenApiChunk(OpenApiDocumentChunk {
+        service: service.clone(),
+        document: document.clone(),
+        text: "{}".to_owned(),
+    });
+    let chunk_key = |service: &ServiceName, document: &ChunkId| StateKey::OpenApiChunk {
+        service: service.clone(),
+        document: document.clone(),
+        chunk: chunk_id.clone(),
+    };
+
+    assert!(manifest.belongs_to(&StateKey::OpenApiManifest(service.clone())));
+    assert!(!manifest.belongs_to(&StateKey::OpenApiManifest(other.clone())));
+    assert!(!manifest.belongs_to(&StateKey::CatalogueManifest(service.clone())));
+    assert!(chunk.belongs_to(&chunk_key(&service, &document)));
+    assert!(!chunk.belongs_to(&chunk_key(&other, &document)));
+    assert!(!chunk.belongs_to(&chunk_key(&service, &other_document)));
+    assert!(!chunk.belongs_to(&StateKey::OpenApiManifest(service)));
+}
+
+#[test]
+fn the_test_codec_names_an_openapi_manifest_by_its_document() {
+    use crate::port::state_record_codec::StateRecordCodec as _;
+    use crate::state::fakes::TextCodec;
+
+    let manifest = PolicyState::OpenApiManifest(OpenApiDocumentManifest {
+        service: ServiceName::new("core").unwrap(),
+        document: ChunkId::new("0a0b").unwrap(),
+        chunks: vec![ChunkId::new("00ff").unwrap()],
+    });
+
+    let text = TextCodec.encode(&manifest).unwrap();
+
+    assert!(text.starts_with("openapi manifest 0a0b "), "{text}");
+    assert!(text.contains("00ff"), "{text}");
+}
+
+/// A hasher whose 32 bytes all repeat the first byte of the content, so a test names the hash of
+/// a document without sha256.
+#[derive(Debug)]
+struct FirstByteHasher;
+
+impl ContentHasher for FirstByteHasher {
+    fn hash(&self, content: &[u8]) -> ContentHash {
+        ContentHash::new(&[content.first().copied().unwrap_or_default(); 32]).unwrap()
+    }
+}
+
+/// The trusted document `{ me { id } }`, whose first byte is `{` (0x7b).
+fn trusted_parts() -> TrustedDocumentParts {
+    TrustedDocumentParts {
+        hash: DocumentHash::new(&"7b".repeat(32)).unwrap(),
+        client_name: ClientName::new("web").unwrap(),
+        document: "{ me { id } }".to_owned(),
+        created_by: ActorRef::System(SystemComponent::Startup),
+        created_at: std::time::SystemTime::UNIX_EPOCH,
+    }
+}
+
+#[test]
+fn the_state_of_a_trusted_document_keeps_its_hash_client_and_text() {
+    let state = TrustedDocumentState::of(&trusted_parts());
+
+    assert_eq!(state.hash.as_str(), "7b".repeat(32));
+    assert_eq!(state.client_name.as_str(), "web");
+    assert_eq!(&*state.document, "{ me { id } }");
+}
+
+#[test]
+fn a_trusted_document_is_verified_against_the_hash_it_carries() {
+    let state = TrustedDocumentState::of(&trusted_parts());
+    let tampered = TrustedDocumentState {
+        document: Arc::from("query { me { id } }"),
+        ..state.clone()
+    };
+
+    assert_eq!(state.verify(&FirstByteHasher), Ok(()));
+    assert_eq!(
+        tampered.verify(&FirstByteHasher),
+        Err(InvalidStateRecord::TrustedDocumentDigest)
+    );
+}
+
+#[test]
+fn a_trusted_document_belongs_to_the_key_of_its_hash_only() {
+    let state = PolicyState::TrustedDocument(TrustedDocumentState::of(&trusted_parts()));
+    let own = StateKey::TrustedDocument(DocumentHash::new(&"7b".repeat(32)).unwrap());
+    let other = StateKey::TrustedDocument(DocumentHash::new(&"7c".repeat(32)).unwrap());
+
+    assert!(state.belongs_to(&own));
+    assert!(!state.belongs_to(&other));
+    assert!(!state.belongs_to(&StateKey::Head));
+    assert!(StateRecord::new(own, Some(state.clone())).is_ok());
+    assert_eq!(
+        StateRecord::new(other, Some(state)),
+        Err(InvalidStateRecord::Field { field: "state" })
+    );
+}
+
+#[test]
+fn the_test_codec_names_a_trusted_document() {
+    use crate::port::state_record_codec::StateRecordCodec as _;
+    use crate::state::fakes::TextCodec;
+
+    let state = PolicyState::TrustedDocument(TrustedDocumentState::of(&trusted_parts()));
+
+    assert_eq!(
+        TextCodec.encode(&state).unwrap(),
+        "trusted document web { me { id } }"
+    );
 }

@@ -1,0 +1,81 @@
+# The configuration of the Hive Router sidecar of every gateway pod (ADR 0034, Story 9.1 of issue #27). The key
+# router.config.yaml is deploy/federation-router/router.config.yaml unchanged, byte for byte (no check enforces it
+# yet: change both files together and compare them as docs/operations.md shows), so compose and the cluster run one
+# router configuration: loopback 127.0.0.1:4000, the supergraph file that the gateway writes to the shared volume
+# `supergraph`, header propagation by name and the pool of subgraph connections. The comments inside name compose; in the
+# cluster the router shares the pod's network namespace instead. gateway-deployment.yaml mounts the key with subPath
+# as /app/router.config.yaml, so a change reaches the pods with the next rollout, not live.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: federation-router
+  namespace: iam
+  labels:
+    app.kubernetes.io/name: federation-router
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/part-of: iam-gateway
+data:
+  router.config.yaml: |
+    # The configuration of the Hive Router sidecar of a gateway (ADR 0034, Story 5.5 of issue #27; the keys were checked
+    # against the pinned router in docs/spikes/27-federation-router.md). The compose service `federation-router` mounts it
+    # read-only as /app/router.config.yaml, the file the router reads from its working directory.
+    supergraph:
+      # The supergraph the gateway applied, written by the gateway to GATEWAY_SUPERGRAPH_FILE on the volume it shares
+      # with the router (a temporary file renamed over this one). The router polls the file, so a new supergraph is
+      # served within one interval without a restart; an invalid or deleted file keeps the last good supergraph.
+      source: file
+      path: /supergraph/supergraph.graphql
+      poll_interval: 1s
+    http:
+      # Loopback only: the router shares the network namespace of its gateway (`network_mode: service:iam-gateway`), so
+      # only that gateway reaches it, at GATEWAY_ROUTER_URL http://127.0.0.1:4000.
+      host: 127.0.0.1
+      port: 4000
+      # One worker per CPU of the container's limit, not per CPU of the host.
+      workers: container
+    traffic_shaping:
+      # The router's calls to the subgraphs (Story 9.3 of issue #27). Every key below was checked against the source of
+      # the pinned router (hive-router/v0.3.25, bin/router/src/config/traffic_shaping.rs), which refuses unknown keys.
+      # One HTTP client and one connection pool shared by every worker, so a subgraph sees the fewest connections.
+      http_client_mode: shared
+      # At most 100 requests in flight to one subgraph host (the router's default, stated here); more wait for a slot.
+      max_connections_per_host: 100
+      router:
+        # Above the 90 s idle timeout of the gateway's pooled connections to the router (the default of its HTTP client):
+        # the side that closes an idle connection must be the gateway, because the router's default of 5 s closed idle
+        # connections that the client then reused.
+        keep_alive: 120s
+      all:
+        # The bound of one subgraph request; the gateway's route timeout (30 s by default) bounds the whole request.
+        request_timeout: 10s
+        # A pooled subgraph connection idle for 50 s is closed. A subgraph server must keep idle connections open
+        # longer, or the router may reuse one the server just closed (docs/federation-for-service-teams.md).
+        pool_idle_timeout: 50s
+        # TCP keepalive probes on a subgraph connection idle for 30 s, so a vanished subgraph pod is noticed in about
+        # 2 minutes.
+        tcp_keepalive: 30s
+        # A busy connection never goes idle, so it is retired after about 5 minutes: the pool then spreads over subgraph
+        # pods added since, and reaches a pod of the router's zone once one is ready (`trafficDistribution: PreferClose`
+        # on the subgraph's Service picks the endpoint per connection).
+        max_connection_age: 5m
+        # HTTP/1.1 with keep-alive to every subgraph: a subgraph registration declares no protocol, so no subgraph is
+        # known to speak h2c. A subgraph that does is switched by name, never globally:
+        # `traffic_shaping.subgraphs.<subgraph name>.allow_only_http2: true` (docs/operations.md).
+        allow_only_http2: false
+    headers:
+      all:
+        request:
+          # The router forwards no header that a rule does not name: the caller's credentials, which the gateway passes
+          # on only to an upstream with `forwardCredentials`, the request id and the principal headers the gateway set.
+          - propagate:
+              named: authorization
+          - propagate:
+              named: x-request-id
+          - propagate:
+              named: x-iam-subject
+          - propagate:
+              named: x-iam-subject-kind
+          - propagate:
+              named: x-iam-session
+          - propagate:
+              named: x-iam-policy-version

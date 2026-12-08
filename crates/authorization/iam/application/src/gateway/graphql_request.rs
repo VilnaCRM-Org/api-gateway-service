@@ -14,14 +14,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use iam_domain::{
-    AnalyzedDocument, DecisionReason, DocumentCache, DocumentKey, GraphQlTarget, ServiceCatalog,
+    AnalyzedDocument, DecisionReason, DocumentCache, DocumentKey, GraphQlTarget, GraphQlTypeGraph,
+    ServiceCatalog, ServiceName,
 };
 use tokio::time::Instant;
 
+use super::snapshot_reads::FederatedTypeGraph;
+use crate::graphql::document_analyzer::selects_subscription;
 use crate::required_key_resolver::{analyze_versions, refusal_reason};
 
 /// The size above which a document is parsed on the blocking pool: 8 KB.
 pub const BLOCKING_THRESHOLD_BYTES: usize = 8 * 1024;
+
+/// The root type of the subscriptions of a supergraph, whatever a subgraph calls it.
+const SUBSCRIPTION_ROOT: &str = "Subscription";
 
 /// The most operations of one batch.
 pub const MAX_BATCH_OPERATIONS: usize = 10;
@@ -152,6 +158,87 @@ pub trait ParseObserver: std::fmt::Debug + Send + Sync {
     fn parsed(&self, site: ParseSite, bytes: usize);
 }
 
+/// The type graphs a document is analysed against, with the service and the epoch its analysis is
+/// cached under.
+#[derive(Debug, Clone)]
+pub(crate) enum AnalysisSchema {
+    /// The active GraphQL versions of the catalogue of a service.
+    Catalog(ServiceCatalog),
+    /// The supergraph of a federated route (ADR 0034): the route's service and the graph of the
+    /// snapshot's supergraph, whose hash keys the analyses (Story 5.4 of issue #27).
+    Supergraph {
+        /// The catalogue service of the federated route.
+        service: ServiceName,
+        /// The federated type graph of the snapshot's supergraph.
+        graph: Arc<FederatedTypeGraph>,
+    },
+}
+
+impl AnalysisSchema {
+    const fn service(&self) -> &ServiceName {
+        match self {
+            Self::Catalog(catalog) => catalog.service(),
+            Self::Supergraph { service, .. } => service,
+        }
+    }
+
+    /// The cache key of `operation`: under the catalogue's epoch, or under the hash of the
+    /// supergraph, which alone makes the federated type graph.
+    fn key(&self, operation: &GraphQlOperation) -> DocumentKey {
+        let name = operation.operation_name.as_deref();
+        match self {
+            Self::Catalog(catalog) => {
+                DocumentKey::in_epoch(&operation.document, name, &catalog.epoch())
+            }
+            Self::Supergraph { graph, .. } => {
+                DocumentKey::in_supergraph(&operation.document, name, graph.hash())
+            }
+        }
+    }
+
+    /// Whether the documents may be served on the route: a federated route serves no
+    /// subscription (Story 5.4 of issue #27), because a federated operation is forwarded to the
+    /// router as one request and opens no stream that the gateway could decide again after a
+    /// revocation, as the subscriptions of a GraphQL route are (Story 11.3).
+    fn serves(&self, document: &AnalyzedDocument) -> bool {
+        match self {
+            Self::Catalog(_) => true,
+            Self::Supergraph { .. } => !document
+                .coordinates()
+                .iter()
+                .any(|(coordinate, _flags)| coordinate.type_name().as_str() == SUBSCRIPTION_ROOT),
+        }
+    }
+
+    /// The reason a document that no graph accepts, or that selects nothing to authorize, is
+    /// refused for. On a federated route any subscription that parses and is the operation the
+    /// request runs is an unknown operation, as one the supergraph defines is ([`Self::serves`]):
+    /// also one the supergraph has no subscription root for, one that selects only `__typename`,
+    /// and one past a document limit, whose refusal would otherwise answer `permission_missing`
+    /// (QA-5 of issue #27). Every other refusal stands, so text that does not parse, nests past
+    /// the parser bound or names no single operation stays malformed or over a limit.
+    fn refusal(&self, target: &GraphQlTarget, reason: DecisionReason) -> DecisionReason {
+        match self {
+            Self::Supergraph { .. }
+                if matches!(
+                    reason,
+                    DecisionReason::MalformedOperation | DecisionReason::LimitsExceeded
+                ) && selects_subscription(target.document(), target.operation_name()) =>
+            {
+                DecisionReason::UnknownOperation
+            }
+            Self::Catalog(_) | Self::Supergraph { .. } => reason,
+        }
+    }
+
+    fn graphs(&self) -> &[GraphQlTypeGraph] {
+        match self {
+            Self::Catalog(catalog) => catalog.type_graphs(),
+            Self::Supergraph { graph, .. } => std::slice::from_ref(graph.types()),
+        }
+    }
+}
+
 /// What analysing the operations of a request found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Analysis {
@@ -163,6 +250,17 @@ pub enum Analysis {
     RateLimited,
     /// The analysis could not run to its end.
     Unavailable,
+}
+
+/// Who pays for parsing a document that the cache does not hold.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Charge<'subject> {
+    /// The subject of a request: the parse is charged to its budget and the analysis is cached.
+    Subject(&'subject str),
+    /// The background precompute of the plans of trusted documents (Story 8.2 of issue #27): no
+    /// subject caused it, so no budget is charged, and the analysis bypasses the document cache,
+    /// whose entries stay those of requests; the plan cache keeps what the analysis was for.
+    Background,
 }
 
 /// Analyses the documents of a request, caches the result and bounds the work a subject may cause.
@@ -202,34 +300,67 @@ impl GraphQlRequestAnalyzer {
         subject: &str,
         operations: &[GraphQlOperation],
     ) -> Analysis {
+        self.analyze_in(
+            &AnalysisSchema::Catalog(catalog.clone()),
+            subject,
+            operations,
+        )
+        .await
+    }
+
+    /// Analyses `operations` against the type graphs of `schema` for `subject`, under the same
+    /// cache, parse budget and document limits as [`Self::analyze`].
+    pub(crate) async fn analyze_in(
+        &self,
+        schema: &AnalysisSchema,
+        subject: &str,
+        operations: &[GraphQlOperation],
+    ) -> Analysis {
+        self.analyze_charged(schema, Charge::Subject(subject), operations)
+            .await
+    }
+
+    /// Analyses `operations` against the type graphs of `schema`, with the parses paid as `charge`
+    /// tells.
+    pub(crate) async fn analyze_charged(
+        &self,
+        schema: &AnalysisSchema,
+        charge: Charge<'_>,
+        operations: &[GraphQlOperation],
+    ) -> Analysis {
         if operations.is_empty() {
             return Analysis::Refused(DecisionReason::MalformedOperation);
         }
         let mut merged = AnalyzedDocument::default();
         for operation in operations {
-            match self.analyze_one(catalog, subject, operation).await {
-                Analysis::Analyzed(analyzed) => merged = merge(&merged, &analyzed),
+            match self.analyze_one(schema, charge, operation).await {
+                Analysis::Analyzed(analyzed) => merged = merged.merged(&analyzed),
                 refused
                 @ (Analysis::Refused(_) | Analysis::RateLimited | Analysis::Unavailable) => {
                     return refused;
                 }
             }
         }
+        if !schema.serves(&merged) {
+            return Analysis::Refused(DecisionReason::UnknownOperation);
+        }
         Analysis::Analyzed(merged)
     }
 
     async fn analyze_one(
         &self,
-        catalog: &ServiceCatalog,
-        subject: &str,
+        schema: &AnalysisSchema,
+        charge: Charge<'_>,
         operation: &GraphQlOperation,
     ) -> Analysis {
-        let service = catalog.service();
-        let key = DocumentKey::in_epoch(
-            &operation.document,
-            operation.operation_name.as_deref(),
-            &catalog.epoch(),
-        );
+        let Charge::Subject(subject) = charge else {
+            return self
+                .parsed(schema, operation)
+                .await
+                .map_or_else(std::convert::identity, Analysis::Analyzed);
+        };
+        let service = schema.service();
+        let key = schema.key(operation);
         if let Some(found) = self.cache.get(service, key, &operation.document) {
             self.looked_up(true);
             return Analysis::Analyzed(found);
@@ -238,22 +369,33 @@ impl GraphQlRequestAnalyzer {
         if !self.budget.charge(subject, operation.document.len()) {
             return Analysis::RateLimited;
         }
-        match self.parse(catalog, operation).await {
-            Some(Ok(analyzed)) if usable(&analyzed) => {
+        match self.parsed(schema, operation).await {
+            Ok(analyzed) => {
                 self.cache
                     .insert(service, key, &operation.document, analyzed.clone());
                 Analysis::Analyzed(analyzed)
             }
-            Some(Ok(_empty)) => Analysis::Refused(DecisionReason::MalformedOperation),
-            Some(Err(reason)) => Analysis::Refused(reason),
-            None => Analysis::Unavailable,
+            Err(stopped) => stopped,
+        }
+    }
+
+    /// The analysis of a fresh parse of `operation`, or the answer that stops the request.
+    async fn parsed(
+        &self,
+        schema: &AnalysisSchema,
+        operation: &GraphQlOperation,
+    ) -> Result<AnalyzedDocument, Analysis> {
+        match self.parse(schema, operation).await {
+            Some(Ok(analyzed)) => Ok(analyzed),
+            Some(Err(reason)) => Err(Analysis::Refused(reason)),
+            None => Err(Analysis::Unavailable),
         }
     }
 
     /// Parses the document where its size says; `None` when the blocking task did not finish.
     async fn parse(
         &self,
-        catalog: &ServiceCatalog,
+        schema: &AnalysisSchema,
         operation: &GraphQlOperation,
     ) -> Option<Result<AnalyzedDocument, DecisionReason>> {
         let target =
@@ -262,12 +404,12 @@ impl GraphQlRequestAnalyzer {
         let observer = self.observer.clone();
         if bytes <= BLOCKING_THRESHOLD_BYTES {
             observe(observer.as_ref(), ParseSite::Worker, bytes);
-            return Some(resolve(&target, catalog));
+            return Some(resolve(&target, schema));
         }
-        let catalog = catalog.clone();
+        let schema = schema.clone();
         tokio::task::spawn_blocking(move || {
             observe(observer.as_ref(), ParseSite::BlockingPool, bytes);
-            resolve(&target, &catalog)
+            resolve(&target, &schema)
         })
         .await
         .ok()
@@ -323,27 +465,26 @@ fn usable(analyzed: &AnalyzedDocument) -> bool {
     !analyzed.coordinates().is_empty() || analyzed.introspection()
 }
 
-/// Analyses `target` against every active version of the catalogue and merges what the versions
-/// that accept it found; the reason of the refusal when none accepts it.
+/// Analyses `target` against every graph of `schema` (the active versions of a catalogue, or one
+/// supergraph) and merges what the graphs that accept it found; the reason of the refusal when none
+/// accepts it or what they found is not `usable`.
 fn resolve(
     target: &GraphQlTarget,
-    catalog: &ServiceCatalog,
+    schema: &AnalysisSchema,
 ) -> Result<AnalyzedDocument, DecisionReason> {
-    let (resolved, refusals) = analyze_versions(target, catalog.type_graphs());
+    let (resolved, refusals) = analyze_versions(target, schema.graphs());
     if resolved.is_empty() {
-        return Err(refusal_reason(&refusals));
+        return Err(schema.refusal(target, refusal_reason(&refusals)));
     }
-    Ok(resolved
+    let merged = resolved
         .iter()
         .fold(AnalyzedDocument::default(), |merged, analyzed| {
-            merge(&merged, analyzed)
-        }))
-}
-
-/// The coordinates of both documents and whether either one is an introspection query.
-fn merge(left: &AnalyzedDocument, right: &AnalyzedDocument) -> AnalyzedDocument {
-    let coordinates = left.coordinates().union(right.coordinates());
-    AnalyzedDocument::new(coordinates, left.introspection() || right.introspection())
+            merged.merged(analyzed)
+        });
+    if !usable(&merged) {
+        return Err(schema.refusal(target, DecisionReason::MalformedOperation));
+    }
+    Ok(merged)
 }
 
 #[cfg(test)]

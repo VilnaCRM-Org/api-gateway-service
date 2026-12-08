@@ -44,6 +44,26 @@ pub struct DependencyFailure {
     pub message: String,
 }
 
+/// One broken rule of a supergraph composition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CompositionFailure {
+    /// The rule, such as `KEY_MISMATCH` or `NOT_FEDERATION_V2`.
+    pub code: String,
+    /// Where the rule is broken: a type such as `Role`, a field such as `Project.name`, a graph
+    /// name, `schema` or `supergraph`.
+    pub coordinate: String,
+    /// The subgraphs that break the rule, sorted by name.
+    pub subgraphs: Vec<String>,
+    /// Human-readable explanation.
+    pub message: String,
+}
+
+/// The broken rules of a `/problems/supergraph-composition-failed` problem, in their
+/// deterministic order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct CompositionFailures(pub Vec<CompositionFailure>);
+
 /// An RFC 9457 problem document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Problem {
@@ -65,6 +85,11 @@ pub struct Problem {
     /// Failed probes, for `/problems/dependency-unavailable`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<DependencyFailure>,
+    /// Broken composition rules, for `/problems/supergraph-composition-failed`.
+    // Boxed so that a problem stays small.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Vec<CompositionFailure>)]
+    pub errors: Option<Box<CompositionFailures>>,
 }
 
 impl Problem {
@@ -78,6 +103,7 @@ impl Problem {
             detail: None,
             violations: Vec::new(),
             failures: Vec::new(),
+            errors: None,
         }
     }
 

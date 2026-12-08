@@ -1,11 +1,11 @@
 use std::time::Duration;
 
 use iam_domain::{
-    AnalyzedDocument, CoordinateSet, DocumentCache as _, DocumentKey, GraphQlCoordinate,
-    PermissionFlags, PolicyVersion, ServiceName,
+    AnalyzedDocument, ArgumentUse, CoordinateSet, DocumentCache as _, DocumentKey,
+    GraphQlCoordinate, PendingValidation, PermissionFlags, PolicyVersion, ServiceName,
 };
 
-use super::{DocumentCacheSettings, MokaDocumentCache};
+use super::{COORDINATE_WEIGHT, DocumentCacheSettings, MokaDocumentCache, Stored, weight};
 
 fn cache(capacity_bytes: u64) -> MokaDocumentCache {
     MokaDocumentCache::new(DocumentCacheSettings {
@@ -97,4 +97,27 @@ fn the_cache_holds_no_more_than_its_weight() {
     }
 
     assert!(cache.entry_count() < 50);
+}
+
+#[test]
+fn an_analysis_weighs_its_text_and_each_coordinate_and_pending_validation_record() {
+    let document = "{ orders { id } }";
+    let mut pending = PendingValidation::default();
+    pending.add_use(ArgumentUse {
+        coordinate: GraphQlCoordinate::parse("Query.orders").unwrap(),
+        arguments: Vec::new(),
+    });
+    let plain = Stored {
+        document: document.to_owned(),
+        analyzed: analyzed("Query.orders"),
+    };
+    let validated = Stored {
+        document: document.to_owned(),
+        analyzed: analyzed("Query.orders").with_pending_validation(pending),
+    };
+
+    let one_record = u32::try_from(COORDINATE_WEIGHT).unwrap();
+    let text = u32::try_from(document.len()).unwrap();
+    assert_eq!(weight(&plain), text + one_record);
+    assert_eq!(weight(&validated), text + 2 * one_record);
 }

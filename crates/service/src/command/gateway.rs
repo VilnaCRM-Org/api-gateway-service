@@ -32,13 +32,17 @@ use super::serve::{
     FORCED_EXIT_LIMIT, Shutdown, Signals, log_forced, log_signal, log_stopped, mode, stopped,
 };
 use crate::bootstrap::gateway::decision::{self, DecisionPorts};
+use crate::bootstrap::gateway::docs::{self, DocsCatalog};
 use crate::bootstrap::gateway::drain::{Drain, retire_spread, with_drain};
 use crate::bootstrap::gateway::edge::{Edge, EdgeLimits};
 use crate::bootstrap::gateway::endpoints;
+use crate::bootstrap::gateway::federated_plan_cache::precompute::{self, PlanPrecompute};
 use crate::bootstrap::gateway::graphql_ws::SocketSettings;
 use crate::bootstrap::gateway::listener::{self, ReloadableCertificate, TlsListener};
+use crate::bootstrap::gateway::router_readiness::{ForwarderRouterProbe, RouterReadiness};
 use crate::bootstrap::gateway::shedding::{self, ConnectionSignals};
 use crate::bootstrap::gateway::streams::{PodFence, StreamFence, StreamSettings, Streams};
+use crate::bootstrap::gateway::supergraph_file;
 use crate::bootstrap::gateway::upstream::HyperUpstreamForwarder;
 use crate::bootstrap::gateway::{self, GatewayAdapters, internal, pipeline, policy, probe};
 use crate::bootstrap::{TaskStop, TaskSupervisor};
@@ -215,6 +219,7 @@ struct PublicPorts {
     access_log: Arc<pipeline::PipelineAccessLog>,
     peers: Arc<dyn ReadyPeers>,
     streams: Arc<Streams>,
+    docs: Arc<DocsCatalog>,
 }
 
 /// The routers of the two proxy listeners: with a freshness state they are the request pipeline
@@ -230,6 +235,7 @@ fn proxy_routers(
     policy: &policy::PolicyAdapters,
     clock: &Arc<dyn Clock>,
     ports: PublicPorts,
+    tasks: &mut TaskSupervisor,
 ) -> Result<ProxyRouters, BoxError> {
     let Some(freshness) = policy.freshness.as_ref() else {
         return Ok(ProxyRouters {
@@ -240,7 +246,16 @@ fn proxy_routers(
     let view: Arc<dyn PolicyView> =
         Arc::<iam_infrastructure::ArcSwapPolicySnapshot>::clone(&policy.cell);
     let state = Arc::clone(&freshness.state);
-    let pipeline = pipeline::from_config(config, view, state, clock, ports.forwarder)?;
+    let pipeline = pipeline::from_config(config, Arc::clone(&view), state, clock, ports.forwarder)?;
+    precompute::spawn_precompute(
+        tasks,
+        PlanPrecompute::new(
+            pipeline.federated_authorizer(),
+            config.federated.plan_cache_capacity,
+        ),
+        view,
+        Arc::clone(&policy.versions),
+    );
     let pipeline = pipeline
         .with_read_your_writes(read_your_writes_barrier(config, policy))
         .with_rate_limits(pipeline::gate_from_config(config, ports.peers))
@@ -253,10 +268,25 @@ fn proxy_routers(
     let mesh = pipeline
         .clone()
         .with_service_callers(config.tokens.callers.clone());
+    let pipeline = pipeline.with_docs(ports.docs);
     Ok(ProxyRouters {
         public: pipeline::router(pipeline),
         mesh: pipeline::router(mesh),
     })
+}
+
+/// The prebuilt merged documents of `GATEWAY_DOCS_HOSTS`, with the task that rebuilds them after
+/// every published version (ADR 0033).
+fn docs_catalog(
+    config: &GatewayConfig,
+    policy: &policy::PolicyAdapters,
+    tasks: &mut TaskSupervisor,
+) -> Arc<DocsCatalog> {
+    let catalog = Arc::new(DocsCatalog::new(config.docs_hosts.clone()));
+    let view: Arc<dyn PolicyView> =
+        Arc::<iam_infrastructure::ArcSwapPolicySnapshot>::clone(&policy.cell);
+    docs::spawn_prebuild(tasks, &catalog, view, Arc::clone(&policy.versions));
+    catalog
 }
 
 /// The router of each proxy listener.
@@ -340,8 +370,9 @@ fn decision_router(
 }
 
 /// The router of the probe listener: with a freshness state it serves the three probes of the pod
-/// (Story 9.7), without one only `/ping`.
-fn probe_router(policy: &policy::PolicyAdapters) -> Router {
+/// (Story 9.7), whose startup and readiness also require the `router` sidecar when there is one
+/// (Story 5.7 of issue #27), without one only `/ping`.
+fn probe_router(policy: &policy::PolicyAdapters, router: Option<Arc<RouterReadiness>>) -> Router {
     policy
         .freshness
         .as_ref()
@@ -357,8 +388,23 @@ fn probe_router(policy: &policy::PolicyAdapters) -> Router {
                 Some(readiness) => probes.with_peer_readiness(Arc::clone(&readiness.gate)),
                 None => probes,
             };
-            probe::router_with_probes(Arc::new(probes))
+            probe::router_with_sidecar(Arc::new(probes), router)
         })
+}
+
+/// The readiness of the router sidecar that the probes require, asked through the pooled client of
+/// `forwarder`; `None` when `GATEWAY_ROUTER_URL` names no router (Story 5.7 of issue #27).
+fn sidecar_readiness(
+    config: &GatewayConfig,
+    forwarder: &Arc<HyperUpstreamForwarder>,
+) -> Option<Arc<RouterReadiness>> {
+    config.federated.router_address.map(|_| {
+        let probe = ForwarderRouterProbe::new(
+            Arc::clone(forwarder),
+            config.federated.router_ready_path.clone(),
+        );
+        Arc::new(RouterReadiness::new(Arc::new(probe)))
+    })
 }
 
 /// Starts the scan of the stream registry (Story 11.1): it closes the streams of a pod that
@@ -451,9 +497,12 @@ fn start_servers(
         adapters.endpoints.directory.view(),
         config.endpoints.zone_aware,
         Arc::clone(&adapters.rng),
-    );
+    )
+    .with_router(config.federated.router_address)
+    .with_router_transport(config.federated.router_transport);
     let access_log = adapters.access_log.pipeline_step(&adapters.clock);
     let forwarder = Arc::new(forwarder);
+    let sidecar = sidecar_readiness(config, &forwarder);
     let peers: Arc<dyn ReadyPeers> = Arc::new(EndpointReadyPeers::new(
         adapters.endpoints.directory.view(),
         endpoints::peers_target(config),
@@ -464,11 +513,12 @@ fn start_servers(
         access_log,
         peers,
         streams: Arc::clone(&streams),
+        docs: docs_catalog(config, policy, tasks),
     };
     let ProxyRouters {
         public: public_router,
         mesh: mesh_router,
-    } = proxy_routers(config, policy, &adapters.clock, ports)?;
+    } = proxy_routers(config, policy, &adapters.clock, ports, tasks)?;
     let internal_router = internal_router(config, policy);
     let decision_router = decision_router(config, policy, Arc::clone(&adapters.clock))?;
     let tls = tls_config(config.tls.as_ref(), tasks)?;
@@ -483,7 +533,7 @@ fn start_servers(
     let edge = public_edge(config, adapters);
     let public = start_edge_proxy(sockets.public, tls, public_router, signals, edge)?;
     let internal = spawn_server(sockets.internal, internal_router, stopping.clone());
-    let probe_router = with_drain(probe_router(policy), drain);
+    let probe_router = with_drain(probe_router(policy, sidecar), drain);
     let probe = spawn_probe_server(sockets.probe, probe_router, stopping.clone());
     let decision = spawn_server(sockets.decision, decision_router, stopping.clone());
     Ok(Started {
@@ -591,6 +641,11 @@ async fn gateway(config: &GatewayConfig) -> Result<Shutdown, BoxError> {
     let (stop, stopping) = watch::channel(false);
     let mut tasks = gateway::start_tasks(&adapters, stopping.clone());
     let death = policy::start_policy(&adapters.policy, &mut tasks)?;
+    supergraph_file::spawn_for(
+        &mut tasks,
+        config.supergraph_file.as_deref(),
+        &adapters.policy,
+    );
     let sockets = bind_all(config).await?;
     let bound = sockets.addresses()?;
     let Started { servers, streams } =

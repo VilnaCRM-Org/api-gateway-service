@@ -86,6 +86,21 @@ services:
       GATEWAY_DECISION_LISTEN: 0.0.0.0:9091
       GATEWAY_MESH_LISTEN: 0.0.0.0:8444
       GATEWAY_PROXY_PROTOCOL: 'false'
+      # The docs hosts of the merged OpenAPI document (ADR 0033); empty by default, so /api/docs keeps routing.
+      GATEWAY_DOCS_HOSTS: ${GATEWAY_DOCS_HOSTS:-}
+      # The supergraph file of the router sidecar `federation-router` (ADR 0034, Story 5.5) on the volume both share.
+      GATEWAY_SUPERGRAPH_FILE: /supergraph/supergraph.graphql
+      # The router sidecar, which listens on the loopback of this container's network namespace (ADR 0034, Story 5.5).
+      # An explicitly empty IAM_GATEWAY_ROUTER_URL names no router: federated requests answer 502 and readiness does not
+      # wait for a router (a stack without the sidecar). It is not
+      # GATEWAY_ROUTER_URL itself, because compose interpolates from .env, where that variable is empty for `serve`.
+      GATEWAY_ROUTER_URL: ${IAM_GATEWAY_ROUTER_URL-http://127.0.0.1:4000}
+      # The readiness route of the router, which startup and readiness of the gateway also require (Story 5.7).
+      GATEWAY_ROUTER_READY_PATH: /readiness
+      # The transport of the gateway-to-router hop (Story 9.2): Hive Router has no Unix-domain-socket listener, so the
+      # hop is pooled loopback HTTP/1.1 with at most 32 idle connections per host (`h2c` is the alternative).
+      GATEWAY_ROUTER_POOL_IDLE: '32'
+      GATEWAY_ROUTER_PROTOCOL: http1
       # The gateway smoke load tests (Story 16.6) shorten it so that idle streams end with 1001.
       STREAM_IDLE_TIMEOUT: ${STREAM_IDLE_TIMEOUT:-5m}
       POD_NAME: iam-gateway
@@ -112,10 +127,24 @@ services:
     volumes:
       - ${JWT_PUBLIC_KEYS_HOST_FILE:-./config/jwt/dev-public-keys.pem}:/etc/service/jwt-public-keys.pem:ro
       - ${UPSTREAM_ENDPOINTS_HOST_FILE:-./config/upstream/dev-static-endpoints.json}:/etc/service/upstream-endpoints.json:ro
+      # Read-write: the gateway writes the supergraph it applied for its router (GATEWAY_SUPERGRAPH_FILE).
+      - iam-gateway-supergraph:/supergraph
     ports:
       - '127.0.0.1:${GATEWAY_PORT:-8443}:8443'
+    # Follows readiness by default (Story 5.7 of issue #27): `--probe ready` requests /internal/ready on the probe
+    # listener, which also requires the router sidecar `federation-router` to answer GET /readiness
+    # (GATEWAY_ROUTER_READY_PATH) with 2xx; the router image has no shell, so this check is the gate of both.
+    # IAM_GATEWAY_HEALTHCHECK_PROBE=live requests /ping instead, for a stack that starts no control plane.
     healthcheck:
-      test: ['CMD', '/app/service', 'healthcheck', '--mode', 'gateway'] # exec form: the image has no shell
+      # Exec form: the image has no shell.
+      test:
+        - CMD
+        - /app/service
+        - healthcheck
+        - --mode
+        - gateway
+        - --probe
+        - '${IAM_GATEWAY_HEALTHCHECK_PROBE:-ready}'
       interval: 10s
       timeout: 3s
       retries: 3
@@ -123,6 +152,62 @@ services:
       start_interval: 1s
     restart: unless-stopped
     stop_grace_period: 15s
+
+  # The Hive Router sidecar of `iam-gateway` (ADR 0034, Story 5.5 of issue #27): it joins the gateway's network
+  # namespace and listens on 127.0.0.1:4000 there (deploy/federation-router/router.config.yaml), so only that gateway
+  # reaches it, at GATEWAY_ROUTER_URL; it publishes no port. It reads the supergraph that the gateway writes to the
+  # shared volume and reloads it within its poll interval. Each further gateway service gets its own router service,
+  # volume and init service. The image has no shell or HTTP client, so there is no healthcheck: its readiness is
+  # `GET /readiness` on the loopback, 503 until a supergraph is loaded, and the healthcheck of `iam-gateway` requires
+  # it (Story 5.7). The image is the binary of the pinned upstream release rebuilt on the service's distroless base
+  # (deploy/federation-router/Dockerfile, ADR 0034, Story 5.6).
+  federation-router:
+    <<: *hardening
+    build:
+      context: deploy/federation-router
+    profiles: [gateway]
+    user: '65532:65532'
+    network_mode: service:iam-gateway
+    depends_on:
+      iam-gateway:
+        condition: service_started
+      federation-supergraph-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./deploy/federation-router/router.config.yaml:/app/router.config.yaml:ro
+      - iam-gateway-supergraph:/supergraph:ro
+    cpus: 1
+    mem_limit: 128m
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+  # The router exits when its supergraph file does not exist at start. This one-shot step writes a placeholder that
+  # is not a supergraph unless a file is there already, so the router starts unready (503) and serves the first
+  # supergraph the gateway renames over it. It runs once the gateway has started, because the tmpfs volume lives
+  # only while a container mounts it.
+  federation-supergraph-init:
+    <<: *hardening
+    image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+    profiles: [gateway]
+    user: '65532:65532'
+    network_mode: none
+    depends_on:
+      iam-gateway:
+        condition: service_started
+    command:
+      - python
+      - -c
+      - |
+        import os
+        try:
+            fd = os.open('/supergraph/supergraph.graphql', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            raise SystemExit(0)
+        os.write(fd, b'# placeholder: the gateway has not written a supergraph yet\n')
+        os.close(fd)
+    volumes:
+      - iam-gateway-supergraph:/supergraph
+    restart: 'no'
 
   # The stub streaming upstream of the gateway smoke load tests (Story 16.6, scripts/ci/gateway-load-stub.py): the
   # REST, GraphQL, anonymous, rate-limited, WebSocket and SSE paths that tests/Load/scripts/gateway-proxy.js calls.
@@ -135,6 +220,29 @@ services:
     profiles: [gateway]
     volumes:
       - ./scripts/ci/gateway-load-stub.py:/stub/gateway-load-stub.py:ro
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/health']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 2s
+      start_interval: 1s
+    restart: unless-stopped
+    stop_grace_period: 5s
+
+  # The stub service subgraph of the federated GraphQL proof (issue #27, Story 4.2, scripts/ci/federation-stub.py): a
+  # Federation v2 subgraph with the SDL config/federation/stub-subgraph.graphql (entity `Project`, whose `ownerRole`
+  # references IAM's entity `Role` by `id`), `_service`, `_entities`, `Query.projects` and the call counter
+  # `GET /calls`. Only the `gateway` profile starts it, it publishes no port, and docker-compose.prod.yml does not
+  # know it. The federation router reaches it as `http://federation-stub:8080/graphql`.
+  federation-stub:
+    <<: *hardening
+    image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+    command: ['python', '-u', '/stub/federation-stub.py', '8080', '/stub/stub-subgraph.graphql']
+    profiles: [gateway]
+    volumes:
+      - ./scripts/ci/federation-stub.py:/stub/federation-stub.py:ro
+      - ./config/federation/stub-subgraph.graphql:/stub/stub-subgraph.graphql:ro
     healthcheck:
       test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/health']
       interval: 5s
@@ -372,4 +480,12 @@ services:
 
 volumes:
   db_data:
+  # The supergraph that `iam-gateway` writes for `federation-router`: a tmpfs owned by the non-root user of both
+  # images, at most twice the 8 MiB supergraph limit for the file and its temporary copy. Like the `emptyDir` of a
+  # pod it lives while a container mounts it, and the gateway writes the file again from its snapshot when it starts.
+  iam-gateway-supergraph:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=16m,uid=65532,gid=65532,mode=0755
   localstack_data:

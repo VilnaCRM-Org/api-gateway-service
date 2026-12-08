@@ -94,6 +94,7 @@ fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
     fields.insert("route_template".to_owned(), json!(record.route_template));
     fields.insert("status".to_owned(), json!(record.status));
     fields.insert("upstream".to_owned(), json!(record.upstream));
+    fields.insert("subgraph".to_owned(), json!(record.subgraph));
     fields.insert("latency_us".to_owned(), json!(record.latency_us));
     fields.insert("bytes_in".to_owned(), json!(record.bytes_in));
     fields.insert("bytes_out".to_owned(), json!(record.bytes_out));

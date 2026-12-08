@@ -38,6 +38,7 @@ pub(crate) fn allowed() -> AccessFacts {
             id: Some(decision_id(100)),
             template: "/api/orders/{id}".to_owned(),
             upstream: Some("orders".to_owned()),
+            subgraph: None,
         }),
         verdict: VerdictFacts {
             decision: Decision::Allow,

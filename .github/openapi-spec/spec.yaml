@@ -1249,7 +1249,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: The service `iam` is reserved for IAM's own schema.
+          description: The service `iam` is reserved for IAM's own schema, and the service `federation` of the federated routes holds no schema.
           content:
             application/problem+json:
               schema:
@@ -1451,7 +1451,7 @@ paths:
       tags:
       - iam
       summary: Activates a GraphQL specification.
-      description: 'Makes the draft version active and its fields grantable permissions: the catalogue of the service becomes the union of its active versions, the next policy version is taken and `iam.graphql_permissions.created` is recorded with `createdKeys`, `renamed` and `flagChanges`. An activation that would remove the sensitive or always-audit flag from a key is refused with 409 unless `confirmFlagDowngrade` is `true`, and one that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the keys or the grants. `renames` moves the grants of old keys to new keys before anything is orphaned. A version that is active already returns 200 and changes nothing. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.'
+      description: 'Makes the draft version active and its fields grantable permissions: the catalogue of the service becomes the union of its active versions, the next policy version is taken and `iam.graphql_permissions.created` is recorded with `createdKeys`, `renamed` and `flagChanges`. An activation that would remove the sensitive or always-audit flag from a key is refused with 409 unless `confirmFlagDowngrade` is `true`, and one that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the keys or the grants. `renames` moves the grants of old keys to new keys before anything is orphaned. When the service is registered as a subgraph, the supergraph is composed with the version substituted and stored in the same change; a composition that fails answers 422 `/problems/supergraph-composition-failed` and changes nothing. A version that is active already returns 200 and changes nothing. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.'
       operationId: api_graphql_specs_id_permissions_post
       parameters:
       - name: id
@@ -1558,7 +1558,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 'Validation failed: an invalid rename or idempotency key, or the idempotency key was used for another request.'
+          description: 'Validation failed: an invalid rename or idempotency key, or the idempotency key was used for another request; or the service is registered as a subgraph and the supergraph does not compose with the version (`/problems/supergraph-composition-failed`, whose `errors` name each broken rule, coordinate and subgraph).'
           content:
             application/problem+json:
               schema:
@@ -1576,7 +1576,7 @@ paths:
       tags:
       - iam
       summary: Retires a GraphQL specification.
-      description: 'Retires the active version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the grants. With the confirmation the grants become inactive, `iam.permissions.orphaned` is recorded and a grant stays inactive when its key returns with a later version until an administrator grants it again. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.'
+      description: 'Retires the active version: its fields leave the catalogue of the service unless another active version holds them, the next policy version is taken and `iam.graphql_spec.retired` is recorded. A retirement that would orphan grants is refused with 409 unless `confirmOrphans` is `true`; the problem lists the grants. With the confirmation the grants become inactive, `iam.permissions.orphaned` is recorded and a grant stays inactive when its key returns with a later version until an administrator grants it again. When the service is registered as a subgraph, the supergraph is composed without the version and stored in the same change; a composition that fails answers 422 `/problems/supergraph-composition-failed` and changes nothing. A repeated `Idempotency-Key` with the same body within 24 hours returns the original result.'
       operationId: api_graphql_specs_id_retirement_post
       parameters:
       - name: id
@@ -1672,7 +1672,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 'Validation failed: an invalid idempotency key, or the idempotency key was used for another request.'
+          description: 'Validation failed: an invalid idempotency key, or the idempotency key was used for another request; or the service is registered as a subgraph and the supergraph does not compose without the version (`/problems/supergraph-composition-failed`, whose `errors` name each broken rule, coordinate and subgraph).'
           content:
             application/problem+json:
               schema:
@@ -1862,7 +1862,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: The service `iam` is reserved for IAM's own document.
+          description: The service `iam` is reserved for IAM's own document, and the service `federation` of the federated routes holds no document.
           content:
             application/problem+json:
               schema:
@@ -5684,6 +5684,250 @@ paths:
                 $ref: '#/components/schemas/Problem'
       security:
       - bearerAuth: []
+  /api/subgraphs:
+    get:
+      tags:
+      - iam
+      summary: Retrieves the collection of subgraphs.
+      description: Returns one page of subgraph registrations in the order of their services, with the `nextCursor` of the next page. Needs `iam:subgraph:read`.
+      operationId: api_subgraphs_get
+      parameters:
+      - name: limit
+        in: query
+        description: The largest number of registrations of the page.
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 30
+          maximum: 100
+          minimum: 1
+      - name: after
+        in: query
+        description: The `nextCursor` of the previous page; absent for the first page.
+        required: false
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9]*(-[a-z0-9]+)*$
+      responses:
+        '200':
+          description: One page of subgraph registrations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubgraphPage'
+        '400':
+          description: Invalid query parameter.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Validation failed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/subgraphs/{service}:
+    put:
+      tags:
+      - iam
+      summary: Registers a subgraph.
+      description: Registers the service as a Federation v2 subgraph with the URL the federation router calls for it and, optionally, the gateway upstream that serves it (`upstreamId`, which must serve the catalogue service of the subgraph) and the absolute `path` at which it does (`/graphql` when absent), or replaces the routing URL and the binding of its registration, and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of every registered service is composed again with the registration in place and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. A registration with the same routing URL and binding changes nothing. Needs `iam:subgraph:write`.
+      operationId: api_subgraphs_service_put
+      parameters:
+      - name: service
+        in: path
+        description: 'The registered service: a lower-case service name such as `billing`.'
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterSubgraphRequest'
+        required: true
+      responses:
+        '200':
+          description: The stored registration.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subgraph'
+        '400':
+          description: Invalid input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The policy version changed while the supergraph was composed, or the bound upstream was deleted meanwhile; retry.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: 'Validation failed: the service, the routing URL or the path breaks its rule, the `upstreamId` is not a stored upstream of the service, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+    delete:
+      tags:
+      - iam
+      summary: Removes a subgraph.
+      description: Removes the subgraph registration of the service and records an audit record that names the service. When the service has an active GraphQL version, the supergraph of the other registered services is composed again and stored in the same change, which takes the next policy version; subgraphs that do not compose answer 422 `/problems/supergraph-composition-failed` with the broken rules in `errors` and change nothing. When no registered service keeps an active GraphQL version, the stored supergraph stays. Needs `iam:subgraph:write`.
+      operationId: api_subgraphs_service_delete
+      parameters:
+      - name: service
+        in: path
+        description: 'The registered service: a lower-case service name such as `billing`.'
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The registration was removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedSubgraph'
+        '400':
+          description: Invalid input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: The service has no registration.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The policy version changed while the supergraph was composed; retry.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The service is not a service name, or the subgraphs do not compose (`/problems/supergraph-composition-failed`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
   /api/token-resolutions:
     post:
       tags:
@@ -5741,6 +5985,250 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '422':
           description: Validation failed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/trusted-documents:
+    get:
+      tags:
+      - iam
+      summary: Retrieves the collection of trusted documents.
+      description: Returns one page of trusted documents in the order of their hashes, with the `nextCursor` of the next page. Needs `iam:trusted-document:read`.
+      operationId: api_trusted_documents_get
+      parameters:
+      - name: limit
+        in: query
+        description: The largest number of trusted documents of the page.
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 30
+          maximum: 100
+          minimum: 1
+      - name: after
+        in: query
+        description: The `nextCursor` of the previous page; absent for the first page.
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      responses:
+        '200':
+          description: One page of trusted documents.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustedDocumentPage'
+        '400':
+          description: Invalid query parameter.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Validation failed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+  /api/trusted-documents/{hash}:
+    put:
+      tags:
+      - iam
+      summary: Registers a trusted document.
+      description: 'Registers the GraphQL document under its sha256 `hash` for the client `clientName`, so that a client of a federated route can send the hash instead of the document, and records an audit record that names the hash. The document must be an executable GraphQL document within the limits of the decision API: 65,536 bytes, depth 15 and 500 coordinates. A hash that is registered already answers 200 with the stored document and changes nothing. At most 10,000 documents are registered; a new one beyond answers 409. Needs `iam:trusted-document:write`.'
+      operationId: api_trusted_documents_hash_put
+      parameters:
+      - name: hash
+        in: path
+        description: 'The lower-case hexadecimal sha256 of the document: 64 characters.'
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterTrustedDocumentRequest'
+        required: true
+      responses:
+        '200':
+          description: The hash was registered already; the stored document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustedDocument'
+        '201':
+          description: The document was registered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustedDocument'
+        '400':
+          description: Invalid input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: 10,000 documents are registered already.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: 'Validation failed: the hash, the client name or the document breaks its rule, or the hash is not the sha256 of the document.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          description: Problem response.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - bearerAuth: []
+    delete:
+      tags:
+      - iam
+      summary: Removes a trusted document.
+      description: Removes the trusted document with the hash and records an audit record that names the hash; a client can no longer send the hash instead of the document. Needs `iam:trusted-document:write`.
+      operationId: api_trusted_documents_hash_delete
+      parameters:
+      - name: hash
+        in: path
+        description: 'The lower-case hexadecimal sha256 of the document: 64 characters.'
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The document was removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedTrustedDocument'
+        '400':
+          description: Invalid input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The caller presented no valid bearer token.
+          headers:
+            www-authenticate:
+              schema:
+                type: string
+              description: The `Bearer` challenge.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller's token does not carry the catalogue key of the operation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No document has the hash.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: Request body too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The hash is not 64 lower-case hexadecimal characters.
           content:
             application/problem+json:
               schema:
@@ -6063,7 +6551,7 @@ paths:
       tags:
       - iam
       summary: Deletes an upstream.
-      description: 'Deletes the upstream when `If-Match` holds the current `ETag` and no route references it: it leaves the listings at once, its `upstream/<name>` state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. The caller needs `iam:route:{catalogService}` or `iam:route:*`; a system upstream and one of the `iam` service are refused with 409 `system-entry`, and an upstream that a route references with 409 `referenced-by-route`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.'
+      description: 'Deletes the upstream when `If-Match` holds the current `ETag`, no route references it and no subgraph registration is bound to it: it leaves the listings at once, its `upstream/<name>` state record becomes a tombstone, the next policy version is committed, and `iam.upstream.deleted` and an audit record are written in the same transaction. The caller needs `iam:route:{catalogService}` or `iam:route:*`; a system upstream and one of the `iam` service are refused with 409 `system-entry`, an upstream that a route references with 409 `referenced-by-route`, and an upstream that subgraphs are bound to with 409 `bound-to-subgraph` naming them. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.'
       operationId: api_upstreams_id_delete
       parameters:
       - name: id
@@ -6168,7 +6656,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: A route references the upstream, the upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.
+          description: A route references the upstream, subgraphs are bound to it, the upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.
           content:
             application/problem+json:
               schema:
@@ -6215,7 +6703,7 @@ paths:
       tags:
       - iam
       summary: Updates an upstream.
-      description: Changes the settings named in the body when `If-Match` holds the current `ETag`, increases the version, writes the `upstream/<name>` state record, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change; a system upstream and one of the `iam` service are refused with 409 `system-entry`. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.
+      description: Changes the settings named in the body when `If-Match` holds the current `ETag`, increases the version, writes the `upstream/<name>` state record, takes the next policy version and records `iam.upstream.updated`. The name cannot change. The caller needs `iam:route:{catalogService}` or `iam:route:*` for the service before and after the change; a system upstream and one of the `iam` service are refused with 409 `system-entry`, and a change of the namespace, Service name, port, protocol or catalogue service of an upstream that subgraph registrations are bound to with 409 `bound-to-subgraph` naming them, because the gateway sends those subgraphs' operations to it directly. A repeated `Idempotency-Key` with the same request within 24 hours returns the original result.
       operationId: api_upstreams_id_patch
       parameters:
       - name: id
@@ -6334,7 +6822,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: The upstream is a system upstream or belongs to the `iam` service, or it changed concurrently.
+          description: The upstream is a system upstream or belongs to the `iam` service, the change moves the destination of an upstream that subgraphs are bound to, or it changed concurrently.
           content:
             application/problem+json:
               schema:
@@ -7654,6 +8142,31 @@ components:
             `COMPLETE` when every gateway pod enforces the version, `BOUNDED` when the Sync-Fence bound
             passed with a pod that did not answer.
           example: COMPLETE
+    CompositionFailure:
+      type: object
+      description: One broken rule of a supergraph composition.
+      required:
+      - code
+      - coordinate
+      - subgraphs
+      - message
+      properties:
+        code:
+          type: string
+          description: The rule, such as `KEY_MISMATCH` or `NOT_FEDERATION_V2`.
+        coordinate:
+          type: string
+          description: |-
+            Where the rule is broken: a type such as `Role`, a field such as `Project.name`, a graph
+            name, `schema` or `supergraph`.
+        message:
+          type: string
+          description: Human-readable explanation.
+        subgraphs:
+          type: array
+          items:
+            type: string
+          description: The subgraphs that break the rule, sorted by name.
     CoordinateFlags:
       type: object
       description: The two flags of a coordinate.
@@ -7836,6 +8349,14 @@ components:
         enforcement:
           $ref: '#/components/schemas/RouteEnforcement'
           description: The enforcement mode; `audit` needs `iam:route:anonymous`.
+        federated:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the route is the federated GraphQL endpoint, authorized against the supergraph; it
+            needs `graphql` and the reserved service `federation`; `false` when absent.
+          default: false
         graphql:
           type:
           - boolean
@@ -7894,6 +8415,14 @@ components:
           - boolean
           - 'null'
           description: Whether the route streams its response; `false` when absent.
+          default: false
+        trustedDocumentsOnly:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the federated route accepts only registered trusted documents and refuses an
+            inline document; it needs `federated`; `false` when absent.
           default: false
         upstreamId:
           type: string
@@ -8844,6 +9373,11 @@ components:
           - string
           - 'null'
           description: Explanation specific to this occurrence.
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/CompositionFailure'
+          description: Broken composition rules, for `/problems/supergraph-composition-failed`.
         failures:
           type: array
           items:
@@ -8945,6 +9479,61 @@ components:
           - 'null'
           format: uuid
           description: The `after` value of the next page; absent on the last page.
+    RegisterSubgraphRequest:
+      type: object
+      description: Body of the subgraph registration operation.
+      required:
+      - routingUrl
+      properties:
+        path:
+          type:
+          - string
+          - 'null'
+          description: |-
+            The absolute path at which the upstream serves the subgraph: it starts with `/` and holds
+            no query or fragment, at most 2,048 bytes; `/graphql` when absent. It needs `upstreamId`.
+          example: /graphql
+          maxLength: 2048
+        routingUrl:
+          type: string
+          description: |-
+            The URL the federation router calls for the subgraph: `http` or `https`, with a host,
+            without user information or a fragment, at most 2,048 bytes.
+          example: http://federation-stub:4001/graphql
+          maxLength: 2048
+        upstreamId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: |-
+            The gateway upstream that serves the subgraph, so that the gateway can call it directly; it
+            must be stored and serve the catalogue service of the subgraph. Absent or null leaves the
+            subgraph unbound.
+          example: 0190f2a8-7b3c-7d4e-8f10-1234567890ad
+      additionalProperties: false
+    RegisterTrustedDocumentRequest:
+      type: object
+      description: Body of the trusted-document registration operation.
+      required:
+      - document
+      - clientName
+      properties:
+        clientName:
+          type: string
+          description: 'The client that sends the document: 1 to 64 characters of `a` to `z`, `0` to `9` and `-`.'
+          example: web-app
+          maxLength: 64
+          minLength: 1
+          pattern: ^[a-z0-9-]+$
+        document:
+          type: string
+          description: |-
+            The GraphQL document: an executable document of at most 65,536 bytes, depth 15 and 500
+            coordinates, whose sha256 is the hash of the path.
+          example: query Me { me { id } }
+          maxLength: 65536
+      additionalProperties: false
     RemovedGrant:
       type: object
       description: A removed coordinate that roles grant by its exact key.
@@ -8977,6 +9566,28 @@ components:
           items:
             type: string
           description: The identifiers of the roles that grant it, in order.
+    RemovedSubgraph:
+      type: object
+      description: The result of a subgraph removal.
+      required:
+      - service
+      properties:
+        service:
+          type: string
+          description: The service whose registration was removed.
+          example: stub
+    RemovedTrustedDocument:
+      type: object
+      description: The result of a trusted-document removal.
+      required:
+      - hash
+      properties:
+        hash:
+          type: string
+          description: The hash of the removed document.
+          maxLength: 64
+          minLength: 64
+          pattern: ^[0-9a-f]{64}$
     RestPermission:
       type: object
       description: A REST catalogue entry.
@@ -9268,6 +9879,8 @@ components:
       allOf:
       - $ref: '#/components/schemas/RouteTraffic'
         description: Whether the route serves GraphQL and whether it streams its response.
+      - $ref: '#/components/schemas/RouteFederation'
+        description: Whether the route is the federated GraphQL endpoint.
       - type: object
         required:
         - id
@@ -9530,6 +10143,14 @@ components:
         enforcement:
           $ref: '#/components/schemas/RouteEnforcement'
           description: The enforcement mode; `audit` needs `iam:route:anonymous`.
+        federated:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the route is the federated GraphQL endpoint; it needs `graphql` and the reserved
+            service `federation`; `false` when absent.
+          default: false
         graphql:
           type:
           - boolean
@@ -9583,6 +10204,14 @@ components:
           - 'null'
           description: Whether the route streams its response; `false` when absent.
           default: false
+        trustedDocumentsOnly:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the federated route accepts only registered trusted documents; it needs
+            `federated`; `false` when absent.
+          default: false
         upstreamId:
           type: string
           format: uuid
@@ -9594,6 +10223,21 @@ components:
       enum:
       - enforce
       - audit
+    RouteFederation:
+      type: object
+      description: |-
+        Whether a route is the federated GraphQL endpoint and whether it accepts only trusted
+        documents (ADR 0034).
+      required:
+      - federated
+      - trustedDocumentsOnly
+      properties:
+        federated:
+          type: boolean
+          description: Whether the route is the federated GraphQL endpoint, authorized against the supergraph.
+        trustedDocumentsOnly:
+          type: boolean
+          description: Whether the federated route accepts only registered trusted documents.
     RouteMethod:
       type: string
       description: An HTTP method that a route serves.
@@ -9895,6 +10539,62 @@ components:
           type: string
           description: '`retired`.'
           example: retired
+    Subgraph:
+      type: object
+      description: The registration of a service as a subgraph.
+      required:
+      - service
+      - routingUrl
+      - createdAt
+      - updatedAt
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+          description: When the service was first registered, as an RFC 3339 UTC time.
+          example: 2026-12-05T10:15:30.123456Z
+        path:
+          type:
+          - string
+          - 'null'
+          description: The absolute path at which the upstream serves the subgraph; null for an unbound subgraph.
+          example: /graphql
+        routingUrl:
+          type: string
+          description: The URL the federation router calls for the subgraph.
+          example: http://federation-stub:4001/graphql
+        service:
+          type: string
+          description: The registered service.
+          example: stub
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the routing URL or the binding was last written, as an RFC 3339 UTC time.
+          example: 2026-12-05T10:15:30.123456Z
+        upstreamId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: The gateway upstream that serves the subgraph; null for an unbound subgraph.
+          example: 0190f2a8-7b3c-7d4e-8f10-1234567890ad
+    SubgraphPage:
+      type: object
+      description: One page of subgraph registrations.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Subgraph'
+          description: The registrations of the page, in the order of their services.
+        nextCursor:
+          type:
+          - string
+          - 'null'
+          description: The `after` value of the next page; absent on the last page.
     TokenResolution:
       type: object
       description: |-
@@ -9961,6 +10661,55 @@ components:
           example: eyJhbGciOiJSUzI1NiJ9.e30.c2lnbmF0dXJl
           maxLength: 8192
       additionalProperties: false
+    TrustedDocument:
+      type: object
+      description: A trusted document.
+      required:
+      - hash
+      - clientName
+      - document
+      - createdBy
+      - createdAt
+      properties:
+        clientName:
+          type: string
+          description: The client that sends the document.
+          example: web-app
+        createdAt:
+          type: string
+          format: date-time
+          description: When the document was registered, as an RFC 3339 UTC time.
+          example: 2026-12-05T10:15:30.123456Z
+        createdBy:
+          type: string
+          description: 'Who registered the document: `user:{id}`, `service:{name}` or `system:{component}`.'
+          example: user:0190f2a8-7b3c-7d4e-8f10-1234567890ab
+        document:
+          type: string
+          description: The GraphQL document.
+        hash:
+          type: string
+          description: The lower-case hexadecimal sha256 of the document.
+          example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+          maxLength: 64
+          minLength: 64
+          pattern: ^[0-9a-f]{64}$
+    TrustedDocumentPage:
+      type: object
+      description: One page of trusted documents.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrustedDocument'
+          description: The trusted documents of the page, in the order of their hashes.
+        nextCursor:
+          type:
+          - string
+          - 'null'
+          description: The `after` value of the next page; absent on the last page.
     UpdateRatePolicyRequest:
       type: object
       description: |-
@@ -10066,6 +10815,13 @@ components:
           - $ref: '#/components/schemas/RouteEnforcement'
             description: The enforcement mode; changing it needs `iam:route:anonymous`.
           - type: 'null'
+        federated:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the route is the federated GraphQL endpoint; it needs `graphql` and the reserved
+            service `federation`.
         graphql:
           type:
           - boolean
@@ -10135,6 +10891,13 @@ components:
           - boolean
           - 'null'
           description: Whether the route streams its response.
+        trustedDocumentsOnly:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Whether the federated route accepts only registered trusted documents; it needs
+            `federated`.
         upstreamId:
           type:
           - string

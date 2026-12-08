@@ -28,6 +28,38 @@
 //! - the `concurrencyLimit` of the upstream, which fails fast with 503 `upstream_overloaded` and is
 //!   held until the response body ends.
 //!
+//! What it adds in Story 5.4 of issue #27 (ADR 0034):
+//!
+//! - a request of a federated route goes to the federation router of `GATEWAY_ROUTER_URL` instead
+//!   of the endpoints of its upstream's Service, over pooled keep-alive HTTP/1.1 connections; the
+//!   upstream still supplies the timeouts, the limits and `forwardCredentials`. Without a router
+//!   such a request has no endpoint and is answered 502.
+//!
+//! What it adds in Story 9.2 of issue #27:
+//!
+//! - the hop to the router speaks the protocol of `GATEWAY_ROUTER_PROTOCOL` (`http1`, the default,
+//!   or `h2c`) and its pool keeps at most `GATEWAY_ROUTER_POOL_IDLE` idle connections per host
+//!   (see [`RouterTransport`]); the Hive Router spike found no Unix-domain-socket listener, so
+//!   the hop stays on loopback TCP.
+//!
+//! What it adds in Story 8.8 of issue #27:
+//!
+//! - a request of a federated route asks for `Accept-Encoding: identity` whatever the client
+//!   accepts, so the router spends no CPU on compression and the gateway compresses the response
+//!   once, at the edge.
+//!
+//! What it adds in Story 8.6 of issue #27:
+//!
+//! - a request of a federated route that bypasses the router (an operation that one subgraph
+//!   answers alone) goes to the endpoints of the Service of the upstream that subgraph is bound
+//!   to, over that upstream's protocol, like the request of any other route; it still asks for
+//!   `Accept-Encoding: identity`.
+//!
+//! What it adds in Story 5.7 of issue #27:
+//!
+//! - [`HyperUpstreamForwarder::router_ready`] asks the router for its readiness over the same
+//!   pooled HTTP/1.1 client, for the readiness of the pod.
+//!
 //! What it adds in Story 11.1 (FR-61):
 //!
 //! - [`HyperUpstreamForwarder::forward_upgrade`] sends the WebSocket upgrade of a request that
@@ -40,6 +72,7 @@ use std::borrow::Borrow;
 use std::error::Error as StdError;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -48,10 +81,10 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::CONTENT_LENGTH;
+use axum::http::header::{ACCEPT_ENCODING, CONTENT_LENGTH};
 use axum::http::request::Parts;
 use axum::http::uri::{Authority, Parts as UriParts, PathAndQuery, Scheme};
-use axum::http::{HeaderMap, Method, Uri, Version};
+use axum::http::{HeaderMap, HeaderValue, Method, Uri, Version};
 use axum::response::Response;
 use hyper::body::Incoming;
 use hyper_util::client::legacy::Client;
@@ -60,8 +93,9 @@ use hyper_util::rt::{TokioExecutor, TokioTimer};
 use iam_application::EndpointView;
 use iam_domain::endpoint::selector::{Candidate, DEFAULT_SPILL_THRESHOLD};
 use iam_domain::{
-    Delivery, EndpointSelector, ForwardError, HttpMethod, OutlierRule, RequestBody, RetryCase,
-    RetryRule, Rng, UpstreamEndpoint, UpstreamForwarder, UpstreamProtocol, UpstreamTarget,
+    Delivery, EndpointConditions, EndpointParts, EndpointSelector, ForwardError, HttpMethod,
+    OutlierRule, RequestBody, RetryCase, RetryRule, Rng, UpstreamEndpoint, UpstreamForwarder,
+    UpstreamProtocol, UpstreamTarget,
 };
 use tokio::time::Instant;
 use tower::Service;
@@ -80,6 +114,7 @@ use crate::bootstrap::gateway::streams::StreamHandle;
 mod failure;
 mod observe;
 mod payload;
+mod readiness;
 mod registry;
 mod relay;
 mod shared;
@@ -103,11 +138,38 @@ type UpstreamClient = Client<TimedConnector<HttpConnector>, ReplayBody>;
 /// The response of an endpoint before it is relayed to the caller.
 type Answered = axum::http::Response<Incoming>;
 
+/// The idle connections per host that a pooled client of an upstream keeps: as many as hyper
+/// allows, so that only the router hop is bounded.
+const UNLIMITED_IDLE: usize = usize::MAX;
+
+/// The idle connections per host of the router hop when `GATEWAY_ROUTER_POOL_IDLE` is unset.
+pub const DEFAULT_ROUTER_POOL_IDLE: usize = 32;
+
+/// How the gateway talks to its router sidecar (Story 9.2 of issue #27): the protocol of the
+/// loopback connections and how many idle ones the pool keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouterTransport {
+    /// `GATEWAY_ROUTER_PROTOCOL`: `Http1` (keep-alive) or `H2c` (prior knowledge, multiplexed).
+    pub protocol: UpstreamProtocol,
+    /// `GATEWAY_ROUTER_POOL_IDLE`: the most idle connections per host that the pool keeps.
+    pub pool_idle: usize,
+}
+
+impl Default for RouterTransport {
+    fn default() -> Self {
+        Self {
+            protocol: UpstreamProtocol::Http1,
+            pool_idle: DEFAULT_ROUTER_POOL_IDLE,
+        }
+    }
+}
+
 /// What tells two pooled clients apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ClientKey {
     http2: bool,
     connect_ms: u32,
+    idle: usize,
 }
 
 /// No connection to the endpoint was established within the connect timeout.
@@ -284,6 +346,8 @@ pub struct HyperUpstreamForwarder {
     slots: SharedMap<EndpointKey, EndpointSlot>,
     registry: Arc<Registry>,
     zones: ZoneTally,
+    router: Option<UpstreamEndpoint>,
+    transport: RouterTransport,
 }
 
 /// The request as every attempt sends it, apart from its endpoint and its body.
@@ -323,7 +387,49 @@ impl HyperUpstreamForwarder {
             slots: SharedMap::new(),
             registry: Registry::new(),
             zones: ZoneTally::default(),
+            router: None,
+            transport: RouterTransport::default(),
         }
+    }
+
+    /// The same forwarder that speaks `transport` to the router (Story 9.2 of issue #27); the
+    /// default is pooled HTTP/1.1 with [`DEFAULT_ROUTER_POOL_IDLE`] idle connections.
+    #[must_use]
+    pub const fn with_router_transport(mut self, transport: RouterTransport) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// The same forwarder that sends the requests of federated routes to the router at `address`,
+    /// `GATEWAY_ROUTER_URL`; without one they have no endpoint (Story 5.4 of issue #27).
+    #[must_use]
+    pub fn with_router(mut self, address: Option<SocketAddr>) -> Self {
+        self.router = address.map(|address| {
+            UpstreamEndpoint::new(EndpointParts {
+                address: address.ip().to_string(),
+                port: address.port(),
+                zone: None,
+                pod: None,
+                conditions: EndpointConditions::healthy(),
+            })
+        });
+        self
+    }
+
+    /// Whether the router of `GATEWAY_ROUTER_URL` answers `GET path` with a 2xx status, asked over
+    /// the pooled HTTP/1.1 client of the federated routes; `false` without a router, when the
+    /// request cannot be sent or when any other status comes back (Story 5.7 of issue #27).
+    pub async fn router_ready(&self, path: &PathAndQuery) -> bool {
+        readiness::router_ready(self, path).await
+    }
+
+    /// The endpoints offered to the requests of `target`: the router for a federated route that
+    /// does not bypass it, the endpoints of the upstream's Service for any other.
+    fn offered(&self, target: &UpstreamTarget) -> Vec<UpstreamEndpoint> {
+        if target.via_router() {
+            return self.router.iter().cloned().collect();
+        }
+        self.endpoints.offered(target.service())
     }
 
     /// Forwards the WebSocket upgrade of `request` to an endpoint of the upstream of `target`.
@@ -364,7 +470,7 @@ impl HyperUpstreamForwarder {
         let buffering = Payload::prepare(body, target.body_limit(), buffers(&target, &parts));
         let payload = within(deadline, buffering).await??;
         let permit = self.registry.admit(&target)?;
-        let template = Template::of(parts, &target);
+        let template = Template::of(parts, &target, protocol_of(&target, self.transport));
         let shared = Shared {
             target: &target,
             template: &template,
@@ -482,8 +588,7 @@ impl HyperUpstreamForwarder {
 
     fn record_error(&self, target: &UpstreamTarget, key: &str) {
         let offered: Vec<Arc<EndpointSlot>> = self
-            .endpoints
-            .offered(target.service())
+            .offered(target)
             .iter()
             .map(|endpoint| self.slot(endpoint))
             .collect();
@@ -519,7 +624,7 @@ impl HyperUpstreamForwarder {
         target: &UpstreamTarget,
         avoid: Option<&UpstreamEndpoint>,
     ) -> Vec<UpstreamEndpoint> {
-        let offered = self.endpoints.offered(target.service());
+        let offered = self.offered(target);
         let now = self.registry.now_ms();
         let healthy: Vec<UpstreamEndpoint> = offered
             .iter()
@@ -560,9 +665,15 @@ impl HyperUpstreamForwarder {
 
     /// The pooled client for the protocol and the connect timeout of `target`, built on first use.
     fn client(&self, target: &UpstreamTarget) -> Arc<UpstreamClient> {
+        let idle = if target.via_router() {
+            self.transport.pool_idle
+        } else {
+            UNLIMITED_IDLE
+        };
         self.pooled(ClientKey {
-            http2: target.protocol() == UpstreamProtocol::H2c,
+            http2: protocol_of(target, self.transport) == UpstreamProtocol::H2c,
             connect_ms: target.connect_timeout_ms(),
+            idle,
         })
     }
 
@@ -599,8 +710,22 @@ fn build_client(key: ClientKey) -> UpstreamClient {
         timeout: Duration::from_millis(u64::from(key.connect_ms)),
     };
     let mut builder = Client::builder(TokioExecutor::new());
-    builder.pool_timer(TokioTimer::new()).http2_only(key.http2);
+    builder
+        .pool_timer(TokioTimer::new())
+        .pool_max_idle_per_host(key.idle)
+        .http2_only(key.http2);
     builder.build(timed)
+}
+
+/// The protocol spoken to the endpoints of `target`: the one of `transport` to the router of a
+/// federated route, whatever its upstream names, and the upstream's protocol otherwise, also to the
+/// subgraph upstream of a request that bypasses the router.
+const fn protocol_of(target: &UpstreamTarget, transport: RouterTransport) -> UpstreamProtocol {
+    if target.via_router() {
+        transport.protocol
+    } else {
+        target.protocol()
+    }
 }
 
 /// The key of an endpoint in the in-flight counts.
@@ -620,14 +745,18 @@ fn declared_above(headers: &HeaderMap, limit: u64) -> bool {
 
 impl Template {
     /// The request of `parts` as the attempts send it: the protocol version of the upstream and no
-    /// hop-by-hop headers.
-    fn of(parts: Parts, target: &UpstreamTarget) -> Self {
+    /// hop-by-hop headers; a federated request, also one that bypasses the router, asks for an
+    /// uncompressed response.
+    fn of(parts: Parts, target: &UpstreamTarget, protocol: UpstreamProtocol) -> Self {
         let mut headers = parts.headers;
         strip_fixed_hop_by_hop(&mut headers);
+        if target.federated() {
+            ask_for_identity(&mut headers);
+        }
         Self {
             method: parts.method,
             uri: parts.uri,
-            version: match target.protocol() {
+            version: match protocol {
                 UpstreamProtocol::Http1 => Version::HTTP_11,
                 UpstreamProtocol::H2c => Version::HTTP_2,
             },
@@ -732,6 +861,13 @@ fn strip_fixed_hop_by_hop(headers: &mut HeaderMap) {
     for name in HOP_BY_HOP {
         headers.remove(name);
     }
+}
+
+/// Replaces the client's `Accept-Encoding` with `identity`, so that the router (and any other
+/// target of a federated route) compresses nothing and the gateway compresses the response once,
+/// at the edge (Story 8.8 of issue #27).
+fn ask_for_identity(headers: &mut HeaderMap) {
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
 }
 
 /// Removes the headers of the connection: the fixed list and every header that `Connection`

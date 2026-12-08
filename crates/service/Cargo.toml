@@ -13,8 +13,10 @@ arc-swap.workspace = true
 async-graphql.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+brotli.workspace = true
 clap.workspace = true
 dotenvy.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 health-check-application.workspace = true
 health-check-domain.workspace = true
@@ -27,9 +29,11 @@ iam-application.workspace = true
 iam-domain.workspace = true
 iam-infrastructure.workspace = true
 mimalloc.workspace = true
+moka.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
+sha2.workspace = true
 # preserve_order: the OpenAPI document and its snapshot keep the order in which the operations are declared, with or
 # without the other members of the workspace that enable it (the AWS client does).
 serde_json = { workspace = true, features = ["raw_value", "preserve_order"] }
@@ -45,7 +49,12 @@ tokio.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 tower.workspace = true
-tower-http.workspace = true
+# compression-*: the responses of federated routes are compressed once, at the edge (Story 8.8 of issue #27).
+tower-http = { workspace = true, features = [
+    "compression-br",
+    "compression-gzip",
+    "compression-zstd",
+] }
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
@@ -62,9 +71,14 @@ krafka.workspace = true
 pem.workspace = true
 redis.workspace = true
 rstest.workspace = true
-sha2.workspace = true
 test-support.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# decompression-*: the tests decode the compressed responses of federated routes.
+tower-http = { workspace = true, features = [
+    "decompression-br",
+    "decompression-gzip",
+    "decompression-zstd",
+] }
 
 # Phase-0 spike benches (Story 1.6), run by `make bench-spikes` and never by `make ci`.
 [[bench]]

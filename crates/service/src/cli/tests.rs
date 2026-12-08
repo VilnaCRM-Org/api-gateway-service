@@ -650,6 +650,177 @@ fn the_gateway_parses_the_endpoint_discovery_flags() {
 }
 
 #[test]
+fn the_docs_hosts_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_docs_hosts")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_DOCS_HOSTS");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-docs-hosts", "localhost"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(args.gateway_docs_hosts.as_deref(), Some("localhost"));
+}
+
+#[test]
+fn the_supergraph_file_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_supergraph_file")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_SUPERGRAPH_FILE");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&[
+        "gateway",
+        "--gateway-supergraph-file",
+        "/tmp/supergraph.graphql",
+    ])
+    .unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(
+        args.gateway_supergraph_file.as_deref(),
+        Some("/tmp/supergraph.graphql")
+    );
+}
+
+#[test]
+fn the_federated_plan_cache_capacity_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_federated_plan_cache_capacity")
+        .unwrap();
+
+    assert_eq!(
+        argument.get_env().unwrap(),
+        "GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY"
+    );
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-federated-plan-cache-capacity", "500"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(
+        args.gateway_federated_plan_cache_capacity.as_deref(),
+        Some("500")
+    );
+}
+
+#[rstest::rstest]
+#[case::pool(
+    "gateway_router_pool_idle",
+    "GATEWAY_ROUTER_POOL_IDLE",
+    "--gateway-router-pool-idle",
+    "8"
+)]
+#[case::protocol(
+    "gateway_router_protocol",
+    "GATEWAY_ROUTER_PROTOCOL",
+    "--gateway-router-protocol",
+    "h2c"
+)]
+fn the_router_transport_flags_are_bound_to_their_variables_and_hide_their_values(
+    #[case] id: &str,
+    #[case] variable: &str,
+    #[case] flag: &str,
+    #[case] value: &str,
+) {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == id)
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), variable);
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", flag, value]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    let kept = match id {
+        "gateway_router_pool_idle" => args.gateway_router_pool_idle,
+        _ => args.gateway_router_protocol,
+    };
+    assert_eq!(kept.as_deref(), Some(value));
+}
+
+#[test]
+fn the_compression_min_bytes_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_compression_min_bytes")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_COMPRESSION_MIN_BYTES");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-compression-min-bytes", "2048"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(args.gateway_compression_min_bytes.as_deref(), Some("2048"));
+}
+
+#[test]
+fn the_federation_bypass_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_federation_bypass")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_FEDERATION_BYPASS");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-federation-bypass", "false"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(args.gateway_federation_bypass.as_deref(), Some("false"));
+}
+
+#[test]
+fn the_router_url_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_router_url")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_ROUTER_URL");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-router-url", "http://127.0.0.1:4000"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(
+        args.gateway_router_url.as_deref(),
+        Some("http://127.0.0.1:4000")
+    );
+}
+
+#[test]
 fn the_proxy_protocol_flag_is_bound_to_its_variable_and_hides_its_value() {
     let command = Cli::command();
     let gateway = command.find_subcommand("gateway").unwrap();

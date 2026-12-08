@@ -1,12 +1,14 @@
 //! A guard over a fake policy, for the tests of the resolvers that repeat the caller rule.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use iam_domain::{
     AssignmentScope, CompiledRoleSet, GrantStatus, GraphQlSchemaParser as _, PermissionGrant,
-    PolicyReadRepository, RoleAssignment, RoleId, ServiceCatalog, ServiceName, SubjectPolicy,
-    SubjectRef,
+    PolicyReadRepository, RepositoryError, RoleAssignment, RoleId, ServiceCatalog, ServiceName,
+    SubjectPolicy, SubjectRef,
 };
 use shared_domain::Uuid;
 use test_support::bus::FakeCommandBus;
@@ -34,6 +36,58 @@ pub(crate) fn caller_check(grants: &[&str]) -> (CallerRuleCheck, Recorded) {
 
 /// Like [`caller_check`], over a catalogue of IAM's own GraphQL schema `sdl` (none when empty).
 pub(crate) fn caller_check_over(sdl: &[&str], grants: &[&str]) -> (CallerRuleCheck, Recorded) {
+    guard_over(Arc::new(policy_over(sdl, grants)))
+}
+
+/// How many times a [`counted_caller_check_over`] read the policy of a subject: once per decision.
+pub(crate) type PolicyReads = Arc<AtomicUsize>;
+
+/// Like [`caller_check_over`], over a policy that counts the reads of the subject policy and
+/// yields to the runtime in every read, as a database does, so that concurrent resolvers
+/// interleave.
+pub(crate) fn counted_caller_check_over(
+    sdl: &[&str],
+    grants: &[&str],
+) -> (CallerRuleCheck, Recorded, PolicyReads) {
+    let reads: PolicyReads = Arc::default();
+    let policy = YieldingPolicy {
+        inner: policy_over(sdl, grants),
+        subject_reads: Arc::clone(&reads),
+    };
+    let (check, recorded) = guard_over(Arc::new(policy));
+    (check, recorded, reads)
+}
+
+/// A policy that yields in every read, and counts the subject reads.
+#[derive(Debug)]
+struct YieldingPolicy {
+    inner: FakePolicyReadRepository,
+    subject_reads: PolicyReads,
+}
+
+#[async_trait]
+impl PolicyReadRepository for YieldingPolicy {
+    async fn read_subject_policy(
+        &self,
+        subject: &SubjectRef,
+    ) -> Result<SubjectPolicy, RepositoryError> {
+        self.subject_reads.fetch_add(1, Ordering::SeqCst);
+        tokio::task::yield_now().await;
+        self.inner.read_subject_policy(subject).await
+    }
+
+    async fn read_service_catalog(
+        &self,
+        service: &ServiceName,
+    ) -> Result<Option<ServiceCatalog>, RepositoryError> {
+        tokio::task::yield_now().await;
+        self.inner.read_service_catalog(service).await
+    }
+}
+
+/// A policy in which the user of `fixtures::principal` holds `grants` globally, with a catalogue
+/// of IAM's own GraphQL schema `sdl`.
+fn policy_over(sdl: &[&str], grants: &[&str]) -> FakePolicyReadRepository {
     let role = RoleId::parse("00000000-0000-7000-8000-000000000101").unwrap();
     let compiled = CompiledRoleSet::compile(
         grants
@@ -57,11 +111,13 @@ pub(crate) fn caller_check_over(sdl: &[&str], grants: &[&str]) -> (CallerRuleChe
             })
             .collect(),
     );
-    let policy: Arc<dyn PolicyReadRepository> = Arc::new(
-        FakePolicyReadRepository::new()
-            .with_catalog(catalog)
-            .with_subject(SubjectRef::user(Uuid::parse(USER).unwrap()), subject),
-    );
+    FakePolicyReadRepository::new()
+        .with_catalog(catalog)
+        .with_subject(SubjectRef::user(Uuid::parse(USER).unwrap()), subject)
+}
+
+/// The caller rule over a guard that decides with `policy` and records its refusals.
+fn guard_over(policy: Arc<dyn PolicyReadRepository>) -> (CallerRuleCheck, Recorded) {
     let decisions = AccessDecisionService::new(
         Arc::new(FakeTokenRepository::new()),
         ServiceCatalogLoader::new(Arc::clone(&policy)),

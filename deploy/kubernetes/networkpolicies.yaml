@@ -100,6 +100,9 @@ spec:
 ---
 # Gateway egress: DNS, Kafka, Valkey, the Loki distributor, upstream namespaces, gateway pods on 9090, iam-control
 # on 8081 (the seeded IAM upstream) and the Kubernetes API. The gateway holds no database Secret and has no rule for PostgreSQL, so that egress is denied.
+# The federation router sidecar shares the gateway pod (ADR 0034, Story 9.1 of issue #27), so these rules are its
+# egress too: the IAM subgraph on iam-control pods on 8081 (the container port behind Service iam-control) and the
+# subgraphs of the upstream namespaces on their ports. Its loopback listener needs no ingress rule.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -143,6 +146,7 @@ spec:
       ports:
         - protocol: TCP
           port: 3100
+    # Upstream namespaces on every port: the gateway's proxied routes and the router sidecar's subgraph fetches.
     - to:
         - namespaceSelector:
             matchLabels:
@@ -154,7 +158,8 @@ spec:
       ports:
         - protocol: TCP
           port: 9090
-    # The seeded upstream iam-control: the pods of the namespace on the container port of the Service.
+    # The seeded upstream iam-control: the pods of the namespace on the container port of the Service. The router
+    # sidecar fetches the IAM subgraph through the same rule.
     - to:
         - podSelector:
             matchLabels:

@@ -78,6 +78,8 @@ spec:
           env:
             - name: APP_ENV
               value: prod
+            # One tokio worker per CPU of the container's limit (Story 9.5 of issue #27, owner decision of 2026-12-04):
+            # change it together with resources.limits.cpu below.
             - name: TOKIO_WORKER_THREADS
               value: '2'
             - name: POD_NAME
@@ -150,11 +152,33 @@ spec:
                 secretKeyRef:
                   name: iam-valkey
                   key: url
+            # The federation router sidecar (ADR 0034, Story 9.1 of issue #27): the gateway writes the supergraph it
+            # applied to the shared volume, forwards authorized federated requests to the router over the loopback,
+            # and its startup and readiness probes also require the router's readiness route (Story 5.7).
+            - name: GATEWAY_SUPERGRAPH_FILE
+              value: /supergraph/supergraph.graphql
+            - name: GATEWAY_ROUTER_URL
+              value: http://127.0.0.1:4000
+            - name: GATEWAY_ROUTER_READY_PATH
+              value: /readiness
+            # The transport of the gateway-to-router hop (Story 9.2 of issue #27): Hive Router has no
+            # Unix-domain-socket listener, so the hop is pooled loopback HTTP/1.1 (`h2c` is the alternative).
+            - name: GATEWAY_ROUTER_POOL_IDLE
+              value: '32'
+            - name: GATEWAY_ROUTER_PROTOCOL
+              value: http1
+          # Story 9.5 of issue #27 (owner decisions of 2026-12-04, docs/operations.md "Gateway pod sizing"): a CPU limit
+          # of 2 with TOKIO_WORKER_THREADS equal to it, and the CPU request of 1 kept. Memory stays request = limit =
+          # 2Gi: the release gateway measured 1.18 GiB steady and 1.62 GiB at the bootstrap peak with 1,000,000 users
+          # (the documented policy size of NFR-38), and its bounded caches add up to about 0.2 GiB more, so 2Gi is the
+          # measured need plus about 8 % and cannot be lowered at that size; size it down from the per-user cost in
+          # docs/operations.md only for a fleet whose policy is known to stay smaller.
           resources:
             requests:
               cpu: '1'
               memory: 2Gi
             limits:
+              cpu: '2'
               memory: 2Gi
           startupProbe:
             httpGet:
@@ -193,6 +217,89 @@ spec:
             - name: kafka-ca
               mountPath: /etc/service/kafka-ca
               readOnly: true
+            # Read-write: the gateway writes GATEWAY_SUPERGRAPH_FILE here (a temporary file renamed over it).
+            - name: supergraph
+              mountPath: /supergraph
+      # The Hive Router sidecar of this gateway (ADR 0034, Story 9.1 of issue #27). Init containers run in order:
+      # supergraph-placeholder writes a placeholder once, because the router exits when its supergraph file does not
+      # exist at start; federation-router is a native sidecar (restartPolicy: Always, Kubernetes 1.29 or later), so it
+      # starts before the gateway container, is restarted whenever it exits and stops after the gateway. It listens
+      # on 127.0.0.1:4000 only (ConfigMap federation-router): no container port, no Service and no NetworkPolicy
+      # ingress reaches it. The kubelet probes the pod IP, which a loopback listener never answers, so the router has
+      # no probes of its own: the gateway's startupProbe and readinessProbe require the router's GET /readiness over
+      # the loopback (GATEWAY_ROUTER_READY_PATH, Story 5.7), which keeps a pod whose router has no supergraph, or is
+      # down, out of rotation; an exited router is restarted by restartPolicy: Always (docs/operations.md).
+      initContainers:
+        - name: supergraph-placeholder
+          image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+          imagePullPolicy: IfNotPresent
+          # A placeholder that is not a supergraph, written only when no file exists: the router starts unready (503)
+          # and serves the first supergraph that the gateway renames over it. The same step as the compose service
+          # federation-supergraph-init.
+          command:
+            - python
+            - -c
+            - |
+              import os
+              try:
+                  fd = os.open('/supergraph/supergraph.graphql', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+              except FileExistsError:
+                  raise SystemExit(0)
+              os.write(fd, b'# placeholder: the gateway has not written a supergraph yet\n')
+              os.close(fd)
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: supergraph
+              mountPath: /supergraph
+        - name: federation-router
+          # deploy/federation-router/Dockerfile (the pinned upstream router binary on the service's distroless base,
+          # Story 5.6), published with the release version of the service image above and pinned to the digest that
+          # the publication reports, like the service image (docs/operations.md).
+          image: ghcr.io/vilnacrm-org/api-gateway-service-federation-router:0.1.0
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          # Sized from Story 9.4 (docs/operations.md, "Gateway pod sizing"): peak 19.2 MiB of the cgroup (11.5 MiB
+          # anonymous) under the smoke and average runs with IAM's and the stub's supergraph, so 128 MiB requested
+          # and 256 MiB as the limit leave room for a supergraph and plan cache many times larger. The CPU limit sets
+          # the router's HTTP workers (`http.workers: container`, one per CPU of the limit: 1, as the compose
+          # service's `cpus: 1`); the router used at most 11% of a CPU at 200 rps.
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+            limits:
+              cpu: '1'
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: federation-router-config
+              mountPath: /app/router.config.yaml
+              subPath: router.config.yaml
+              readOnly: true
+            # Read-only: the router only polls the file that the gateway writes.
+            - name: supergraph
+              mountPath: /supergraph
+              readOnly: true
       volumes:
         - name: tls
           secret:
@@ -203,3 +310,13 @@ spec:
         - name: kafka-ca
           secret:
             secretName: iam-cluster-ca-cert
+        - name: federation-router-config
+          configMap:
+            name: federation-router
+        # The supergraph file the gateway writes and its router polls; in memory, like the compose tmpfs volume, and
+        # counted against the pod's memory. ADR 0034 bounds a supergraph to 8 MiB, so 32Mi leaves room for the
+        # temporary file of a rename.
+        - name: supergraph
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi

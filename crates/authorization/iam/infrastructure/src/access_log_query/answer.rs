@@ -46,6 +46,9 @@ struct Line {
     route_template: Option<String>,
     status: u16,
     upstream: Option<String>,
+    /// Absent from the lines written before the bypass of the router recorded its subgraph.
+    #[serde(default)]
+    subgraph: Option<String>,
     latency_us: u64,
     bytes_in: u64,
     bytes_out: u64,
@@ -113,6 +116,7 @@ fn record_of(line: Line) -> Option<AccessRecord> {
         route_template: line.route_template,
         status: line.status,
         upstream: line.upstream,
+        subgraph: line.subgraph,
         latency_us: line.latency_us,
         bytes_in: line.bytes_in,
         bytes_out: line.bytes_out,

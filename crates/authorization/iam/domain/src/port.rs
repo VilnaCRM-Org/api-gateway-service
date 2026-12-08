@@ -10,6 +10,7 @@ pub mod bulk_chunk_committer;
 pub mod bulk_operation_repository;
 pub mod bulk_role_target_store;
 pub mod change_receipt_repository;
+pub mod content_hasher;
 pub mod document_cache;
 pub mod endpoint_watch;
 pub mod expired_revocation_store;
@@ -57,10 +58,14 @@ pub mod security_audit_log;
 pub mod singleton_leadership;
 pub mod startup_lock;
 pub mod state_record_codec;
+pub mod subgraph_registration_repository;
+pub mod subgraph_schema_parser;
+pub mod supergraph_repository;
 pub mod task_state_repository;
 pub mod token_lifetime_floor;
 pub mod token_memo;
 pub mod token_repository;
+pub mod trusted_document_repository;
 pub mod upstream_forwarder;
 pub mod upstream_repository;
 pub mod user_event_lag;
@@ -69,7 +74,7 @@ pub mod user_role_repository;
 
 use shared_domain::BoxError;
 
-use crate::error::{ReferencedByRoute, RouteConflict};
+use crate::error::{BoundToSubgraph, ReferencedByRoute, RouteConflict};
 
 /// A repository operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -96,6 +101,11 @@ pub enum RepositoryError {
     /// answers 409).
     #[error("a route still references the entry")]
     ReferencedByRoute(#[source] ReferencedByRoute),
+    /// Subgraph registrations are still bound to the upstream that the change deletes: the
+    /// transaction found the bindings under the lock of the policy epoch (the application answers
+    /// 409).
+    #[error("subgraph registrations are still bound to the upstream")]
+    BoundToSubgraph(#[source] BoundToSubgraph),
     /// The route table of the host, rebuilt under the lock of the policy epoch with the route of
     /// the change in it, has a conflict or cannot be compiled (the application answers 409).
     #[error("the route table of the host has a conflict")]

@@ -134,8 +134,12 @@ pub const BUCKETS: [f64; 17] = [
     60.0, 300.0,
 ];
 
-/// Every metric of NFR-27: 18 of the gateway and 8 of the control plane.
-pub static CATALOGUE: [Spec; 27] = [
+/// Every metric: 23 of the gateway and 9 of the control plane.
+///
+/// Those of NFR-27, the compression counter of the merged `OpenAPI` document (FR-27 of issue #27),
+/// the supergraph file of the router sidecar and the federated plan cache (Stories 3.9 and 8.1 of
+/// issue #27).
+pub static CATALOGUE: [Spec; 33] = [
     histogram(
         "gateway_residence_seconds",
         "Time a request spends in the gateway itself: accept to upstream write, plus upstream first byte to last client byte.",
@@ -246,6 +250,47 @@ pub static CATALOGUE: [Spec; 27] = [
         "Share of upstream attempts that crossed a zone boundary.",
         Plane::Gateway,
         "value",
+    ),
+    counter(
+        "gateway_docs_compressions_total",
+        "Encodings of merged OpenAPI documents compressed by the prebuild; a request compresses none.",
+        Plane::Gateway,
+        None,
+        &[],
+    ),
+    counter(
+        "iam_gateway_supergraph_file_writes_total",
+        "Writes of the supergraph file of the router sidecar, by outcome.",
+        Plane::Gateway,
+        None,
+        &["outcome"],
+    ),
+    info(
+        "iam_gateway_supergraph_info",
+        "The hash of the supergraph the gateway wrote to the file of its router sidecar.",
+        Plane::Gateway,
+        &["hash"],
+    ),
+    counter(
+        "iam_gateway_federated_plan_cache_lookups_total",
+        "Lookups of the cache of federated authorization plans, by outcome.",
+        Plane::Gateway,
+        None,
+        &["outcome"],
+    ),
+    counter(
+        "iam_gateway_federated_plan_cache_evictions_total",
+        "Federated authorization plans dropped because the cache was at its capacity.",
+        Plane::Gateway,
+        None,
+        &[],
+    ),
+    counter(
+        "iam_gateway_federated_requests_total",
+        "Forwarded requests of the federated routes, by the path they took: router or bypass.",
+        Plane::Gateway,
+        None,
+        &["path"],
     ),
     gauge(
         "outbox_oldest_unpublished_seconds",

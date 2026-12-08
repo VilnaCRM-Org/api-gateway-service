@@ -1,17 +1,21 @@
 //! Domain errors of the IAM context.
 
 mod catalogue;
+mod federation;
 mod gateway;
 mod spec;
 mod state;
+mod trusted_document;
 
 pub use catalogue::{InvalidCatalogueEntry, RenameRefused};
+pub use federation::{BoundToSubgraph, InvalidRoutingUrl, InvalidSubgraph, InvalidSubgraphPath};
 pub use gateway::{
     ConfigChangeRefused, InvalidRatePolicy, InvalidRoute, InvalidUpstream, ReferencedByRoute,
     RouteConflict, UpstreamChangeRefused,
 };
 pub use spec::{InvalidSpec, SpecPosition, SpecTransitionRefused};
 pub use state::InvalidStateRecord;
+pub use trusted_document::InvalidTrustedDocument;
 
 use crate::value_object::entity_version::EntityVersion;
 

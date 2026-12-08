@@ -10,6 +10,7 @@ use crate::graphql_spec_fixtures::SPEC;
 use crate::http::IamState;
 use crate::principal::Principal;
 use crate::spec_retirement_fixtures::{Answers, receipt, recorded, scenario};
+use crate::supergraph_fixtures::composition_refused;
 
 type IamSchema = Schema<IamQuery, IamMutation, EmptySubscription>;
 
@@ -204,6 +205,31 @@ async fn a_missing_orphan_confirmation_is_its_own_error_code(#[case] document: &
         error_code(&response),
         Some(code_of("ORPHAN_CONFIRMATION_REQUIRED"))
     );
+}
+
+#[tokio::test]
+async fn a_retirement_whose_supergraph_does_not_compose_is_validation_failed() {
+    let (state, _dispatched) = scenario(Answers {
+        command: Err(composition_refused),
+        ..Answers::default()
+    });
+
+    let response = run(
+        &schema(Some(state)),
+        GRAPHQL,
+        Caller::Data(Some(principal())),
+        json!({ "id": SPEC }),
+    )
+    .await;
+
+    assert_eq!(error_code(&response), Some(code_of("VALIDATION_FAILED")));
+    let errors = response.errors[0]
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get("errors"))
+        .cloned()
+        .unwrap();
+    assert_eq!(errors.into_json().unwrap()[0]["coordinate"], json!("Role"));
 }
 
 #[rstest]

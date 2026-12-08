@@ -54,8 +54,9 @@ pub(crate) struct LoadedGraphQlSpec {
 ///
 /// # Errors
 ///
-/// The problem of a refused request: 403 for the reserved service `iam`, 422 for an invalid
-/// service name or SDL, 409 for a concurrent upload of the same SDL, 500 for a storage failure.
+/// The problem of a refused request: 403 for the reserved services `iam` and `federation`, 422
+/// for an invalid service name or SDL, 409 for a concurrent upload of the same SDL, 500 for a
+/// storage failure.
 pub(crate) async fn load_graphql_spec(
     state: &IamState,
     caller: &Principal,
@@ -186,7 +187,7 @@ pub(crate) async fn find_graphql_spec_diff(
             content_type = "application/problem+json",
             headers(("www-authenticate" = String, description = "The `Bearer` challenge."))
         ),
-        (status = 403, description = "The service `iam` is reserved for IAM's own schema.", body = Problem, content_type = "application/problem+json"),
+        (status = 403, description = "The service `iam` is reserved for IAM's own schema, and the service `federation` of the federated routes holds no schema.", body = Problem, content_type = "application/problem+json"),
         (status = 409, description = "The same SDL was uploaded concurrently.", body = Problem, content_type = "application/problem+json"),
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),

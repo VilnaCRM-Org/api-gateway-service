@@ -39,6 +39,23 @@
 //! the event stream under that registration, and the registry closes the stream when the policy
 //! no longer allows it.
 //!
+//! On a docs host of `GATEWAY_DOCS_HOSTS` (ADR 0033), `GET` and `HEAD` of the merged `OpenAPI`
+//! document are answered by the gateway itself from the prebuilt document, and those of its viewer
+//! at `/api/docs` and `/api/docs/{*file}` from the vendored Swagger UI, after the freshness check and
+//! the per-IP guard and before the route lookup; only the public listener has docs hosts.
+//!
+//! A route flagged `federated` (Story 5.4 of issue #27, ADR 0034) is a GraphQL route whose documents
+//! the [`FederatedRequestAuthorizer`] decides against the supergraph of the snapshot, every
+//! coordinate with the key of each subgraph that owns it, and whose allowed requests the forwarder
+//! sends to the router sidecar of `GATEWAY_ROUTER_URL`. Authentication, the rate limits, the body
+//! limit, the parse budget and the freshness check apply as on every GraphQL route, and the flag
+//! `anonymous` does not lift authentication on it. It opens no stream, because no open federated
+//! operation could be decided again after a revocation: a federated subscription and a route also
+//! flagged `streaming` are refused 403 `unknown_operation`, and no subscription socket is opened on
+//! it (its upgrade is a `GET`, answered 405). A request of one operation that one subgraph answers
+//! alone goes to the upstream that subgraph is bound to instead of the router while
+//! `GATEWAY_FEDERATION_BYPASS` is on (Story 8.6 of issue #27, module `bypass`).
+//!
 //! One snapshot answers the whole request: the freshness check, the route, the revocation check and
 //! the decision read the same version, and the request drops its `Arc` before it awaits the
 //! forwarder (FR-13). The forwarder of production is the `HyperUpstreamForwarder` of Story 10.3:
@@ -49,20 +66,22 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
+use axum::body::HttpBody as _;
 use axum::extract::{Request, State};
-use axum::http::header::{HOST, RETRY_AFTER};
+use axum::http::header::{CONTENT_LENGTH, HOST, RETRY_AFTER};
 use axum::http::request::Parts;
 use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::from_fn;
 use axum::response::{IntoResponse as _, Response};
 use iam_application::{
-    Authorization, BarrierVerdict, FreshnessState, GraphQlOperation, Principal, RateLimitGate,
+    Authorization, BarrierVerdict, BypassTarget, FederatedPlanCache, FederatedRequestAuthorizer,
+    FederatedTypeGraphCache, FreshnessState, GraphQlOperation, Principal, RateLimitGate,
     ReadYourWritesBarrier, RequestAuthorizer, RouteRequest, TracedAuthorization,
 };
 use iam_domain::{
     CallerTokenRule, Decision, DecisionReason, ForwardError, HttpMethod, IamGatewaySeed,
-    NormalizedPath, PathNormalizer, PolicySnapshot, PolicyView, RouteHost, RouteState,
+    NormalizedPath, PathNormalizer, PolicySnapshot, PolicyView, RouteHost, RouteState, ServiceName,
     TokenIdentity, TokenRejection, UpstreamForwarder, UpstreamTarget,
 };
 use iam_infrastructure::{CachingTokenRepository, SnapshotRevocationView};
@@ -76,6 +95,9 @@ use tracing::{Instrument as _, Span};
 
 use self::access::Observed;
 use self::headers::Propagated;
+use super::compression::EdgeCompression;
+use super::docs::DocsCatalog;
+use super::docs::viewer::DocsPath;
 use super::edge::framing::reject_ambiguous;
 use super::graphql_ws::{Handshake, SocketSettings};
 use super::listener::stale_response;
@@ -85,6 +107,7 @@ use crate::http::authentication::credential;
 use crate::http::request_id::{REQUEST_ID_HEADER, sanitize_request_id};
 
 mod access;
+mod bypass;
 mod connection_limit;
 mod cors;
 mod graphql;
@@ -96,6 +119,7 @@ mod stream;
 mod wiring;
 
 pub use access::PipelineAccessLog;
+pub use bypass::FEDERATED_REQUESTS_METRIC;
 pub use connection_limit::TYPE_CONNECTION_LIMIT;
 pub use cors::{TYPE_CORS_REJECTED, TYPE_CSRF_REJECTED};
 pub use graphql::decode_operation;
@@ -135,6 +159,7 @@ pub struct Pipeline {
     freshness: Arc<FreshnessState>,
     tokens: Arc<CachingTokenRepository>,
     authorizer: Arc<RequestAuthorizer>,
+    federated: Arc<FederatedRequestAuthorizer>,
     forwarder: Arc<Forwarder>,
     barrier: Option<Arc<ReadYourWritesBarrier>>,
     rate_limits: Option<Arc<RateLimitGate>>,
@@ -142,6 +167,23 @@ pub struct Pipeline {
     service_callers: Option<CallerTokenRule>,
     streams: Option<Arc<Streams>>,
     sockets: SocketSettings,
+    docs: Option<Arc<DocsCatalog>>,
+    compression: EdgeCompression,
+    federation_bypass: bool,
+    fallbacks: Arc<bypass::Fallbacks>,
+}
+
+/// What the admission of a request leads to: a forward to the upstream, or an answer of the
+/// gateway itself, such as the merged document of a docs host.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the forward is the hot path and moves by value as the bare `Admitted` did; boxing it \
+              would allocate on every forwarded request for the rare answer of the gateway"
+)]
+enum Admission {
+    Forward(Admitted),
+    Answered(Response),
 }
 
 /// Why the pipeline answers a request itself, kept small until the answer is built.
@@ -157,6 +199,12 @@ enum Refusal {
     MalformedPath,
     /// 400: the body is not a GraphQL request the gateway accepts (Story 10.8).
     BadRequest(&'static str),
+    /// 400 `persisted_query_not_found`: no trusted document is registered under the hash of a
+    /// persisted query (Story 7.5 of issue #27).
+    PersistedQueryNotFound,
+    /// 403 `trusted_document_required`: a route flagged `trustedDocumentsOnly` was sent an inline
+    /// document (Story 7.5 of issue #27).
+    TrustedDocumentRequired,
     /// 405 with `Allow: POST`: a GraphQL route was asked with another method.
     MethodNotAllowed,
     /// 415: the body of a GraphQL request is not `application/json`.
@@ -191,6 +239,8 @@ impl From<Refusal> for Response {
             Refusal::AuditUnavailable => audit_unavailable(),
             Refusal::MalformedPath => malformed_path(),
             Refusal::BadRequest(detail) => graphql::bad_request(detail),
+            Refusal::PersistedQueryNotFound => graphql::persisted_query_not_found(),
+            Refusal::TrustedDocumentRequired => graphql::trusted_document_required(),
             Refusal::MethodNotAllowed => graphql::method_not_allowed(),
             Refusal::UnsupportedMediaType => graphql::unsupported_media_type(),
             Refusal::PayloadTooLarge => graphql::payload_too_large(),
@@ -222,7 +272,9 @@ impl Refusal {
                 | Self::UnsupportedMediaType,
                 _,
             ) => DecisionReason::MalformedOperation,
-            (Self::NoRoute, _) => DecisionReason::UnknownOperation,
+            (Self::NoRoute | Self::PersistedQueryNotFound | Self::TrustedDocumentRequired, _) => {
+                DecisionReason::UnknownOperation
+            }
             (Self::CorsRejected | Self::CsrfRejected, _) => DecisionReason::PermissionMissing,
             (Self::PayloadTooLarge | Self::RateLimited(_) | Self::ConnectionLimit, _) => {
                 DecisionReason::LimitsExceeded
@@ -286,15 +338,21 @@ struct Admitted {
     /// The handshake of a GraphQL subscription socket (Story 11.3), which the gateway answers
     /// itself instead of forwarding the request.
     socket: Option<Handshake>,
+    /// The subgraph a federated request bypasses the router for (Story 8.6 of issue #27), whose
+    /// answer is masked as the router would mask it.
+    subgraph: Option<ServiceName>,
 }
 
-/// What the identification of a request leaves: the caller, the body to forward and, on a GraphQL
-/// route flagged `streaming`, the one operation the request opens its stream with (Story 11.4).
+/// What the identification of a request leaves: the caller, the body to forward, on a GraphQL
+/// route flagged `streaming` the one operation the request opens its stream with (Story 11.4),
+/// and on a federated route the subgraph upstream that answers it instead of the router
+/// (Story 8.6 of issue #27).
 #[derive(Debug)]
 struct Identified {
     principal: Option<Principal>,
     body: Body,
     operation: Option<Arc<GraphQlOperation>>,
+    bypass: Option<BypassTarget>,
 }
 
 /// What a request matched: its parts, its route and the request the decision reads.
@@ -307,21 +365,27 @@ struct Matched<'request> {
 
 impl Pipeline {
     /// A pipeline over the published snapshot of `view`, served while `freshness` finds the pod
-    /// fresh. Tokens are resolved through `tokens`, requests are decided by `authorizer` and the
+    /// fresh. Tokens are resolved through `tokens`, requests are decided by `authorizer` (those of
+    /// federated routes against the supergraph, through the same decision path) and the
     /// authorized ones go to `forwarder`.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         view: Arc<dyn PolicyView>,
         freshness: Arc<FreshnessState>,
         tokens: Arc<CachingTokenRepository>,
         authorizer: Arc<RequestAuthorizer>,
         forwarder: Arc<Forwarder>,
     ) -> Self {
+        let federated = Arc::new(FederatedRequestAuthorizer::new(
+            Arc::clone(&authorizer),
+            Arc::new(FederatedTypeGraphCache::new()),
+        ));
         Self {
             view,
             freshness,
             tokens,
             authorizer,
+            federated,
             forwarder,
             barrier: None,
             rate_limits: None,
@@ -329,7 +393,59 @@ impl Pipeline {
             service_callers: None,
             streams: None,
             sockets: SocketSettings::DEFAULT,
+            docs: None,
+            compression: EdgeCompression::DEFAULT,
+            federation_bypass: true,
+            fallbacks: Arc::default(),
         }
+    }
+
+    /// The same pipeline that sends an operation of a federated route that one subgraph answers
+    /// alone to the upstream that subgraph is bound to when `enabled`, and every operation to the
+    /// router otherwise (`GATEWAY_FEDERATION_BYPASS`, Story 8.6 of issue #27); enabled without it.
+    #[must_use]
+    pub const fn with_federation_bypass(mut self, enabled: bool) -> Self {
+        self.federation_bypass = enabled;
+        self
+    }
+
+    /// The same pipeline compressing the federated responses of at least `min_bytes`
+    /// (`GATEWAY_COMPRESSION_MIN_BYTES`, Story 8.8 of issue #27); 1,024 bytes without it.
+    #[must_use]
+    pub const fn with_compression(mut self, min_bytes: u64) -> Self {
+        self.compression = EdgeCompression::new(min_bytes);
+        self
+    }
+
+    /// The same pipeline keeping the authorization plans of the operations of federated routes in
+    /// `plans`, so that an operation is analysed and planned once per supergraph hash (Story 8.1
+    /// of issue #27).
+    #[must_use]
+    pub fn with_federated_plans(mut self, plans: Arc<dyn FederatedPlanCache>) -> Self {
+        self.federated = Arc::new(
+            FederatedRequestAuthorizer::new(
+                Arc::clone(&self.authorizer),
+                Arc::new(FederatedTypeGraphCache::new()),
+            )
+            .with_plans(plans),
+        );
+        self
+    }
+
+    /// The authorizer of the federated routes, with the plan cache it keeps: the precompute of the
+    /// plans of trusted documents fills that cache (Story 8.2 of issue #27).
+    #[must_use]
+    pub fn federated_authorizer(&self) -> Arc<FederatedRequestAuthorizer> {
+        Arc::clone(&self.federated)
+    }
+
+    /// The same pipeline that answers `GET` and `HEAD` of the merged `OpenAPI` document on the
+    /// docs hosts of `docs` itself, after the freshness check and the per-IP guard and before the
+    /// route lookup (ADR 0033). Only the public listener has one.
+    #[must_use]
+    pub fn with_docs(mut self, docs: Arc<DocsCatalog>) -> Self {
+        self.docs = Some(docs);
+        self
     }
 
     /// The same pipeline behind the read-your-writes barrier of FR-14: a request that names a
@@ -406,11 +522,13 @@ impl Pipeline {
         let admitted = self.admit(&parts, body, &mut seen, &mut cors).await;
         let verdict = verdict_of(admitted.as_ref().err(), &seen);
         record_verdict(verdict);
-        let from_iam = admitted.as_ref().is_ok_and(|admitted| {
-            admitted.target.upstream().as_str() == IamGatewaySeed::UPSTREAM_NAME
+        let from_iam = admitted.as_ref().is_ok_and(|admission| {
+            matches!(admission, Admission::Forward(admitted)
+                if admitted.target.upstream().as_str() == IamGatewaySeed::UPSTREAM_NAME)
         });
         let mut response = match admitted {
-            Ok(admitted) => self.hand_over(parts, admitted).await,
+            Ok(Admission::Forward(admitted)) => self.hand_over(parts, admitted).await,
+            Ok(Admission::Answered(response)) => response,
             Err(refusal) => refusal.into(),
         };
         cors::decorate(&mut response, cors.as_ref());
@@ -430,6 +548,7 @@ impl Pipeline {
             return socket::open(self, parts, &handshake);
         }
         parts.uri = admitted.uri;
+        let bypasses = admitted.target.bypasses_router();
         let forward_credentials = admitted.target.forward_credentials();
         match admitted.principal.as_ref() {
             Some(principal) => headers::rewrite(
@@ -442,10 +561,18 @@ impl Pipeline {
             ),
             None => headers::rewrite_anonymous(&mut parts, forward_credentials),
         }
+        if bypasses {
+            bypass::headers::restrict_request(&mut parts.headers);
+        }
+        frame(&mut parts.headers, &admitted.body, bypasses);
         stream::admit(self.streams.as_ref(), admitted.stream.as_ref()).await;
         stream::attach(&mut parts, admitted.stream);
-        self.forward(admitted.target, Request::from_parts(parts, admitted.body))
-            .await
+        self.forward(
+            admitted.target,
+            Request::from_parts(parts, admitted.body),
+            admitted.subgraph,
+        )
+        .await
     }
 
     /// Step 2 of the pipeline: a request that names a policy version waits for it before the
@@ -471,13 +598,16 @@ impl Pipeline {
         body: Body,
         seen: &mut Observed,
         cors: &mut Option<cors::Applied>,
-    ) -> Result<Admitted, Refusal> {
+    ) -> Result<Admission, Refusal> {
         self.await_version(&parts.headers).await?;
         let snapshot = self.snapshot(seen).ok_or(Refusal::Stale)?;
         seen.snapshot(&snapshot);
         let method = HttpMethod::parse(parts.method.as_str()).ok_or(Refusal::NoRoute)?;
         let path =
             PathNormalizer::normalize(parts.uri.path()).map_err(|_rule| Refusal::MalformedPath)?;
+        if let Some(answer) = self.docs(parts, &path, &snapshot) {
+            return answer.map(Admission::Answered);
+        }
         cors::preflight(&snapshot, parts, &path, seen, cors)?;
         let socket = socket::opens(self, &snapshot, parts, method, &path);
         if !socket {
@@ -490,7 +620,7 @@ impl Pipeline {
         rate_limit::before_authentication(self.rate_limits.as_ref(), parts, &snapshot, route)
             .await?;
         if socket {
-            return socket::admit(&snapshot, parts, route, &path);
+            return socket::admit(&snapshot, parts, route, &path).map(Admission::Forward);
         }
         let request = RouteRequest {
             snapshot: &snapshot,
@@ -507,6 +637,25 @@ impl Pipeline {
         };
         let identified = self.principal_and_body(&matched, body, seen).await?;
         self.assemble(&matched, &path, identified, seen)
+            .map(Admission::Forward)
+    }
+
+    /// Step 3a of the pipeline: on a docs host the merged document and its viewer, every path
+    /// below `/api/docs`, are answered by the gateway once the per-IP guard admits the request;
+    /// `None` for every other request.
+    fn docs(
+        &self,
+        parts: &Parts,
+        path: &NormalizedPath,
+        snapshot: &Arc<dyn PolicySnapshot>,
+    ) -> Option<Result<Response, Refusal>> {
+        let docs = self.docs.as_ref()?;
+        let target = DocsPath::of(path)?;
+        let host = host_of(parts).filter(|host| docs.serves(host))?;
+        Some(
+            rate_limit::guard(self.rate_limits.as_ref(), parts)
+                .map(|()| docs.respond(snapshot.as_ref(), &host, &target, parts)),
+        )
     }
 
     /// What the forwarder needs: the target of the route, the URI that was authorized and, on a
@@ -516,12 +665,13 @@ impl Pipeline {
         matched: &Matched<'_>,
         path: &NormalizedPath,
         identified: Identified,
-        seen: &Observed,
+        seen: &mut Observed,
     ) -> Result<Admitted, Refusal> {
         let Identified {
             principal,
             body,
             operation,
+            bypass,
         } = identified;
         let Matched {
             parts,
@@ -529,9 +679,10 @@ impl Pipeline {
             request,
         } = *matched;
         let snapshot = request.snapshot;
-        let upstream = snapshot
-            .upstream_by_id(route.fields.upstream_id())
-            .ok_or(Refusal::Failed(ForwardError::NoEndpoint))?;
+        let (target, uri, subgraph) = destination(matched, path, bypass, &self.fallbacks)?;
+        if let Some(subgraph) = subgraph.as_ref() {
+            seen.bypassed(target.upstream(), subgraph);
+        }
         let stream = stream::register(
             self.streams.as_ref(),
             &stream::Opening {
@@ -544,19 +695,20 @@ impl Pipeline {
             },
         )?;
         Ok(Admitted {
-            target: target_of(upstream, route),
-            uri: forwarded_uri(path, upstream_query(route.fields.flags().graphql(), parts))
-                .ok_or(Refusal::MalformedPath)?,
+            target,
+            uri,
             principal,
             version: snapshot.version().value(),
             body,
             stream,
             socket: None,
+            subgraph,
         })
     }
 
     /// The principal of the request and the body to forward: a GraphQL route that needs a token
-    /// buffers and authorizes its body, every other route leaves it untouched.
+    /// buffers and authorizes its body, every other route leaves it untouched. A federated route
+    /// always needs a token, whatever its flag `anonymous` says.
     async fn principal_and_body(
         &self,
         matched: &Matched<'_>,
@@ -564,7 +716,7 @@ impl Pipeline {
         seen: &mut Observed,
     ) -> Result<Identified, Refusal> {
         let flags = matched.route.fields.flags();
-        if flags.graphql() && !flags.anonymous() {
+        if flags.graphql() && (flags.federated() || !flags.anonymous()) {
             return graphql::identify(self, matched, body, seen).await;
         }
         let principal = self
@@ -574,6 +726,7 @@ impl Pipeline {
             principal,
             body,
             operation: None,
+            bypass: None,
         })
     }
 
@@ -683,8 +836,24 @@ impl Pipeline {
         permitted(authorization)
     }
 
-    async fn forward(&self, target: UpstreamTarget, request: Request) -> Response {
-        answer(self.forwarder.forward(target, request).await)
+    /// Hands the request to the forwarder; a federated response is compressed at the edge, after
+    /// the answer of the subgraph a request bypassed the router for lost every header but those
+    /// of its body and had its error messages masked.
+    async fn forward(
+        &self,
+        target: UpstreamTarget,
+        request: Request,
+        subgraph: Option<ServiceName>,
+    ) -> Response {
+        let coding = EdgeCompression::coding(target.federated(), request.headers());
+        let masking = subgraph.map(|subgraph| bypass::Masking {
+            subgraph,
+            limit: target.body_limit(),
+        });
+        bypass::count(&target);
+        let forwarded = self.forwarder.forward(target, request).await;
+        let response = answer(bypass::answered(masking, forwarded).await);
+        self.compression.apply(coding, response).await
     }
 }
 
@@ -710,6 +879,49 @@ fn principal_of(resolved: Result<TokenIdentity, TokenRejection>) -> Result<Princ
         Ok(identity) => Ok(Principal::from(identity)),
         Err(TokenRejection::Unavailable) => Err(Refusal::Stale),
         Err(_refused) => Err(Refusal::Unauthorized),
+    }
+}
+
+/// Where an admitted request goes and the target it is sent to: the upstream that the decision
+/// lets a federated request bypass the router for, at the path of its binding, with the subgraph
+/// it is sent for, or else the upstream of the route at the authorized path.
+fn destination(
+    matched: &Matched<'_>,
+    path: &NormalizedPath,
+    bypass: Option<BypassTarget>,
+    fallbacks: &bypass::Fallbacks,
+) -> Result<(UpstreamTarget, Uri, Option<ServiceName>), Refusal> {
+    let Matched {
+        parts,
+        route,
+        request,
+    } = *matched;
+    let snapshot = request.snapshot;
+    let upstream = snapshot
+        .upstream_by_id(route.fields.upstream_id())
+        .ok_or(Refusal::Failed(ForwardError::NoEndpoint))?;
+    let routed = bypass::Routed {
+        snapshot: snapshot.as_ref(),
+        route,
+        router: upstream,
+    };
+    if let Some(bypassed) = bypass::bypassed(&routed, bypass, fallbacks) {
+        return Ok((bypassed.target, bypassed.uri, Some(bypassed.subgraph)));
+    }
+    let uri = forwarded_uri(path, upstream_query(route.fields.flags().graphql(), parts))
+        .ok_or(Refusal::MalformedPath)?;
+    Ok((target_of(upstream, route), uri, None))
+}
+
+/// Sets `Content-Length` to the length of the body that is forwarded, when that length is known
+/// and the client announced one or the request bypasses the router. A GraphQL body is buffered
+/// and may be rewritten (a persisted query is forwarded as its document), so the length the client
+/// announced would make the upstream wait for bytes that never come, or read too few. Any other
+/// request keeps its headers.
+fn frame(headers: &mut HeaderMap, body: &Body, bypasses: bool) {
+    let announced = bypasses || headers.contains_key(CONTENT_LENGTH);
+    if let Some(length) = body.size_hint().exact().filter(|_length| announced) {
+        headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
     }
 }
 

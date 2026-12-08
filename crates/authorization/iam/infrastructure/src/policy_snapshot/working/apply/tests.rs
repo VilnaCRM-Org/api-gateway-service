@@ -7,7 +7,7 @@ use iam_domain::{
 };
 use shared_domain::Uuid;
 
-use super::{Applier, catalogue_of, move_subject, roles_in, stored_route};
+use super::{Applier, catalogue_of, is_supergraph, move_subject, roles_in, stored_route};
 use crate::policy_snapshot::MatchitRouteTableCompiler;
 use crate::policy_snapshot::builder::SnapshotBuildError;
 use crate::policy_snapshot::shards::{Derived, Entry};
@@ -149,4 +149,17 @@ fn a_subject_whose_roles_stay_the_same_leaves_the_reverse_index_alone() {
 
     assert!(Arc::ptr_eq(&before, &working.role_subjects));
     assert!(working.role_subjects.is_empty());
+}
+
+#[test]
+fn only_the_manifest_and_the_chunks_of_the_supergraph_are_records_of_the_supergraph() {
+    let chunk = StateKey::SupergraphChunk {
+        supergraph: ChunkId::new(&"73".repeat(32)).unwrap(),
+        chunk: ChunkId::new(&"74".repeat(32)).unwrap(),
+    };
+
+    assert!(is_supergraph(&StateKey::SupergraphManifest));
+    assert!(is_supergraph(&chunk));
+    assert!(!is_supergraph(&StateKey::Role(RoleId::from_uuid(uuid(1)))));
+    assert!(!is_supergraph(&StateKey::CatalogueManifest(service())));
 }

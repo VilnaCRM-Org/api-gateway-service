@@ -16,7 +16,9 @@ use health_check_infrastructure::{CacheProbe, PostgresProbe, SqsProbe};
 use iam_application::MaintenanceSettings;
 use iam_application::PublishingUnitOfWork;
 use iam_application::VerifySecurityAuditChainQueryHandler;
-use iam_application::graphql::{AsyncGraphQlSchemaParser, IamAuthorizationExtension};
+use iam_application::graphql::{
+    AsyncGraphQlSchemaParser, AsyncGraphQlSubgraphParser, IamAuthorizationExtension,
+};
 use iam_application::http::IamState;
 use iam_application::http::JsonOpenApiDocumentParser;
 use iam_application::{
@@ -40,6 +42,7 @@ use iam_application::{
     BulkDeletionPath, CreateRoleCommandHandler, DeleteRoleCommandHandler, DeleteRoleReads,
     GetRoleQueryHandler, ListRolesQueryHandler, UpdateRoleCommandHandler,
 };
+use iam_application::{ComposeSupergraph, CompositionPorts};
 use iam_application::{
     CreateRatePolicyCommandHandler, DeleteRatePolicyCommandHandler, GetRatePolicyQueryHandler,
     ListRatePoliciesQueryHandler, UpdateRatePolicyCommandHandler,
@@ -102,7 +105,9 @@ use iam_domain::RoleRepository;
 use iam_domain::RouteRepository;
 use iam_domain::SingletonLeadership;
 use iam_domain::StartupLock;
+use iam_domain::SubgraphRegistrationRepository;
 use iam_domain::TokenLifetimeFloor;
+use iam_domain::TrustedDocumentRepository;
 use iam_domain::UpstreamRepository;
 use iam_domain::UserRoleRepository;
 use iam_domain::{
@@ -125,8 +130,11 @@ use iam_infrastructure::PgRatePolicyRepository;
 use iam_infrastructure::PgRestPermissionRepository;
 use iam_infrastructure::PgRoleRepository;
 use iam_infrastructure::PgRouteRepository;
+use iam_infrastructure::PgSubgraphRegistrationRepository;
+use iam_infrastructure::PgTrustedDocumentRepository;
 use iam_infrastructure::PgUpstreamRepository;
 use iam_infrastructure::PgUserRoleRepository;
+use iam_infrastructure::Sha256ContentHasher;
 use iam_infrastructure::Sha256RequestDigester;
 use iam_infrastructure::{
     AdvisoryLockLeadership, PgIamUnitOfWork, PgPropagationStore, PgStartupLock,
@@ -232,6 +240,8 @@ pub struct Adapters {
     pub routes: Arc<dyn RouteRepository>,
     /// Reader of the rate policies of the gateway configuration.
     pub rate_policies: Arc<dyn RatePolicyRepository>,
+    /// Reader of the trusted documents of the federated routes.
+    pub trusted_documents: Arc<dyn TrustedDocumentRepository>,
     /// What the policy status and the propagation wait read; `None` registers neither, as in a
     /// test that builds the application without Sync-Fence.
     pub propagation: Option<PropagationAdapters>,
@@ -250,6 +260,8 @@ pub struct Adapters {
     pub user_roles: Arc<dyn UserRoleRepository>,
     /// Reader of the stored GraphQL specification versions.
     pub graphql_specs: Arc<dyn GraphQlSpecRepository>,
+    /// Reader of the subgraph registrations that a composition of the supergraph reads.
+    pub subgraph_registrations: Arc<dyn SubgraphRegistrationRepository>,
     /// Reader of the stored `OpenAPI` specification versions.
     pub openapi_specs: Arc<dyn OpenApiSpecRepository>,
     /// Reader of the GraphQL permission catalogue.
@@ -324,9 +336,7 @@ impl Adapters {
     /// Returns [`BootstrapError::Database`] when the database URL cannot be parsed and
     /// [`BootstrapError::KeyFile`] when the key file no longer holds a valid key set.
     pub async fn connect(config: &Config) -> Result<Self, BootstrapError> {
-        let pool = connect_lazy(&config.database)?;
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let wired = wired(config, &pool, &clock)?;
+        let (pool, wired) = wired(config)?;
         Ok(Self {
             repository: Arc::new(PgExampleApiResourceRepository::new(pool.clone())),
             policy_epochs: Arc::new(PgPolicyEpochRepository::new(pool.clone())),
@@ -351,6 +361,7 @@ impl Adapters {
             upstreams: Arc::new(PgUpstreamRepository::new(pool.clone())),
             routes: Arc::new(PgRouteRepository::new(pool.clone())),
             rate_policies: Arc::new(PgRatePolicyRepository::new(pool.clone())),
+            trusted_documents: Arc::new(PgTrustedDocumentRepository::new(pool.clone())),
             propagation: Some(wired.propagation),
             user_events: wired.user_events,
             unit_of_work: wired.unit_of_work,
@@ -358,10 +369,11 @@ impl Adapters {
             request_digester: Arc::new(Sha256RequestDigester),
             user_roles: Arc::new(PgUserRoleRepository::new(pool.clone())),
             graphql_specs: Arc::new(PgGraphQlSpecRepository::new(pool.clone())),
+            subgraph_registrations: Arc::new(PgSubgraphRegistrationRepository::new(pool.clone())),
             openapi_specs: Arc::new(PgOpenApiSpecRepository::new(pool.clone())),
             graphql_permissions: Arc::new(PgGraphQlPermissionRepository::new(pool.clone())),
             rest_permissions: Arc::new(PgRestPermissionRepository::new(pool.clone())),
-            tokens: token_repository(config, Arc::clone(&wired.access_tokens), &clock, &pool),
+            tokens: wired.tokens,
             revocations: Arc::new(PgRevocationRepository::new(pool.clone())),
             token_lifetime_floor: Arc::new(PgTokenLifetimeFloor::new(pool.clone())),
             max_token_lifetime: config.tokens.jwt.lifetime.max_lifetime(),
@@ -369,7 +381,7 @@ impl Adapters {
             probes: probes(config, pool, Arc::clone(&wired.access_log_query)).await,
             access_log_query: wired.access_log_query,
             event_bus: event_bus(),
-            clock,
+            clock: wired.clock,
             uuid_generator: Arc::new(UuidV7Generator),
         })
     }
@@ -391,36 +403,41 @@ impl Adapters {
 
 /// The adapters that are built from the Sync-Fence coordinator, and the two that can fail to build.
 struct Wired {
+    clock: Arc<dyn Clock>,
     propagation: PropagationAdapters,
     user_events: Option<UserEventAdapters>,
     unit_of_work: Arc<dyn IamUnitOfWork>,
     write_unit_of_work: Arc<dyn IamUnitOfWork>,
     access_tokens: Arc<dyn AccessTokenVerifier>,
+    tokens: Arc<dyn TokenRepository>,
     access_log_query: Arc<dyn AccessLogQuery>,
 }
 
-/// Builds the fence, the adapters that share it, the verifier of the access tokens and the reader
-/// of the access log.
+/// Builds the lazy pool, the system clock, the fence, the adapters that share it, the verifier and
+/// the repository of the access tokens and the reader of the access log.
 ///
 /// # Errors
 ///
-/// [`BootstrapError`] when the pods, the key file or the log store cannot be set up.
-fn wired(
-    config: &Config,
-    pool: &sqlx::PgPool,
-    clock: &Arc<dyn Clock>,
-) -> Result<Wired, BootstrapError> {
+/// [`BootstrapError`] when the database URL cannot be parsed, or the pods, the key file or the log
+/// store cannot be set up.
+fn wired(config: &Config) -> Result<(sqlx::PgPool, Wired), BootstrapError> {
+    let pool = connect_lazy(&config.database)?;
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let fence = sync_fence::coordinator(config)?;
-    let (propagation, user_events) = user_events::wire(config, &fence, pool);
-    let (unit_of_work, write_unit_of_work) = units_of_work(config, pool, clock, fence);
-    Ok(Wired {
+    let (propagation, user_events) = user_events::wire(config, &fence, &pool);
+    let (unit_of_work, write_unit_of_work) = units_of_work(config, &pool, &clock, fence);
+    let access_tokens = access_token_verifier(config, Arc::clone(&clock))?;
+    let wired = Wired {
+        tokens: token_repository(config, Arc::clone(&access_tokens), &clock, &pool),
+        access_tokens,
+        access_log_query: access_log_query(&config.access_log_query, config.app_env)?,
+        clock,
         propagation,
         user_events,
         unit_of_work,
         write_unit_of_work,
-        access_tokens: access_token_verifier(config, Arc::clone(clock))?,
-        access_log_query: access_log_query(&config.access_log_query, config.app_env)?,
-    })
+    };
+    Ok((pool, wired))
 }
 
 /// The maintenance store, publishing to the events topic of the configuration.
@@ -1005,7 +1022,8 @@ fn register_graphql_spec_queries(
         .register(list)?)
 }
 
-/// Registers the command handler that activates GraphQL specifications.
+/// Registers the command handlers that activate and retire GraphQL specifications; both compose
+/// the supergraph when the service is a registered subgraph.
 fn register_graphql_activation_commands(
     bus: InMemoryCommandBus,
     adapters: &Adapters,
@@ -1016,6 +1034,12 @@ fn register_graphql_activation_commands(
         permissions: Arc::clone(&adapters.graphql_permissions),
         roles: Arc::clone(&adapters.roles),
         policy_epochs: Arc::clone(&adapters.policy_epochs),
+        supergraph: Arc::new(ComposeSupergraph::new(CompositionPorts {
+            registrations: Arc::clone(&adapters.subgraph_registrations),
+            specs: Arc::clone(&adapters.graphql_specs),
+            parser: Arc::new(AsyncGraphQlSubgraphParser),
+            hasher: Arc::new(Sha256ContentHasher),
+        })),
     };
     let activate = CreateGraphQlPermissionsCommandHandler::new(
         reads.clone(),
@@ -1254,6 +1278,8 @@ fn register_buses(adapters: &Adapters, config: &Config) -> Result<Buses, Bootstr
     let max_routes = config.route_configuration_max_routes;
     let commands = register_route_commands(commands, adapters, &guarded, max_routes)?;
     let commands = register_rate_policy_commands(commands, adapters, &guarded)?;
+    let commands = trusted_documents::register_commands(commands, adapters, &guarded)?;
+    let commands = subgraphs::register_commands(commands, adapters, &guarded)?;
     let commands = register_resync_commands(commands, adapters, &guarded)?;
     let commands = register_revocation_commands(commands, adapters, &guarded)?;
     let commands = register_graphql_spec_commands(commands, adapters, &guarded)?;
@@ -1270,6 +1296,8 @@ fn register_buses(adapters: &Adapters, config: &Config) -> Result<Buses, Bootstr
     let queries = register_upstream_queries(queries, &adapters.upstreams)?;
     let queries = register_route_queries(queries, adapters, &guarded, max_routes)?;
     let queries = register_rate_policy_queries(queries, &adapters.rate_policies)?;
+    let queries = trusted_documents::register_queries(queries, adapters)?;
+    let queries = subgraphs::register_queries(queries, adapters)?;
     let queries = register_graphql_spec_queries(queries, adapters)?;
     let queries = register_graphql_activation_queries(queries, adapters)?;
     let queries = register_graphql_permission_queries(queries, adapters)?;
@@ -1431,8 +1459,10 @@ mod anti_entropy;
 mod kafka_probe;
 mod outbox_relay;
 mod propagation;
+mod subgraphs;
 mod sync_fence;
 mod tasks;
+mod trusted_documents;
 mod user_events;
 
 #[cfg(test)]

@@ -4,8 +4,8 @@ use rstest::rstest;
 
 use std::process::ExitCode;
 
-use super::{gateway_target, run, target, target_host};
-use crate::cli::{HealthcheckArgs, Mode};
+use super::{PING_PATH, READY_PATH, gateway_target, path, run, target, target_host};
+use crate::cli::{HealthcheckArgs, Mode, Probe};
 
 #[rstest]
 #[case::absent(None, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)))]
@@ -52,6 +52,7 @@ fn args(
 ) -> HealthcheckArgs {
     HealthcheckArgs {
         mode,
+        probe: Probe::Live,
         port: port.map(str::to_owned),
         host: host.map(str::to_owned),
         probe_listen: listen.map(str::to_owned),
@@ -94,4 +95,20 @@ fn an_unreachable_probe_listener_fails_the_check() {
 
     assert_eq!(run(&silent), ExitCode::FAILURE);
     assert_eq!(run(&unparsable), ExitCode::FAILURE);
+}
+
+#[rstest]
+#[case::control(Mode::Control, Probe::Live, PING_PATH)]
+#[case::control_ignores_ready(Mode::Control, Probe::Ready, PING_PATH)]
+#[case::gateway_live(Mode::Gateway, Probe::Live, PING_PATH)]
+#[case::gateway_ready(Mode::Gateway, Probe::Ready, READY_PATH)]
+fn the_ready_probe_requests_the_readiness_route_of_the_gateway_only(
+    #[case] mode: Mode,
+    #[case] probe: Probe,
+    #[case] expected: &str,
+) {
+    let mut probed = args(mode, None, None, None);
+    probed.probe = probe;
+
+    assert_eq!(path(&probed), expected);
 }

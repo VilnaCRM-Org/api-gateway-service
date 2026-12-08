@@ -5,14 +5,18 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iam_domain::{
-    ApplyRules, CatalogueEntryState, HttpMethod, LogEpoch, PolicyDigest, PolicyDigestValue,
-    PolicyHead, PolicyState, PolicyVersion, RoleId, RouteHost, RouteId, RouteMatcher, RouteParts,
-    RouteState, RouteTableCompiler, ServiceName, StateKey, StateRecordCodec, SubjectRef,
+    ApplyRules, CatalogueEntryState, ContentHasher, HttpMethod, InvalidStateRecord, LogEpoch,
+    PolicyDigest, PolicyDigestValue, PolicyHead, PolicyState, PolicyVersion, PublishedSupergraph,
+    RoleId, RouteHost, RouteId, RouteMatcher, RouteParts, RouteState, RouteTableCompiler,
+    ServiceName, StateKey, StateRecordCodec, SubgraphBindings, SubjectRef,
 };
 
-use super::{HostRoutes, Working};
+use super::{HostRoutes, Working, supergraph_records};
+use crate::content_hasher::Sha256ContentHasher;
 use crate::policy_snapshot::builder::SnapshotBuildError;
-use crate::policy_snapshot::derived::{Interner, derive, items, roles_of};
+use crate::policy_snapshot::derived::{
+    Interner, derive, document_line, items, roles_of, supergraph_line,
+};
 use crate::policy_snapshot::shards::{Derived, Entry};
 
 /// One record of a version, decoded and hashed.
@@ -31,10 +35,17 @@ pub(in crate::policy_snapshot) struct Applier {
     codec: Arc<dyn StateRecordCodec>,
     digest: Arc<dyn PolicyDigest>,
     compiler: Arc<dyn RouteTableCompiler>,
+    /// Checks that a trusted document hashes to its key: the sha256 that names a trusted document
+    /// in the domain, not a port the builder varies.
+    hasher: Arc<dyn ContentHasher>,
     interner: Interner,
 }
 
 type StagedHosts = Vec<(RouteHost, Option<HostRoutes>)>;
+
+/// The supergraph a version leads to, with the bindings of its graphs: `None` when the version
+/// leaves it as it is.
+type StagedSupergraph = Option<Option<(PublishedSupergraph, SubgraphBindings)>>;
 
 impl Applier {
     pub(in crate::policy_snapshot) fn new(
@@ -46,6 +57,7 @@ impl Applier {
             codec,
             digest,
             compiler,
+            hasher: Arc::new(Sha256ContentHasher),
             interner: Interner::default(),
         }
     }
@@ -70,10 +82,16 @@ impl Applier {
                 derived: Derived::Nothing,
             });
         };
+        if let StateKey::OpenApiChunk { chunk, .. } | StateKey::SupergraphChunk { chunk, .. } = key
+            && self.digest.content_id(payload) != *chunk
+        {
+            return Err(InvalidStateRecord::ChunkDigest.into());
+        }
         let state = self.codec.decode(key, payload)?;
         if !state.belongs_to(key) {
-            return Err(iam_domain::InvalidStateRecord::Field { field: "state" }.into());
+            return Err(InvalidStateRecord::Field { field: "state" }.into());
         }
+        verified(&state, self.hasher.as_ref())?;
         Ok(Change {
             key: key.clone(),
             version,
@@ -126,8 +144,16 @@ impl Applier {
                 computed: digest,
             });
         }
+        let supergraph = self.stage_supergraph(working, &changes)?;
         let hosts = self.stage_hosts(working, &changes);
+        if changes
+            .iter()
+            .any(|change| matches!(change.key, StateKey::Route(_)))
+        {
+            working.route_table_version = target.0;
+        }
         self.commit(working, changes, hosts);
+        self.replace_supergraph(working, supergraph);
         working.digest = digest;
         working.version = target.0;
         working.log_epoch = working.log_epoch.max(target.1);
@@ -183,15 +209,77 @@ impl Applier {
             .collect()
     }
 
+    /// The supergraph that the changes lead to, assembled and verified before anything is written:
+    /// `None` when no change touches a record of the supergraph, otherwise the supergraph its
+    /// manifest and every chunk give after the changes, or none when one of them is missing.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`iam_domain::SupergraphManifest::assemble`]: a supergraph that does not hash to its
+    /// manifest or is too large rejects the whole version.
+    fn stage_supergraph(
+        &self,
+        working: &Working,
+        changes: &[Change],
+    ) -> Result<StagedSupergraph, InvalidStateRecord> {
+        let touched: BTreeMap<&StateKey, Option<&PolicyState>> = changes
+            .iter()
+            .filter(|change| is_supergraph(&change.key))
+            .map(|change| (&change.key, change.state.as_ref()))
+            .collect();
+        if touched.is_empty() {
+            return Ok(None);
+        }
+        let state_of = |key: &StateKey| {
+            touched
+                .get(key)
+                .copied()
+                .unwrap_or_else(|| working.shards.get(key).map(|entry| &entry.state))
+        };
+        let Some((manifest, chunks)) = supergraph_records(&state_of) else {
+            return Ok(Some(None));
+        };
+        manifest
+            .assemble(&chunks, self.hasher.as_ref())
+            .map(|supergraph| Some(Some((supergraph, manifest.bindings.clone()))))
+    }
+
+    /// Replaces the supergraph of `working` and the bindings of its graphs by the staged ones, if
+    /// any, and moves the derived hash from the old supergraph to the new one.
+    fn replace_supergraph(&self, working: &mut Working, staged: StagedSupergraph) {
+        let Some(staged) = staged else {
+            return;
+        };
+        let old = working
+            .supergraph
+            .as_ref()
+            .map(|held| (held, working.supergraph_bindings.as_ref()));
+        let new = staged.as_ref().map(|(held, bindings)| (held, bindings));
+        for (held, bindings) in old.into_iter().chain(new) {
+            let line = supergraph_line(&held.hash, held.text.len(), bindings);
+            working.derived_hash = working.derived_hash.combined(self.item_hash(&line));
+        }
+        let (supergraph, bindings) = match staged {
+            Some((supergraph, bindings)) => (Some(supergraph), bindings),
+            None => (None, SubgraphBindings::default()),
+        };
+        working.supergraph = supergraph;
+        working.supergraph_bindings = Arc::new(bindings);
+    }
+
     fn commit(&self, working: &mut Working, changes: Vec<Change>, hosts: StagedHosts) {
         let mut derived_hash = working.derived_hash;
         let mut services = BTreeSet::new();
+        let mut documents = BTreeSet::new();
         for change in changes {
             let old = working.shards.remove(&change.key);
             self.move_items(&mut derived_hash, &change, old.as_ref());
             update_indexes(working, &change, old.as_ref());
             if let Some(service) = catalogue_service(&change.key) {
                 services.insert(service.clone());
+            }
+            if let Some(service) = document_service(&change.key) {
+                documents.insert(service.clone());
             }
             if let Some(state) = change.state {
                 working.shards.insert(
@@ -208,6 +296,9 @@ impl Applier {
         apply_hosts(working, hosts);
         for service in services {
             self.refresh_catalogue(working, &mut derived_hash, service);
+        }
+        for service in documents {
+            self.refresh_document(working, &mut derived_hash, service);
         }
         working.derived_hash = derived_hash;
     }
@@ -252,6 +343,40 @@ impl Applier {
                 catalogues.remove(&service);
             }
         }
+    }
+
+    /// Assembles the `OpenAPI` document of `service` again from the raw records and moves the
+    /// derived hash from the old document to the new one.
+    fn refresh_document(
+        &self,
+        working: &mut Working,
+        hash: &mut PolicyDigestValue,
+        service: ServiceName,
+    ) {
+        let old = working.openapi_documents.get(&service).cloned();
+        let new = working.assembled_openapi_document(&service).map(Arc::new);
+        for document in old.iter().chain(new.iter()) {
+            *hash = hash.combined(self.item_hash(&document_line(&service, document)));
+        }
+        let documents = Arc::make_mut(&mut working.openapi_documents);
+        match new {
+            Some(document) => {
+                documents.insert(service, document);
+            }
+            None => {
+                documents.remove(&service);
+            }
+        }
+    }
+}
+
+/// Checks the content of a state that carries its own content hash: a trusted document must hash to
+/// its key, or the whole version is refused and the snapshot is withdrawn.
+fn verified(state: &PolicyState, hasher: &dyn ContentHasher) -> Result<(), InvalidStateRecord> {
+    if let PolicyState::TrustedDocument(document) = state {
+        document.verify(hasher)
+    } else {
+        Ok(())
     }
 }
 
@@ -356,6 +481,14 @@ fn apply_hosts(working: &mut Working, hosts: StagedHosts) {
     }
 }
 
+/// Whether `key` is a record of the supergraph.
+const fn is_supergraph(key: &StateKey) -> bool {
+    matches!(
+        key,
+        StateKey::SupergraphManifest | StateKey::SupergraphChunk { .. }
+    )
+}
+
 const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
     match key {
         StateKey::CatalogueManifest(service) | StateKey::CatalogueChunk { service, .. } => {
@@ -363,12 +496,39 @@ const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
         }
         StateKey::Role(_)
         | StateKey::Subject(_)
+        | StateKey::OpenApiManifest(_)
+        | StateKey::OpenApiChunk { .. }
         | StateKey::Route(_)
         | StateKey::Upstream(_)
         | StateKey::RatePolicy(_)
         | StateKey::SessionRevocation(_)
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
+        | StateKey::TrustedDocument(_)
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
+        | StateKey::Head => None,
+    }
+}
+
+const fn document_service(key: &StateKey) -> Option<&ServiceName> {
+    match key {
+        StateKey::OpenApiManifest(service) | StateKey::OpenApiChunk { service, .. } => {
+            Some(service)
+        }
+        StateKey::Role(_)
+        | StateKey::Subject(_)
+        | StateKey::CatalogueManifest(_)
+        | StateKey::CatalogueChunk { .. }
+        | StateKey::Route(_)
+        | StateKey::Upstream(_)
+        | StateKey::RatePolicy(_)
+        | StateKey::SessionRevocation(_)
+        | StateKey::UserRevocation(_)
+        | StateKey::GlobalRevocation
+        | StateKey::TrustedDocument(_)
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
         | StateKey::Head => None,
     }
 }
@@ -407,6 +567,21 @@ fn update_indexes(working: &mut Working, change: &Change, old: Option<&Entry>) {
         if let Some(PolicyState::Upstream(upstream)) = &change.state {
             ids.insert(upstream.id, upstream.name.clone());
         }
+    }
+    update_trusted(working, change);
+}
+
+/// Keeps the index of the trusted documents in step with the record of `change`: the index shares
+/// the text of the record, so each document is held once.
+fn update_trusted(working: &mut Working, change: &Change) {
+    let StateKey::TrustedDocument(hash) = &change.key else {
+        return;
+    };
+    let documents = Arc::make_mut(&mut working.trusted_documents);
+    if let Some(PolicyState::TrustedDocument(state)) = &change.state {
+        documents.insert(hash.clone(), Arc::clone(&state.document));
+    } else {
+        documents.remove(hash);
     }
 }
 

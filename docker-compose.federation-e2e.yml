@@ -1,0 +1,53 @@
+# The second gateway of the federated end-to-end job (Stories 8.7 and 6.1 of issue #27): `iam-gateway-nobypass` is
+# `iam-gateway` with GATEWAY_FEDERATION_BYPASS=false, so the job sends the same operation once through the router
+# bypass and once through the router and compares the answers. Only the job federation-e2e-tests uses this file, as
+# COMPOSE_FILE=docker-compose.yml:docker-compose.federation-e2e.yml; the local stack and docker-compose.prod.yml do not
+# know it. Like every further gateway service it has its own router sidecar, init step and supergraph volume (ADR 0034,
+# Story 5.5): a router listens on the loopback of the network namespace of its gateway only.
+services:
+  iam-gateway-nobypass:
+    extends:
+      file: docker-compose.yml
+      service: iam-gateway
+    environment:
+      GATEWAY_FEDERATION_BYPASS: 'false'
+      POD_NAME: iam-gateway-nobypass
+    volumes: !override
+      - ${JWT_PUBLIC_KEYS_HOST_FILE:-./config/jwt/dev-public-keys.pem}:/etc/service/jwt-public-keys.pem:ro
+      - ${UPSTREAM_ENDPOINTS_HOST_FILE:-./config/upstream/dev-static-endpoints.json}:/etc/service/upstream-endpoints.json:ro
+      - iam-gateway-nobypass-supergraph:/supergraph
+    ports: !override
+      - '127.0.0.1:${GATEWAY_NOBYPASS_PORT:-8445}:8443'
+
+  federation-router-nobypass:
+    extends:
+      file: docker-compose.yml
+      service: federation-router
+    network_mode: service:iam-gateway-nobypass
+    depends_on: !override
+      iam-gateway-nobypass:
+        condition: service_started
+      federation-supergraph-init-nobypass:
+        condition: service_completed_successfully
+    volumes: !override
+      - ./deploy/federation-router/router.config.yaml:/app/router.config.yaml:ro
+      - iam-gateway-nobypass-supergraph:/supergraph:ro
+
+  federation-supergraph-init-nobypass:
+    extends:
+      file: docker-compose.yml
+      service: federation-supergraph-init
+    depends_on: !override
+      iam-gateway-nobypass:
+        condition: service_started
+    volumes: !override
+      - iam-gateway-nobypass-supergraph:/supergraph
+
+volumes:
+  # The supergraph that `iam-gateway-nobypass` writes for `federation-router-nobypass`, sized like
+  # `iam-gateway-supergraph`.
+  iam-gateway-nobypass-supergraph:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=16m,uid=65532,gid=65532,mode=0755

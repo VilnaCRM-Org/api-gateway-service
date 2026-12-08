@@ -295,6 +295,16 @@ fn every_refusal_has_the_reason_that_the_access_record_names() {
         ),
         (Refusal::NoRoute, None, DecisionReason::UnknownOperation),
         (
+            Refusal::PersistedQueryNotFound,
+            None,
+            DecisionReason::UnknownOperation,
+        ),
+        (
+            Refusal::TrustedDocumentRequired,
+            None,
+            DecisionReason::UnknownOperation,
+        ),
+        (
             Refusal::RateLimited(3),
             None,
             DecisionReason::LimitsExceeded,

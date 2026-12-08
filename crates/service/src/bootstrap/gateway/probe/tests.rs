@@ -267,3 +267,187 @@ mod probes {
         assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 }
+
+mod sidecar {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt as _;
+    use iam_application::{FreshnessState, PodProbes, PodStatus};
+    use iam_domain::freshness::proof::FreshnessProof;
+    use iam_domain::{BootClock as _, FreshnessRule, PolicyVersion};
+    use test_support::boot_clock::FakeBootClock;
+    use test_support::policy_view::{EmptySnapshot, FakePolicyView};
+    use tower::ServiceExt as _;
+
+    use super::super::router_with_sidecar;
+    use crate::bootstrap::gateway::router_readiness::{
+        ROUTER_CHECK_INTERVAL, RouterProbe, RouterReadiness,
+    };
+
+    /// A router whose readiness the test sets, counting the times it was asked.
+    #[derive(Debug, Default)]
+    struct Sidecar {
+        ready: AtomicBool,
+        calls: AtomicUsize,
+    }
+
+    impl Sidecar {
+        fn answer(&self) -> bool {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.ready.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl RouterProbe for Sidecar {
+        async fn answers_ready(&self) -> bool {
+            self.answer()
+        }
+    }
+
+    struct Pod {
+        status: Arc<PodStatus>,
+        sidecar: Arc<Sidecar>,
+        router: Router,
+    }
+
+    /// A pod over a published snapshot, with a router sidecar when `with_router`.
+    fn pod(with_router: bool) -> Pod {
+        let clock = Arc::new(FakeBootClock::new());
+        let state = Arc::new(FreshnessState::new(
+            FreshnessRule::new(Duration::from_secs(15), Duration::from_secs(2)),
+            Arc::<FakeBootClock>::clone(&clock),
+        ));
+        let status = Arc::new(PodStatus::new());
+        let view = FakePolicyView::with_snapshot(Arc::new(EmptySnapshot::at(
+            PolicyVersion::new(1).unwrap(),
+        )));
+        let probes = PodProbes::new(Arc::clone(&status), Arc::clone(&state), Arc::new(view));
+        state.attach(
+            FreshnessProof {
+                taken_at: clock.now(),
+                watermark: 1,
+            },
+            PolicyVersion::new(1).unwrap(),
+        );
+        let sidecar = Arc::new(Sidecar::default());
+        let readiness =
+            with_router.then(|| Arc::new(RouterReadiness::new(Arc::<Sidecar>::clone(&sidecar))));
+        Pod {
+            status,
+            sidecar,
+            router: router_with_sidecar(Arc::new(probes), readiness),
+        }
+    }
+
+    fn start(pod: &Pod) {
+        pod.status.mark_keys_parsed();
+        pod.status.mark_config_gates_passed();
+        pod.status.mark_bootstrapped();
+    }
+
+    async fn get(pod: &Pod, path: &str) -> (StatusCode, String) {
+        let response = pod
+            .router
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unready_router_keeps_startup_and_ready_at_503_while_ping_answers_200() {
+        let pod = pod(true);
+        start(&pod);
+
+        let (startup, startup_body) = get(&pod, "/internal/startup").await;
+        let (ready, ready_body) = get(&pod, "/internal/ready").await;
+        let (ping, ping_body) = get(&pod, "/ping").await;
+
+        assert_eq!(startup, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            startup_body.contains("the federation router is not ready"),
+            "{startup_body}"
+        );
+        assert_eq!(ready, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            ready_body.contains("the federation router is not ready"),
+            "{ready_body}"
+        );
+        assert_eq!(ping, StatusCode::OK);
+        assert_eq!(ping_body, "pong");
+        assert_eq!(pod.sidecar.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ready_router_lets_startup_and_ready_pass_and_ping_never_asks_it() {
+        let pod = pod(true);
+        start(&pod);
+        pod.sidecar.ready.store(true, Ordering::SeqCst);
+
+        let (ping, _body) = get(&pod, "/ping").await;
+        let asked_by_ping = pod.sidecar.calls.load(Ordering::SeqCst);
+        let (startup, _body) = get(&pod, "/internal/startup").await;
+        let (ready, _body) = get(&pod, "/internal/ready").await;
+
+        assert_eq!(ping, StatusCode::OK);
+        assert_eq!(asked_by_ping, 0);
+        assert_eq!(startup, StatusCode::OK);
+        assert_eq!(ready, StatusCode::OK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_router_that_goes_unready_fails_ready_but_not_the_passed_startup() {
+        let pod = pod(true);
+        start(&pod);
+        pod.sidecar.ready.store(true, Ordering::SeqCst);
+        assert_eq!(get(&pod, "/internal/startup").await.0, StatusCode::OK);
+
+        pod.sidecar.ready.store(false, Ordering::SeqCst);
+        tokio::time::advance(ROUTER_CHECK_INTERVAL).await;
+        let (ready, _body) = get(&pod, "/internal/ready").await;
+        let (startup, _body) = get(&pod, "/internal/startup").await;
+
+        assert_eq!(ready, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(startup, StatusCode::OK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pod_that_is_not_started_never_asks_the_router() {
+        let pod = pod(true);
+        pod.sidecar.ready.store(true, Ordering::SeqCst);
+
+        let (startup, startup_body) = get(&pod, "/internal/startup").await;
+        let (ready, _body) = get(&pod, "/internal/ready").await;
+
+        assert_eq!(startup, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            startup_body.contains("the JWT key set is not parsed"),
+            "{startup_body}"
+        );
+        assert_eq!(ready, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(pod.sidecar.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_router_startup_and_ready_behave_as_before() {
+        let pod = pod(false);
+        start(&pod);
+
+        let (startup, _body) = get(&pod, "/internal/startup").await;
+        let (ready, _body) = get(&pod, "/internal/ready").await;
+
+        assert_eq!(startup, StatusCode::OK);
+        assert_eq!(ready, StatusCode::OK);
+        assert_eq!(pod.sidecar.calls.load(Ordering::SeqCst), 0);
+    }
+}

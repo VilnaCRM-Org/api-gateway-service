@@ -12,8 +12,10 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH};
-use axum::http::{Request, StatusCode};
+use axum::http::header::{
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, VARY,
+};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use http_body_util::BodyExt as _;
@@ -372,5 +374,60 @@ async fn warm_rest_residence_p99_stays_within_the_rig_budget_of_nfr_33() {
     assert!(
         p99 <= NFR_33_RIG_RESIDENCE_P99,
         "NFR-33: warm REST residence p99 {p99:?} exceeds the rig budget of {NFR_33_RIG_RESIDENCE_P99:?}"
+    );
+}
+
+/// What a fake upstream with a large JSON answer received: the `Accept-Encoding` of its requests.
+#[derive(Debug, Clone, Default)]
+struct Accepted(Arc<std::sync::Mutex<Vec<Option<String>>>>);
+
+async fn large_answer(State(accepted): State<Accepted>, headers: HeaderMap) -> Response {
+    accepted
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(
+            headers
+                .get(ACCEPT_ENCODING)
+                .map(|value| value.to_str().unwrap().to_owned()),
+        );
+    (
+        StatusCode::OK,
+        [(CONTENT_TYPE, "application/json")],
+        format!(r#"{{"data":"{}"}}"#, "x".repeat(10 * 1024)),
+    )
+        .into_response()
+}
+
+#[tokio::test]
+async fn a_large_response_of_a_route_not_flagged_federated_is_relayed_uncompressed() {
+    let accepted = Accepted::default();
+    let upstream = Router::new()
+        .route("/api/users/{id}", get(large_answer))
+        .with_state(accepted.clone());
+    let listener = bound().await;
+    let address = listener.local_addr().unwrap();
+    drop(tokio::spawn(async move {
+        axum::serve(listener, upstream).await
+    }));
+    let mut sent = request(Body::empty(), None);
+    sent.headers_mut().insert(
+        ACCEPT_ENCODING,
+        axum::http::HeaderValue::from_static("zstd, br, gzip"),
+    );
+
+    let response = proxy_to(address).oneshot(sent).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get(CONTENT_ENCODING).is_none());
+    assert!(response.headers().get(VARY).is_none());
+    assert_eq!(text(response).await.len(), 10 * 1024 + 11);
+    assert_eq!(
+        accepted
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+        [Some("zstd, br, gzip".to_owned())]
     );
 }

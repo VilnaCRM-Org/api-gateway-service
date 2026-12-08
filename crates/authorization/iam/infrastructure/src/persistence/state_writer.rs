@@ -15,10 +15,11 @@ use std::error::Error;
 
 use iam_domain::{
     AssignmentScope, AssignmentState, CatalogueEntryState, CatalogueLayout, ChangeStatement,
-    EntityVersion, GrantState, InvalidIamValue, LogEpoch, PolicyDigestValue, PolicyState,
-    PolicyVersion, ProjectId, RatePolicyId, RatePolicyState, RepositoryError, RoleId, RoleKind,
-    RoleState, RouteId, RouteState, ServiceName, SessionId, StateBatch, StateChange, StateKey,
-    StateRecordCodec as _, StateRow, SubjectRef, SubjectState, UpstreamName, UpstreamState,
+    DocumentHash, EntityVersion, GrantState, InvalidIamValue, LogEpoch, PolicyDigestValue,
+    PolicyState, PolicyVersion, ProjectId, RatePolicyId, RatePolicyState, RepositoryError, RoleId,
+    RoleKind, RoleState, RouteId, RouteState, ServiceName, SessionId, StateBatch, StateChange,
+    StateKey, StateRecordCodec as _, StateRow, SubjectRef, SubjectState, TrustedDocumentState,
+    UpstreamName, UpstreamState,
 };
 use sha2::{Digest as _, Sha256};
 use shared_domain::Uuid;
@@ -31,6 +32,7 @@ use crate::persistence::rate_policy;
 use crate::persistence::revocation_statement;
 use crate::persistence::role::translate;
 use crate::persistence::route;
+use crate::persistence::trusted_document;
 use crate::persistence::upstream;
 use crate::policy_state::json_state_record_codec::JsonStateRecordCodec;
 use crate::policy_state::sha256_policy_digest::Sha256PolicyDigest;
@@ -42,7 +44,9 @@ pub const POLICY_TOPIC: &str = "iam.policy.state.v1";
 /// The number of nanoseconds in one microsecond.
 const NANOS_PER_MICRO: i128 = 1_000;
 
+mod openapi_document;
 mod rebuild;
+mod supergraph;
 
 type States = BTreeMap<StateKey, PolicyState>;
 
@@ -102,26 +106,34 @@ impl Republished {
         }
     }
 
-    /// The keys of the republished entities among the entities of `after`: the listed keys and
-    /// every catalogue record of a listed service.
+    /// The keys of the republished entities among the entities of `after`: the listed keys, every
+    /// catalogue record of a listed service and every chunk of a listed supergraph.
     fn among(&self, after: &States) -> BTreeSet<StateKey> {
         after
             .keys()
-            .filter(|key| {
-                self.keys.contains(*key)
-                    || catalogue_service(key).is_some_and(|service| self.services.contains(service))
-            })
+            .filter(|key| self.names(key))
             .cloned()
             .collect()
     }
+
+    /// Whether the record of `key` is republished: a listed key, a catalogue record of a listed
+    /// service, or a chunk of the supergraph whose manifest is listed.
+    fn names(&self, key: &StateKey) -> bool {
+        self.keys.contains(key)
+            || catalogue_service(key).is_some_and(|service| self.services.contains(service))
+            || (matches!(key, StateKey::SupergraphChunk { .. })
+                && self.keys.contains(&StateKey::SupergraphManifest))
+    }
 }
 
-/// The service whose catalogue holds the record of `key`; none for every other key.
+/// The service whose catalogue or published `OpenAPI` document holds the record of `key`; none for
+/// every other key.
 const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
     match key {
-        StateKey::CatalogueManifest(service) | StateKey::CatalogueChunk { service, .. } => {
-            Some(service)
-        }
+        StateKey::CatalogueManifest(service)
+        | StateKey::CatalogueChunk { service, .. }
+        | StateKey::OpenApiManifest(service)
+        | StateKey::OpenApiChunk { service, .. } => Some(service),
         StateKey::Role(_)
         | StateKey::Subject(_)
         | StateKey::Route(_)
@@ -130,6 +142,9 @@ const fn catalogue_service(key: &StateKey) -> Option<&ServiceName> {
         | StateKey::SessionRevocation(_)
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
+        | StateKey::TrustedDocument(_)
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
         | StateKey::Head => None,
     }
 }
@@ -263,9 +278,9 @@ async fn read_published_role(
         .transpose()
 }
 
-/// Keeps the state that a row of the topic carries for a role or for a catalogue with it, so that a
-/// later transaction takes away exactly what the topic holds; a tombstone clears it. Rows of other
-/// entities store nothing.
+/// Keeps the state that a row of the topic carries for a role, a catalogue or an `OpenAPI` document
+/// with it, so that a later transaction takes away exactly what the topic holds; a tombstone clears
+/// it. Rows of other entities store nothing.
 async fn store_published(
     connection: &mut PgConnection,
     row: &StateRow,
@@ -275,14 +290,21 @@ async fn store_published(
         StateKey::CatalogueManifest(service) => {
             store_published_manifest(connection, service, row.payload()).await
         }
+        StateKey::OpenApiManifest(service) => {
+            openapi_document::store_published_manifest(connection, service, row.payload()).await
+        }
         StateKey::Subject(_)
         | StateKey::Route(_)
         | StateKey::Upstream(_)
         | StateKey::RatePolicy(_)
         | StateKey::CatalogueChunk { .. }
+        | StateKey::OpenApiChunk { .. }
         | StateKey::SessionRevocation(_)
         | StateKey::UserRevocation(_)
         | StateKey::GlobalRevocation
+        | StateKey::TrustedDocument(_)
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
         | StateKey::Head => Ok(()),
     }
 }
@@ -352,8 +374,9 @@ async fn read_published_epoch(
     })
 }
 
-/// The state of the entities of `keys` that exist, and the catalogue records of `services`, as the
-/// tables hold them now; the manifests embed the catalogue epoch that `epochs` names.
+/// The state of the entities of `keys` that exist, with the chunks of the active supergraph when
+/// `keys` names its manifest, and the catalogue records of `services`, as the tables hold them now;
+/// the manifests embed the catalogue epoch that `epochs` names.
 async fn read_all(
     connection: &mut PgConnection,
     keys: &BTreeSet<StateKey>,
@@ -369,11 +392,15 @@ async fn read_all(
             states.insert(key.clone(), state);
         }
     }
+    if keys.contains(&StateKey::SupergraphManifest) {
+        states.extend(supergraph::read_supergraph(connection).await?);
+    }
     states.extend(read_catalogues(connection, services, epochs).await?);
     Ok(states)
 }
 
-/// The manifests and chunks of the catalogues of `services`.
+/// The manifests and chunks of the catalogues and of the published `OpenAPI` documents of
+/// `services`.
 async fn read_catalogues(
     connection: &mut PgConnection,
     services: &BTreeSet<ServiceName>,
@@ -400,27 +427,37 @@ async fn read_catalogues(
         )
         .map_err(unusable)?;
         states.extend(layout.states().iter().cloned());
+        states.extend(openapi_document::read_document(connection, service, epochs).await?);
     }
     Ok(states)
 }
 
 /// An entity whose state a versioned transaction writes: a role, a subject, an upstream, a route, a
-/// rate policy, a revoked session or a cut-off; no other kind of entity is written from these
-/// tables.
+/// rate policy, a revoked session, a cut-off or a trusted document; no other kind of entity is
+/// written from these tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entity<'key> {
     /// A role with its grants.
     Role(RoleId),
     /// The assignments of a subject.
     Subject(&'key SubjectRef),
+    /// An upstream, a route or a rate policy.
+    Configuration(Configuration<'key>),
+    /// A revoked session or a cut-off.
+    Revocation(Revocation<'key>),
+    /// A trusted document, named by its hash.
+    TrustedDocument(&'key DocumentHash),
+}
+
+/// A record of the gateway configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Configuration<'key> {
     /// An upstream, named by its record key.
     Upstream(&'key UpstreamName),
     /// A route with its rate policies.
     Route(RouteId),
     /// A rate policy.
     RatePolicy(RatePolicyId),
-    /// A revoked session or a cut-off.
-    Revocation(Revocation<'key>),
 }
 
 /// A record of the revocation state.
@@ -439,15 +476,22 @@ const fn entity(key: &StateKey) -> Option<Entity<'_>> {
     match key {
         StateKey::Role(id) => Some(Entity::Role(*id)),
         StateKey::Subject(subject) => Some(Entity::Subject(subject)),
-        StateKey::Upstream(name) => Some(Entity::Upstream(name)),
-        StateKey::Route(id) => Some(Entity::Route(*id)),
-        StateKey::RatePolicy(id) => Some(Entity::RatePolicy(*id)),
+        StateKey::Upstream(name) => Some(Entity::Configuration(Configuration::Upstream(name))),
+        StateKey::Route(id) => Some(Entity::Configuration(Configuration::Route(*id))),
+        StateKey::RatePolicy(id) => Some(Entity::Configuration(Configuration::RatePolicy(*id))),
         StateKey::SessionRevocation(session) => {
             Some(Entity::Revocation(Revocation::Session(session)))
         }
         StateKey::UserRevocation(user) => Some(Entity::Revocation(Revocation::User(*user))),
         StateKey::GlobalRevocation => Some(Entity::Revocation(Revocation::Global)),
-        StateKey::CatalogueManifest(_) | StateKey::CatalogueChunk { .. } | StateKey::Head => None,
+        StateKey::TrustedDocument(hash) => Some(Entity::TrustedDocument(hash)),
+        StateKey::CatalogueManifest(_)
+        | StateKey::CatalogueChunk { .. }
+        | StateKey::OpenApiManifest(_)
+        | StateKey::OpenApiChunk { .. }
+        | StateKey::SupergraphManifest
+        | StateKey::SupergraphChunk { .. }
+        | StateKey::Head => None,
     }
 }
 
@@ -459,17 +503,38 @@ async fn read_entity(
     match entity {
         Entity::Role(id) => read_role(connection, id).await,
         Entity::Subject(subject) => read_subject(connection, subject).await,
-        Entity::Upstream(name) => Ok(upstream::select_by_name(connection, name)
+        Entity::Configuration(configuration) => read_configuration(connection, configuration).await,
+        Entity::Revocation(revocation) => read_revocation(connection, revocation).await,
+        Entity::TrustedDocument(hash) => read_trusted_document(connection, hash).await,
+    }
+}
+
+/// The state of an upstream, a route or a rate policy, or `None` when it is unknown or deleted.
+async fn read_configuration(
+    connection: &mut PgConnection,
+    configuration: Configuration<'_>,
+) -> Result<Option<PolicyState>, RepositoryError> {
+    match configuration {
+        Configuration::Upstream(name) => Ok(upstream::select_by_name(connection, name)
             .await?
             .map(|parts| PolicyState::Upstream(UpstreamState::of(&parts)))),
-        Entity::Route(id) => Ok(route::select_by_id(connection, id)
+        Configuration::Route(id) => Ok(route::select_by_id(connection, id)
             .await?
             .map(|parts| PolicyState::Route(RouteState::of(&parts)))),
-        Entity::RatePolicy(id) => Ok(rate_policy::select_by_id(connection, id)
+        Configuration::RatePolicy(id) => Ok(rate_policy::select_by_id(connection, id)
             .await?
             .map(|parts| PolicyState::RatePolicy(RatePolicyState::of(&parts)))),
-        Entity::Revocation(revocation) => read_revocation(connection, revocation).await,
     }
+}
+
+/// The state of the trusted document with the hash, or `None` when it is not registered.
+async fn read_trusted_document(
+    connection: &mut PgConnection,
+    hash: &DocumentHash,
+) -> Result<Option<PolicyState>, RepositoryError> {
+    let stored = trusted_document::select_within(connection, hash).await?;
+    Ok(stored
+        .map(|document| PolicyState::TrustedDocument(TrustedDocumentState::of(document.parts()))))
 }
 
 /// The state of a revoked session or of a cut-off.

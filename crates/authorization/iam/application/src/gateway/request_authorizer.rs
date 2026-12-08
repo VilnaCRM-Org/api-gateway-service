@@ -358,8 +358,15 @@ fn subject_of(principal: &Principal) -> SubjectRef {
     }
 }
 
+mod bypass_variables;
+mod federated;
 mod graphql;
 
+pub use bypass_variables::{BypassVariables, VariableValue, VariableValues};
+pub use federated::{
+    BypassTarget, FederatedAuthorization, FederatedAuthorizationPlan, FederatedPlanCache,
+    FederatedRequestAuthorizer, Precomputed, operation_names,
+};
 pub use graphql::GraphQlAuthorization;
 
 #[cfg(test)]

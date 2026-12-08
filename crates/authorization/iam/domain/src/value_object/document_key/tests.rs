@@ -1,4 +1,5 @@
 use super::DocumentKey;
+use crate::state::key::ChunkId;
 use crate::value_object::log_epoch::LogEpoch;
 use crate::value_object::policy_digest_value::PolicyDigestValue;
 use crate::value_object::policy_epoch::PolicyEpoch;
@@ -85,4 +86,42 @@ fn the_log_epoch_and_the_digest_are_part_of_the_key_of_an_epoch() {
     assert_ne!(key, DocumentKey::in_epoch("{ a }", None, &epoch(2, 0)));
     assert_ne!(key, DocumentKey::in_epoch("{ a }", None, &epoch(1, 1)));
     assert_ne!(key, DocumentKey::of("{ a }", None, version(3)));
+}
+
+fn hash(value: &str) -> ChunkId {
+    ChunkId::new(value).unwrap()
+}
+
+#[test]
+fn the_key_of_a_supergraph_analysis_is_its_hash_and_nothing_of_the_snapshot() {
+    let key = DocumentKey::in_supergraph("{ a }", Some("A"), &hash("a1"));
+
+    assert_eq!(
+        key,
+        DocumentKey::in_supergraph("{ a }", Some("A"), &hash("a1"))
+    );
+    assert_ne!(
+        key,
+        DocumentKey::in_supergraph("{ a }", Some("A"), &hash("b2"))
+    );
+    assert_ne!(
+        key,
+        DocumentKey::in_supergraph("{ b }", Some("A"), &hash("a1"))
+    );
+    assert_ne!(key, DocumentKey::in_supergraph("{ a }", None, &hash("a1")));
+    assert_ne!(key, DocumentKey::of("{ a }", Some("A"), version(3)));
+    assert_ne!(key, DocumentKey::in_epoch("{ a }", Some("A"), &epoch(1, 0)));
+}
+
+#[test]
+fn two_halves_join_high_then_low() {
+    assert_eq!(
+        super::joined(0x0102_0304_0506_0708, 0x090a_0b0c_0d0e_0f10),
+        0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10
+    );
+}
+
+#[test]
+fn a_key_gives_back_its_digest() {
+    assert_eq!(DocumentKey::from_digest(42).digest(), 42);
 }

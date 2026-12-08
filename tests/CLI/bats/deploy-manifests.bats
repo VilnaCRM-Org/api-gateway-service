@@ -116,18 +116,20 @@ rule_for_port() {
 
 # --- The gateway Deployment --------------------------------------------------------------------------------
 
-@test "gateway: a CPU request, no CPU limit, and a memory request equal to the memory limit" {
+@test "gateway: CPU request and limit with TOKIO_WORKER_THREADS equal to the limit, memory request equal to the limit" {
   run manifest gateway-deployment.yaml Deployment iam-gateway iam
   assert_success
   resources="$(block "${output}" resources:)"
   requests="$(block "${resources}" requests:)"
   limits="$(block "${resources}" limits:)"
   has_line "${requests}" "cpu: '1'"
-  lacks "${limits}" cpu
+  has_line "${limits}" "cpu: '2'"
   memory_request="$(value_of "${requests}" memory)"
   memory_limit="$(value_of "${limits}" memory)"
-  [[ "${memory_request}" == "2Gi" ]]
+  [[ "${memory_request}" == "2Gi" ]]  # unchanged: the 1,000,000-user measurement of Story 9.4 needs it
   [[ "${memory_request}" == "${memory_limit}" ]]
+  env="$(block "${output}" env:)"
+  [[ "$(env_item "${env}" TOKIO_WORKER_THREADS 1)" == "- name: TOKIO_WORKER_THREADS value: '2'" ]]
 }
 
 @test "gateway: the runtime threads, the downward API and the shared hard bound" {
@@ -326,7 +328,7 @@ rule_for_port() {
 
 # --- Autoscaling, disruption budgets ------------------------------------------------------------------------
 
-@test "hpa: 6 to 9 replicas at 50% CPU, scale-up 3 pods per minute, scale-down 1 pod per 2 minutes after 600 seconds" {
+@test "hpa: 6 to 9 replicas at 40% of the pod's CPU requests, scale-up 3 pods per minute, scale-down 1 pod per 2 minutes after 600 seconds" {
   run manifest hpa-iam-gateway.yaml HorizontalPodAutoscaler iam-gateway iam
   assert_success
   hpa="${output}"
@@ -335,7 +337,7 @@ rule_for_port() {
   has_line "${hpa}" "name: iam-gateway"
   metric="$(block "${hpa}" metrics:)"
   has_line "${metric}" "name: cpu"
-  has_line "${metric}" "averageUtilization: 50"
+  has_line "${metric}" "averageUtilization: 40"
   up="$(block "$(block "${hpa}" behavior:)" scaleUp:)"
   has_line "${up}" "value: 3"
   has_line "${up}" "periodSeconds: 60"
@@ -517,4 +519,148 @@ rule_for_port() {
   assert_file_exist "${REPO_ROOT}/docs/adr/0028-kubernetes-on-eks-nlb-with-tls-in-the-pod.md"
   run grep -F '(0028-kubernetes-on-eks-nlb-with-tls-in-the-pod.md)' "${REPO_ROOT}/docs/adr/README.md"
   assert_success
+}
+
+
+# --- The federation router sidecar (Story 9.1 of issue #27, ADR 0034) ----------------------------------------
+
+# The item of the list <text> (a containers or initContainers block) whose first line is "- name: <name>"; items
+# are split at the indentation of the first list item only, so the nested lists of a container stay in it.
+container_item() {
+  awk -v name="$2" '
+    function indent(s) { match(s, /^ */); return RLENGTH }
+    function trim(s) { sub(/^ +/, "", s); return s }
+    function flush() {
+      if (hit) {
+        printf "%s", item
+      }
+      item = ""
+      hit = 0
+    }
+    base == "" && trim($0) ~ /^- / { base = indent($0) }
+    base != "" && indent($0) == base && trim($0) ~ /^- / {
+      flush()
+      hit = (trim($0) == "- name: " name)
+    }
+    { item = item $0 "\n" }
+    END { flush() }
+  ' <<<"$1"
+}
+
+@test "router: a native sidecar after a placeholder step, on the release image of its own Dockerfile" {
+  run manifest gateway-deployment.yaml Deployment iam-gateway iam
+  assert_success
+  init="$(block "${output}" initContainers:)"
+  [[ "$(grep -cE '^ *- name: ' <<<"$(grep -E "^ {8}- name: " <<<"${init}")")" == "2" ]]
+  first="$(grep -m 1 -E '^ *- name: ' <<<"${init}" | sed -E 's/^ +//')"
+  [[ "${first}" == "- name: supergraph-placeholder" ]]
+  router="$(container_item "${init}" federation-router)"
+  [[ -n "${router}" ]]
+  has_line "${router}" "restartPolicy: Always"
+  image="$(value_of "${router}" image)"
+  [[ "${image}" =~ ^ghcr\.io/vilnacrm-org/api-gateway-service-federation-router:[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  service_image="$(value_of "$(block "${output}" containers:)" image)"
+  [[ "${image##*:}" == "${service_image##*:}" ]]
+  placeholder="$(container_item "${init}" supergraph-placeholder)"
+  lacks "${placeholder}" "restartPolicy:"
+  [[ "$(value_of "${placeholder}" image)" =~ @sha256:[0-9a-f]{64}$ ]]
+}
+
+@test "router: hardened like the gateway, 128/256 MiB measured, CPU request and a CPU limit of 1 that sets its single HTTP worker" {
+  run manifest gateway-deployment.yaml Deployment iam-gateway iam
+  assert_success
+  init="$(block "${output}" initContainers:)"
+  for name in federation-router supergraph-placeholder; do
+    item="$(container_item "${init}" "${name}")"
+    security="$(block "${item}" securityContext:)"
+    has_line "${security}" "allowPrivilegeEscalation: false"
+    has_line "${security}" "readOnlyRootFilesystem: true"
+    has_line "${security}" "runAsNonRoot: true"
+    has_line "${security}" "runAsUser: 65532"
+    has_line "${security}" "runAsGroup: 65532"
+    has_line "$(block "${security}" capabilities:)" "drop: [ALL]"
+  done
+  router="$(container_item "${init}" federation-router)"
+  requests="$(block "$(block "${router}" resources:)" requests:)"
+  limits="$(block "$(block "${router}" resources:)" limits:)"
+  has_line "${requests}" "memory: 128Mi"
+  has_line "${limits}" "memory: 256Mi"
+  [[ -n "$(value_of "${requests}" cpu)" ]]
+  has_line "${limits}" "cpu: '1'"
+  run manifest configmap-federation-router.yaml ConfigMap federation-router iam
+  assert_success
+  has_line "$(block "${output}" http:)" "workers: container"
+}
+
+@test "router: the supergraph volume is read-write for the gateway, read-only for the router, 32Mi at most" {
+  run manifest gateway-deployment.yaml Deployment iam-gateway iam
+  assert_success
+  deployment="${output}"
+  volumes="$(block "${deployment}" volumes:)"
+  supergraph="$(container_item "${volumes}" supergraph)"
+  has_line "${supergraph}" "sizeLimit: 32Mi"
+  has_line "${supergraph}" "emptyDir:"
+  gateway="$(container_item "$(block "${deployment}" containers:)" gateway)"
+  mount="$(list_item "$(block "${gateway}" volumeMounts:)" "- name" "name: supergraph")"
+  has_line "${mount}" "mountPath: /supergraph"
+  lacks "${mount}" readOnly
+  init="$(block "${deployment}" initContainers:)"
+  router="$(container_item "${init}" federation-router)"
+  mount="$(list_item "$(block "${router}" volumeMounts:)" "- name" "name: supergraph")"
+  has_line "${mount}" "mountPath: /supergraph"
+  has_line "${mount}" "readOnly: true"
+  config="$(list_item "$(block "${router}" volumeMounts:)" "- name" "name: federation-router-config")"
+  has_line "${config}" "mountPath: /app/router.config.yaml"
+  has_line "${config}" "subPath: router.config.yaml"
+  has_line "${config}" "readOnly: true"
+  placeholder="$(container_item "${init}" supergraph-placeholder)"
+  mount="$(list_item "$(block "${placeholder}" volumeMounts:)" "- name" "name: supergraph")"
+  has_line "${mount}" "mountPath: /supergraph"
+  lacks "${mount}" readOnly
+  config_volume="$(container_item "${volumes}" federation-router-config)"
+  has_line "${config_volume}" "name: federation-router"
+}
+
+@test "router: the gateway names the supergraph file, the loopback router and its readiness route" {
+  run manifest gateway-deployment.yaml Deployment iam-gateway iam
+  assert_success
+  env="$(block "${output}" env:)"
+  [[ "$(env_item "${env}" GATEWAY_SUPERGRAPH_FILE 1)" == "- name: GATEWAY_SUPERGRAPH_FILE value: /supergraph/supergraph.graphql" ]]
+  [[ "$(env_item "${env}" GATEWAY_ROUTER_URL 1)" == "- name: GATEWAY_ROUTER_URL value: http://127.0.0.1:4000" ]]
+  [[ "$(env_item "${env}" GATEWAY_ROUTER_READY_PATH 1)" == "- name: GATEWAY_ROUTER_READY_PATH value: /readiness" ]]
+}
+
+@test "router: loopback only, so no container port, no kubelet probe and no Service reaches it" {
+  run manifest gateway-deployment.yaml Deployment iam-gateway iam
+  assert_success
+  router="$(container_item "$(block "${output}" initContainers:)" federation-router)"
+  for key in "ports:" "containerPort" "startupProbe:" "readinessProbe:" "livenessProbe:"; do
+    lacks "${router}" "${key}"
+  done
+  run grep -En 'port: 4000|targetPort: 4000' "${dir}"/service-*.yaml "${dir}"/networkpolicies*.yaml
+  assert_failure
+  run manifest configmap-federation-router.yaml ConfigMap federation-router iam
+  assert_success
+  http="$(block "${output}" http:)"
+  has_line "${http}" "host: 127.0.0.1"
+  has_line "${http}" "port: 4000"
+}
+
+@test "router: the ConfigMap carries deploy/federation-router/router.config.yaml unchanged" {
+  run manifest configmap-federation-router.yaml ConfigMap federation-router iam
+  assert_success
+  embedded="$(block "$(block "${output}" data:)" "router.config.yaml: |" | sed -E 's/^    //')"
+  [[ "${embedded}" == "$(cat "${REPO_ROOT}/deploy/federation-router/router.config.yaml")" ]]
+}
+
+@test "router: gateway egress reaches the IAM subgraph on iam-control and the upstream namespaces, no new ingress" {
+  run manifest networkpolicies.yaml NetworkPolicy iam-gateway-egress iam
+  assert_success
+  policy="${output}"
+  rule="$(rule_for_port "${policy}" "    - to:" 8081)"
+  has_line "${rule}" "app.kubernetes.io/name: iam-control"
+  has_line "${policy}" "vilnacrm.io/iam-role: upstream"
+  run manifest networkpolicies.yaml NetworkPolicy iam-gateway-ingress iam
+  assert_success
+  lacks "${output}" "port: 4000"
 }

@@ -127,3 +127,93 @@ async fn a_service_with_active_permissions_is_one_catalogue_entry_after_the_reco
     assert_eq!(inventory.count().await.unwrap(), 4);
     assert_eq!(all, expected);
 }
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_service_with_only_an_active_openapi_document_is_a_catalogue_entry(pool: PgPool) {
+    for (service, status) in [("core", "active"), ("drafts", "draft"), ("old", "retired")] {
+        sqlx::query(
+            "INSERT INTO iam_openapi_specs (id, service, content_hash, document, status,
+                uploaded_by, created_at)
+            VALUES (gen_random_uuid(), $1, sha256(convert_to('{}', 'UTF8')), '{}', $2,
+                'system:test', now())",
+        )
+        .bind(service)
+        .bind(status)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO iam_openapi_published (service, published_state) VALUES ('gone', '{}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let inventory = PgPolicyStateInventory::new(pool);
+
+    let all = inventory.page(0, 100).await.unwrap();
+
+    let expected: Vec<InventoryEntry> = ["core", "gone"]
+        .into_iter()
+        .map(|name| InventoryEntry::Catalogue(ServiceName::new(name).unwrap()))
+        .collect();
+    assert_eq!(inventory.count().await.unwrap(), 2);
+    assert_eq!(all, expected);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn every_trusted_document_is_one_entry_in_hash_order(pool: PgPool) {
+    use iam_domain::ContentHasher as _;
+
+    let documents = ["{ a }", "{ b }"];
+    for document in documents {
+        sqlx::query(
+            "INSERT INTO iam_trusted_documents (hash, client_name, document, created_by,
+                created_at)
+            VALUES (encode(sha256(convert_to($1, 'UTF8')), 'hex'), 'web', $1, 'system:test',
+                now())",
+        )
+        .bind(document)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let inventory = PgPolicyStateInventory::new(pool);
+
+    let all = inventory.page(0, 100).await.unwrap();
+
+    let mut expected: Vec<InventoryEntry> = documents
+        .into_iter()
+        .map(|document| {
+            let hash = iam_infrastructure::Sha256ContentHasher.hash(document.as_bytes());
+            InventoryEntry::State(StateKey::TrustedDocument(hash.into()))
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(inventory.count().await.unwrap(), 2);
+    assert_eq!(all, expected);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_active_supergraph_is_one_entry_and_an_inactive_one_none(pool: PgPool) {
+    for (sdl, active) in [
+        ("schema { query: Query }", false),
+        ("type Query { a: Int }", true),
+    ] {
+        sqlx::query(
+            "INSERT INTO iam_supergraphs (content_hash, sdl, policy_version, created_at, active)
+            VALUES (sha256(convert_to($1, 'UTF8')), $1, 1, now(), $2)",
+        )
+        .bind(sdl)
+        .bind(active)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let inventory = PgPolicyStateInventory::new(pool);
+
+    let all = inventory.page(0, 100).await.unwrap();
+
+    assert_eq!(inventory.count().await.unwrap(), 1);
+    assert_eq!(all, [InventoryEntry::State(StateKey::SupergraphManifest)]);
+}

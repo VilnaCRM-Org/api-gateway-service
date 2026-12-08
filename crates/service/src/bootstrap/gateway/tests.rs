@@ -62,7 +62,8 @@ async fn the_endpoint_watcher_runs_for_the_services_of_the_static_file() {
     let tasks = start_tasks(&adapters, stopping);
 
     assert_eq!(tasks.len(), 1);
-    assert_eq!(adapters.endpoints.targets.len(), 1);
+    // The development file names `iam-control` and the federation stub of the local stack.
+    assert_eq!(adapters.endpoints.targets.len(), 2);
     stop.send_replace(true);
     assert_eq!(
         tasks.stop(Duration::from_secs(5)).await,
@@ -79,7 +80,12 @@ async fn the_watcher_publishes_the_endpoints_of_the_static_file() {
 
     assert!(view.changed().await);
 
-    let target = adapters.endpoints.targets.first().unwrap();
+    let target = adapters
+        .endpoints
+        .targets
+        .iter()
+        .find(|target| target.service == "iam-control")
+        .unwrap();
     let endpoints = view.offered(target);
     assert_eq!(endpoints.len(), 1);
     assert_eq!(endpoints.first().unwrap().address(), "app");

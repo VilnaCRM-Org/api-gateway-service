@@ -12,7 +12,7 @@ use crate::support::{DEAD_DATABASE_URL, Scratch, database_url, silent_listener, 
 const TABLE_EXISTS: &str = "SELECT to_regclass('example_api_resources') IS NOT NULL";
 /// The embedded migrations, oldest first: the version and what the migration creates, a table
 /// (`table`) or a column of an existing table (`table.column`).
-const MIGRATIONS: [(&str, &str); 24] = [
+const MIGRATIONS: [(&str, &str); 31] = [
     ("20261110000000", "example_api_resources"),
     ("20261122000224", "iam_policy_epoch"),
     ("20261122125604", "iam_security_audit_events"),
@@ -43,6 +43,13 @@ const MIGRATIONS: [(&str, &str); 24] = [
     ("20261129144654", "iam_catalogue_published"),
     ("20261201001018", "iam_outbox_published_at_idx"),
     ("20261201003021", "iam_relay_epoch"),
+    ("20261203230433", "iam_openapi_published"),
+    ("20261204002849", "iam_routes.federated"),
+    ("20261205120608", "iam_subgraphs"),
+    ("20261205120609", "iam_supergraphs"),
+    ("20261205131325", "iam_trusted_documents"),
+    ("20261205172246", "iam_routes.trusted_documents_only"),
+    ("20261205190048", "iam_subgraphs.upstream_id"),
 ];
 /// One line per object the migrations own in the current schema: relations, columns, indexes,
 /// constraints, triggers, functions and types. The bookkeeping table of the migrator is left out.

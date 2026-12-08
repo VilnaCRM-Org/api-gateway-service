@@ -7,6 +7,10 @@ use crate::error::InvalidIamValue;
 /// The service that owns IAM's own operations and reserved keys.
 static IAM: ServiceName = ServiceName(Cow::Borrowed("iam"));
 
+/// The reserved catalogue service of the federated GraphQL routes (ADR 0034); it holds no
+/// specification of its own.
+static FEDERATION: ServiceName = ServiceName(Cow::Borrowed("federation"));
+
 /// A service name: `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, at most 63 characters.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ServiceName(Cow<'static, str>);
@@ -42,6 +46,18 @@ impl ServiceName {
     #[must_use]
     pub fn is_iam(&self) -> bool {
         self == &IAM
+    }
+
+    /// The name `federation`.
+    #[must_use]
+    pub fn federation() -> &'static Self {
+        &FEDERATION
+    }
+
+    /// Whether this is the name `federation`.
+    #[must_use]
+    pub fn is_federation(&self) -> bool {
+        self == &FEDERATION
     }
 
     /// The name.

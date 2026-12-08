@@ -69,6 +69,7 @@ fn record() -> AccessRecord {
         route_template: Some("/api/orders/{id}".to_owned()),
         status: 403,
         upstream: Some("orders".to_owned()),
+        subgraph: None,
         latency_us: 750,
         bytes_in: 10,
         bytes_out: 20,
@@ -105,6 +106,7 @@ fn a_record_is_one_json_line_with_the_fields_of_the_access_record() {
     assert_eq!(json["route_template"], "/api/orders/{id}");
     assert_eq!(json["status"], 403);
     assert_eq!(json["upstream"], "orders");
+    assert_eq!(json["subgraph"], Value::Null);
     assert_eq!(json["latency_us"], 750);
     assert_eq!(json["bytes_in"], 10);
     assert_eq!(json["bytes_out"], 20);
@@ -189,4 +191,14 @@ fn the_default_sink_writes_to_the_process_output() {
     let sink = StdoutAccessLogSink::default();
 
     assert!(format!("{sink:?}").contains("StdoutAccessLogSink"));
+}
+
+#[test]
+fn the_record_of_a_bypassed_request_names_its_subgraph() {
+    let mut bypassed = record();
+    bypassed.subgraph = Some("stub".to_owned());
+
+    let line = render_entry(AccessLane::Audit, &AccessEntry::Record(Box::new(bypassed)));
+
+    assert_eq!(parsed(&line)["subgraph"], "stub");
 }

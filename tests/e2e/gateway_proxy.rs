@@ -44,10 +44,10 @@ use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
 /// The instant the pipeline sees as now, in seconds after the epoch.
-const NOW: u64 = 1_800_000_000;
+pub(crate) const NOW: u64 = 1_800_000_000;
 
 /// The hard bound of the freshness rule of the gateway.
-const HARD_BOUND: Duration = Duration::from_secs(15);
+pub(crate) const HARD_BOUND: Duration = Duration::from_secs(15);
 
 /// What a scenario describes before the first request: one route and the subjects.
 #[derive(Debug, Default)]
@@ -130,18 +130,18 @@ pub(crate) struct GatewayReply {
     pub(crate) body: String,
 }
 
-fn at(seconds: u64) -> SystemTime {
+pub(crate) fn at(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH
         .checked_add(Duration::from_secs(seconds))
         .expect("a representable instant")
 }
 
 /// The credential of the subject at `index`.
-fn credential(name: &str) -> String {
+pub(crate) fn credential(name: &str) -> String {
     format!("{name}.token.value")
 }
 
-fn user_id(index: usize) -> Uuid {
+pub(crate) fn user_id(index: usize) -> Uuid {
     Uuid::parse(&format!(
         "3d9b7c1e-5a2f-4e8d-b6c0-{:012x}",
         index.saturating_add(1)
@@ -149,7 +149,7 @@ fn user_id(index: usize) -> Uuid {
     .expect("a valid user id")
 }
 
-fn role_id(index: usize) -> RoleId {
+pub(crate) fn role_id(index: usize) -> RoleId {
     RoleId::parse(&format!(
         "0190f2a8-7b3c-7d4e-8f10-{:012x}",
         index.saturating_add(1)
@@ -157,7 +157,7 @@ fn role_id(index: usize) -> RoleId {
     .expect("a valid role id")
 }
 
-fn token_of(index: usize) -> AccessToken {
+pub(crate) fn token_of(index: usize) -> AccessToken {
     AccessToken::new(AccessTokenParts {
         subject: SubjectId::User(user_id(index)),
         session: Some(SessionId::new(&format!("session-{index}")).expect("a session")),

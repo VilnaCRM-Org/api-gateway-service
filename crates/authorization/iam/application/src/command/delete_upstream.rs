@@ -19,7 +19,7 @@ use crate::error::IamError;
 const AUDIT_ACTION: &str = "upstream.delete";
 
 /// Deletes the upstream `upstream_id` as `actor`, when the stored upstream still holds the version
-/// `expected` and no route references it.
+/// `expected`, no route references it and no subgraph registration is bound to it.
 ///
 /// The caller chooses the identifier of the change, so that it can read the receipt after the
 /// command returned; the command returns no data, and a deleted upstream can no longer be read.
@@ -54,7 +54,10 @@ impl Command for DeleteUpstreamCommand {
 /// The count of the references before the commit only answers early. The change carries the same
 /// check as a precondition that the unit of work evaluates inside its transaction, after it locked
 /// the policy epoch: a route that a concurrent change created after the count refuses the deletion
-/// with the same 409.
+/// with the same 409. A subgraph registration bound to the upstream refuses the deletion in the same
+/// way, with 409 `bound-to-subgraph` naming the bound services (Story 8.4): a soft deletion leaves
+/// the foreign key of the binding intact, so the check keeps a binding from naming a deleted
+/// upstream.
 #[derive(Debug)]
 pub struct DeleteUpstreamCommandHandler {
     upstreams: Arc<dyn UpstreamRepository>,
@@ -155,6 +158,7 @@ impl DeleteUpstreamCommandHandler {
             effect: DecisionEffect::Affected,
             statements: vec![
                 GatewayPrecondition::UpstreamUnreferenced(upstream_id).into(),
+                GatewayPrecondition::UpstreamUnbound(upstream_id).into(),
                 statement.into(),
             ],
             events,

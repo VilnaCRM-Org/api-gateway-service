@@ -130,9 +130,11 @@ impl Republication {
 /// service.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InventoryEntry {
-    /// A role, a subject, an upstream, a route or a rate policy.
+    /// A role, a subject, an upstream, a route, a rate policy, a trusted document, or the manifest
+    /// of the active supergraph, which stands for its chunks as well.
     State(StateKey),
-    /// The manifest and the chunks of the catalogue of a service.
+    /// The manifest and the chunks of the catalogue and of the published `OpenAPI` document of a
+    /// service.
     Catalogue(ServiceName),
 }
 
