@@ -451,3 +451,28 @@ fn a_json_array_is_a_batch_however_many_operations_it_holds(
 
     assert_eq!(decoded.batch, batch);
 }
+
+/// The `variables` member that [`decode`] keeps for the bypass.
+fn decoded_variables(body: &str) -> Option<Value> {
+    decode(Bytes::from(body.to_owned()), Documents::Inline)
+        .unwrap()
+        .variables
+}
+
+#[rstest]
+#[case::one_object(r#"{"query":"query($n: Int) { a(n: $n) }","variables":{"n":1}}"#, Some(serde_json::json!({"n": 1})))]
+#[case::one_object_without_variables(r#"{"query":"{ a }"}"#, None)]
+#[case::a_batch_of_one(
+    r#"[{"query":"query($n: Int) { a(n: $n) }","variables":{"n":1}}]"#,
+    None
+)]
+#[case::a_batch_of_two(
+    r#"[{"query":"query($n: Int) { a(n: $n) }","variables":{"n":1}},{"query":"{ b }"}]"#,
+    None
+)]
+fn only_the_variables_of_a_body_of_one_object_are_kept_for_the_bypass(
+    #[case] body: &str,
+    #[case] expected: Option<Value>,
+) {
+    assert_eq!(decoded_variables(body), expected);
+}
