@@ -224,9 +224,10 @@ pub use gateway::rate_limit::{
     EndpointReadyPeers, RateLimitGate, RateLimitPorts, RateRequest, RateStage, RateStoreBounds,
 };
 pub use gateway::request_authorizer::{
-    Authorization, BypassTarget, FederatedAuthorization, FederatedAuthorizationPlan,
-    FederatedPlanCache, FederatedRequestAuthorizer, GraphQlAuthorization, Precomputed,
-    RequestAuthorizer, RouteRequest, TracedAuthorization, operation_names,
+    Authorization, BypassTarget, BypassVariables, FederatedAuthorization,
+    FederatedAuthorizationPlan, FederatedPlanCache, FederatedRequestAuthorizer,
+    GraphQlAuthorization, Precomputed, RequestAuthorizer, RouteRequest, TracedAuthorization,
+    VariableValue, VariableValues, operation_names,
 };
 pub use gateway::snapshot_reads::{
     CatalogueCache, FederatedArgument, FederatedField, FederatedTypeGraph, FederatedTypeGraphCache,

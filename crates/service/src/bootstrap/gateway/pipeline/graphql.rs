@@ -21,7 +21,9 @@
 //!
 //! The decision of a federated request of one operation may name the subgraph upstream that
 //! answers it alone (Story 8.6 of issue #27); it is kept for the target of the request while
-//! `GATEWAY_FEDERATION_BYPASS` is on, and the body forwarded there is the same authorized body.
+//! `GATEWAY_FEDERATION_BYPASS` is on and the `variables` of the request hold values the router
+//! would coerce to the declared types (QA-3), and the body forwarded there is the same authorized
+//! body.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -95,8 +97,8 @@ pub(super) async fn identify(
 
 /// The body, the stream operation and the bypass target of an authorized request, without its
 /// principal, which the caller adds; the bypass target is dropped while
-/// `GATEWAY_FEDERATION_BYPASS` is off and for a JSON array, even of one operation, which only the
-/// router answers as a batch.
+/// `GATEWAY_FEDERATION_BYPASS` is off, for a JSON array, even of one operation, which only the
+/// router answers as a batch, and for variables the router might refuse.
 async fn authorize(
     pipeline: &Pipeline,
     matched: &Matched<'_>,
@@ -116,6 +118,7 @@ async fn authorize(
         operations,
         body: bytes,
         batch,
+        variables,
     } = decode(bytes, documents_of(matched))?;
     one_operation_per_stream(matched.route.fields.flags().streaming(), operations.len())?;
     let FederatedAuthorization {
@@ -130,7 +133,11 @@ async fn authorize(
                 principal: None,
                 body: Body::from(bytes),
                 operation: streamed(matched.route, operations),
-                bypass: bypass.filter(|_target| pipeline.federation_bypass && !batch),
+                bypass: bypass.filter(|target| {
+                    pipeline.federation_bypass
+                        && !batch
+                        && super::bypass::variables_fit(target, variables.as_ref())
+                }),
             })
         }
     }
@@ -347,6 +354,10 @@ fn decode(bytes: Bytes, documents: Documents<'_>) -> Result<Decoded, Refusal> {
         .map(|Distinct(members)| envelope(members, documents))
         .collect::<Result<Vec<_>, _>>()?;
     let resolved = envelopes.iter().any(|envelope| envelope.resolved);
+    let variables = match envelopes.as_slice() {
+        [envelope] if !batch => envelope.members.get("variables").cloned(),
+        _ => None,
+    };
     let (operations, members): (Vec<_>, Vec<_>) = envelopes
         .into_iter()
         .map(|envelope| (envelope.operation, Value::Object(envelope.members)))
@@ -360,16 +371,19 @@ fn decode(bytes: Bytes, documents: Documents<'_>) -> Result<Decoded, Refusal> {
         operations,
         body: forwarded,
         batch,
+        variables,
     })
 }
 
-/// What [`decode`] reads from a body: its operations, the body to forward and whether the body is
-/// a JSON array, however many operations it holds.
+/// What [`decode`] reads from a body: its operations, the body to forward, whether the body is
+/// a JSON array, however many operations it holds, and the `variables` member of a body of one
+/// JSON object, which the bypass checks.
 #[derive(Debug)]
 struct Decoded {
     operations: Vec<GraphQlOperation>,
     body: Bytes,
     batch: bool,
+    variables: Option<Value>,
 }
 
 /// Whether the body is a batch, and its envelopes.

@@ -2,11 +2,12 @@
 //! production forwarder, a fake router and a fake subgraph upstream on loopback sockets: an
 //! operation that the stub subgraph answers alone goes to the upstream the stub is bound to, at the
 //! path of its binding and with the headers the router would propagate, and the subgraph's answer
-//! reaches the client unchanged; with the bypass off, for a batch and for a binding the snapshot
-//! cannot follow, the router answers instead, and a denied operation reaches neither.
+//! reaches the client unchanged; with the bypass off, for a batch, for a binding the snapshot
+//! cannot follow and for variable values the router would refuse, the router answers instead, and a
+//! denied operation reaches neither.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -205,6 +206,8 @@ struct Setup {
     bound: Bound,
     /// `GATEWAY_FEDERATION_BYPASS`.
     bypass: bool,
+    /// The supergraph of the snapshot.
+    supergraph: &'static str,
 }
 
 const DEFAULT: Setup = Setup {
@@ -214,7 +217,16 @@ const DEFAULT: Setup = Setup {
     },
     bound: Bound::Stub,
     bypass: true,
+    supergraph: STUB_AND_IAM,
 };
+
+/// The golden supergraph with the arguments `first: Int` and `after: ID` on `Query.projects`.
+static WITH_ARGUMENTS: LazyLock<String> = LazyLock::new(|| {
+    STUB_AND_IAM.replace(
+        "projects: [Project!]!",
+        "projects(first: Int, after: ID): [Project!]!",
+    )
+});
 
 /// The gateway with the fake router and the fake subgraph, the calls of each.
 struct Bypassing {
@@ -240,7 +252,7 @@ async fn bypassing_with(setup: Setup, configure: impl FnOnce(Pipeline) -> Pipeli
         Bound::Stub | Bound::OtherService => stub.id,
         Bound::Unknown => UpstreamId::parse("00000000-0000-0000-0000-0000000000ff").unwrap(),
     };
-    let state = snapshot_forwarding(Some(("a1", STUB_AND_IAM)), setup.credentials.router)
+    let state = snapshot_forwarding(Some(("a1", setup.supergraph)), setup.credentials.router)
         .with_upstream(stub)
         .with_subgraph_binding(
             "STUB",
@@ -487,7 +499,7 @@ async fn the_access_record_of_a_bypassed_request_names_the_upstream_that_answere
 #[tokio::test]
 async fn a_persisted_query_reaches_the_subgraph_as_its_resolved_document() {
     let world = bypassing(DEFAULT).await;
-    let variables = serde_json::json!({ "first": 2 });
+    let variables = serde_json::json!({});
 
     let response = send(
         &world.gateway,
@@ -595,6 +607,79 @@ async fn an_operation_the_router_would_refuse_as_invalid_goes_to_the_router() {
     }
 }
 
+/// QA-3 (FR-26): variable values that the router refuses with `BAD_USER_INPUT` and no data, and
+/// variables it may read otherwise than the subgraph, on `projects(first: Int, after: ID)`.
+fn refused_variables() -> [(&'static str, serde_json::Value); 11] {
+    const FIRST: &str = "query Q($n: Int) { projects(first: $n) { id } }";
+    const REQUIRED: &str = "query Q($n: Int!) { projects(first: $n) { id } }";
+    const AFTER: &str = "query Q($a: ID) { projects(after: $a) { id } }";
+    const IN_FRAGMENT: &str =
+        "query Q($n: Int) { ...P } fragment P on Query { projects(first: $n) { id } }";
+    [
+        (FIRST, serde_json::json!({ "n": "abc" })),
+        (FIRST, serde_json::json!({ "n": 1.5 })),
+        (FIRST, serde_json::json!({ "n": 3_000_000_000_i64 })),
+        (FIRST, serde_json::json!({ "n": { "a": 1 } })),
+        (FIRST, serde_json::json!({ "n": [1] })),
+        (AFTER, serde_json::json!({ "a": true })),
+        (REQUIRED, serde_json::json!({})),
+        (REQUIRED, serde_json::json!({ "n": null })),
+        (IN_FRAGMENT, serde_json::json!({ "n": "abc" })),
+        (FIRST, serde_json::json!({ "n": 1, "m": 2 })),
+        (FIRST, serde_json::Value::Null),
+    ]
+}
+
+#[tokio::test]
+async fn a_variable_value_the_router_would_refuse_goes_to_the_router() {
+    for (query, variables) in refused_variables() {
+        let world = bypassing(Setup {
+            supergraph: &WITH_ARGUMENTS,
+            ..DEFAULT
+        })
+        .await;
+        let body = serde_json::json!({ "query": query, "variables": variables });
+
+        let response = send(&world.gateway, post_json("/graphql", GOOD, &body)).await;
+
+        assert_eq!(response.status(), StatusCode::OK, "{body}");
+        assert!(world.subgraph.all().is_empty(), "{body}");
+        assert_eq!(world.router.all().len(), 1, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn variable_values_that_coerce_to_their_declared_types_still_bypass_the_router() {
+    const FIRST: &str = "query Q($n: Int) { projects(first: $n) { id } }";
+    let accepted = [
+        (FIRST, serde_json::json!({ "n": 2 })),
+        (FIRST, serde_json::json!({ "n": null })),
+        (FIRST, serde_json::json!({})),
+        (
+            "query Q($n: Int!, $a: ID) { projects(first: $n, after: $a) { id } }",
+            serde_json::json!({ "n": 2, "a": 7 }),
+        ),
+        (
+            "query Q($n: Int) { ...P } fragment P on Query { projects(first: $n) { id } }",
+            serde_json::json!({ "n": 2 }),
+        ),
+    ];
+    for (query, variables) in accepted {
+        let world = bypassing(Setup {
+            supergraph: &WITH_ARGUMENTS,
+            ..DEFAULT
+        })
+        .await;
+        let body = serde_json::json!({ "query": query, "variables": variables });
+
+        let response = send(&world.gateway, post_json("/graphql", GOOD, &body)).await;
+
+        assert_eq!(response.status(), StatusCode::ACCEPTED, "{body}");
+        assert!(world.router.all().is_empty(), "{body}");
+        assert_eq!(world.subgraph.all().len(), 1, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn a_bound_upstream_moved_to_another_catalogue_service_falls_back_to_the_router() {
     let world = bypassing(Setup {
@@ -610,13 +695,16 @@ async fn a_bound_upstream_moved_to_another_catalogue_service_falls_back_to_the_r
     assert_eq!(world.router.all().len(), 1);
 }
 
-/// `POST /graphql` of [`QUERY`] by `GOOD` with the variable `flag`, which the fake subgraph
+/// `POST /graphql` of [`QUERY`] by `GOOD` as the operation named `flag`, which the fake subgraph
 /// answers with an error or with HTML.
 fn flagged(flag: &str) -> Request<Body> {
     post_json(
         "/graphql",
         GOOD,
-        &serde_json::json!({ "query": QUERY, "variables": { flag: true } }),
+        &serde_json::json!({
+            "query": format!("query {flag} {{ projects {{ name }} }}"),
+            "operationName": flag,
+        }),
     )
 }
 

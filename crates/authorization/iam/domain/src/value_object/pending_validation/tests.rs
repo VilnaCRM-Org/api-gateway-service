@@ -23,6 +23,7 @@ fn the_default_holds_nothing() {
     assert_eq!(pending.len(), 0);
     assert_eq!(pending.uses().count(), 0);
     assert_eq!(pending.same_types().count(), 0);
+    assert_eq!(pending.variables().count(), 0);
 }
 
 #[test]
@@ -70,4 +71,36 @@ fn the_union_holds_the_records_of_both() {
     assert_eq!(union.uses().count(), 2);
     assert_eq!(union.same_types().count(), 1);
     assert_eq!(union.len(), 3);
+}
+
+#[test]
+fn keeps_each_declared_variable_once_with_its_type() {
+    let mut pending = PendingValidation::default();
+
+    pending.add_variable("n", "Int");
+    pending.add_variable("n", "Int");
+    pending.add_variable("after", "ID!");
+
+    assert_eq!(
+        pending.variables().collect::<Vec<_>>(),
+        [("after", "ID!"), ("n", "Int")]
+    );
+    assert_eq!(pending.len(), 2);
+}
+
+#[test]
+fn the_union_keeps_the_variables_of_both_even_under_one_name() {
+    let mut left = PendingValidation::default();
+    left.add_variable("n", "Int");
+    let mut right = PendingValidation::default();
+    right.add_variable("n", "Int");
+    right.add_variable("n", "String");
+
+    let union = left.union(&right);
+
+    assert_eq!(
+        union.variables().collect::<Vec<_>>(),
+        [("n", "Int"), ("n", "String")]
+    );
+    assert_eq!(union.len(), 2);
 }

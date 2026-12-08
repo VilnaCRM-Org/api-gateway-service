@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use iam_application::BypassTarget;
+use iam_application::{BypassTarget, BypassVariables};
 use iam_domain::{
-    ForwardError, HttpMethod, PolicyVersion, RouteFlag, RouteFlags, RouteState, ServiceName,
-    SubgraphBinding, SubgraphPath, UpstreamId, UpstreamState,
+    ForwardError, HttpMethod, PendingValidation, PolicyVersion, RouteFlag, RouteFlags, RouteState,
+    ServiceName, SubgraphBinding, SubgraphPath, UpstreamId, UpstreamState,
 };
 use test_support::gateway_snapshot::GatewaySnapshot;
 use test_support::log::LogRecorder;
@@ -18,7 +18,9 @@ use axum::body::Body;
 use axum::http::Uri;
 use axum::response::Response;
 
-use super::{FEDERATED_REQUESTS_METRIC, Fallbacks, Masking, Routed, answered, bypassed, count};
+use super::{
+    FEDERATED_REQUESTS_METRIC, Fallbacks, Masking, Routed, answered, bypassed, count, variables_fit,
+};
 use crate::bootstrap::gateway::metrics::{Metrics, Plane};
 use crate::bootstrap::gateway::pipeline::target_of;
 
@@ -75,6 +77,7 @@ fn target_on(upstream_id: UpstreamId, path: &str) -> BypassTarget {
             upstream_id,
             path: SubgraphPath::new(path).unwrap(),
         },
+        variables: BypassVariables::default(),
     }
 }
 
@@ -306,4 +309,61 @@ fn every_forwarded_federated_request_counts_by_its_path_and_no_other_request_cou
             .count(),
         2
     );
+}
+
+/// The upstream of the targets whose variables are checked; the check never reads it.
+const VARIABLES_UPSTREAM: &str = "00000000-0000-0000-0000-0000000000a7";
+
+/// A target whose operation declares no variable.
+fn target_without_variables() -> BypassTarget {
+    target_on(UpstreamId::parse(VARIABLES_UPSTREAM).unwrap(), "/graphql")
+}
+
+/// A target whose operation declares `$n: Int` and `$a: ID!`.
+fn target_declaring_variables() -> BypassTarget {
+    let mut declared = PendingValidation::default();
+    declared.add_variable("n", "Int");
+    declared.add_variable("a", "ID!");
+    BypassTarget {
+        variables: BypassVariables::of(&declared).unwrap(),
+        ..target_without_variables()
+    }
+}
+
+#[test]
+fn variables_that_the_router_would_coerce_keep_the_bypass() {
+    let target = target_declaring_variables();
+    let fits = |variables: serde_json::Value| variables_fit(&target, Some(&variables));
+
+    assert!(fits(serde_json::json!({ "n": 2, "a": "x" })));
+    assert!(fits(serde_json::json!({ "n": null, "a": 7 })));
+    assert!(fits(serde_json::json!({ "a": "x" })));
+    assert!(variables_fit(&target_without_variables(), None));
+    assert!(variables_fit(
+        &target_without_variables(),
+        Some(&serde_json::json!({}))
+    ));
+}
+
+#[test]
+fn variables_that_the_router_might_refuse_keep_the_router() {
+    let target = target_declaring_variables();
+    let fits = |variables: serde_json::Value| variables_fit(&target, Some(&variables));
+
+    assert!(!variables_fit(&target, None));
+    assert!(!fits(serde_json::Value::Null));
+    assert!(!fits(serde_json::json!([])));
+    assert!(!fits(serde_json::json!({ "n": "abc", "a": "x" })));
+    assert!(!fits(serde_json::json!({ "n": 1.5, "a": "x" })));
+    assert!(!fits(
+        serde_json::json!({ "n": 3_000_000_000_i64, "a": "x" })
+    ));
+    assert!(!fits(
+        serde_json::json!({ "n": 18_446_744_073_709_551_615_u64, "a": "x" })
+    ));
+    assert!(!fits(serde_json::json!({ "n": [1], "a": "x" })));
+    assert!(!fits(serde_json::json!({ "n": { "v": 1 }, "a": "x" })));
+    assert!(!fits(serde_json::json!({ "a": true })));
+    assert!(!fits(serde_json::json!({ "a": null })));
+    assert!(!fits(serde_json::json!({ "a": "x", "m": 1 })));
 }

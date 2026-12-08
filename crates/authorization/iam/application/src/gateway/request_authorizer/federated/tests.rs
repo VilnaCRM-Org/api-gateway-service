@@ -545,6 +545,35 @@ async fn a_subscription_on_a_supergraph_without_a_subscription_root_is_an_unknow
     );
 }
 
+// QA-5 of issue #27: the subscription is mapped before the document limits and the check for
+// something to authorize, which would answer `permission_missing` over HTTP
+
+#[rstest::rstest]
+#[case::typename_only("subscription { __typename }".to_owned())]
+#[case::depth_16(nested_subscription(16))]
+#[case::depth_30(nested_subscription(30))]
+#[tokio::test]
+async fn a_subscription_with_nothing_to_authorize_or_past_the_depth_limit_is_an_unknown_operation(
+    #[case] document: String,
+    #[values(&["gql:stub:*", "gql:iam:*"], &[])] grants: &[&str],
+) {
+    let decided = decide(&snapshot(grants), &document).await;
+
+    assert_eq!(
+        decided,
+        (denied(DecisionReason::UnknownOperation), Vec::new())
+    );
+}
+
+/// A subscription of `depth` nested selection sets.
+fn nested_subscription(depth: usize) -> String {
+    format!(
+        "subscription {}{}",
+        "{ projects ".repeat(depth),
+        "}".repeat(depth)
+    )
+}
+
 #[tokio::test]
 async fn the_named_subscription_of_a_document_of_two_is_an_unknown_operation() {
     let document = "query Q { projects { name } } subscription S { projects { id } }";

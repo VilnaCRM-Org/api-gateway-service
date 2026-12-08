@@ -18,6 +18,11 @@
 //! among them, goes to the router, which answers its validation error. The check runs once per
 //! plan, so a cached or precomputed plan costs a request nothing more.
 //!
+//! The router also coerces the variable values of each request to their declared types (QA-3 of
+//! issue #27). The plan keeps those types, and only an operation whose variables are all of
+//! built-in scalar types bypasses the router; the target hands them to the request
+//! ([`BypassVariables`]), whose values are checked against them before the bypass is taken.
+//!
 //! The owner depends on the supergraph alone, so the plan that the cache holds under the operation
 //! and the supergraph hash keeps it. The binding of the owner to a gateway upstream does not: the
 //! supergraph manifest carries the bindings, and a registration that changes only its binding
@@ -30,6 +35,7 @@ use iam_domain::{
 };
 
 use super::super::super::graphql::ROOT_TYPES;
+use crate::gateway::request_authorizer::BypassVariables;
 use crate::gateway::snapshot_reads::FederatedTypeGraph;
 
 mod validation;
@@ -43,6 +49,7 @@ pub(super) struct BypassOwner {
     owner: ServiceName,
     graph: String,
     supergraph: ChunkId,
+    variables: BypassVariables,
 }
 
 /// Where an operation that bypasses the router goes: the subgraph that answers it alone and the
@@ -53,17 +60,21 @@ pub struct BypassTarget {
     pub owner: ServiceName,
     /// The upstream that serves the subgraph and the path it serves it at.
     pub binding: SubgraphBinding,
+    /// The declared types of the variables of the operation, which the variable values of the
+    /// request must coerce to before it bypasses the router.
+    pub variables: BypassVariables,
 }
 
 impl BypassOwner {
     /// The owner that answers `document` alone over `graph`; `None` when the router is needed.
     pub(super) fn of(graph: &FederatedTypeGraph, document: &AnalyzedDocument) -> Option<Self> {
-        let valid = document
+        let pending = document
             .pending_validation()
-            .is_some_and(|pending| validation::passes(graph, pending));
-        if document.introspection() || !valid {
+            .filter(|pending| validation::passes(graph, pending))?;
+        if document.introspection() {
             return None;
         }
+        let variables = BypassVariables::of(pending)?;
         let mut coordinates = document.coordinates().iter().map(|(at, _flags)| at);
         let owner = sole_owner(graph, coordinates.next()?)?;
         let alone = coordinates.all(|at| sole_owner(graph, at) == Some(owner));
@@ -71,6 +82,7 @@ impl BypassOwner {
             owner: owner.clone(),
             graph: SubgraphName::new(owner.clone()).graph_value(),
             supergraph: graph.hash().clone(),
+            variables,
         })
     }
 
@@ -90,6 +102,7 @@ impl BypassOwner {
         Some(BypassTarget {
             owner: self.owner.clone(),
             binding: binding.clone(),
+            variables: self.variables.clone(),
         })
     }
 
@@ -99,6 +112,7 @@ impl BypassOwner {
             .saturating_add(self.owner.as_str().len())
             .saturating_add(self.graph.len())
             .saturating_add(self.supergraph.as_str().len())
+            .saturating_add(self.variables.weight())
     }
 }
 

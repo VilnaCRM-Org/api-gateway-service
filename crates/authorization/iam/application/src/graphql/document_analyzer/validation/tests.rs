@@ -79,6 +79,25 @@ fn records_every_field_selection_with_its_arguments_and_the_fields_one_name_merg
 }
 
 #[test]
+fn records_every_declared_variable_with_its_type_including_one_read_in_a_fragment() {
+    let pending = pending(
+        "query($a: ID!, $b: [ID], $c: ID) { node(id: $a) { id } ...F b: node(id: [$b]) { id } } \
+         fragment F on Query { c: node(id: $c) { id } }",
+    )
+    .unwrap();
+
+    assert_eq!(
+        pending.variables().collect::<Vec<_>>(),
+        [("a", "ID!"), ("b", "[ID]"), ("c", "ID")]
+    );
+}
+
+#[test]
+fn records_no_variable_for_an_operation_without_any() {
+    assert_eq!(pending("{ me { id } }").unwrap().variables().count(), 0);
+}
+
+#[test]
 fn reads_the_kind_of_every_literal() {
     let pending = pending(
         r#"{ a: node(id: 1) { id } b: node(id: 3000000000) { id } c: node(id: 1.5) { id }

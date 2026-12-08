@@ -26,6 +26,10 @@
 //! slower way, so a broken binding costs latency, never availability. A resolved upstream that has
 //! no endpoint answers 502 as any route does; the request is not sent to the router afterwards.
 //!
+//! A request bypasses the router only when its `variables` are absent or an object whose members
+//! the router would coerce to the variables the operation declares (QA-3 of issue #27): the JSON
+//! values are read here and checked against the declared types that the target carries.
+//!
 //! Every forwarded request of a federated route counts once in [`FEDERATED_REQUESTS_METRIC`] by
 //! its `path`: `router` or `bypass`.
 
@@ -34,10 +38,11 @@ use std::sync::{Mutex, PoisonError};
 
 use axum::http::Uri;
 use axum::response::Response;
-use iam_application::BypassTarget;
+use iam_application::{BypassTarget, VariableValue, VariableValues};
 use iam_domain::{
     ForwardError, PolicySnapshot, RouteState, ServiceName, UpstreamState, UpstreamTarget,
 };
+use serde_json::{Map, Value};
 
 use super::target_of;
 
@@ -122,6 +127,44 @@ pub(super) fn bypassed(
             }
             None
         }
+    }
+}
+
+/// Whether the router would coerce `variables`, the `variables` member of a request of one
+/// operation or `None` without one, to the variables the operation of `target` declares; `null`
+/// and every value that is not an object keep the router.
+pub(super) fn variables_fit(target: &BypassTarget, variables: Option<&Value>) -> bool {
+    match variables {
+        None => target.variables.accept(None),
+        Some(Value::Object(members)) => target.variables.accept(Some(&Members(members))),
+        Some(_other) => false,
+    }
+}
+
+/// The members of a `variables` object.
+#[derive(Debug)]
+struct Members<'a>(&'a Map<String, Value>);
+
+impl VariableValues for Members<'_> {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn value(&self, name: &str) -> Option<VariableValue> {
+        self.0.get(name).map(variable_value)
+    }
+}
+
+/// What the router's coercion reads of the JSON value `value`.
+fn variable_value(value: &Value) -> VariableValue {
+    match value {
+        Value::Null => VariableValue::Null,
+        Value::Bool(_) => VariableValue::Boolean,
+        Value::Number(number) => number
+            .as_i64()
+            .map_or(VariableValue::Number, VariableValue::Integer),
+        Value::String(_) => VariableValue::String,
+        Value::Array(_) | Value::Object(_) => VariableValue::Other,
     }
 }
 

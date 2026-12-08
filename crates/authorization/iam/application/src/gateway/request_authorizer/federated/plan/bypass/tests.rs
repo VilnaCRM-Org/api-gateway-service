@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use iam_domain::{
-    ChunkId, DocumentLimits, GraphQlDocumentAnalyzer as _, PolicySnapshot, PolicyVersion,
-    PublishedSupergraph, ServiceName, SubgraphBinding, SubgraphPath, UpstreamId,
+    ChunkId, DocumentLimits, GraphQlDocumentAnalyzer as _, PendingValidation, PolicySnapshot,
+    PolicyVersion, PublishedSupergraph, ServiceName, SubgraphBinding, SubgraphPath, UpstreamId,
 };
 use rstest::rstest;
 use test_support::gateway_snapshot::GatewaySnapshot;
 
 use super::{BypassOwner, BypassTarget};
+use crate::gateway::request_authorizer::BypassVariables;
 use crate::gateway::request_authorizer::federated::FederatedAuthorizationPlan;
 use crate::gateway::snapshot_reads::FederatedTypeGraph;
 use crate::graphql::AsyncGraphQlDocumentAnalyzer;
@@ -19,7 +20,7 @@ const STUB_AND_IAM: &str = include_str!(
 
 /// A supergraph of `alpha`, `beta` and `iam` with a type of `alpha` alone, a field of two owners,
 /// fields that carry federation hints, interfaces whose possible types belong to one or to two
-/// graphs, types without an owner, a mutation and a subscription.
+/// graphs, types without an owner, a custom scalar, an enum, a mutation and a subscription.
 const ALPHA_BETA: &str = r#"schema
   @link(url: "https://specs.apollo.dev/link/v1.0")
   @link(url: "https://specs.apollo.dev/join/v0.3", for: EXECUTION)
@@ -55,7 +56,15 @@ type Query @join__type(graph: ALPHA) @join__type(graph: BETA) @join__type(graph:
   lost: Lost @join__field(graph: ALPHA)
   version: String @join__field(graph: ALPHA)
   search(text: String!, limit: Int = 10, after: ID, ratio: Float, exact: Boolean, tags: [String!]): [Item!]! @join__field(graph: ALPHA)
+  dated(on: Date, color: Color): String @join__field(graph: ALPHA)
   whoami: String @join__field(graph: IAM)
+}
+
+scalar Date @join__type(graph: ALPHA)
+
+enum Color @join__type(graph: ALPHA) {
+  RED
+  BLUE
 }
 
 type Mutation @join__type(graph: ALPHA) @join__type(graph: BETA) {
@@ -172,6 +181,7 @@ fn an_operation_of_the_bound_stub_alone_bypasses_the_router_to_its_upstream_and_
         Some(BypassTarget {
             owner: ServiceName::new("stub").unwrap(),
             binding: binding("/graphql"),
+            variables: BypassVariables::default(),
         })
     );
 }
@@ -242,6 +252,7 @@ fn a_snapshot_of_another_supergraph_or_of_none_gives_no_bypass_target() {
 #[case::nested_fields_of_its_entity("{ items { id label } }")]
 #[case::typename_excepted("{ version items { __typename id } }")]
 #[case::leaf_root_field("{ version }")]
+#[case::leaf_root_field_of_custom_argument_types("{ dated }")]
 #[case::mutation(r#"mutation { rename(name: "x") { id } }"#)]
 #[case::interface_of_its_types_alone("{ node { id ... on Leaf { id } } }")]
 #[case::required_argument_literal(r#"{ search(text: "a") { id } }"#)]
@@ -251,7 +262,8 @@ fn a_snapshot_of_another_supergraph_or_of_none_gives_no_bypass_target() {
 #[case::float_and_id_literals(r#"{ search(text: "a", after: "x", ratio: 1.5) { id } }"#)]
 #[case::null_for_a_nullable_argument(r#"{ search(text: "a", limit: null) { id } }"#)]
 #[case::variables_of_the_argument_types(
-    "query($t: String!, $tags: [String!]) { search(text: $t, tags: $tags) { id } }"
+    "query($t: String!, $n: Int, $r: Float, $e: Boolean) \
+     { search(text: $t, limit: $n, ratio: $r, exact: $e) { id } }"
 )]
 #[case::non_null_variable_for_a_nullable_argument(
     r#"query($a: ID!) { search(text: "x", after: $a) { id } }"#
@@ -267,12 +279,12 @@ fn an_operation_of_one_graph_alone_is_bypassable(#[case] document: &str) {
     let plan = alpha_plan(document);
 
     assert_eq!(owner(&plan), Some("alpha"));
+    let target = plan
+        .bypass_target(snapshot(ALPHA_HASH, ALPHA_BETA, &[("ALPHA", "/graphql")]).as_ref())
+        .unwrap();
     assert_eq!(
-        plan.bypass_target(snapshot(ALPHA_HASH, ALPHA_BETA, &[("ALPHA", "/graphql")]).as_ref()),
-        Some(BypassTarget {
-            owner: ServiceName::new("alpha").unwrap(),
-            binding: binding("/graphql"),
-        })
+        (target.owner, target.binding),
+        (ServiceName::new("alpha").unwrap(), binding("/graphql"))
     );
 }
 
@@ -304,6 +316,11 @@ fn an_operation_of_one_graph_alone_is_bypassable(#[case] document: &str) {
 #[case::variable_with_a_default(r#"query($t: String! = "a") { search(text: $t) { id } }"#)]
 #[case::nullable_variable_for_a_required_argument("query($t: String) { search(text: $t) { id } }")]
 #[case::variable_of_another_type("query($t: Int!) { search(text: $t) { id } }")]
+#[case::list_variable(
+    "query($t: String!, $tags: [String!]) { search(text: $t, tags: $tags) { id } }"
+)]
+#[case::custom_scalar_variable("query($d: Date) { dated(on: $d) }")]
+#[case::enum_variable("query($c: Color!) { dated(color: $c) }")]
 #[case::directive("{ items @include(if: true) { id } }")]
 #[case::unused_fragment("{ items { id } } fragment U on Item { label }")]
 #[case::one_name_for_two_fields("{ a: items { id } a: version }")]
@@ -353,4 +370,46 @@ fn the_bypass_owner_weighs_its_owner_graph_value_and_supergraph_hash() {
         size_of::<BypassOwner>() + "stub".len() + "STUB".len() + STUB_HASH.len()
     );
     assert!(plan.weight() > bypass.weight());
+}
+
+#[test]
+fn the_bypass_target_carries_the_declared_variables_the_request_values_are_checked_against() {
+    let plan = alpha_plan("query($t: String!, $n: Int) { search(text: $t, limit: $n) { id } }");
+    let mut declared = PendingValidation::default();
+    declared.add_variable("t", "String!");
+    declared.add_variable("n", "Int");
+
+    let target = plan
+        .bypass_target(snapshot(ALPHA_HASH, ALPHA_BETA, &[("ALPHA", "/graphql")]).as_ref())
+        .unwrap();
+
+    assert_eq!(Some(target.variables), BypassVariables::of(&declared));
+    assert_ne!(
+        BypassVariables::of(&declared),
+        Some(BypassVariables::default())
+    );
+}
+
+#[test]
+fn the_bypass_owner_weighs_its_declared_variables_too() {
+    let graph = graph(ALPHA_HASH, ALPHA_BETA);
+    let analyzed = AsyncGraphQlDocumentAnalyzer
+        .analyze(
+            "query($text: String!) { search(text: $text) { id } }",
+            None,
+            graph.types(),
+            &DocumentLimits::default(),
+        )
+        .unwrap();
+    let bypass = BypassOwner::of(&graph, &analyzed).unwrap();
+
+    assert_eq!(
+        bypass.weight(),
+        size_of::<BypassOwner>()
+            + "alpha".len()
+            + "ALPHA".len()
+            + ALPHA_HASH.len()
+            + bypass.variables.weight()
+    );
+    assert!(bypass.variables.weight() > 0);
 }

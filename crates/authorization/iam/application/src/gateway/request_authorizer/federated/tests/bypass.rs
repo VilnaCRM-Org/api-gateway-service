@@ -12,7 +12,7 @@ use super::{STUB_AND_IAM, allowed, bare, denied, federated, named, published, tr
 use crate::fixtures::principal;
 use crate::gateway::graphql_request::GraphQlOperation;
 use crate::gateway::request_authorizer::federated::{BypassTarget, FederatedAuthorization};
-use crate::gateway::request_authorizer::{GraphQlAuthorization, RouteRequest};
+use crate::gateway::request_authorizer::{BypassVariables, GraphQlAuthorization, RouteRequest};
 
 /// The upstream the stub subgraph is bound to.
 const STUB_UPSTREAM: &str = "00000000-0000-0000-0000-0000000000a6";
@@ -67,6 +67,7 @@ async fn an_allowed_single_operation_of_a_bound_subgraph_carries_its_bypass_targ
         Some(BypassTarget {
             owner: ServiceName::new("stub").unwrap(),
             binding: binding(),
+            variables: BypassVariables::default(),
         })
     );
     assert_eq!(traced(routed.authorization).authorization, allowed());

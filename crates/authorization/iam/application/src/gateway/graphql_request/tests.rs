@@ -438,6 +438,93 @@ async fn a_federated_route_refuses_a_subscription_its_supergraph_has_no_root_for
     assert_eq!(cache.len(), 0, "a refused analysis is never cached");
 }
 
+/// A subscription of `depth` nested selection sets.
+fn deep_subscription(depth: usize) -> String {
+    format!(
+        "subscription {}{}",
+        "{ projects ".repeat(depth),
+        "}".repeat(depth)
+    )
+}
+
+/// A subscription of 60 aliased fields, past the alias limit of 50.
+fn aliased_subscription() -> String {
+    let aliases = (0..60)
+        .map(|index| format!("a{index}: projects "))
+        .collect::<Vec<_>>()
+        .concat();
+    format!("subscription {{ {aliases}}}")
+}
+
+// QA-5 of issue #27: a well-formed subscription is an unknown operation on a federated route
+// before the document limits and the check for something to authorize
+
+#[rstest::rstest]
+#[case::typename_only("subscription { __typename }".to_owned())]
+#[case::named_typename_only("subscription S { __typename }".to_owned())]
+#[case::at_the_depth_limit(deep_subscription(16))]
+#[case::far_past_the_depth_limit(deep_subscription(40))]
+#[case::past_the_alias_limit(aliased_subscription())]
+#[case::past_the_byte_limit(format!(
+    "subscription {{ projects {{ id }} }}{}",
+    " ".repeat(iam_domain::DocumentLimits::DECISION_API_BYTES)
+))]
+#[tokio::test]
+async fn a_federated_route_refuses_any_well_formed_subscription_as_unknown(
+    #[case] document: String,
+    #[values(STUB_AND_IAM, EVERY_KIND)] sdl: &str,
+) {
+    let cache = Arc::new(MapDocumentCache::default());
+
+    let refused = analyzer(&cache)
+        .analyze_in(
+            &supergraph_of("c3", sdl),
+            "subject",
+            &[operation(&document)],
+        )
+        .await;
+
+    assert_eq!(refused, Analysis::Refused(DecisionReason::UnknownOperation));
+    assert_eq!(cache.len(), 0, "a refused analysis is never cached");
+}
+
+#[rstest::rstest]
+#[case::a_query_of_typename_only("{ __typename }", DecisionReason::MalformedOperation)]
+#[case::a_subscription_past_the_nesting_bound(
+    &deep_subscription(70),
+    DecisionReason::LimitsExceeded
+)]
+#[tokio::test]
+async fn a_federated_route_keeps_the_refusal_of_a_document_that_is_no_readable_subscription(
+    #[case] document: &str,
+    #[case] reason: DecisionReason,
+) {
+    let cache = Arc::new(MapDocumentCache::default());
+
+    let refused = analyzer(&cache)
+        .analyze_in(&supergraph("a1"), "subject", &[operation(document)])
+        .await;
+
+    assert_eq!(refused, Analysis::Refused(reason));
+}
+
+#[rstest::rstest]
+#[case::typename_only("subscription { __typename }".to_owned(), DecisionReason::MalformedOperation)]
+#[case::past_the_depth_limit(deep_subscription(16), DecisionReason::LimitsExceeded)]
+#[tokio::test]
+async fn a_graphql_route_keeps_the_refusal_of_a_subscription(
+    #[case] document: String,
+    #[case] reason: DecisionReason,
+) {
+    let cache = Arc::new(MapDocumentCache::default());
+
+    let refused = analyzer(&cache)
+        .analyze(&catalog(), "subject", &[operation(&document)])
+        .await;
+
+    assert_eq!(refused, Analysis::Refused(reason));
+}
+
 #[tokio::test]
 async fn a_graphql_route_without_a_subscription_root_keeps_a_subscription_malformed() {
     let cache = Arc::new(MapDocumentCache::default());

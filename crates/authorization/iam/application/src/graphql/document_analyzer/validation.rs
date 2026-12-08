@@ -13,7 +13,8 @@
 //! expand further keeps the router rather than costing the gateway the expansion.
 //!
 //! Argument values are read as literals ([`Value`]), with each variable written as the enum value
-//! `$name`, which no document can spell.
+//! `$name`, which no document can spell. The type each variable declares is recorded too: the
+//! router coerces the values of every request to it (QA-3 of issue #27).
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -68,7 +69,17 @@ pub(super) fn pending(
     walk.merge(&[(&operation.selection_set.node, root)])?;
     let every_fragment_spread = walk.spread.len() == document.fragments.len();
     let every_variable_read = walk.read.len() == walk.variables.len();
-    (every_fragment_spread && every_variable_read).then_some(walk.pending)
+    if !(every_fragment_spread && every_variable_read) {
+        return None;
+    }
+    for definition in &operation.variable_definitions {
+        let definition = &definition.node;
+        walk.pending.add_variable(
+            definition.name.node.as_str(),
+            &definition.var_type.node.to_string(),
+        );
+    }
+    Some(walk.pending)
 }
 
 /// The type each variable declares, as printed; `None` for a variable declared twice, with a

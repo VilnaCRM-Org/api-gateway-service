@@ -210,14 +210,20 @@ impl AnalysisSchema {
         }
     }
 
-    /// The reason a document that no graph accepts is refused for: on a federated route a
-    /// subscription that cannot be resolved, because the supergraph has no subscription root, is
-    /// an unknown operation as one it defines is ([`Self::serves`]); every other refusal stands.
+    /// The reason a document that no graph accepts, or that selects nothing to authorize, is
+    /// refused for. On a federated route any subscription that parses and is the operation the
+    /// request runs is an unknown operation, as one the supergraph defines is ([`Self::serves`]):
+    /// also one the supergraph has no subscription root for, one that selects only `__typename`,
+    /// and one past a document limit, whose refusal would otherwise answer `permission_missing`
+    /// (QA-5 of issue #27). Every other refusal stands, so text that does not parse, nests past
+    /// the parser bound or names no single operation stays malformed or over a limit.
     fn refusal(&self, target: &GraphQlTarget, reason: DecisionReason) -> DecisionReason {
         match self {
             Self::Supergraph { .. }
-                if reason == DecisionReason::MalformedOperation
-                    && selects_subscription(target.document(), target.operation_name()) =>
+                if matches!(
+                    reason,
+                    DecisionReason::MalformedOperation | DecisionReason::LimitsExceeded
+                ) && selects_subscription(target.document(), target.operation_name()) =>
             {
                 DecisionReason::UnknownOperation
             }
@@ -380,8 +386,7 @@ impl GraphQlRequestAnalyzer {
         operation: &GraphQlOperation,
     ) -> Result<AnalyzedDocument, Analysis> {
         match self.parse(schema, operation).await {
-            Some(Ok(analyzed)) if usable(&analyzed) => Ok(analyzed),
-            Some(Ok(_empty)) => Err(Analysis::Refused(DecisionReason::MalformedOperation)),
+            Some(Ok(analyzed)) => Ok(analyzed),
             Some(Err(reason)) => Err(Analysis::Refused(reason)),
             None => Err(Analysis::Unavailable),
         }
@@ -462,7 +467,7 @@ fn usable(analyzed: &AnalyzedDocument) -> bool {
 
 /// Analyses `target` against every graph of `schema` (the active versions of a catalogue, or one
 /// supergraph) and merges what the graphs that accept it found; the reason of the refusal when none
-/// accepts it.
+/// accepts it or what they found is not `usable`.
 fn resolve(
     target: &GraphQlTarget,
     schema: &AnalysisSchema,
@@ -471,11 +476,15 @@ fn resolve(
     if resolved.is_empty() {
         return Err(schema.refusal(target, refusal_reason(&refusals)));
     }
-    Ok(resolved
+    let merged = resolved
         .iter()
         .fold(AnalyzedDocument::default(), |merged, analyzed| {
             merged.merged(analyzed)
-        }))
+        });
+    if !usable(&merged) {
+        return Err(schema.refusal(target, DecisionReason::MalformedOperation));
+    }
+    Ok(merged)
 }
 
 #[cfg(test)]

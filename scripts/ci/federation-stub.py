@@ -5,7 +5,7 @@ A Federation v2 subgraph with the standard library only. Its SDL is the file giv
 (config/federation/stub-subgraph.graphql): the entity `Project` keyed by `id`, whose `ownerRole` references IAM's
 entity `Role` by its key `id`, and the root fields `Query.projects` and `Query.projectReport`. It answers from
 canned data, shaped by the selection set of the request (fields, aliases, `__typename`, inline fragments and named
-fragments):
+fragments; fields that share a response name are merged, as a subgraph and the router merge them):
 
   POST /graphql      a GraphQL request: `{ _service { sdl } }` returns the SDL file unchanged, `_entities` resolves
                      the `Project` representations by `id` (null for an unknown one) and `projects` lists the
@@ -228,19 +228,26 @@ class Subgraph:
         return {"data": data, "errors": errors} if errors else {"data": data}
 
 
-def shape(value, typename, selections, fragments, errors):
-    """Projects one object onto a selection set."""
-    out = {}
+def collect(typename, selections, fragments, grouped):
+    """Groups the fields of a selection set by response name, in the order of their first appearance, with the
+    fragments whose type condition applies to `typename` expanded (CollectFields of the GraphQL specification).
+
+    `grouped` maps a response name to (field name, [sub-selection sets]); fields that share a response name must
+    select the same field and agree on having a selection set (FieldsInSetCanMerge), and their sub-selection sets
+    are merged when the value is completed. The stub skips arguments, so it cannot compare them."""
     for entry in selections:
         if entry[0] == "field":
             _, key, name, children = entry
-            if name == "__typename":
-                out[key] = typename
-            elif name not in value:
-                errors.append({"message": f'Cannot query field "{name}" on type "{typename}".'})
-                out[key] = None
-            else:
-                out[key] = complete(value[name], children, fragments, errors)
+            if key not in grouped:
+                grouped[key] = (name, [])
+            elif grouped[key][0] != name:
+                raise GraphQLError(
+                    f'Fields "{key}" conflict because "{grouped[key][0]}" and "{name}" are different fields.'
+                )
+            sets = grouped[key][1]
+            if sets and (sets[0] is None) != (children is None):
+                raise GraphQLError(f'Fields "{key}" conflict because they have differing selection sets.')
+            sets.append(children)
             continue
         if entry[0] == "spread":
             if entry[1] not in fragments:
@@ -249,7 +256,22 @@ def shape(value, typename, selections, fragments, errors):
         else:
             _, condition, children = entry
         if condition is None or condition == typename:
-            out.update(shape(value, typename, children, fragments, errors))
+            collect(typename, children, fragments, grouped)
+    return grouped
+
+
+def shape(value, typename, selections, fragments, errors):
+    """Projects one object onto a selection set, merging the fields that share a response name."""
+    out = {}
+    for key, (name, sets) in collect(typename, selections, fragments, {}).items():
+        if name == "__typename":
+            out[key] = typename
+        elif name not in value:
+            errors.append({"message": f'Cannot query field "{name}" on type "{typename}".'})
+            out[key] = None
+        else:
+            merged = None if sets[0] is None else [entry for children in sets for entry in children]
+            out[key] = complete(value[name], merged, fragments, errors)
     return out
 
 
