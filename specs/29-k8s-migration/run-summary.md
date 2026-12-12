@@ -182,6 +182,23 @@ The review of round 9 found that the optional `topic` field of the resync was un
 the existing resync (Story 7.10), waits for the bulk operation, checks that the `__head` version equals the committed version and runs the `--scheduled` check; this is the org's Kafka recovery path, and test data is synthetic. The Job needs egress to `iam-control` 8081, read access to the live state topic and DNS; the S7.6 dependency is gone and the 9-day stale alert stays.
 Counts: 28 stories, 107 tasks, 124 criteria.
 
+## Review round 11
+
+Six review findings and four carried nits were checked against the text; all six are valid and are IR-48 to IR-53 in `implementation-readiness.md`. Open choices took the conservative option and are recorded here. Counts: 28 stories, 107 tasks, 127 criteria (Story 16.18 gains three, the two criteria that move from Story 26.1 to Story 16.5 net out); the graph is acyclic.
+
+| Finding                | File                                                                                                   | What changed                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4896954966             | `architecture.md` (layer 1), `epics.md` (T16.2.5 and its criterion), `prd.md` (GW-FR-28)               | The gate passes before the release image is pushed or signed; `make ci` builds its own test image, which is never pushed or signed, and keeps the image scan, Schemathesis on the production image and the smoke load test                                                                                                                                                                                                          |
+| 4896954971             | `epics.md` (T16.14.5), `architecture.md` (layer 3)                                                     | The origin handshake and the chain comparison are in-cluster only; the external probe set lists only the public `GET` routes of `probes.routes`, with no `/ping` (the probe port)                                                                                                                                                                                                                                                   |
+| 4896954976             | `epics.md` (T16.15.2, criteria)                                                                        | `--verify` compares fully retained days only, flags the cut day as `partial`, never raises a mismatch for it and writes no version; test row and criterion added                                                                                                                                                                                                                                                                    |
+| 4896954982, 4896954987 | `epics.md` (T16.18.1, T16.18.2, criteria), `prd.md` (GW-FR-9, GW-FR-34), `research.md` (Q-8)           | Held anchors stay with the external pipeline and its verifier (`docs/operations.md`, step 5); the Job checks only that a fresh `iam.security_audit.anchored` event arrives, through a READ grant on `iam.events.v1` with its own group; the report goes to the reports location through one R2 egress rule of the org external class (443); the policy admits exactly those routes and default deny stays; tests and criteria added |
+| 4896954991             | `epics.md` (Stories 16.5, 26.1), `prd.md` (GW-FR-24), `architecture.md`, `implementation-readiness.md` | The header variant of the fixture and its two criteria move to Story 16.5, which depends on 26.1 as well; Story 26.1 keeps the PROXY v2 variant; the only later-id edges are 16.11 to 16.14 and 16.5 to 26.1                                                                                                                                                                                                                        |
+| 4896954995             | `implementation-readiness.md` (O-22)                                                                   | The manifest request is removed; the highest versioned object wins                                                                                                                                                                                                                                                                                                                                                                  |
+
+Carried nits: Story 16.18 resyncs once per run (the `--scheduled` mode starts no resync of its own); the stray line breaks of Story 16.18 and the two other places in `prd.md` and `research.md` are joined; the diagram line of `architecture.md` has an even indent; the list item of `product-brief.md` is one line with its second sentence as a paragraph. Conservative choices: the
+anchor comparison is deferred to the pipeline's verifier because nothing documents an interface that gives a Job the held anchors; the report sink is the R2 prefix of the verify Jobs through the org external-egress class, because the policy controller cannot filter by name. Hosting check against the org plan version 1.3 (section 10.6): Contabo three-node k3s, `-test`
+namespaces, Cloudflare Tunnel and R2 hold; every remaining EKS, NLB, EC2 or Route 53 mention is marked legacy; no change was needed.
+
 ## Parity amendment (2026-12-07)
 
 The bundle was amended so that the Kubernetes migration gives the gateway the same or better capability than its legacy setup. Inputs: the audit of the legacy setup (45 rows), the parity decisions P-D1 to P-D10 and the org stories S16.14 to S16.18, S36.x and the stories they name.
@@ -219,13 +236,13 @@ The documentation gates of the repository do not cover `specs/**`, so the bundle
 
 ## Artifact sha256 and sizes
 
-Recorded after review round 10 of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
+Recorded after review round 11 of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
 
 | File                          | sha256                                                           | Lines |
 | ----------------------------- | ---------------------------------------------------------------- | ----- |
-| `research.md`                 | 9ed50f5a684c956ddb2be0065f1f047dca2ed5c54a7951f18a934d0724cbd832 | 140   |
-| `product-brief.md`            | 35a6bf302d1f4bc322afff940e83629a9c4dd591a666e96a33deb373bae9517f | 59    |
-| `prd.md`                      | af67858b25ad842fca02f40494b4ed898224f920e6fdbe234f13983e449e58fd | 119   |
-| `architecture.md`             | 2fefb5419ea4033ebb96cf11cdaad0ae79300ddf29ffa2dea1b14f928f2fa6c2 | 246   |
-| `epics.md`                    | 233dbb504e3a81d223303e338ee3d674d8966d8258cea145d98bb10df3b0838d | 773   |
-| `implementation-readiness.md` | d8f9f36892d62b05e87e206ec41c137c95e46552ac2b3d432261de4af46b8223 | 312   |
+| `research.md`                 | 5f1e0054454293ae631eaedd433ca8eecf27eff64e416dfde3c64c43d66fa4b2 | 140   |
+| `product-brief.md`            | 6307f11a55f36ac663f0336183c6c4fe0e27650b4cc706ecf5b933596083e96f | 60    |
+| `prd.md`                      | da8f5c3f0073e89dafef0427fca52256c098157f69ead00af9eea16533d7d28c | 120   |
+| `architecture.md`             | 36a1faee0bf2198d5bc7f6df3337925d74a1720563751bc9326f6012de7f3586 | 250   |
+| `epics.md`                    | 4d3d606420198d9253c294501c96f2be6fa00a57388f2bac78801d303e934289 | 786   |
+| `implementation-readiness.md` | 656ad19abf13a5ee4e27ec61515746de22c03cc01f3ff93182e1d0e4607ad28a | 318   |

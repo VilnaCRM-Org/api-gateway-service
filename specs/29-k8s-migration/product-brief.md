@@ -24,8 +24,9 @@ The code is closer to the target than the org plan assumes (PROXY protocol v2 an
 5. Route registration and bootstrap from git with a projected ServiceAccount token, no hand-minted credential.
 6. Zero lost requests in a rolling restart; capacity measured on test and prod; an absolute p95 budget in the alert rules.
 7. The ADR 0028 amendment merged, including the amended reading of "no proxy on the hot path" (Cloudflare is a proxy on the hot path).
-8. Parity or better against the legacy setup, row by row (the trace table in `implementation-readiness.md`): a three-layer delivery test gate that the legacy setup never had, an archive of access decisions for 365 days and of audit decisions for 400 days, alerts and a dashboard, replicas with an autoscaler decision, and a weekly Kafka state drill that the gateway runs itself in
-   test. Three rows stay weaker by the owner's budget decision, narrowed on 2026-12-12, and are recorded, not hidden: the public entry and edge-pod loss, two replicas in one zone and one site, and the Kafka state after the loss of the single EU site.
+8. Parity or better against the legacy setup, row by row (the trace table in `implementation-readiness.md`): a three-layer delivery test gate that the legacy setup never had, an archive of access decisions for 365 days and of audit decisions for 400 days, alerts and a dashboard, replicas with an autoscaler decision, and a weekly Kafka state drill that the gateway runs itself in test.
+
+Three rows stay weaker by the owner's budget decision, narrowed on 2026-12-12, and are recorded, not hidden: the public entry and edge-pod loss, two replicas in one zone and one site, and the Kafka state after the loss of the single EU site.
 
 ## Scope
 
