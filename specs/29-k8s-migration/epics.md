@@ -123,7 +123,7 @@ Org story S5.6; 1 day; GW-FR-22. The org isolation tests run per service entry; 
 **Tasks:**
 
 - `tests/fixtures/kafka-principals.json`: per principal (`iam-control`, `iam-gateway`, `iam-gateway-bootstrap`, `iam-control-probe`) the allowed operations on topics, the transactional id `iam-relay` and the group `iam-control-user-events`, copied from the retired `deploy/platform/strimzi/kafkausers.yaml`.
-- A unit test asserts the invariants (only `iam-control` writes `iam.*` topics; gateway principals read the state topic only; nobody but `iam-control` reads `user.events.v1`; no wildcard). The chart test of Story 16.4 asserts that the chart values equal the fixture.
+- A unit test asserts the invariants (only `iam-control` writes `iam.*` topics; gateway principals read the state topic only, except the test-only `kafka-state-check` principal of Story 16.18, which also reads `iam.events.v1` with the group `iam-state-check`; nobody but `iam-control` reads `user.events.v1`; no wildcard). The chart test of Story 16.4 asserts that the chart values equal the fixture.
 
 **Acceptance Criteria:**
 
@@ -136,7 +136,8 @@ Org story S5.6; 1 day; GW-FR-22. The org isolation tests run per service entry; 
 
 ## Epic 16: Run api-gateway-service on Kubernetes
 
-Org E16 (issue VilnaCRM-Org/api-gateway-service#29, 18 stories, org size 57 engineer-days: S16.1 to S16.13 as this plan sized them, 48 against the earlier org figure of 37, plus S16.14 to S16.18 at 3, 2, 2, 1 and 1; this plan 59, because Story 16.14 is 4 days and Story 16.15 is 3). The goal is the issue's: thin chart, Rollouts, no SQS, platform YAML out, origin TLS with
+Org E16 (issue VilnaCRM-Org/api-gateway-service#29, 18 stories, org size 57 engineer-days: S16.1 to S16.13 as this plan sized them, 48 against the earlier org figure of 37, plus S16.14 to S16.18 at 3, 2, 2, 1 and 1; this plan 60, because Story 16.14 is 4 days, Story 16.15 is 3, Story 16.5 is 6.5 and Story 16.18 is 1.5). The goal is the issue's: thin chart, Rollouts,
+no SQS, platform YAML out, origin TLS with
 certificate reload and a client address from a header that only the edge can send behind Cloudflare (PROXY protocol v2 kept as a client switch), git-driven route registration and bootstrap, capacity measured, ADR 0028 amended.
 
 ### Story 16.1: Remove SQS and `AWS_REGION`, add the single-broker Kafka gate level
@@ -266,7 +267,8 @@ Org story S16.4; 6 days (org 3, +3 for the access-decision store); GW-FR-4, GW-F
 
 ### Story 16.5: Trusted client address behind the edge, PROXY protocol v2 as a client switch
 
-Org story S16.5; 6 days (org 5, +1); GW-FR-10, GW-FR-24 (answers). Also covers GW-NFR-4 (address spoofing negative test) and GW-NFR-9. On the hosting of 2026-12-12 users reach the gateway through Cloudflare, the tunnel (cloudflared), the edge and the gateway's ClusterIP Service. Cloudflare ends the users' TLS and sends the client address in `CF-Connecting-IP`; the edge always
+Org story S16.5; 6.5 days (org 5, +1.5, the half day being the header variant of the Story 26.1 fixture); GW-FR-10, GW-FR-24 (answers). Also covers GW-NFR-4 (address spoofing negative test) and GW-NFR-9. On the hosting of 2026-12-12 users reach the gateway through Cloudflare, the tunnel (cloudflared), the edge and the gateway's ClusterIP Service. Cloudflare ends the
+users' TLS and sends the client address in `CF-Connecting-IP`; the edge always
 overwrites one client-address header from it (or strips the header when `CF-Connecting-IP` is absent); the gateway trusts that header only on a connection from the edge's side of the cluster, because the NetworkPolicies admit the edge only from the `cloudflared` namespace and the gateway only from the `edge` namespace. The PROXY v2 acceptance that exists in the code stays as a
 client switch for installs without Cloudflare. Today the gateway trusts no forwarded header: the pipeline drops every client-supplied address header, `cf-connecting-ip` included, and writes `X-Forwarded-For` from the address it decided itself (`pipeline/headers.rs`), so the header path is new code.
 
@@ -572,12 +574,14 @@ Org story S16.15; 3 days (org 2, +1 for the retention answer of the API); GW-FR-
   at the first day that fails, so the archived days stay contiguous and every later run retries that day first. A day must be archived before the hot store drops it (72 hours in prod, 48 in test), so the run reports the hours left for the oldest missing day. The export of a day is idempotent: an object of a lane and day that exists with the same record count is skipped. The
   buckets are locked and refuse an overwrite, so an object with a wrong record count is never rewritten: the run writes the corrected object under a new versioned key (`<lane>/<day>.v2`, then `.v3`) and raises `AccessLogArchiveMismatch`. No mutable manifest exists, because the lock would refuse to update it too: the highest `vN` of a day is the current object, and the retrieval
   script of Task T16.15.3 picks it. A wrong count is found by a separate verify pass over the hot window (`archive-export.sh --verify`), which compares the record count of each archived day with the count in the store, for fully retained days only (a day whose 24 hours all lie inside the hot window), and writes the next version when they differ. The day that the window start cuts
-  partly (72 hours in prod, 48 in test) is flagged `partial` in the run output and preserved as archived: its lower store count is expected, it is never a mismatch, and no higher version is written for it. The driver is `scripts/ops/archive-export.sh --lane <access|audit>` (new, unprotected), which the pipeline's
+  partly (72 hours in prod, 48 in test) is flagged `partial` in the run output and preserved as archived, but only when its store count is at most its archived count: a lower store count is expected, is never a mismatch, and gets no higher version. A store count greater than the archived count is a mismatch even on that day, because the archive is short, and the next
+  version is written. The driver is `scripts/ops/archive-export.sh --lane <access|audit>` (new, unprotected), which the pipeline's
   schedule calls; the store-based HTTP path stays. Agree the export interface with the owner of org S36.15 before the story starts. The alert `AccessLogArchiveLag` fires when the object of yesterday is missing at 04:00 UTC or any earlier day of the hot window is
   missing, names the oldest missing day, stays active while any day of the hot window is missing, clears only when the set of missing days is empty, and never changes audit-or-deny. A day that has left the hot window without an object cannot be recovered by a run: it raises its own alert `AccessLogArchiveDayLost`, separate from `AccessLogArchiveLag` (which concerns days still
   in the hot window), and the alert stays until an operator acknowledges it in the runbook. Tests of the driver against a
   stub store and a fixture archive in `tests/fixtures/archive/` cover these cases: day D fails and the next run succeeds, and the archive then holds the objects for D and D+1; day D fails while D+1 would have succeeded in the same run, and that run archives neither (it stops at D), so the alert names D, and the next run archives D and then D+1; an existing object with a wrong
-  record count is left in place, the verify pass writes `v2` and `AccessLogArchiveMismatch` fires; a day cut by the hot-window start whose store count is lower than its archived count is flagged `partial`, raises no `AccessLogArchiveMismatch`, gets no new version and its object stays the current one, while a fully retained day with a differing count still gets the next version; a
+  record count is left in place, the verify pass writes `v2` and `AccessLogArchiveMismatch` fires; a day cut by the hot-window start whose store count is at most its archived count is flagged `partial`, raises no `AccessLogArchiveMismatch`, gets no new version and its object stays the current one, while a fully retained day with a differing count, and a cut day whose
+  store count is greater than its archived count, still get the next version; a
   day that leaves the hot window with no object raises `AccessLogArchiveDayLost`, which stays until acknowledged.
 - **T16.15.3** Write the retrieval steps. `scripts/ops/archive-fetch.sh --lane <access|audit> --day <YYYY-MM-DD> [--decision-id <id>]` (new, unprotected) lists the objects of the day and takes the highest version `vN` and prints the matching decision; the runbook "Retrieve a decision older than the hot window" is added to `docs/operations.md`; the script is tested against a
   fixture archive in `tests/fixtures/archive/`.
@@ -589,7 +593,7 @@ Org story S16.15; 3 days (org 2, +1 for the retention answer of the API); GW-FR-
 - **Given** the hot store at 3 days, **When** the audit endpoint is queried for a decision older than the hot window, **Then** the answer is 422 that names the bound and the runbook, and the runbook retrieves the decision from the archive.
 - **Given** an export that fails for day D and a later successful run, **When** the run ends, **Then** the archive holds the objects for D and for D+1, each with its record count, and the alert has cleared; **Given** a run in which D fails and D+1 would succeed, **Then** the run archives neither, the alert stays active and names D.
 - **Given** an archived object whose record count is wrong, **When** the next export runs, **Then** the object is not overwritten, the verify pass writes the next version, `AccessLogArchiveMismatch` fires, and `archive-fetch.sh` reads the highest version; **Given** the archived day that the hot-window start cuts partly, whose store count is lower than its archived count,
-  **When** the verify pass runs, **Then** the day is flagged `partial`, no mismatch is raised and no version is written.
+  **When** the verify pass runs, **Then** the day is flagged `partial`, no mismatch is raised and no version is written; **Given** a cut day whose store count is greater than its archived count, **Then** a mismatch is raised and the next version is written.
 - **Given** a day that left the hot window without an archived object, **When** the alerts are evaluated, **Then** `AccessLogArchiveDayLost` fires, separately from `AccessLogArchiveLag`, and stays until an operator acknowledges it.
 - **Given** a values file with an access retention below 365 days or an audit retention below 400, **When** the chart tests run, **Then** they fail.
 - **Given** the archive target unreachable, **When** the audit lane is pushed, **Then** audit-or-deny behaves as before (the store acknowledgement decides) and `AccessLogArchiveLag` fires after its delay.
@@ -654,7 +658,8 @@ Org story S16.17; 1 day; GW-FR-33, GW-NFR-14 (audit rows GW-P-35 and GW-P-26). I
 
 ### Story 16.18: Scheduled Kafka policy-state drill
 
-Org story S16.18; 1 day; GW-FR-34, GW-NFR-14 (audit row GW-P-36: prod runs three brokers at replication factor 3 and test runs one broker at replication factor 1; the accepted residual of decision P-D7 is the single EU site). The org restore drills (org S22.3 and S38.8) restore only PostgreSQL and run on the rehearsal cluster, so no platform drill can start a Kafka check. The
+Org story S16.18; 1.5 days (org 1, +0.5 for the Kafka grant, the consumer group, the fixture update and three criteria); GW-FR-34, GW-NFR-14 (audit row GW-P-36: prod runs three brokers at replication factor 3 and test runs one broker at replication factor 1; the accepted residual of decision P-D7 is the single EU site). The org restore drills (org S22.3 and S38.8)
+restore only PostgreSQL and run on the rehearsal cluster, so no platform drill can start a Kafka check. The
 gateway therefore owns its own weekly drill: a CronJob in `api-gateway-test` on the main cluster resyncs the live test state topic from the producer's PostgreSQL database and runs the state check of Story 5.4, so the check cannot go stale. Test data is synthetic, so the live topic may be rebuilt. There is no Kafka backup to restore from: the org plan recovers the `iam.*` topics by
 replication factor 3 and replay from the producer's database (org strategy 3.9 and 10.6).
 
@@ -663,17 +668,19 @@ replication factor 3 and replay from the producer's database (org strategy 3.9 a
 - **T16.18.1** Add the weekly drill. The CronJob `kafka-state-check` in `deploy/chart/templates/cronjob-state-check.yaml` renders when `drills.stateCheck.enabled` is true (`values-test.yaml` only) and runs weekly (`17 3 * * 0`) in `api-gateway-test` on the main cluster, with the verify image of Story 16.14. Each run resyncs once: (1) it records the end offset of `iam.events.v1`
   and starts the resync of the live state topic through the existing path of the runbook "Resync the policy state" (Story 7.10, `POST /api/policy-resyncs`), the same path that the scheduled mode of Story 5.4 uses: `iam-control` is the producer and republishes the complete current policy from PostgreSQL as a new log epoch, which is the org's Kafka recovery path (replication
   factor 3 plus replay from the producer's database, org strategy 3.9 and 10.6 item 5); (2) waits for the bulk operation to reach `completed`; (3) reads the `__head` version of the live state topic and fails unless it equals the committed version of the control plane, so a replay that stops short is a red drill and never a vacuous pass; and (4) runs the new mode `--scheduled` of
-  `scripts/drill/kafka-restore-check.sh` (Story 5.4), the non-destructive part, which starts no resync of its own and takes the bulk operation of steps (1) and (2): version equality on every pod and the wait for a fresh anchor. The batched anchor verification and the destructive recreation of the live state topic stay the human drill of Story 5.4.
+  `scripts/drill/kafka-restore-check.sh` (Story 5.4), the non-destructive part, which starts no resync of its own and takes the bulk operation of steps (1) and (2): version equality on every pod and the wait for a fresh anchor. That wait is the same check as the Job's read of `iam.events.v1` below, not a second one. The batched anchor verification and the destructive
+  recreation of the live state topic stay the human drill of Story 5.4.
   Anchor freshness, without held anchors in the Job: the held anchors are kept by the external audit pipeline outside the database owner's control (`docs/operations.md`, step 5 of the database role setup), and nothing documented lets a Job read them, so the Job holds none and compares none. The comparison of held anchors with the chain stays with the pipeline's existing verifier, which
   passes them to `GET /api/security-audit-events/chain-verification`. The Job checks freshness only: it reads `iam.events.v1` through a narrow Kafka READ grant with its own consumer group `iam-state-check`, starting at the offset recorded before step (1), and passes when an `iam.security_audit.anchored` event arrives within `MAINTENANCE_INTERVAL` (default 10 minutes) plus a margin;
   otherwise it ends 1 with `anchor_stale`. It never reports an anchor as verified.
   The pods carry the labels `app.kubernetes.io/name: iam-state-check` and `app.kubernetes.io/component: drill` and run as the ServiceAccount `iam-state-check`, which joins the allow-listed ServiceAccounts of Story 16.7 and is mapped to a service principal `iam-drill` (seeded by `iam-bootstrap --principal` in test with the resync and read grants only). The Kafka user of the Job, in test
-  only, has READ on the live state topic, READ on `iam.events.v1` and READ on the group `iam-state-check`, and nothing else (no write, no create, no other topic or group); the fixture test of Story 16.4 asserts exactly those grants.
-  Network rules (default deny, `values-test.yaml` only): no ingress into the Job pods; egress to the `iam-control` pods on 8081, to the Kafka brokers on 9093 (read of the state topic and of `iam.events.v1`), to DNS on 53, and one explicit rule for the report upload of Task T16.18.2: TCP 443 to the Cloudflare R2 endpoint, through the org egress class for external providers of org
-  strategy 3.5 (the pod label `vilna.io/egress=external`: all addresses except RFC1918, link-local and the node addresses, on 443 only), set on these pods only, because the policy controller cannot filter by name. Nothing else is admitted; the replay runs inside `iam-control`, and the Job needs no database or backup access. `iam-control` admits the pods on 8081. The upload credential is a
-  scoped R2 write token on the reports prefix, in a SealedSecret mounted into this Job only (the `cloud.credentials=secret` path of org strategy 3.2). Decision Q-8 (decided on 2026-12-12 under the hosting decision, redesigned after review): the drill is owned by the gateway and has no dependency on org S22.3.
-- **T16.18.2** Record the result. The Job writes `reports/kafka-state-<date>.json` (the `__head` version, the committed version, the versions on the pods, bulk operation id, the anchor freshness `fresh` or `anchor_stale` with the offset and time of the event, the window) to the reports location of the verify Jobs (org S36.2, an R2 prefix) through the one egress rule of Task T16.18.1;
-  a failed upload ends the Job 1, so the stale alert still fires. The alert `KafkaStateDrillFailed` opens an issue through alert-bridge with the version gap and the runbook link and labels it for a human after the second failure in a row, and `KafkaStateDrillStale` fires when no Job has completed for 9 days (a weekly schedule plus two days; rules in the chart, tested by `chart-rules-test`).
+  only, has READ on the live state topic, READ on `iam.events.v1` and READ on the group `iam-state-check`, and nothing else (no write, no create, no other topic or group). This task adds the test-only principal `kafka-state-check` to `tests/fixtures/kafka-principals.json` (Story 5.6) and updates the invariant of Story 5.6: gateway principals read only the state topic, except the test-only
+  `kafka-state-check` principal, which also reads `iam.events.v1` with the group `iam-state-check`. The equality rule between the fixture and `values-prod.yaml` still holds, because the principal exists in the test values only; the fixture test of Story 16.4 asserts exactly those grants.
+  Network rules (default deny, `values-test.yaml` only): no ingress into the Job pods; egress to the `iam-control` pods on 8081, to the Kafka brokers on 9093 (read of the state topic and of `iam.events.v1`) and to DNS on 53, and nothing else. The Job has no external egress: no `vilna.io/egress=external` label, no object-store rule and no object-store token. The replay
+  runs inside `iam-control`, and the Job needs no database or backup access. `iam-control` admits the pods on 8081. Decision Q-8 (decided on 2026-12-12 under the hosting decision, redesigned after review): the drill is owned by the gateway and has no dependency on org S22.3.
+- **T16.18.2** Record the result. The Job writes its report as one JSON line on stdout (the `__head` version, the committed version, the versions on the pods, bulk operation id, the anchor freshness `fresh` or `anchor_stale` with the offset and time of the event, the window, the date). The platform's log collector (Vector, org strategy 3.8) ships it to the log store;
+  if a long-lived copy is needed, the platform's existing log archive path keeps it, and this Job adds no path of its own.
+  The alerts come from the Job status and the metrics. The alert `KafkaStateDrillFailed` opens an issue through alert-bridge with the version gap and the runbook link and labels it for a human after the second failure in a row, and `KafkaStateDrillStale` fires when no Job has completed for 9 days (a weekly schedule plus two days; rules in the chart, tested by `chart-rules-test`).
 - **T16.18.3** Document the cadence in the drill section of `docs/operations.md`: the weekly run, the replay it performs, where the report lands, and how the numbers feed the availability record of org S36.44.
 
 **Acceptance Criteria:**
@@ -682,18 +689,18 @@ replication factor 3 and replay from the producer's database (org strategy 3.9 a
 - **Given** a live state topic whose `__head` version differs from the committed version after the bulk operation, **When** the Job runs, **Then** it ends 1 with the gap before the `--scheduled` check.
 - **Given** a failed drill (an outbox row deleted before the run), **When** it ends, **Then** an issue is opened with the version gap and the runbook link, and **Given** the next run fails too, **Then** the issue is labelled for a human.
 - **Given** no completed Job for 9 days (the schedule suspended), **When** the rule runs, **Then** the stale alert fires.
-- **Given** the prod values, **When** the chart renders, **Then** no state-check CronJob exists, and the principal `iam-drill` is seeded only in test with the two grants.
-- **Given** the default-deny policy in `api-gateway-test`, **When** a state-check pod calls the Kafka brokers on 9093, `iam-control` on 8081, DNS, and uploads its report to the R2 endpoint on 443, **Then** every call is admitted and the report object exists, and **Given** any other egress (another port, a private address, a link-local address, PostgreSQL, a pod of another
+- **Given** the prod values, **When** the chart renders, **Then** no state-check CronJob exists, and the principal `iam-drill` and the Kafka principal `kafka-state-check` exist in test only, with the grants above; the equality of the fixture and `values-prod.yaml` still passes.
+- **Given** the default-deny policy in `api-gateway-test`, **When** a state-check pod calls the Kafka brokers on 9093, `iam-control` on 8081, DNS, **Then** every call is admitted, and **Given** any other egress (public 443 and 587, another port, a private address, a link-local address, PostgreSQL, a pod of another
   namespace) or a pod without its labels, **Then** it is denied (k3d default-deny test beside the denial tests of Story 16.4).
 - **Given** the Kafka user of the Job, **When** the fixture test of Story 16.4 runs, **Then** it holds READ on the live state topic, `iam.events.v1` and the group `iam-state-check` only, and a write or a read of any other topic fails.
 - **Given** no `iam.security_audit.anchored` event on `iam.events.v1` within the wait after the resync, **When** the Job runs, **Then** it ends 1 with `anchor_stale`, and **Given** a fresh event, **Then** the report records `fresh` and the Job never claims that an anchor was verified.
-- **Given** a run, **When** it ends, **Then** the resync was started once.
+- **Given** a run, **When** it ends, **Then** the resync was started once, and the report is one JSON line on stdout with no object-store write.
 
 **Gates:** `make.integration_tests` (the script against compose), the shell lint through `lint-repo`, the chart test target, `chart-rules-test`.
 
-**Org dependencies:** S5.4 (drill), S36.2 (report location); nothing else is needed from the org (finding O-21).
+**Org dependencies:** S5.4 (drill); nothing else is needed from the org (finding O-21).
 
-**Depends on:** 5.4, 16.10, 16.14
+**Depends on:** 5.4, 5.6, 16.4, 16.10, 16.14
 
 ## Epic 25: Gateway slice of the PostgreSQL 19 cluster spike
 
@@ -730,7 +737,8 @@ Org story S26.1 (gateway part); 1 day; GW-FR-24.
 **Tasks:**
 
 - `tests/k3d/edge-spike/backend.yaml` (unprotected path): a gateway pod of the current image with a self-signed certificate Secret generated by a script, a stub upstream that echoes `X-Forwarded-For`, and a client script that reads the observed address; this story builds the PROXY v2 variant only (`GATEWAY_PROXY_PROTOCOL=true`, a client switch); documented in
-  `docs/operations.md`. The header variant (`GATEWAY_CLIENT_ADDRESS_HEADER` and a trusted list, the target of the hosting of 2026-12-12) needs the code of Story 16.5, which is not in P0, so Story 16.5 adds it to this fixture and this story has no pending part.
+  `docs/operations.md`. The header variant (`GATEWAY_CLIENT_ADDRESS_HEADER` and a trusted list, the target of the hosting of 2026-12-12) needs the code of Story 16.5, which is not in P0, so Story 16.5 adds it to this fixture and this story has no pending part. In P0 the org harness proves the header path with a plain echo backend directly behind the edge, which needs no
+  gateway code. Story 26.1 stays at 1 day, because the header variant and its effort moved to Story 16.5.
 - Record which edge behaviours the PROXY v2 variant can tell apart: header sent, header missing, header with TLVs, TCP health check. The behaviours of the header variant (client-address header overwritten from `CF-Connecting-IP`, forged header replaced, header stripped when `CF-Connecting-IP` is absent) are recorded by Story 16.5.
 
 **Acceptance Criteria:**

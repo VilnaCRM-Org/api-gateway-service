@@ -26,7 +26,7 @@
 > Assumption: the export driver that backfills the access-decision archive is a script of this repository (`scripts/ops/archive-export.sh`) that the pipeline's schedule calls; the interface is agreed with the owner of org S36.15 before Story 16.15 starts.
 > Assumption: dead letters stay in PostgreSQL (Q-5); route files move to the user-service repository (Q-4).
 > Assumption: Epic 5 stories stay repo-local and independent, because ids ascend and cannot depend on later 16.x stories.
-> Assumption: where the gateway's cost differs from the org estimate (org E16 now 57 days, plan Epic 16 59, plus 11 days of E5, E25 and E26 slices, total 70) the delta is recorded per story and escalated to the org plan; the two extra days of Stories 16.14 and 16.15 are open question Q-9.
+> Assumption: where the gateway's cost differs from the org estimate (org E16 now 57 days, plan Epic 16 60 after review round 11, plus 11 days of E5, E25 and E26 slices, total 71) the delta is recorded per story and escalated to the org plan; the two extra days of Stories 16.14 and 16.15 are open question Q-9.
 
 ## Skill triage
 
@@ -184,20 +184,37 @@ Counts: 28 stories, 107 tasks, 124 criteria.
 
 ## Review round 11
 
-Six review findings and four carried nits were checked against the text; all six are valid and are IR-48 to IR-53 in `implementation-readiness.md`. Open choices took the conservative option and are recorded here. Counts: 28 stories, 107 tasks, 127 criteria (Story 16.18 gains three, the two criteria that move from Story 26.1 to Story 16.5 net out); the graph is acyclic.
+Seven review comments (six findings) and four carried nits were checked against the text; all six findings are valid and are IR-48 to IR-53 in `implementation-readiness.md`. Open choices took the conservative option and are recorded here. Counts: 28 stories, 108 tasks (Story 16.5 gains one task), 127 criteria (Story 16.18 gains three, the two criteria that move from
+Story 26.1 to Story 16.5 net out); the graph is acyclic.
 
-| Finding                | File                                                                                                   | What changed                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ---------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4896954966             | `architecture.md` (layer 1), `epics.md` (T16.2.5 and its criterion), `prd.md` (GW-FR-28)               | The gate passes before the release image is pushed or signed; `make ci` builds its own test image, which is never pushed or signed, and keeps the image scan, Schemathesis on the production image and the smoke load test                                                                                                                                                                                                          |
-| 4896954971             | `epics.md` (T16.14.5), `architecture.md` (layer 3)                                                     | The origin handshake and the chain comparison are in-cluster only; the external probe set lists only the public `GET` routes of `probes.routes`, with no `/ping` (the probe port)                                                                                                                                                                                                                                                   |
-| 4896954976             | `epics.md` (T16.15.2, criteria)                                                                        | `--verify` compares fully retained days only, flags the cut day as `partial`, never raises a mismatch for it and writes no version; test row and criterion added                                                                                                                                                                                                                                                                    |
-| 4896954982, 4896954987 | `epics.md` (T16.18.1, T16.18.2, criteria), `prd.md` (GW-FR-9, GW-FR-34), `research.md` (Q-8)           | Held anchors stay with the external pipeline and its verifier (`docs/operations.md`, step 5); the Job checks only that a fresh `iam.security_audit.anchored` event arrives, through a READ grant on `iam.events.v1` with its own group; the report goes to the reports location through one R2 egress rule of the org external class (443); the policy admits exactly those routes and default deny stays; tests and criteria added |
-| 4896954991             | `epics.md` (Stories 16.5, 26.1), `prd.md` (GW-FR-24), `architecture.md`, `implementation-readiness.md` | The header variant of the fixture and its two criteria move to Story 16.5, which depends on 26.1 as well; Story 26.1 keeps the PROXY v2 variant; the only later-id edges are 16.11 to 16.14 and 16.5 to 26.1                                                                                                                                                                                                                        |
-| 4896954995             | `implementation-readiness.md` (O-22)                                                                   | The manifest request is removed; the highest versioned object wins                                                                                                                                                                                                                                                                                                                                                                  |
+| Finding                | File                                                         | What changed                                                                  |
+| ---------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| 4896954966             | `architecture.md`, `epics.md` (T16.2.5), `prd.md` (GW-FR-28) | Gate passes before the release image is pushed or signed                      |
+| 4896954971             | `epics.md` (T16.14.5), `architecture.md`                     | Handshake and chain in-cluster only; external probe lists public `GET` routes |
+| 4896954976             | `epics.md` (T16.15.2, criteria)                              | `--verify` compares fully retained days; the cut day is flagged `partial`     |
+| 4896954982, 4896954987 | `epics.md` (Story 16.18), `prd.md`, `research.md`            | Anchor freshness only; report on stdout; no external egress                   |
+| 4896954991             | `epics.md` (Stories 16.5, 26.1), `prd.md`, `architecture.md` | Header variant moves to Story 16.5, which depends on 26.1                     |
+| 4896954995             | `implementation-readiness.md` (O-22)                         | Manifest request removed; the highest versioned object wins                   |
 
-Carried nits: Story 16.18 resyncs once per run (the `--scheduled` mode starts no resync of its own); the stray line breaks of Story 16.18 and the two other places in `prd.md` and `research.md` are joined; the diagram line of `architecture.md` has an even indent; the list item of `product-brief.md` is one line with its second sentence as a paragraph. Conservative choices: the
-anchor comparison is deferred to the pipeline's verifier because nothing documents an interface that gives a Job the held anchors; the report sink is the R2 prefix of the verify Jobs through the org external-egress class, because the policy controller cannot filter by name. Hosting check against the org plan version 1.3 (section 10.6): Contabo three-node k3s, `-test`
-namespaces, Cloudflare Tunnel and R2 hold; every remaining EKS, NLB, EC2 or Route 53 mention is marked legacy; no change was needed.
+Detail of the changes. The gate passes before the release image is pushed or signed; `make ci` builds its own test image, never pushed or signed, and keeps the image scan, Schemathesis on the production image and the smoke load test. The external probe set lists only the public `GET` routes of `probes.routes`, with no `/ping` (the probe port). The verify pass compares
+fully retained days only. Held anchors stay with the external pipeline and its verifier (`docs/operations.md`, step 5); the state-check Job checks only that a fresh `iam.security_audit.anchored` event arrives, through a READ grant on `iam.events.v1` with its own group. The header variant of the fixture and its two criteria move to Story 16.5; the only later-id edges
+are 16.11 to 16.14 and 16.5 to 26.1.
+
+Carried nits: Story 16.18 resyncs once per run (the `--scheduled` mode starts no resync of its own); the stray line breaks of Story 16.18 and the two other places in `prd.md` and `research.md` are joined; the diagram line of `architecture.md` has an even indent; the list item of `product-brief.md` is one line with its second sentence as a paragraph. Conservative
+choice: the anchor comparison is deferred to the pipeline's verifier because nothing documents an interface that gives a Job the held anchors. Hosting check against the org plan version 1.3 (section 10.6): Contabo three-node k3s, `-test` namespaces, Cloudflare Tunnel and R2 hold; every remaining EKS, NLB, EC2 or Route 53 mention is marked legacy; no change was needed.
+
+## Review round 11, pass 2
+
+The independent review blocked the committed round 11. Fixes:
+
+- Task count: 108, because Story 16.5 gains one task (the header variant of the fixture).
+- The state-check Job has no external egress: no external-egress label, no object-store rule, no token. Its egress is `iam-control`, Kafka 9093 and DNS under default deny, and the denial test covers public 443 and 587. The report is one JSON line on stdout, collected by the platform log collector; a long-lived copy, if needed, uses the platform's existing log archive
+  path. The unsourced claim of a reports prefix for this Job is removed.
+- Story 16.18 depends on Story 16.4 and Story 5.6, adds a test-only principal to the principal fixture and updates the Story 5.6 invariant; the equality rule with the prod values still holds.
+- The cut archive day is `partial` only when the store count is at most the archived count; a greater store count is a mismatch (test row added).
+- Story 26.1: the org harness proves the header path with a plain echo backend in P0, so 26.1 stays at 1 day; Story 16.5 is 6.5 days and Story 16.18 is 1.5 days. Epic 16 is 60 days and the repository total 71.
+- The anchor-freshness wait of the `--scheduled` step is the same check as the Job's read of `iam.events.v1`.
+- The independent-review condition also lists 16.2, 16.14, 16.15 and 26.1; the layer table, the readiness rows and the table above are shortened, with the detail moved to prose.
 
 ## Parity amendment (2026-12-07)
 
@@ -236,13 +253,13 @@ The documentation gates of the repository do not cover `specs/**`, so the bundle
 
 ## Artifact sha256 and sizes
 
-Recorded after review round 11 of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
+Recorded after review round 11, pass 2, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
 
 | File                          | sha256                                                           | Lines |
 | ----------------------------- | ---------------------------------------------------------------- | ----- |
-| `research.md`                 | 5f1e0054454293ae631eaedd433ca8eecf27eff64e416dfde3c64c43d66fa4b2 | 140   |
+| `research.md`                 | 1405c72a8ea1356e17feab5bdb1841b4b874fe39fbaaae4ca573091c8e78cd7e | 140   |
 | `product-brief.md`            | 6307f11a55f36ac663f0336183c6c4fe0e27650b4cc706ecf5b933596083e96f | 60    |
-| `prd.md`                      | da8f5c3f0073e89dafef0427fca52256c098157f69ead00af9eea16533d7d28c | 120   |
-| `architecture.md`             | 36a1faee0bf2198d5bc7f6df3337925d74a1720563751bc9326f6012de7f3586 | 250   |
-| `epics.md`                    | 4d3d606420198d9253c294501c96f2be6fa00a57388f2bac78801d303e934289 | 786   |
-| `implementation-readiness.md` | 656ad19abf13a5ee4e27ec61515746de22c03cc01f3ff93182e1d0e4607ad28a | 318   |
+| `prd.md`                      | ddf810a5bdcad537f9d90e4af1a4ccf2d131d0336c8799dcc423bcd4364cf99e | 121   |
+| `architecture.md`             | 7dea75d61df064475dc19a658a5379678f9342a736555f0f8ee196b6561b98e8 | 253   |
+| `epics.md`                    | 2945db86ae1bd1fbdaf6dc8032b1943ac4839b7e9834abd5d20bf824c23a984a | 794   |
+| `implementation-readiness.md` | bd31db40ba1fbbdbe7d47652147961bb0e7010f147373451fb3a1fc0e48b52b3 | 319   |
