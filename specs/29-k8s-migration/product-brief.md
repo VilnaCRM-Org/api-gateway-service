@@ -2,7 +2,7 @@
 
 ## Problem
 
-The gateway is the ingress data plane and the IAM control plane of VilnaCRM. Its deployment was designed for EKS: an NLB in front, three availability zones, a dedicated node pool, 6 to 9 pods, Strimzi, Valkey with Sentinel, Loki and Alloy, plain YAML checked by a Bats suite, an image hand-pushed as `0.1.0`, and SQS inherited from the template. The approved platform strategy (VilnaCRM-Org/bootstrap-infrastructure#311, v1.0 of 2026-12-06) replaces all of it with k3s on two EC2 nodes in one availability zone, an open-source edge doing TLS passthrough, shared Kafka and Valkey, VictoriaLogs, the `vilna-service` library chart, Argo Rollouts, signed images pinned by digest, and promotion through git only. The gateway must move without breaking what makes it a gateway: TLS terminates in the pod, the client address reaches it, revocations propagate within the freshness bound, and a rollout loses no accepted request.
+The gateway is the ingress data plane and the IAM control plane of VilnaCRM. Its deployment was designed for EKS: an NLB in front, three availability zones, a dedicated node pool, 6 to 9 pods, Strimzi, Valkey with Sentinel, Loki and Alloy, plain YAML checked by a Bats suite, an image hand-pushed as `0.1.0`, and SQS inherited from the template. The approved platform strategy (VilnaCRM-Org/bootstrap-infrastructure#311, approved on 2026-12-06 and moved to Contabo and Cloudflare on 2026-12-12 in version 1.3) replaces all of it with one k3s cluster on three Contabo servers in one EU site (test and prod as the namespaces `api-gateway-test` and `api-gateway`), Cloudflare Tunnel into an open-source edge, shared Kafka and Valkey, VictoriaLogs, the `vilna-service` library chart, Argo Rollouts, signed images pinned by digest, and promotion through git only. The gateway must move without breaking what makes it a gateway: its own authorisation and rate limiting stay in the pod, the real client address reaches it and cannot be forged, revocations propagate within the freshness bound, and a rollout loses no accepted request.
 
 The code is closer to the target than the org plan assumes (PROXY protocol v2 and certificate reload exist) and further from it in places the plan does not mention (the Kafka configuration gate refuses a one-broker cluster in production, the access-decision store is Loki-only, `iam-bootstrap` is not idempotent). `research.md` lists the gaps.
 
@@ -10,19 +10,19 @@ The code is closer to the target than the org plan assumes (PROXY protocol v2 an
 
 - Platform maintainers, who promote the gateway through git and need the gateway to behave like every other service chart.
 - SRE on call, who need drain, rollout, capacity and alerts that are measured, not estimated.
-- Service developers of user-service, notification-service and later services, who register routes through a git-driven Job and expect the client address and the real certificate on `api.<domain>`.
-- Security reviewers, who need the ADR 0028 safety properties to survive as tests and the new trust decisions (PROXY header sources, ServiceAccount tokens) to be explicit.
+- Service developers of user-service, notification-service and later services, who register routes through a git-driven Job and expect the real client address on `api.<domain>`.
+- Security reviewers, who need the ADR 0028 safety properties to survive as tests and the new trust decisions (the trusted client-address header, ServiceAccount tokens) to be explicit.
 
 ## Goals
 
 1. No AWS dependency in the runtime: no SQS, no `AWS_REGION`, no AWS crate.
 2. A thin chart on `vilna-service` with two Rollouts, hooks for migration and bootstrap, and the ADR 0028 invariants as helm-unittest tests with the single-AZ values.
 3. Platform YAML and the mesh listener gone; only the gateway's own topics, users, ACLs and policies remain, as values.
-4. TLS passthrough with the real client address and certificate reload proven on prod.
+4. The real client address through Cloudflare, the tunnel and the edge, with a header that cannot be forged, and origin certificate reload proven on prod.
 5. Route registration and bootstrap from git with a projected ServiceAccount token, no hand-minted credential.
 6. Zero lost requests in a rolling restart; capacity measured on test and prod; an absolute p95 budget in the alert rules.
-7. The ADR 0028 amendment merged, including a precise reading of "no proxy on the hot path".
-8. Parity or better against the legacy setup, row by row (the trace table in `implementation-readiness.md`): a three-layer delivery test gate that the legacy setup never had, an archive of access decisions for 365 days and of audit decisions for 400 days, alerts and a dashboard, replicas with an autoscaler decision, and a quarterly Kafka state drill. Three rows stay weaker by the owner's budget decision and are recorded, not hidden: DNS failover and edge-pod loss, two replicas in one zone, one Kafka broker.
+7. The ADR 0028 amendment merged, including the amended reading of "no proxy on the hot path" (Cloudflare is a proxy on the hot path).
+8. Parity or better against the legacy setup, row by row (the trace table in `implementation-readiness.md`): a three-layer delivery test gate that the legacy setup never had, an archive of access decisions for 365 days and of audit decisions for 400 days, alerts and a dashboard, replicas with an autoscaler decision, and a Kafka state drill after every weekly platform restore drill and every quarter. Three rows stay weaker by the owner's budget decision, narrowed on 2026-12-12, and are recorded, not hidden: the public entry and edge-pod loss, two replicas in one zone and one site, and the Kafka state after the loss of the single EU site.
 
 ## Scope
 
@@ -37,7 +37,7 @@ Out: the library chart, the edge, Kafka and Valkey charts, PostgreSQL cluster, A
 | SC-1  | `service check-config` and `service serve` start with an empty AWS environment; `cargo tree` shows no AWS SDK crate (`aws-lc-rs`, the TLS provider, stays)                                                                                 | issue scope 1               |
 | SC-2  | `helm unittest` passes with prod values (2 replicas, hostname spread `ScheduleAnyway`, `READINESS_AZ_FLOOR=1`, no node-pool selector) and fails with `minDomains: 3`                                                                       | issue scope 3, 4            |
 | SC-3  | No Strimzi, Valkey, Loki or Alloy manifest and no mesh listener in the repository (grep gate)                                                                                                                                              | exit criterion 4            |
-| SC-4  | On prod, `api.<domain>` serves the gateway's own certificate and the access record shows the real client address; a renewed certificate is served without restart                                                                          | exit criterion 2            |
+| SC-4  | On prod, the access record of a call to `api.<domain>` shows the real client address and a forged `CF-Connecting-IP` or `X-Forwarded-For` does not change it; a renewed origin certificate is served to the edge without restart           | exit criterion 2            |
 | SC-5  | A rolling restart under steady load loses 0 accepted requests; the error ratio stays under max(0.5 %, 2 times baseline)                                                                                                                    | NFR-5                       |
 | SC-6  | Capacity table for test and prod, requests set from it, p95 budget stored in the chart's alert rules                                                                                                                                       | exit criterion 3            |
 | SC-7  | A second `iam-bootstrap` run changes nothing; a ServiceAccount outside the allowed list is refused by the management API                                                                                                                   | FR-49                       |

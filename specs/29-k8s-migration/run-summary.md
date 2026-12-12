@@ -3,7 +3,7 @@
 - Bundle directory: `specs/29-k8s-migration/`
 - Issue: VilnaCRM-Org/api-gateway-service#29, "Run api-gateway-service on Kubernetes" (org E16), plus the gateway slices of org E5, E25 and E26.
 - Org source: `specs/issue-307-k8s-native-platform/` in VilnaCRM-Org/bootstrap-infrastructure#311.
-- Kind of run: planning only (amended on 2026-12-07 for capability parity with the legacy setup); no production code, test, configuration, protected file or steering file changed.
+- Kind of run: planning only (amended on 2026-12-07 for capability parity with the legacy setup, and on 2026-12-12 for review round 7 and the hosting decision of the org plan, version 1.3); no production code, test, configuration, protected file or steering file changed.
 - Next step: `/rs-sdlc-implement` per story, in the delivery order of `architecture.md`.
 
 ## Stages run
@@ -17,10 +17,12 @@
 ## Assumptions
 
 > Assumption: SQS is removed directly, because the gateway uses it only for a readiness probe through a client factory, with no publisher (`research.md` 2.2).
-> Assumption: ADR 0028 "no proxy on the hot path" is read as no proxy that terminates TLS or reads requests; an L4 forwarder is allowed, as the AWS NLB was (ADR 0033, `architecture.md`).
+> Assumption: ADR 0028 "no proxy on the hot path" is read as no proxy that terminates TLS or reads requests; an L4 forwarder is allowed, as the AWS NLB was (ADR 0033, `architecture.md`). On the hosting of 2026-12-12 Cloudflare ends the users' TLS, so ADR 0033 amends the invariant instead: a proxy is on the hot path and the controls that stand in for it are the trusted client-address header, the NetworkPolicies and the gateway's own authorisation and rate limiting; the L4 reading stays for the PROXY v2 client switch.
 > Assumption: the mesh listener and mesh namespace are dropped (Q-1); the namespace becomes `api-gateway`.
 > Assumption: the access-decision store moves to VictoriaLogs; the audit-lane retention follows decision D-2 (parity decision P-D3: hot store 3 and 2 days, archive 365 days for the access lane and 400 days for the audit lane), which supersedes the earlier D-1; the audit-lane export path is Q-7.
-> Assumption: a `single-broker` Kafka gate level is added (ADR 0035) because `enforce` requires RF 3 and min ISR 2.
+> Assumption: a `single-broker` Kafka gate level is added (ADR 0035) because the one-broker test environment cannot satisfy `enforce` (RF 3, min ISR 2); prod runs three brokers and keeps `enforce`.
+> Assumption: the gateway reads the client address from a header whose name is a setting (`GATEWAY_CLIENT_ADDRESS_HEADER`), so the plan does not depend on the name that the edge ADR (org S26.5) fixes.
+> Assumption: the export driver that backfills the access-decision archive is a script of this repository (`scripts/ops/archive-export.sh`) that the pipeline's schedule calls; the interface is agreed with the owner of org S36.15 before Story 16.15 starts.
 > Assumption: dead letters stay in PostgreSQL (Q-5); route files move to the user-service repository (Q-4).
 > Assumption: Epic 5 stories stay repo-local and independent, because ids ascend and cannot depend on later 16.x stories.
 > Assumption: where the gateway's cost differs from the org estimate (org E16 now 57 days, plan Epic 16 59, plus 11 days of E5, E25 and E26 slices, total 70) the delta is recorded per story and escalated to the org plan; the two extra days of Stories 16.14 and 16.15 are open question Q-9.
@@ -136,6 +138,18 @@ Counts after the round: 72 criteria (was 72), 76 tasks (was 76).
 | 4818600140 | `epics.md` (Story 5.4)                               | VALID   | The resync writes the audit record `policy.resync` (`docs/operations.md` "Resync the policy state", step 2), so a head read after it shows growth; the drill now reads the restored head and anchors before `POST /api/policy-resyncs`, in the task and the criterion; the planned-restore gate is unchanged                                   |
 | 4818600147 | `epics.md` (Story 16.8), `architecture.md`, `prd.md` | VALID   | The relay has no renewal timer: the lease check runs when each batch opens (`lease_leadership.rs` `open_batch`, before any write, rollback on failure). The guard's checks join that check, leadership is given up at the next batch opening, and the accepted window is a running batch plus the wait for the next one; the criterion says so |
 
+## Review round 7 (PR #31)
+
+Four bot review comments (five findings) were checked against the text. Counts after the round, with the hosting alignment below: 118 criteria (was 107), 104 tasks (was 100), 28 stories.
+
+| Comment id | File                                            | Verdict | What changed                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------- | ----------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4896667603 | `epics.md` (Story 16.3, ephemeral-install gate) | VALID   | The gate needed the `migrate` and `iam-bootstrap` hook Jobs that Story 16.8 creates, and 16.8 depends on 16.3. The gate is now Task T16.8.1 of Story 16.8 with a criterion and the org dependency S36.32; Story 16.3 keeps one pointer sentence and loses S36.32; the readiness rows IR-26 and GW-P-39 name T16.8.1                                                                          |
+| 4896667618 | `epics.md` (Story 16.18), `prd.md`              | VALID   | GW-FR-34 asks for the state check after every platform restore drill. Q-8 is decided under the weekly drill of org S22.3 (it starts the Job as its last step; the Job keeps its quarterly schedule as a backstop), the wording "monthly" and "quarterly" matches, and a criterion covers each trigger                                                                                        |
+| 4896667618 | `epics.md` (T16.14.1)                           | VALID   | The verify image copied only `scripts/verify/`, so the `kafka-state-check` Job had no script; `scripts/drill/kafka-restore-check.sh` is copied into the image and the placement table names it                                                                                                                                                                                               |
+| 4896667613 | `epics.md` (T16.15.2)                           | VALID   | The export of the previous day skipped a failed day, which could expire from the hot store. The export now backfills every day from the day after the last archived object up to yesterday, idempotently, the alert clears only when no day is missing, the store-based HTTP path stays, and a test shows that a failure on day D followed by a success leaves the objects for D and D+1     |
+| 4896667607 | `epics.md` (T16.14.2 and its criteria)          | VALID   | The verify Job calls `iam-control` on 8081 (and the gateway on 9091, 9092 and 8443) but the default-deny policy admitted only the gateway and the route-register pods. The Job's namespace (`api-gateway-test`) and pod labels are named, `values-test.yaml` carries an explicit ingress rule, GW-FR-9 lists it, and a positive connection test and a criterion sit beside the denial checks |
+
 ## Parity amendment (2026-12-07)
 
 The bundle was amended so that the Kubernetes migration gives the gateway the same or better capability than its legacy setup. Inputs: the audit of the legacy setup (45 rows), the parity decisions P-D1 to P-D10 and the org stories S16.14 to S16.18, S36.x and the stories they name.
@@ -149,15 +163,30 @@ Counts after the amendment: 4 epics, 28 stories, 100 tasks, 107 criteria; 35 FR,
 
 An independent review of the amended bundle was done on 2026-12-07; the readiness verdict is ready, with Q-9 deferred to the org plan. The repository documentation gates do not cover `specs/**`; the bundle files were formatted with the repository formatter at version 3 (result below), and nothing was committed, pushed or posted.
 
+## Hosting alignment (2026-12-12)
+
+The org plan moved to version 1.3 (decision of 2026-12-12, section 10.6 of its migration strategy): one HA k3s cluster on three Contabo Cloud VPS 8 servers in the EU with embedded etcd and flannel `wireguard-native`, test and prod as namespaces with the suffix `-test`, a rehearsal node in a second region, Cloudflare Tunnel (cloudflared) as the only public entry with a ClusterIP edge, the client address from `CF-Connecting-IP` admitted only from the `cloudflared` namespace to the edge and from the `edge` namespace to the gateway, cert-manager DNS-01, `local-path` storage on NVMe, backups to Cloudflare R2, a weekly restore drill, and AWS reduced to mail, the state bucket and the account baseline. This bundle was aligned in the same round; the ids of stories, tasks, requirements and rows are unchanged.
+
+- Client address and rate-limit keys: the gateway trusts no forwarded header today, so Story 16.5 adds `GATEWAY_CLIENT_ADDRESS_HEADER` (honoured only from a peer inside `GATEWAY_PROXY_TRUSTED_CIDRS`, which holds the cluster pod CIDR as a coarse second check; the edge overwrites the header from `CF-Connecting-IP` and the NetworkPolicies are the boundary), keeps PROXY v2 as a client switch, and decides the accept-time connection cap that would otherwise count all clients of an edge pod together (GW-FR-10, ADR 0033).
+- TLS: users' TLS ends at Cloudflare; the gateway serves an origin certificate (DNS-01, Cloudflare solver) to the edge, reloaded on renewal (GW-FR-11, Story 16.6); every host named here (`api`, `verify`, `shadow-api`) is a first-level host under Cloudflare's Universal certificate; the tunnel probe replaces the passthrough probe (Story 16.11, `scripts/probe/tunnel.sh`) and the origin chain is checked from inside the cluster (T16.14.5).
+- Platform: prod Kafka has three brokers (`enforce`), test one (`single-broker`, values-test only); the standalone Valkey has a replica and Sentinel (Sentinel form of the URL, Story 5.1); PostgreSQL is the three-instance `pg` cluster (failover test in Story 16.8); the namespaces are `api-gateway` and `api-gateway-test`; edge-pod loss through the tunnel replaces the two-record DNS drill (Story 16.17); the archive is the locked `log-archive` bucket on Cloudflare R2 (Story 16.15); the chart owns no volume and no cloud load balancer value (GW-NFR-6).
+- References to EKS, the NLB, EC2 and Route 53 that remain describe the legacy state: the current-state column of `architecture.md`, the recorded review of the legacy manifests in `implementation-readiness.md`, the legacy `aws-load-tests` tool and the retired Bats counts. No bundle text assumes an AWS load balancer, an AWS volume, CloudFront or Route 53 for the target.
+- Deviation from the org plan: org S16.11 says that the certificate chain a client sees is the gateway's; behind Cloudflare it is Cloudflare's, so the probe checks the client address and the origin chain is checked in the cluster (finding O-19). Findings O-20 to O-23 go to the org owners.
+- Parity rows GW-P-24, GW-P-25, GW-P-26, GW-P-35, GW-P-36 and GW-P-39 and the readiness finding IR-26 changed text only; the audit verdicts and the 45-row count are unchanged (the three residuals are narrowed, as in the org parity matrix).
+
+Counts after this round: 4 epics, 28 stories, 104 tasks, 118 criteria (the pointer sentence of Story 16.3 is not a task); 35 FR and 14 NFR; Epic 16 stays 59 engineer-days and the repository total 70 (Story 5.1 may need half a day more for the Sentinel test and is re-estimated when it starts). The dependency graph is acyclic: moving the ephemeral install into Story 16.8 adds no edge, and the only edge to a later id is still 16.11 on 16.14. Findings IR-27 to IR-33 are in `implementation-readiness.md`.
+
+The documentation gates of the repository do not cover `specs/**`, so the bundle files were formatted with the formatter of the repository configuration at version 3.8.1 from a scratch directory with `--ignore-path /dev/null`; `--check` passes for all seven files. Nothing was committed, pushed or posted.
+
 ## Artifact sha256 and sizes
 
-Recorded after the parity amendment and the formatter run. This file's own hash is not listed because it would change it.
+Recorded after the hosting alignment of 2026-12-12 and the formatter run. This file's own hash is not listed because it would change it.
 
 | File                          | sha256                                                           | Lines |
 | ----------------------------- | ---------------------------------------------------------------- | ----- |
-| `research.md`                 | 2018bb3537bcb10561d38a4d6888d35cc9984014f30c05d1d0f78d6cd165de73 | 128   |
-| `product-brief.md`            | 13ebe8e9f7a4571c6f85c2dea91568091c3c4664a563f4514b41c4218364750c | 56    |
-| `prd.md`                      | b209a7de3506830ba6fb7f335a733514dfd07a1835b82aac25698ada7bd52521 | 95    |
-| `architecture.md`             | 912acae1a8d52a5a754750a06fd5041559f59cf76e4eecd7c9cf39f097da78e4 | 212   |
-| `epics.md`                    | b2d99f9798ba8075b861369852348ef8c02343e4947a6a4a7004e48f9fb3ffaa | 662   |
-| `implementation-readiness.md` | 046857e73c08f86086f5fc491d3cabb5fb0bd13a71682b3b7677d282502c376b | 240   |
+| `research.md`                 | 665b54a7cb5f67062d474714a94b35a79fd1141a41a7733e3fb68e5d74688f0d | 130   |
+| `product-brief.md`            | f3132dac0afecb6f7d61a3596e7ca7994233aa91c768c8581795f4edd063e422 | 56    |
+| `prd.md`                      | 473fe328043714c8df737742c39da95872c7adf2b4bd29c7e6249219977d174b | 95    |
+| `architecture.md`             | cddca042a57535f82567d40dd3fb9c9afa2b59a853fa3c2fe57eecf1b3d5a56c | 217   |
+| `epics.md`                    | d93496684fdce304234cc59cbff894e77f56102fee0a72a045d002388c3a2601 | 677   |
+| `implementation-readiness.md` | f9bb53f4f43d206278909ad1866ada80e443acac0f8b586ebf94ed9b1bc9394b | 288   |
