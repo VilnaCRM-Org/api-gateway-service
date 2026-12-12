@@ -283,15 +283,29 @@ Three findings of the independent review were checked and are valid. `epics.md` 
 - Test rows added: the full day with equal counts (archive {a,b}, store {b,c}) gets `v(N+1)` and the alert; the healthy full day gets no version and no alert. The criterion gains a clause for the healthy day, so the counts stay 28 stories, 108 tasks and 127 criteria. IR-50 still agrees.
 - Long lines of the round are split at sentence ends; no added line exceeds 400 characters.
 
+## Review round 14
+
+Four review findings on `epics.md` (comments 4897613263, 4897613266, 4897613269 and 4897613273) were checked against the text. All four are valid.
+
+- 4897613263 (Story 16.4): the story uses the principal fixture that Story 5.6 creates and depended only on 16.3. It now depends on 16.3 and 5.6. Story 5.6 is in P1 and the 16.x stories follow the 5.x stories, so no wave and no critical path moves; O-17 records the dependency.
+- 4897613269 (T16.18.1, step 3): the relay may publish the last chunk after the bulk operation is `completed`. The Job now polls `__head` every 5 seconds for at most 120 seconds and ends 1 with the gap only if the version still differs when the bound expires. The criterion names the bounded wait. The anchor wait of step 4 is unchanged and starts from the offset recorded before step 1.
+- 4897613273 (Stories 16.7 and 16.18): `iam-bootstrap --principal` seeded every principal with `route-registrar`, which has no resync grant. A repeatable `--role <name>=<role>` now selects a role from the closed set `route-registrar` (the default) and `policy-drill`.
+  `policy-drill` holds only the permissions to start a policy resync, to read its bulk operation and to read the policy status that the Job polls; a review of the first commit found the status read missing, and the bootstrap test now asserts it.
+  `iam-drill` is seeded with it, and a bootstrap test asserts the exact permission set of each role and that an unknown role exits 1.
+- 4897613266 (T16.15.2): a day whose first object is written after the hot window has cut into it holds only the surviving records and matched the store, so the union rule marked it healthy or `partial`. Now such a day raises `AccessLogArchiveDayLost` and stays lost until acknowledged; `partial` applies only to a cut day archived before the cut.
+  Full days first exported before the cut are unchanged. A test row and the criterion cover it.
+- Added rows IR-54 (late first object), IR-55 (drill role) and IR-56 (head wait) to `implementation-readiness.md`; IR-50 stays valid because every later version is still a superset of the highest one.
+- Counts are unchanged: 28 stories, 108 tasks and 127 criteria, because every change extends an existing task or criterion.
+
 ## Artifact sha256 and sizes
 
-Recorded after review round 13, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
+Recorded after review round 14, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
 
 | File                          | sha256                                                           | Lines |
 | ----------------------------- | ---------------------------------------------------------------- | ----- |
 | `research.md`                 | 02193bf80c0d35be397c0320b850caf2dd925330a938ae4d47b043ce5054540c | 140   |
 | `product-brief.md`            | 6307f11a55f36ac663f0336183c6c4fe0e27650b4cc706ecf5b933596083e96f | 60    |
-| `prd.md`                      | ddf810a5bdcad537f9d90e4af1a4ccf2d131d0336c8799dcc423bcd4364cf99e | 121   |
-| `architecture.md`             | bf9d979fed849fd5dcddbfaf5a639106096a6603184544ef2c98d24eb4558d58 | 254   |
-| `epics.md`                    | 5f752b0bdacbaf26b6cdcec9b9b95b6fb13409669ebadf7b3954aaf03c44eca7 | 808   |
-| `implementation-readiness.md` | bbc201a739fd079db12d7e6dd2a795fe7abab681ce494a0f2187641867363d50 | 319   |
+| `prd.md`                      | c4724a1c2fca10a53333b91ce5d7794e19fa3209ad2f0daf85bf2210c5cbba70 | 123   |
+| `architecture.md`             | fe76f3e8c9cacfdedfc00434e3664fe10e7718869799e8f1349db805fe164368 | 254   |
+| `epics.md`                    | 4a4b8e72007e52c897a5a62f89c1cfd458b452bb1b4876c654c68ed140d6b42d | 818   |
+| `implementation-readiness.md` | 34f4070d3499a63e2411dd0b2c2098a75c6d881f8f912565df61e88a1924cb53 | 322   |
