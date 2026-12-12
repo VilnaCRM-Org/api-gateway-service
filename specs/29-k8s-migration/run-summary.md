@@ -297,15 +297,26 @@ Four review findings on `epics.md` (comments 4897613263, 4897613266, 4897613269 
 - Added rows IR-54 (late first object), IR-55 (drill role) and IR-56 (head wait) to `implementation-readiness.md`; IR-50 stays valid because every later version is still a superset of the highest one.
 - Counts are unchanged: 28 stories, 108 tasks and 127 criteria, because every change extends an existing task or criterion.
 
+## Review round 15
+
+Four review findings (comments 4897936517, 4897936510, 4897936504 and 4897936501) were checked against the text. All four are valid; they are IR-57 to IR-59 in `implementation-readiness.md`.
+
+- 4897936517 (Stories 16.4 and 16.18): Story 16.4 expected `kafka-state-check` in the test-filtered fixture, but Story 16.18, which depends on 16.4, adds it. The expectation now sits in Story 16.18; Story 16.4 keeps its prod-filtered check unchanged and the four retired principals in the test set. No other criterion of Story 16.4 needs the principal. O-17 names the ordering.
+- 4897936510 (T16.15.2): nothing examined a day that had left the hot window. The story now keeps two write-once objects per lane, `<lane>/_state/started` (`archive_started_on`) and `<lane>/_lost/<day>`, because the lock refuses a mutable record. The watermark is derived from them.
+  Each run checks every day from watermark+1 to the day before the hot-window start, fires `AccessLogArchiveDayLost` once per lost day and writes the marker; days before the start never alert. A late first object also gets its marker, which extends the round 14 design. Criteria and test rows were added inside existing bullets.
+- 4897936504 (Stories 16.7 and 16.18): the handlers of the bulk-operation read ignore the caller, so the read is catalogue-wide. The text no longer says "its": the drill principal is an internal service account with the same read as operators, and a requester-scoped read is out of scope.
+- 4897936501 (`architecture.md`): the `policy-drill` grant lists the bulk-operation read.
+- Counts are unchanged: 28 stories, 108 tasks and 127 criteria, because every change extends an existing task or criterion.
+
 ## Artifact sha256 and sizes
 
-Recorded after review round 14, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
+Recorded after review round 15, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
 
 | File                          | sha256                                                           | Lines |
 | ----------------------------- | ---------------------------------------------------------------- | ----- |
 | `research.md`                 | 02193bf80c0d35be397c0320b850caf2dd925330a938ae4d47b043ce5054540c | 140   |
 | `product-brief.md`            | 6307f11a55f36ac663f0336183c6c4fe0e27650b4cc706ecf5b933596083e96f | 60    |
 | `prd.md`                      | c4724a1c2fca10a53333b91ce5d7794e19fa3209ad2f0daf85bf2210c5cbba70 | 123   |
-| `architecture.md`             | fe76f3e8c9cacfdedfc00434e3664fe10e7718869799e8f1349db805fe164368 | 254   |
-| `epics.md`                    | 4a4b8e72007e52c897a5a62f89c1cfd458b452bb1b4876c654c68ed140d6b42d | 818   |
-| `implementation-readiness.md` | 34f4070d3499a63e2411dd0b2c2098a75c6d881f8f912565df61e88a1924cb53 | 322   |
+| `architecture.md`             | f3ecf9530d59ffb7ce9eb20db559325c6a907bf13c0457d529ced73ecd30dca5 | 254   |
+| `epics.md`                    | 7ec2e30e0d501c3e289913d43e4a0993712c012c14f741e98a370a033874ba84 | 829   |
+| `implementation-readiness.md` | 469256d5a5e5c24dfaaf15dd04d42cbf685f668a594af31bce6f75f15b16bc7a | 325   |
