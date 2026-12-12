@@ -110,7 +110,7 @@ Every GW-FR and GW-NFR refines an existing org FR or NFR (each id checked in the
 
 - Protected-change requests PC-1 to PC-7 need a maintainer with the label `approved-config-change` (owner: maintainers).
 - Org prerequisites not yet merged: S7.2, S7.3, S7.6, S7.7, S7.11, S7.12, S6.1 to S6.3, S9.3, S2.4, S3.2, S3.7, the edge ADR S26.5 (owner: bootstrap-infrastructure); the dependent stories land their repository-local part first.
-- D-2 can be overridden by the product owner until Story 16.4 merges; the two extra days of Stories 16.14 and 16.15 await the owner (Q-9).
+- D-2 can be overridden by the product owner until Story 16.4 merges; the three extra days of Stories 16.14, 16.15, 16.5 and 16.18 (+1, +1, +0.5, +0.5) await the owner (Q-9).
 - The memory fit (IR-8) is decided by measurement in Story 16.10 and escalated to the org plan if exceeded (owner: Story 16.10).
 - The security-sensitive code of Story 16.7 needs its own independent review before commit (owner: Story 16.7).
 - The header trust of Story 16.5 is security-sensitive too (a forged address would defeat the rate limits): it needs an independent review before commit, and the edge spike must show the overwrite of the header from `CF-Connecting-IP` (owner: Stories 16.5 and 26.1).
@@ -291,7 +291,7 @@ Findings of the independent review of this round (round 8, same day):
 | IR-47 | MINOR    | `verify-stub` had no ingress rule; the smoke Job had no DNS and API access for the chain                                  | `epics.md`                              | Fixed: ingress from the gateway; DNS; `tls.crt` mounted                                                             |
 | IR-48 | MAJOR    | The publish precondition said no image is built, but `make ci` builds one                                                 | `architecture.md`, `epics.md`, `prd.md` | Fixed: the gate passes before the release image is pushed or signed                                                 |
 | IR-49 | MINOR    | The external probe repeated checks that Cloudflare makes invalid                                                          | `epics.md`, `architecture.md`           | Fixed: handshake and chain run in-cluster only; the external set lists only the public `GET` routes                 |
-| IR-50 | MAJOR    | The verify pass would flag the day cut by the hot window as a mismatch                                                    | `epics.md` (T16.15.2)                   | Fixed: full days only; every new version is a superset of the highest one, never a partial export                   |
+| IR-50 | MAJOR    | The verify pass would flag the day cut by the hot window as a mismatch                                                    | `epics.md` (T16.15.2)                   | Fixed: every new version is a superset of the highest one; the cut day is `partial` when nothing is added           |
 | IR-51 | MAJOR    | The `kafka-state-check` Job had no anchor source, no fresh-anchor read, no report sink, and resynced twice                | `epics.md`, `prd.md`, `research.md`     | Fixed: freshness only, a READ grant and own group; report on stdout, no external egress; one resync                 |
 | IR-52 | MAJOR    | Story 26.1 (P0) needed the code of Story 16.5                                                                             | `epics.md`, `prd.md`, `architecture.md` | Fixed: the header variant moves to Story 16.5, which depends on 26.1; no cycle                                      |
 | IR-53 | MINOR    | O-22 asked for a manifest, but IR-46 and Story 16.15 have none                                                            | `implementation-readiness.md`           | Fixed: the highest versioned object wins                                                                            |
@@ -313,7 +313,7 @@ Counts: 27 findings (16 MAJOR, 11 MINOR), all fixed or accepted, none open.
 
 Verdict: ready
 
-Independent review done on 2026-12-07: it checked the counts, the three gate layers, the parity trace and the test principal and verify image design (values-test only, a helm-unittest fails on any of it in the prod render). Q-9 (two engineer-days on 16.14 and 16.15) is deferred to the org plan as a tracked condition.
+Independent review done on 2026-12-07: it checked the counts, the three gate layers, the parity trace and the test principal and verify image design (values-test only, a helm-unittest fails on any of it in the prod render). Q-9 (three engineer-days on 16.14, 16.15, 16.5 and 16.18) is deferred to the org plan as a tracked condition.
 
 The round of 2026-12-12 (hosting alignment, four review comments and the reviews that blocked it) is covered by its own section above. Condition: review rounds 8 to 11, and pass 2 of round 11, were made by the author of the rounds and get an independent review, which is under way; a reviewer who did not write them has to confirm them before the stories 16.2, 16.5,
 16.6, 16.11, 16.14, 16.15, 16.18 and 26.1 start.

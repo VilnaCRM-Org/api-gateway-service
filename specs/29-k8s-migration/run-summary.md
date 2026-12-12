@@ -26,7 +26,7 @@
 > Assumption: the export driver that backfills the access-decision archive is a script of this repository (`scripts/ops/archive-export.sh`) that the pipeline's schedule calls; the interface is agreed with the owner of org S36.15 before Story 16.15 starts.
 > Assumption: dead letters stay in PostgreSQL (Q-5); route files move to the user-service repository (Q-4).
 > Assumption: Epic 5 stories stay repo-local and independent, because ids ascend and cannot depend on later 16.x stories.
-> Assumption: where the gateway's cost differs from the org estimate (org E16 now 57 days, plan Epic 16 60 after review round 11, plus 11 days of E5, E25 and E26 slices, total 71) the delta is recorded per story and escalated to the org plan; the two extra days of Stories 16.14 and 16.15 are open question Q-9.
+> Assumption: where the gateway's cost differs from the org estimate (org E16 now 57 days, plan Epic 16 60 after review round 11, plus 11 days of E5, E25 and E26 slices, total 71) the delta is recorded per story and escalated to the org plan; the three extra days of Stories 16.14, 16.15, 16.5 and 16.18 are open question Q-9.
 
 ## Skill triage
 
@@ -260,15 +260,28 @@ One review finding on Story 16.15 (Task T16.15.2) was checked against the text a
 - Changed: `epics.md` (T16.15.2 text, its test list and the matching acceptance criterion) and `implementation-readiness.md` (IR-50 row, O-22). `prd.md`, `architecture.md` and `research.md` state no version-write rule, so they are unchanged.
 - Test rows added to the T16.15.2 test list: cut day with a greater store count (merged version, alert raised) and full day with a lower store count (no version, alert raised). It sits in the existing criterion, so the counts stay 28 stories, 108 tasks and 127 criteria.
 
+## Review round 13
+
+Two review findings (comments 4897314290 and 4897314293) and six carried nits were checked against the text. Both findings are valid. Of the nits, four are applied and two were already satisfied by the current text.
+
+- Comment 4897314290 (`epics.md`, T16.15.2 and its criterion): the version rule is decided by the union, not by the counts. A cut day whose store count is at most its archived count but whose union still adds records (archive {a,b}, store {b,c}) gets `v(N+1)` with the full union and raises `AccessLogArchiveMismatch`; the alert fires whenever the union adds records. No version is written only when the union adds nothing. The first clause of the criterion now reads "whose archive lacks records that the store holds", and the test list names the equal-count case. `implementation-readiness.md` IR-50 now reads: every new version is a superset of the highest one; the cut day is `partial` when nothing is added.
+- Comment 4897314293 (`epics.md`, Stories 5.6, 16.4 and 16.18): the principal fixture carries the `environments` of each principal. `values-prod.yaml` equals the prod-filtered set and `values-test.yaml` the test-filtered set; `kafka-state-check` is test-only. The Story 16.4 criterion has one clause per environment, so the counts stay 28 stories, 108 tasks and 127 criteria.
+- Nit 1 (second resync in Story 16.18): already satisfied. Step (4) `--scheduled` starts no resync of its own and takes the bulk operation of steps (1) and (2); no change.
+- Nit 2: the `__head` read of Story 16.18 is stated as a partition-assignment read with no consumer group.
+- Nit 3: the stray line breaks of Story 16.18 are joined (header paragraph, T16.18.1, T16.18.2 and the criteria); lines are re-split at sentence ends, none above 400 characters.
+- Nit 4 (odd left padding): already satisfied. No line of the seven files has an odd left padding, so `architecture.md` and `product-brief.md` are unchanged.
+- Nit 5: the effort delta against org E16 is three days (16.14 +1, 16.15 +1, 16.5 +0.5, 16.18 +0.5). Updated in Q-9 of `research.md`, `implementation-readiness.md` (two places), `architecture.md` and the assumption at the top of this file.
+- Nit 6: T16.18.2 no longer implies a long-lived copy. The Vector archive carries only edge, WAF, gateway-decision, k3s audit and auth audit logs; the 2-day test retention is enough because the durable record is the alert-bridge issue excerpt and the figures of T16.18.3.
+
 ## Artifact sha256 and sizes
 
-Recorded after review round 12, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
+Recorded after review round 13, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
 
 | File                          | sha256                                                           | Lines |
 | ----------------------------- | ---------------------------------------------------------------- | ----- |
-| `research.md`                 | 1405c72a8ea1356e17feab5bdb1841b4b874fe39fbaaae4ca573091c8e78cd7e | 140   |
+| `research.md`                 | 02193bf80c0d35be397c0320b850caf2dd925330a938ae4d47b043ce5054540c | 140   |
 | `product-brief.md`            | 6307f11a55f36ac663f0336183c6c4fe0e27650b4cc706ecf5b933596083e96f | 60    |
 | `prd.md`                      | ddf810a5bdcad537f9d90e4af1a4ccf2d131d0336c8799dcc423bcd4364cf99e | 121   |
-| `architecture.md`             | 7dea75d61df064475dc19a658a5379678f9342a736555f0f8ee196b6561b98e8 | 253   |
-| `epics.md`                    | c2411f99e1adb5df3492b592a34d3c505b2bdb0246c144346dc8b66465380bc4 | 796   |
-| `implementation-readiness.md` | 49cc6b36093d89698cb262af45f1210aa386d7fec333602b26c0385053100993 | 319   |
+| `architecture.md`             | bf9d979fed849fd5dcddbfaf5a639106096a6603184544ef2c98d24eb4558d58 | 254   |
+| `epics.md`                    | 929d7589e0b8e4db83d11cc4837abfa16076aaecd048487ec37a31af6c26c641 | 804   |
+| `implementation-readiness.md` | bbc201a739fd079db12d7e6dd2a795fe7abab681ce494a0f2187641867363d50 | 319   |

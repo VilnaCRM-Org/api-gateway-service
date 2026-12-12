@@ -238,7 +238,8 @@ Org phase order wins over story ids: P0 first (26.1, 26.2, 26.5 and 25.3, none o
 P3 stories 16.15, 16.16 and 16.17 follow 16.10 and 16.4, and 16.18 follows 16.14 as well; 16.12 (P3, conditional) closes later. The org size of E16 was 37 engineer-days; this plan's per-story additions made it 48 (S16.1 +2 for the gate level, S16.4 +3 for the access-log adapter and decision, S16.5 +1 for trusted sources and metrics, S16.6 +1 for the reload failure metric, S16.7
 +1 for TokenReview create and principal seeding, S16.8 +1 for idempotent bootstrap, S16.13 new 2: 37 + 11 = 48). The parity amendment adds the org stories S16.14 (3), S16.15 (2), S16.16 (2), S16.17 (1) and S16.18 (1), 9 days, so the org figure for E16 is now 57 (48 + 9). This plan's Epic 16 is 60 (57 + 3): Story 16.5 is 6.5 days (+0.5 for the header variant of the
 Story 26.1 fixture), Story 16.18 is 1.5 days (+0.5 for the Kafka grant, the consumer group and the fixture update), Story 16.14 is 4 days (+1 for the prod post-sync smoke, the one-minute
-probe and the nightly profile) and Story 16.15 is 3 days (+1 for the retention answer of the API); the two days are not yet accepted by the owner (open question Q-9). Gateway slices of E5 (7 days: 5.1 1, 5.2 2, 5.3 1, 5.4 1, 5.5 1, 5.6 1), E25 (25.3, 1 day) and E26 (26.1, 26.2, 26.5, 3 days): 11 more, accepted by the owner and raised to their owners. Repository total 60 + 11 =
+probe and the nightly profile) and Story 16.15 is 3 days (+1 for the retention answer of the API); the three extra days of Stories 16.14, 16.15, 16.5 and 16.18 (+1, +1, +0.5, +0.5) are not yet accepted by the owner (open question Q-9).
+Gateway slices of E5 (7 days: 5.1 1, 5.2 2, 5.3 1, 5.4 1, 5.5 1, 5.6 1), E25 (25.3, 1 day) and E26 (26.1, 26.2, 26.5, 3 days): 11 more, accepted by the owner and raised to their owners. Repository total 60 + 11 =
 71 engineer-days.
 
 ## Test strategy per layer
