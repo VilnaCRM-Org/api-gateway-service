@@ -251,9 +251,17 @@ Story 16.3 has no dependency on 16.8, T16.8.3 only extends the install target of
 
 The documentation gates of the repository do not cover `specs/**`, so the bundle files were checked with the formatter of the repository configuration from a scratch directory with `--ignore-path /dev/null`; `--check` passes for all seven files.
 
+## Review round 12
+
+One review finding on Story 16.15 (Task T16.15.2) was checked against the text and is valid. The verify pass wrote a new archive version when a cut day (partly retained by the hot window) had a store count greater than its archived count. The store may already have lost earlier records of that day, and retrieval takes the highest `vN`, so the new object could replace a more complete archive.
+
+- Rule: for the cut day a greater store count raises `AccessLogArchiveMismatch` and writes no version. A new version is written only for a fully retained day, or when the new object keeps every record of the highest existing version (merge by record id), never from a partial export alone.
+- Changed: `epics.md` (T16.15.2 text, its test list and the matching acceptance criterion) and `implementation-readiness.md` (IR-50 row). `prd.md`, `architecture.md` and `research.md` state no version-write rule, so they are unchanged.
+- Test row added to the T16.15.2 test list: cut day, store count greater, no version written, alert raised. It sits in the existing criterion, so the counts stay 28 stories, 108 tasks and 127 criteria.
+
 ## Artifact sha256 and sizes
 
-Recorded after review round 11, pass 2, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
+Recorded after review round 12, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
 
 | File                          | sha256                                                           | Lines |
 | ----------------------------- | ---------------------------------------------------------------- | ----- |
@@ -261,5 +269,5 @@ Recorded after review round 11, pass 2, of 2026-12-12 and the formatter check. T
 | `product-brief.md`            | 6307f11a55f36ac663f0336183c6c4fe0e27650b4cc706ecf5b933596083e96f | 60    |
 | `prd.md`                      | ddf810a5bdcad537f9d90e4af1a4ccf2d131d0336c8799dcc423bcd4364cf99e | 121   |
 | `architecture.md`             | 7dea75d61df064475dc19a658a5379678f9342a736555f0f8ee196b6561b98e8 | 253   |
-| `epics.md`                    | 2945db86ae1bd1fbdaf6dc8032b1943ac4839b7e9834abd5d20bf824c23a984a | 794   |
-| `implementation-readiness.md` | bd31db40ba1fbbdbe7d47652147961bb0e7010f147373451fb3a1fc0e48b52b3 | 319   |
+| `epics.md`                    | 881b12b9be3a4a04442e01b9dba54ea26b64a3e5c34603aa1d63acc538a7b3db | 795   |
+| `implementation-readiness.md` | ab4d356d668256dab914cc30fb316f2276fce770ca4adfccfe869b60fcb0324b | 319   |
