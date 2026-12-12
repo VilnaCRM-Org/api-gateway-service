@@ -301,8 +301,12 @@ Findings of the independent review of this round (round 8, same day):
 | IR-57 | MAJOR    | Story 16.4 expected `kafka-state-check`, which Story 16.18 adds after it                                                  | `epics.md` (16.4, 16.18), O-17          | Fixed: the expectation moves to 16.18; 16.4 stays prod-exact                                                        |
 | IR-58 | MAJOR    | Expired days were never examined, so `AccessLogArchiveDayLost` could not fire                                             | `epics.md` (T16.15.2)                   | Fixed: write-once start and lost markers; derived watermark                                                         |
 | IR-59 | MINOR    | `policy-drill` read "its" bulk operation, but the read is catalogue-wide                                                  | `epics.md`, `architecture.md`           | Fixed: catalogue-wide read stated; architecture lists it                                                            |
+| IR-60 | MAJOR    | The lost-day alert was raised once and could repeat or drop on a crash                                                    | `epics.md` (T16.15.2)                   | Fixed: gauge of unacknowledged markers; `_ack` clears it                                                            |
+| IR-61 | MAJOR    | The lost-day scan had no lower bound past the retention horizon                                                           | `epics.md` (T16.15.2)                   | Fixed: scan from max(start, retention horizon, watermark)                                                           |
+| IR-62 | MINOR    | `started` was written after the first success and writes were not create-only                                             | `epics.md` (T16.15.2)                   | Fixed: `started` first; conditional PUT; exists is success                                                          |
+| IR-63 | MINOR    | The bulk-operation read named the action but not the catalogue key                                                        | `epics.md` (16.7, 16.18)                | Fixed: both the action and the key are named                                                                        |
 
-Counts: 27 findings (16 MAJOR, 11 MINOR), all fixed or accepted, none open.
+Counts: 37 findings (22 MAJOR, 15 MINOR), all fixed or accepted, none open.
 
 ### Rows affected by the hosting round
 

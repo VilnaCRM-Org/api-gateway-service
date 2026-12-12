@@ -308,9 +308,21 @@ Four review findings (comments 4897936517, 4897936510, 4897936504 and 4897936501
 - 4897936501 (`architecture.md`): the `policy-drill` grant lists the bulk-operation read.
 - Counts are unchanged: 28 stories, 108 tasks and 127 criteria, because every change extends an existing task or criterion.
 
+## Review round 16
+
+An independent review of round 15 found three must-fix items and three should-fix items. All six were checked against the text and are valid; the new findings are IR-60 to IR-63 in `implementation-readiness.md`.
+
+- The count line of the findings table was recounted: IR-27 to IR-59 hold 33 findings (20 MAJOR, 13 MINOR), and with IR-60 to IR-63 the table holds 37 (22 MAJOR, 15 MINOR).
+- T16.15.2: the lost-day alert state is derived from the markers. Each run writes `<lane>/_lost/<day>` first and exports the gauge `archive_lost_days`, the lost markers with no `<lane>/_ack/<day>` object. `AccessLogArchiveDayLost` fires while the gauge is above 0, a second run writes no new marker, and the alert stays until the runbook step writes `_ack`.
+  A crash before or after the marker neither duplicates nor drops the alert.
+- The scan runs from max(`archive_started_on`, today minus `retentionDays` plus 1, watermark plus 1) to the day before the hot-window start. `_state/started` is kept for the life of the lane and rewritten create-only if missing; markers and acks keep at least the lane's retention.
+- `started` is written create-only at the first attempt, before any export. Every `started`, `_lost` and `_ack` write is a conditional create-only write: "already exists" is success followed by a re-read, and a lock refusal of a second write is not a run failure.
+- Stories 16.7 and 16.18 name both the rule-table action `bulk_operation.read` and the catalogue key `rest:iam:GET /api/bulk-operations/{id}`.
+- Test rows and the criterion were extended inside existing bullets, so the counts stay 28 stories, 108 tasks and 127 criteria.
+
 ## Artifact sha256 and sizes
 
-Recorded after review round 15, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
+Recorded after review round 16, of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
 
 | File                          | sha256                                                           | Lines |
 | ----------------------------- | ---------------------------------------------------------------- | ----- |
@@ -318,5 +330,5 @@ Recorded after review round 15, of 2026-12-12 and the formatter check. This file
 | `product-brief.md`            | 6307f11a55f36ac663f0336183c6c4fe0e27650b4cc706ecf5b933596083e96f | 60    |
 | `prd.md`                      | c4724a1c2fca10a53333b91ce5d7794e19fa3209ad2f0daf85bf2210c5cbba70 | 123   |
 | `architecture.md`             | f3ecf9530d59ffb7ce9eb20db559325c6a907bf13c0457d529ced73ecd30dca5 | 254   |
-| `epics.md`                    | 7ec2e30e0d501c3e289913d43e4a0993712c012c14f741e98a370a033874ba84 | 829   |
-| `implementation-readiness.md` | 469256d5a5e5c24dfaaf15dd04d42cbf685f668a594af31bce6f75f15b16bc7a | 325   |
+| `epics.md`                    | 3b0bbb1436dc285420d1735cab9574edd4dcdb6f7c5a83761637e973312c8094 | 835   |
+| `implementation-readiness.md` | ec40c1fc72ceb733ea99c5e45ebcb12a41a8a482c3efc88758685e95636da668 | 329   |
