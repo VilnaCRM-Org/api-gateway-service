@@ -143,38 +143,44 @@ Counts after the round: 72 criteria (was 72), 76 tasks (was 76).
 
 Four bot review comments (five findings) were checked against the text. Counts after the round, with the hosting alignment below: 118 criteria (was 107), 104 tasks (was 100), 28 stories; review round 8 below changes them to 124 and 107.
 
-| Comment id | File                                            | Verdict | What changed                                                                                                                                                                                                                                                                                                         |
-| ---------- | ----------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4896667603 | `epics.md` (Story 16.3, ephemeral-install gate) | VALID   | The gate needed the hook Jobs that Story 16.8 creates, and 16.8 depends on 16.3. Round 7 moved the whole gate into 16.8; review round 8 corrected that: the install target `chart-k3d-test` stays in Story 16.3 as T16.3.8 and only the hook assertion is T16.8.3 of Story 16.8 (org dependency S36.32 in both)      |
-| 4896667618 | `epics.md` (Story 16.18), `prd.md`              | VALID   | GW-FR-34 asks for a state check that does not go stale. Round 7 had the weekly platform drill start the Job; round 8 found that the org drills restore only PostgreSQL on the rehearsal cluster, so a gateway-owned weekly CronJob in test replays the state from the outbox and runs the check (stale after 9 days) |
-| 4896667618 | `epics.md` (T16.14.1)                           | VALID   | The verify image copied only `scripts/verify/`, so the `kafka-state-check` Job had no script; `scripts/drill/kafka-restore-check.sh` is copied into the image and the placement table names it                                                                                                                       |
-| 4896667613 | `epics.md` (T16.15.2)                           | VALID   | The export of the previous day skipped a failed day. It is now a backfill from the oldest missing day of the hot window that stops at the first failed day and never overwrites a locked object; the store-based HTTP path stays; tests cover D failing then succeeding and D failing while D+1 would succeed        |
-| 4896667607 | `epics.md` (T16.14.2 and its criteria)          | VALID   | The verify Job calls `iam-control` on 8081 and the gateway on 9091, 9092 and 8443, but default deny admitted only the gateway and route-register pods. The namespace and pod labels are named, `values-test.yaml` carries explicit rules (GW-FR-9) and a positive connection test sits beside the denial checks      |
+| Comment id | File                                            | Verdict | What changed                                                                                                                                                                                                                                                                                                    |
+| ---------- | ----------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4896667603 | `epics.md` (Story 16.3, ephemeral-install gate) | VALID   | The gate needed the hook Jobs that Story 16.8 creates, and 16.8 depends on 16.3. Round 7 moved the whole gate into 16.8; review round 8 corrected that: the install target `chart-k3d-test` stays in Story 16.3 as T16.3.8 and only the hook assertion is T16.8.3 of Story 16.8 (org dependency S36.32 in both) |
+| 4896667618 | `epics.md` (Story 16.18), `prd.md`              | VALID   | GW-FR-34 asks for a state check that does not go stale. Round 7 had the weekly platform drill start the Job; round 8 found that the org drills restore only PostgreSQL on the rehearsal cluster, so a gateway-owned weekly CronJob in test resyncs the live test topic and runs the check (stale after 9 days)  |
+| 4896667618 | `epics.md` (T16.14.1)                           | VALID   | The verify image copied only `scripts/verify/`, so the `kafka-state-check` Job had no script; `scripts/drill/kafka-restore-check.sh` is copied into the image and the placement table names it                                                                                                                  |
+| 4896667613 | `epics.md` (T16.15.2)                           | VALID   | The export of the previous day skipped a failed day. It is now a backfill from the oldest missing day of the hot window that stops at the first failed day and never overwrites a locked object; the store-based HTTP path stays; tests cover D failing then succeeding and D failing while D+1 would succeed   |
+| 4896667607 | `epics.md` (T16.14.2 and its criteria)          | VALID   | The verify Job calls `iam-control` on 8081 and the gateway on 9091, 9092 and 8443, but default deny admitted only the gateway and route-register pods. The namespace and pod labels are named, `values-test.yaml` carries explicit rules (GW-FR-9) and a positive connection test sits beside the denial checks |
 
 ## Review round 8 (independent review of the hosting round)
 
 An independent review of the round 7 text blocked it. Ten findings were checked against the text and the code and all are valid; they are IR-34 to IR-43 in `implementation-readiness.md`. Counts after the round: 107 tasks, 124 criteria, 28 stories.
 
-| Finding | File                                    | What changed                                                                                                                                                                                                                    |
-| ------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| IR-34   | `epics.md` (Stories 16.3, 16.8)         | `chart-k3d-test` (T16.3.8) installs the chart in Story 16.3; T16.8.3 adds the hook assertion; the tasks of Story 16.8 are numbered by position                                                                                  |
-| IR-35   | `epics.md`, `prd.md`, `research.md`     | Q-8 redecided: the org drills restore only PostgreSQL on the rehearsal cluster; a gateway-owned weekly CronJob replays the state from the PostgreSQL outbox into scratch topics; stale after 9 days; no S22.3 dependency (O-21) |
-| IR-36   | `epics.md` (T16.15.2)                   | The backfill starts at the oldest missing day of the hot window and stops at the first failed day; the alert stays active while any day is missing; two new tests                                                               |
-| IR-37   | `epics.md`, `prd.md`, `architecture.md` | Trusted peers are exempt from the per-address accept cap, the per-subject cap of 32 and early retirement; per-client limits are request rate and in-flight count; a testable criterion; ADR 0033                                |
-| IR-38   | `epics.md`, `prd.md`                    | Ingress, egress, labels and ServiceAccounts of the verify Job, the `verify-nightly` Jobs and the `kafka-state-check` Job                                                                                                        |
-| IR-39   | `epics.md`, `architecture.md`           | Verify and smoke pods are an explicit trusted exception; the k3s policy controller is a stated dependency; node and `hostNetwork` traffic from `cni0` is a recorded residual                                                    |
-| IR-40   | `epics.md` (Story 16.5)                 | The configured header is removed before proxying, whatever its name, with a test                                                                                                                                                |
-| IR-41   | `epics.md` (T16.15.2)                   | A wrong record count gets a versioned object and a manifest, never an overwrite, and `AccessLogArchiveMismatch`                                                                                                                 |
-| IR-42   | `epics.md` (Story 16.18)                | The stale one-broker text is replaced: prod three brokers at replication factor 3, test one broker                                                                                                                              |
-| IR-43   | `run-summary.md`                        | The id and title changes are listed, the formatter name and the commit statement are removed, the list of legacy references names RDS, the AWS list names the KMS key                                                           |
+| Finding | File                                    | What changed                                                                                                                                                                                     |
+| ------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| IR-34   | `epics.md` (Stories 16.3, 16.8)         | `chart-k3d-test` (T16.3.8) installs the chart in Story 16.3; T16.8.3 adds the hook assertion; the tasks of Story 16.8 are numbered by position                                                   |
+| IR-35   | `epics.md`, `prd.md`, `research.md`     | Q-8 redecided: the org drills restore only PostgreSQL on the rehearsal cluster; a gateway-owned weekly CronJob resyncs the live test topic; stale after 9 days; no S22.3 dependency (O-21)       |
+| IR-36   | `epics.md` (T16.15.2)                   | The backfill starts at the oldest missing day of the hot window and stops at the first failed day; the alert stays active while any day is missing; two new tests                                |
+| IR-37   | `epics.md`, `prd.md`, `architecture.md` | Trusted peers are exempt from the per-address accept cap, the per-subject cap of 32 and early retirement; per-client limits are request rate and in-flight count; a testable criterion; ADR 0033 |
+| IR-38   | `epics.md`, `prd.md`                    | Ingress, egress, labels and ServiceAccounts of the verify Job, the `verify-nightly` Jobs and the `kafka-state-check` Job                                                                         |
+| IR-39   | `epics.md`, `architecture.md`           | Verify and smoke pods are an explicit trusted exception; the k3s policy controller is a stated dependency; node and `hostNetwork` traffic from `cni0` is a recorded residual                     |
+| IR-40   | `epics.md` (Story 16.5)                 | The configured header is removed before proxying, whatever its name, with a test                                                                                                                 |
+| IR-41   | `epics.md` (T16.15.2)                   | A wrong record count gets a versioned object and a manifest, never an overwrite, and `AccessLogArchiveMismatch`                                                                                  |
+| IR-42   | `epics.md` (Story 16.18)                | The stale one-broker text is replaced: prod three brokers at replication factor 3, test one broker                                                                                               |
+| IR-43   | `run-summary.md`                        | The id and title changes are listed, the formatter name and the commit statement are removed, the list of legacy references names RDS, the AWS list names the KMS key                            |
 
 Smaller changes: the note O-6 names the trusted-client-address list, and `deploy/prod` is the org ref that promotes to prod and `deploy/verify` the org verify status, both named as the org plan defines them.
 
 ## Review round 9
 
-A second independent review blocked the round 8 text. The Kafka backup that Story 16.18 restored from does not exist in the org plan (version 1.3, section 10.6 item 5 and strategy section 3.9 recover `iam.*` topics by replication factor 3 and replay from the producer's database), so the weekly drill replays the state from the PostgreSQL outbox through the resync (IR-44). Other
+A second independent review blocked the round 8 text. The Kafka backup that Story 16.18 restored from does not exist in the org plan (version 1.3, section 10.6 item 5 and strategy section 3.9 recover `iam.*` topics by replication factor 3 and replay from the producer's database), so the weekly drill resyncs the live test topic (IR-44; round 10 below simplifies the first design). Other
 changes: `chart-k3d-test` checks admission and scheduling only, and Task T16.8.3 adds the dependencies and the readiness assertion (IR-45); the archive has no mutable manifest, the highest `vN` of a day is current, a verify pass finds a wrong count and `AccessLogArchiveDayLost` is a separate alert (IR-46); `verify-stub` admits the gateway pods, and the prod smoke Job has DNS
 egress and mounts `tls.crt` of `iam-gateway-tls` only (IR-47). Counts: 28 stories, 107 tasks, 124 criteria. The names `deploy/prod` and `main` are names from the org platform design (the ref that promotes to prod, and the default branch), not working branches of this repository.
+
+## Review round 10
+
+The review of round 9 found that the optional `topic` field of the resync was unsafe and too large: the resync moves the global epoch and raises the version floor of the control plane, and the fenced relay has no destination topic. The field, the scratch topics and their Kafka grant are removed. The weekly `kafka-state-check` CronJob resyncs the live test state topic through
+the existing resync (Story 7.10), waits for the bulk operation, checks that the `__head` version equals the committed version and runs the `--scheduled` check; this is the org's Kafka recovery path, and test data is synthetic. The Job needs egress to `iam-control` 8081, read access to the live state topic and DNS; the S7.6 dependency is gone and the 9-day stale alert stays.
+Counts: 28 stories, 107 tasks, 124 criteria.
 
 ## Parity amendment (2026-12-07)
 
@@ -213,13 +219,13 @@ The documentation gates of the repository do not cover `specs/**`, so the bundle
 
 ## Artifact sha256 and sizes
 
-Recorded after review round 9 of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
+Recorded after review round 10 of 2026-12-12 and the formatter check. This file's own hash is not listed because it would change it.
 
 | File                          | sha256                                                           | Lines |
 | ----------------------------- | ---------------------------------------------------------------- | ----- |
-| `research.md`                 | 1c71268f0e00d2fdaa96e1229a92aa7bdf1efe0ade5352ce7b4f82c6ef7421eb | 140   |
+| `research.md`                 | 9ed50f5a684c956ddb2be0065f1f047dca2ed5c54a7951f18a934d0724cbd832 | 140   |
 | `product-brief.md`            | 35a6bf302d1f4bc322afff940e83629a9c4dd591a666e96a33deb373bae9517f | 59    |
-| `prd.md`                      | 4fcc6a03afa8bbd8bf6f517831f081b01c21dfb412a98f0190489acff5fea322 | 119   |
-| `architecture.md`             | e896946e1f0b50395570ae6d694520c0b0545420274b32ae13b8a4c29c52f184 | 246   |
-| `epics.md`                    | db8f475e53884e86f1559e9f2518fb827951fe2409ff7bdd023e27aee89e8ae1 | 771   |
-| `implementation-readiness.md` | 6fbe28ca172e4b74d6cec0e2ef3f336bddcadc056a1727d8b5d4eb2ed3f9e4e1 | 312   |
+| `prd.md`                      | af67858b25ad842fca02f40494b4ed898224f920e6fdbe234f13983e449e58fd | 119   |
+| `architecture.md`             | 2fefb5419ea4033ebb96cf11cdaad0ae79300ddf29ffa2dea1b14f928f2fa6c2 | 246   |
+| `epics.md`                    | 233dbb504e3a81d223303e338ee3d674d8966d8258cea145d98bb10df3b0838d | 773   |
+| `implementation-readiness.md` | d8f9f36892d62b05e87e206ec41c137c95e46552ac2b3d432261de4af46b8223 | 312   |

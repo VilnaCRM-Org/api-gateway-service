@@ -644,29 +644,31 @@ Org story S16.17; 1 day; GW-FR-33, GW-NFR-14 (audit rows GW-P-35 and GW-P-26). I
 ### Story 16.18: Scheduled Kafka policy-state drill
 
 Org story S16.18; 1 day; GW-FR-34, GW-NFR-14 (audit row GW-P-36: prod runs three brokers at replication factor 3 and test runs one broker at replication factor 1; the accepted residual of decision P-D7 is the single EU site). The org restore drills (org S22.3 and S38.8) restore only PostgreSQL and run on the rehearsal cluster, so no platform drill can start a Kafka check. The
-gateway therefore owns its own weekly drill: a CronJob in `api-gateway-test` on the main cluster rebuilds the gateway's policy state into scratch topics by replay from the producer's PostgreSQL outbox and runs the state check of Story 5.4, so the check cannot go stale. There is no Kafka backup to restore from: the org plan recovers the `iam.*` topics by replication factor 3 and
+gateway therefore owns its own weekly drill: a CronJob in `api-gateway-test` on the main cluster resyncs the live test state topic from the producer's PostgreSQL database and runs the state check of Story 5.4, so the check cannot go stale. Test data is synthetic, so the live topic may be rebuilt. There is no Kafka backup to restore from: the org plan recovers the `iam.*` topics
+by replication factor 3 and
 replay from the producer's database (org strategy 3.9 and 10.6).
 
 **Tasks:**
 
-- **T16.18.1** Add the weekly drill. The CronJob `kafka-state-check` in `deploy/chart/templates/cronjob-state-check.yaml` renders when `drills.stateCheck.enabled` is true (`values-test.yaml` only) and runs weekly (`17 3 * * 0`) in `api-gateway-test` on the main cluster, with the verify image of Story 16.14. Each run (1) sweeps scratch topics that an earlier run left and creates
-  the scratch topic `iam.drill.scratch.policy-state.v1` with the configuration of the state topic; (2) rebuilds the state into it by replay from the producer: `iam-control` is the producer, its fenced outbox relay publishes the policy state from PostgreSQL, and the replay is the resync of the runbook "Resync the policy state" (Story 7.10, `POST /api/policy-resyncs`), which
-  republishes the complete current policy as a new log epoch. The Job sends the resync with the new optional request field `topic`, which `iam-control` accepts only for the prefix `iam.drill.scratch.`, only from the principal `iam-drill` and only where `drills.stateCheck.enabled` is set; this story makes that contract change, regenerates the snapshots and records it in ADR
-  0035, and if the owner rejects the field the Job resyncs the live test topic as the scheduled mode of Story 5.4 already does and the scratch topic is dropped; (3) reads the scratch topic and fails unless its newest policy version equals the committed version of the control plane, so a replay that stops short is a red drill and never a vacuous pass; and (4) runs the new mode
-  `--scheduled` of `scripts/drill/kafka-restore-check.sh` (Story 5.4), the non-destructive part: the resync, the bulk operation to `completed`, version equality on every pod,
+- **T16.18.1** Add the weekly drill. The CronJob `kafka-state-check` in `deploy/chart/templates/cronjob-state-check.yaml` renders when `drills.stateCheck.enabled` is true (`values-test.yaml` only) and runs weekly (`17 3 * * 0`) in `api-gateway-test` on the main cluster, with the verify image of Story 16.14. Each run (1) starts the resync of the live state topic through the
+  existing path of the runbook "Resync the policy state" (Story 7.10, `POST /api/policy-resyncs`), the same path that the scheduled mode of Story 5.4 uses: `iam-control` is the producer and republishes the complete current policy from PostgreSQL as a new log epoch, which is the org's Kafka recovery path (replication factor 3 plus replay from the producer's database, org
+  strategy 3.9 and 10.6 item 5); (2) waits for the bulk operation to reach `completed`; (3) reads the `__head` version of the live state topic and fails unless it equals the committed version of the control plane, so a replay that stops short is a red drill and never a vacuous pass; and (4) runs the new mode `--scheduled` of `scripts/drill/kafka-restore-check.sh` (Story 5.4),
+  the non-destructive part: the resync, the bulk operation to `completed`, version equality on every pod,
   the anchor verification in batches of at most 100 and the wait for a fresh anchor. The destructive recreation of the live state topic stays the human drill of Story 5.4. The pods carry the labels `app.kubernetes.io/name: iam-state-check` and `app.kubernetes.io/component: drill` and run as the ServiceAccount `iam-state-check`, which joins the allow-listed ServiceAccounts of
-  Story 16.7 and is mapped to a service principal `iam-drill` (seeded by `iam-bootstrap --principal` in test with the resync and read grants only). The Kafka user of the Job may create, write, read and delete topics under the prefix `iam.drill.scratch.` and nothing else, and the fixture test of Story 16.4 asserts that grant. Network rules (default deny, `values-test.yaml`
-  only): no ingress into the Job pods; egress to the Kafka brokers on 9093, to the `iam-control` pods on 8081 and to DNS on 53, and nothing else, because the replay runs inside `iam-control` and the Job needs no database, backup or object-store access; `iam-control` admits the pods on 8081. Decision Q-8 (decided on 2026-12-12 under the hosting decision, redesigned after
+  Story 16.7 and is mapped to a service principal `iam-drill` (seeded by `iam-bootstrap --principal` in test with the resync and read grants only). The Kafka user of the Job has read access to the live state topic and nothing else, in test only, and the fixture test of Story 16.4 asserts that grant. Network rules (default deny, `values-test.yaml`
+  only): no ingress into the Job pods; egress to the `iam-control` pods on 8081, to the Kafka brokers on 9093 (read of the live state topic) and to DNS on 53, and nothing else, because the replay runs inside `iam-control` and the Job needs no database, backup or object-store access; `iam-control` admits the pods on 8081. Decision Q-8 (decided on 2026-12-12 under the hosting
+  decision, redesigned after
   review): the drill
   is owned by the gateway and has no dependency on org S22.3.
-- **T16.18.2** Record the result. The Job writes `reports/kafka-state-<date>.json` (replayed version in the scratch topic, versions, bulk operation id, anchor batches, coverage `ok`, `unknown` or `unanchored_gap`, the window) to the reports location of the verify Jobs. The alert `KafkaStateDrillFailed` opens an issue through alert-bridge with the version gap and the runbook link and labels it
+- **T16.18.2** Record the result. The Job writes `reports/kafka-state-<date>.json` (the `__head` version, the committed version, the versions on the pods, bulk operation id, anchor batches, coverage `ok`, `unknown` or `unanchored_gap`, the window) to the reports location of the verify Jobs. The alert `KafkaStateDrillFailed` opens an issue through alert-bridge with the version
+  gap and the runbook link and labels it
   for a human after the second failure in a row, and `KafkaStateDrillStale` fires when no Job has completed for 9 days (a weekly schedule plus two days; rules in the chart, tested by `chart-rules-test`).
-- **T16.18.3** Document the cadence in the drill section of `docs/operations.md`: the weekly run, the replay it performs, where the scratch topics and the report land, and how the numbers feed the availability record of org S36.44.
+- **T16.18.3** Document the cadence in the drill section of `docs/operations.md`: the weekly run, the replay it performs, where the report lands, and how the numbers feed the availability record of org S36.44.
 
 **Acceptance Criteria:**
 
-- **Given** the weekly schedule, **When** it fires, **Then** the Job replays the state from the PostgreSQL outbox into scratch topics through the resync, runs the check, records the versions, the anchor outcome, the coverage and the window, and deletes the scratch topics.
-- **Given** a resync request that names a topic outside the prefix `iam.drill.scratch.`, or comes from another principal, **When** it arrives, **Then** it is refused and the live state topic is untouched.
+- **Given** the weekly schedule, **When** it fires, **Then** the Job resyncs the live test state topic, waits for the bulk operation, finds the `__head` version equal to the committed version, runs the check, and records the versions, the anchor outcome, the coverage and the window.
+- **Given** a live state topic whose `__head` version differs from the committed version after the bulk operation, **When** the Job runs, **Then** it ends 1 with the gap before the `--scheduled` check.
 - **Given** a failed drill (an outbox row deleted before the run), **When** it ends, **Then** an issue is opened with the version gap and the runbook link, and **Given** the next run fails too, **Then** the issue is labelled for a human.
 - **Given** no completed Job for 9 days (the schedule suspended), **When** the rule runs, **Then** the stale alert fires.
 - **Given** the prod values, **When** the chart renders, **Then** no state-check CronJob exists, and the principal `iam-drill` is seeded only in test with the two grants.
@@ -674,7 +676,7 @@ replay from the producer's database (org strategy 3.9 and 10.6).
 
 **Gates:** `make.integration_tests` (the script against compose), the shell lint through `lint-repo`, the chart test target, `chart-rules-test`.
 
-**Org dependencies:** S5.4 (drill), S36.2 (report location), S7.6 (Kafka user values for the scratch prefix; finding O-21 records that nothing else is needed from the org).
+**Org dependencies:** S5.4 (drill), S36.2 (report location); nothing else is needed from the org (finding O-21).
 
 **Depends on:** 5.4, 16.10, 16.14
 
