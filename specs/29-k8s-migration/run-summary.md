@@ -264,7 +264,8 @@ One review finding on Story 16.15 (Task T16.15.2) was checked against the text a
 
 Two review findings (comments 4897314290 and 4897314293) and six carried nits were checked against the text. Both findings are valid. Of the nits, four are applied and two were already satisfied by the current text.
 
-- Comment 4897314290 (`epics.md`, T16.15.2 and its criterion): the version rule is decided by the union, not by the counts. A cut day whose store count is at most its archived count but whose union still adds records (archive {a,b}, store {b,c}) gets `v(N+1)` with the full union and raises `AccessLogArchiveMismatch`; the alert fires whenever the union adds records. No version is written only when the union adds nothing. The first clause of the criterion now reads "whose archive lacks records that the store holds", and the test list names the equal-count case. `implementation-readiness.md` IR-50 now reads: every new version is a superset of the highest one; the cut day is `partial` when nothing is added.
+- Comment 4897314290 (`epics.md`, T16.15.2 and its criterion): the version rule is decided by the union, not by the counts. A cut day whose store count is at most its archived count but whose union still adds records (archive {a,b}, store {b,c}) gets `v(N+1)` with the full union and raises `AccessLogArchiveMismatch`; the alert fires whenever the union adds records.
+  No version is written only when the union adds nothing. The first clause of the criterion now reads "whose archive lacks records that the store holds", and the test list names the equal-count case. `implementation-readiness.md` IR-50 now reads: every new version is a superset of the highest one; the cut day is `partial` when nothing is added.
 - Comment 4897314293 (`epics.md`, Stories 5.6, 16.4 and 16.18): the principal fixture carries the `environments` of each principal. `values-prod.yaml` equals the prod-filtered set and `values-test.yaml` the test-filtered set; `kafka-state-check` is test-only. The Story 16.4 criterion has one clause per environment, so the counts stay 28 stories, 108 tasks and 127 criteria.
 - Nit 1 (second resync in Story 16.18): already satisfied. Step (4) `--scheduled` starts no resync of its own and takes the bulk operation of steps (1) and (2); no change.
 - Nit 2: the `__head` read of Story 16.18 is stated as a partition-assignment read with no consumer group.
@@ -272,6 +273,15 @@ Two review findings (comments 4897314290 and 4897314293) and six carried nits we
 - Nit 4 (odd left padding): already satisfied. No line of the seven files has an odd left padding, so `architecture.md` and `product-brief.md` are unchanged.
 - Nit 5: the effort delta against org E16 is three days (16.14 +1, 16.15 +1, 16.5 +0.5, 16.18 +0.5). Updated in Q-9 of `research.md`, `implementation-readiness.md` (two places), `architecture.md` and the assumption at the top of this file.
 - Nit 6: T16.18.2 no longer implies a long-lived copy. The Vector archive carries only edge, WAF, gateway-decision, k3s audit and auth audit logs; the 2-day test retention is enough because the durable record is the alert-bridge issue excerpt and the figures of T16.18.3.
+
+### Round 13 follow-up (independent review)
+
+Three findings of the independent review were checked and are valid. `epics.md` (T16.15.2, its test list and the criterion) is corrected as follows.
+
+- `--verify` computes the union for every day of the hot window, full or cut, whatever the counts; the count comparison is no longer a trigger. "With a differing count" is removed from the rule and from the test row.
+- A fully retained day raises `AccessLogArchiveMismatch` only when its store count is lower than its archived count or its union adds records. A healthy full day whose records equal the archive writes no version and raises no alert.
+- Test rows added: the full day with equal counts (archive {a,b}, store {b,c}) gets `v(N+1)` and the alert; the healthy full day gets no version and no alert. The criterion gains a clause for the healthy day, so the counts stay 28 stories, 108 tasks and 127 criteria. IR-50 still agrees.
+- Long lines of the round are split at sentence ends; no added line exceeds 400 characters.
 
 ## Artifact sha256 and sizes
 
@@ -283,5 +293,5 @@ Recorded after review round 13, of 2026-12-12 and the formatter check. This file
 | `product-brief.md`            | 6307f11a55f36ac663f0336183c6c4fe0e27650b4cc706ecf5b933596083e96f | 60    |
 | `prd.md`                      | ddf810a5bdcad537f9d90e4af1a4ccf2d131d0336c8799dcc423bcd4364cf99e | 121   |
 | `architecture.md`             | bf9d979fed849fd5dcddbfaf5a639106096a6603184544ef2c98d24eb4558d58 | 254   |
-| `epics.md`                    | 929d7589e0b8e4db83d11cc4837abfa16076aaecd048487ec37a31af6c26c641 | 804   |
+| `epics.md`                    | 5f752b0bdacbaf26b6cdcec9b9b95b6fb13409669ebadf7b3954aaf03c44eca7 | 808   |
 | `implementation-readiness.md` | bbc201a739fd079db12d7e6dd2a795fe7abab681ce494a0f2187641867363d50 | 319   |
