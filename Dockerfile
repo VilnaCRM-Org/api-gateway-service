@@ -2,7 +2,7 @@
 # Stages: base -> chef -> planner -> builder -> prod   (production image)
 #         base -> dev                                  (development image)
 # The tag of this image is the toolchain version: it equals rust-toolchain.toml and rust-version (G31 rule (c)).
-FROM rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS base
+FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS base
 WORKDIR /app
 ENV CARGO_TERM_COLOR=always \
     CARGO_NET_RETRY=10 \
@@ -59,7 +59,7 @@ CMD ["watchexec", "--restart", "--stop-signal", "SIGTERM", "--watch", "crates", 
 
 # The binary links only glibc and libgcc_s (TLS is rustls), so the image carries no OpenSSL: base-nossl plus the
 # builder's libgcc_s, which is all that `cc` adds that the binary uses.
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5 AS prod
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b AS prod
 LABEL org.opencontainers.image.licenses="CC0-1.0"
 COPY --from=builder /out/service /app/service
 COPY --from=builder /out/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
