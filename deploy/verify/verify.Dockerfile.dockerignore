@@ -1,4 +1,4 @@
-# The build context of deploy/verify/Dockerfile: only what the image copies. BuildKit reads this file in place of the
+# The build context of deploy/verify/verify.Dockerfile: only what the image copies. BuildKit reads this file in place of the
 # .dockerignore of the root, which leaves the load tests and the contract out of the service image.
 *
 !.github/openapi-spec/spec.yaml

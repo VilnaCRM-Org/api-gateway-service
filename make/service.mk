@@ -42,4 +42,4 @@ check-additive-migrations: ## Fail when a new migration drops, renames, truncate
 
 verify-image: ## Build the image that verifies a deployed gateway (VERIFY_STAGE=verify or drill); it is never pushed; never part of make ci
 	$(REQUIRE_DOCKER)
-	docker build -f deploy/verify/Dockerfile --target "$(or $(VERIFY_STAGE),verify)" -t "iam-$(or $(VERIFY_STAGE),verify):local" .
+	docker build -f deploy/verify/verify.Dockerfile --target "$(or $(VERIFY_STAGE),verify)" -t "iam-$(or $(VERIFY_STAGE),verify):local" .

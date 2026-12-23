@@ -44,4 +44,4 @@ Runs the Bats files of `tests/delivery/`: the migration check, the guard, the se
 
 ## `verify-image`
 
-Builds `deploy/verify/Dockerfile` as `iam-verify:local`, or as `iam-drill:local` with `VERIFY_STAGE=drill`. The first holds k6, Schemathesis and the verify scripts, the second also the Kafka command-line tools and the drill. Nothing is pushed. [operations.md](operations.md#verify-a-deployed-release) says how a run is configured.
+Builds `deploy/verify/verify.Dockerfile` as `iam-verify:local`, or as `iam-drill:local` with `VERIFY_STAGE=drill`. The first holds k6, Schemathesis and the verify scripts, the second also the Kafka command-line tools and the drill. Nothing is pushed. [operations.md](operations.md#verify-a-deployed-release) says how a run is configured.
