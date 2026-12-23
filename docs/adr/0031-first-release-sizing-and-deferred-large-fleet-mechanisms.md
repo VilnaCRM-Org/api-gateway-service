@@ -2,6 +2,8 @@
 
 Status: accepted for the first release as an estimate. Every figure below is an ESTIMATE, a target or a configured value; none has been measured on VilnaCRM hardware. The measured results are the subject of Story 16.7 (latency, capacity, propagation, bootstrap, memory, Valkey and Loki) and Story 16.8 (broker failover and zombie leader), both of which need an EKS cluster that does not exist yet, an external prerequisite. This record is updated with the measurements, labelled with node type and date, when those runs have happened, and until then no figure here may be quoted as measured.
 
+Amendment proposed: [ADR 0035](0035-one-zone-sizing-behind-the-shared-edge.md) replaces the replicas, CPU and memory below for the VilnaCRM clusters and holds the measurement plan.
+
 Planning decisions: sections 17.3, 17.4, 17.7, 20.2 and 20.6 of `specs/8-iam-scaffolding-and-spikes/architecture.md`, owner decisions D6 (sizing) and D20 (CPU request), and requirements NFR-33, NFR-34, NFR-38 and NFR-39 of its `prd.md`.
 
 Amended on 2026-12-06 by Story 9.5 of issue #27 (owner decisions of 2026-12-04, [ADR 0034](0034-federation-router-composition-and-authorization-of-federated-requests.md)). For the gateway pod, the rows "Gateway CPU" and "Gateway memory" below are superseded:

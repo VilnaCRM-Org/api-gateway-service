@@ -22,15 +22,13 @@ use crate::support::{database_url, silent_listener};
 
 /// The configuration as the binary reads it from the environment, with long budgets for what must
 /// succeed: the tests prove the wiring, not how fast a loaded machine opens the first connection.
-/// The order the configuration requires holds (request > probe >= acquire and operation).
+/// The order the configuration requires holds (request > probe >= acquire).
 fn config() -> Config {
     let Command::Serve(args) = Cli::parse_from(["service", "serve"]).command else {
         panic!("`serve` arguments expected");
     };
     let mut config = Config::from_args(args).unwrap();
     config.database.acquire_timeout = Duration::from_secs(30);
-    config.sqs.connect_timeout = Duration::from_secs(10);
-    config.sqs.operation_timeout = Duration::from_secs(30);
     config.health_probe_timeout = Duration::from_secs(40);
     config.request_timeout = Duration::from_secs(60);
     config
@@ -38,7 +36,7 @@ fn config() -> Config {
 
 /// Builds a new application instance from the production wiring and sends one request to it.
 async fn send(config: &Config, request: Request<Body>) -> (StatusCode, Value) {
-    let adapters = Adapters::connect(config).await.unwrap();
+    let adapters = Adapters::connect(config).unwrap();
     let response = router(adapters, config)
         .unwrap()
         .oneshot(request)
@@ -87,7 +85,7 @@ async fn a_resource_created_through_one_instance_is_read_through_another(pool: s
 async fn the_production_wiring_reads_the_seeded_policy_epoch(pool: sqlx::PgPool) {
     let mut config = config();
     config.database.url = database_url(&pool).await;
-    let adapters = Adapters::connect(&config).await.unwrap();
+    let adapters = Adapters::connect(&config).unwrap();
 
     let epoch = adapters.policy_epochs.current().await.unwrap();
 
@@ -100,7 +98,7 @@ async fn the_production_wiring_reads_policy_data_with_the_seeded_policy_version(
 ) {
     let mut config = config();
     config.database.url = database_url(&pool).await;
-    let adapters = Adapters::connect(&config).await.unwrap();
+    let adapters = Adapters::connect(&config).unwrap();
     let subject = SubjectRef::service(ServiceName::new("orders").unwrap());
 
     let policy = adapters
@@ -117,7 +115,7 @@ async fn the_production_wiring_reads_policy_data_with_the_seeded_policy_version(
 async fn the_production_wiring_appends_to_the_security_audit_chain(pool: sqlx::PgPool) {
     let mut config = config();
     config.database.url = database_url(&pool).await;
-    let adapters = Adapters::connect(&config).await.unwrap();
+    let adapters = Adapters::connect(&config).unwrap();
     let event = security_audit_event(&mut TestRng::from_env());
 
     let genesis = adapters.security_audit_log.chain_head().await.unwrap();
@@ -144,9 +142,8 @@ async fn connect_makes_no_network_access_and_orders_the_probes() {
     let port = listener.local_addr().unwrap().port();
     let mut config = config();
     config.database.url = format!("postgres://app:unused@127.0.0.1:{port}/app");
-    config.sqs.endpoint_url = Some(format!("http://127.0.0.1:{port}"));
 
-    let adapters = Adapters::connect(&config).await.unwrap();
+    let adapters = Adapters::connect(&config).unwrap();
 
     let dependencies: Vec<_> = adapters
         .probes
@@ -158,7 +155,6 @@ async fn connect_makes_no_network_access_and_orders_the_probes() {
         [
             Dependency::Database,
             Dependency::Cache,
-            Dependency::MessageBroker,
             Dependency::Kafka,
             Dependency::AccessLogStore
         ]

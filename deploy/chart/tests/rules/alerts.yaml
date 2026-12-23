@@ -1,0 +1,381 @@
+# One firing and one quiet case per alert of the prod render (docs/alerts.md), run by
+# `make chart-rules-test`. The script writes rules.yaml next to a copy of this file.
+rule_files:
+  - rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: one gateway pod of two is not ready
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_status_ready{namespace="observability",exported_namespace="api-gateway",exported_pod="iam-control-abc12-pod1",condition="true"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{namespace="observability",exported_namespace="api-gateway",exported_pod="iam-control-abc12-pod2",condition="true"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{namespace="observability",exported_namespace="api-gateway",exported_pod="iam-gateway-abc12-pod1",condition="true"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{namespace="observability",exported_namespace="api-gateway",exported_pod="iam-gateway-abc12-pod2",condition="true"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: IamGatewayReplicasNotReady
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: IamGatewayReplicasNotReady
+        exp_alerts:
+          - exp_labels: { severity: critical, service: iam-gateway }
+            exp_annotations:
+              summary: iam-gateway has fewer than 2 ready pods.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewayreplicasnotready
+  - name: all pods are ready
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_status_ready{namespace="observability",exported_namespace="api-gateway",exported_pod="iam-control-abc12-pod1",condition="true"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{namespace="observability",exported_namespace="api-gateway",exported_pod="iam-control-abc12-pod2",condition="true"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{namespace="observability",exported_namespace="api-gateway",exported_pod="iam-gateway-abc12-pod1",condition="true"}'
+        values: '1x20'
+      - series: 'kube_pod_status_ready{namespace="observability",exported_namespace="api-gateway",exported_pod="iam-gateway-abc12-pod2",condition="true"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: IamGatewayReplicasNotReady
+        exp_alerts: []
+  - name: the platform reports no readiness and one of two pods is scraped
+    interval: 1m
+    input_series:
+      - series: 'up{namespace="api-gateway",job="iam-gateway",pod="a"}'
+        values: '1x20'
+      - series: 'up{namespace="api-gateway",job="iam-gateway-canary",pod="a"}'
+        values: '1x20'
+      - series: 'up{namespace="api-gateway",job="iam-gateway",pod="b"}'
+        values: '0x20'
+      - series: 'up{namespace="api-gateway",job="iam-gateway-canary",pod="b"}'
+        values: '0x20'
+      - series: 'up{namespace="api-gateway",job="iam-control",pod="a"}'
+        values: '1x20'
+      - series: 'up{namespace="api-gateway",job="iam-control",pod="b"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IamGatewayReplicasNotReady
+        exp_alerts:
+          - exp_labels: { severity: critical, service: iam-gateway }
+            exp_annotations:
+              summary: iam-gateway has fewer than 2 ready pods.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewayreplicasnotready
+  - name: the platform reports nothing at all
+    interval: 1m
+    input_series:
+      - series: 'unrelated'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IamGatewayReplicasNotReady
+        exp_alerts:
+          - exp_labels: { severity: critical, service: iam-control }
+            exp_annotations:
+              summary: iam-control has fewer than 2 ready pods.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewayreplicasnotready
+          - exp_labels: { severity: critical, service: iam-gateway }
+            exp_annotations:
+              summary: iam-gateway has fewer than 2 ready pods.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewayreplicasnotready
+  - name: CPU at 85 % of the request
+    interval: 1m
+    input_series:
+      - series: 'container_cpu_usage_seconds_total{namespace="api-gateway",pod="iam-gateway-abc12-a",container="iam-gateway"}'
+        values: '0+7.65x40'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: IamGatewaySaturation
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: IamGatewaySaturation
+        exp_alerts:
+          - exp_labels: { severity: warning, service: iam-gateway, resource: cpu }
+            exp_annotations:
+              summary: A pod of iam-gateway uses more than 80 % of its CPU request.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewaysaturation
+  - name: CPU at 85 % of the request, reported by an exporter
+    interval: 1m
+    input_series:
+      - series: 'container_cpu_usage_seconds_total{namespace="observability",exported_namespace="api-gateway",exported_pod="iam-gateway-abc12-a",exported_container="iam-gateway"}'
+        values: '0+7.65x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamGatewaySaturation
+        exp_alerts:
+          - exp_labels: { severity: warning, service: iam-gateway, resource: cpu }
+            exp_annotations:
+              summary: A pod of iam-gateway uses more than 80 % of its CPU request.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewaysaturation
+  - name: CPU at 70 % of the request
+    interval: 1m
+    input_series:
+      - series: 'container_cpu_usage_seconds_total{namespace="api-gateway",pod="iam-gateway-abc12-a",container="iam-gateway"}'
+        values: '0+6.3x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: IamGatewaySaturation
+        exp_alerts: []
+  - name: memory at 92 % of the limit
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="api-gateway",pod="iam-gateway-abc12-a",container="iam-gateway"}'
+        values: '154350387x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamGatewaySaturation
+        exp_alerts:
+          - exp_labels: { severity: warning, service: iam-gateway, resource: memory }
+            exp_annotations:
+              summary: A pod of iam-gateway uses more than 90 % of its memory limit.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewaysaturation
+  - name: memory at 70 % of the limit
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="api-gateway",pod="iam-gateway-abc12-a",container="iam-gateway"}'
+        values: '117440512x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: IamGatewaySaturation
+        exp_alerts: []
+  - name: p95 at 85 % of the budget
+    interval: 1m
+    input_series:
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="0.0025"}'
+        values: '0+83x40'
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="0.005"}'
+        values: '0+100x40'
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="0.01"}'
+        values: '0+100x40'
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="+Inf"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamGatewaySaturation
+        exp_alerts:
+          - exp_labels: { severity: warning, service: iam-gateway, resource: latency }
+            exp_annotations:
+              summary: The p95 residence time of iam-gateway is above 80 % of its budget.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewaysaturation
+      - eval_time: 20m
+        alertname: IamGatewayLatencyOverBudget
+        exp_alerts: []
+  - name: p95 at 70 % of the budget
+    interval: 1m
+    input_series:
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="0.0025"}'
+        values: '0+92x40'
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="0.005"}'
+        values: '0+100x40'
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="0.01"}'
+        values: '0+100x40'
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="+Inf"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: IamGatewaySaturation
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: IamGatewayLatencyOverBudget
+        exp_alerts: []
+  - name: p95 above the budget
+    interval: 1m
+    input_series:
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="0.0025"}'
+        values: '0+50x40'
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="0.005"}'
+        values: '0+80x40'
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="0.01"}'
+        values: '0+100x40'
+      - series: 'gateway_residence_seconds_bucket{namespace="api-gateway",job="iam-gateway",pod="a",le="+Inf"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamGatewayLatencyOverBudget
+        exp_alerts:
+          - exp_labels: { severity: critical, service: iam-gateway }
+            exp_annotations:
+              summary: The p95 residence time of iam-gateway is above its budget.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewaylatencyoverbudget
+  - name: one pod is stale for two minutes
+    interval: 1m
+    input_series:
+      - series: 'policy_fresh{namespace="api-gateway",job="iam-gateway",pod="a",reason="fresh"}'
+        values: '1x20'
+      - series: 'policy_fresh{namespace="api-gateway",job="iam-gateway",pod="b",reason="head"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: IamPolicyStateStale
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: IamPolicyStateStale
+        exp_alerts:
+          - exp_labels: { severity: critical, service: iam-gateway, source: freshness, pod: b }
+            exp_annotations:
+              summary: A pod of iam-gateway has a stale policy state and refuses requests.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iampolicystatestale
+  - name: every pod is fresh
+    interval: 1m
+    input_series:
+      - series: 'policy_fresh{namespace="api-gateway",job="iam-gateway",pod="a",reason="fresh"}'
+        values: '1x20'
+      - series: 'policy_proof_age_seconds{namespace="api-gateway",job="iam-gateway",pod="a"}'
+        values: '2x20'
+      - series: 'outbox_oldest_unpublished_seconds{namespace="api-gateway",job="iam-control",pod="a"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: IamPolicyStateStale
+        exp_alerts: []
+  - name: a freshness proof is older than 80 % of the bound
+    interval: 1m
+    input_series:
+      - series: 'policy_proof_age_seconds{namespace="api-gateway",job="iam-gateway",pod="a"}'
+        values: '13x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IamPolicyStateStale
+        exp_alerts:
+          - exp_labels: { severity: critical, service: iam-gateway, source: proof-age, pod: a }
+            exp_annotations:
+              summary: The freshness proof of a pod of iam-gateway is older than 80 % of FRESHNESS_HARD_BOUND.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iampolicystatestale
+  - name: an outbox row waits longer than the threshold
+    interval: 1m
+    input_series:
+      - series: 'outbox_oldest_unpublished_seconds{namespace="api-gateway",job="iam-control",pod="a"}'
+        values: '31x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IamPolicyStateStale
+        exp_alerts:
+          - exp_labels: { severity: critical, service: iam-control, source: outbox }
+            exp_annotations:
+              summary: A policy change has waited more than 30 seconds to be published.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iampolicystatestale
+  - name: the audit lane is closed and drops records
+    interval: 1m
+    input_series:
+      - series: 'access_log_dropped_total{namespace="api-gateway",job="iam-gateway",pod="a",lane="audit",class="audit"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: IamAuditLaneClosed
+        exp_alerts:
+          - exp_labels: { severity: critical, service: iam-gateway, pod: a }
+            exp_annotations:
+              summary: iam-gateway cannot store audit records and refuses the requests that need one.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamauditlaneclosed
+  - name: audit records wait for the next flush under steady traffic and none is dropped
+    interval: 1m
+    input_series:
+      - series: 'access_log_audit_pending{namespace="api-gateway",job="iam-gateway",pod="a"}'
+        values: '3x20'
+      - series: 'access_log_dropped_total{namespace="api-gateway",job="iam-gateway",pod="a",lane="audit",class="audit"}'
+        values: '0x20'
+      - series: 'access_log_dropped_total{namespace="api-gateway",job="iam-gateway",pod="a",lane="ordinary",class="allow"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: IamAuditLaneClosed
+        exp_alerts: []
+  - name: revocations take more than one second
+    interval: 1m
+    input_series:
+      - series: 'revocation_propagation_seconds_bucket{namespace="api-gateway",job="iam-control",status="complete",le="1"}'
+        values: '0+50x40'
+      - series: 'revocation_propagation_seconds_bucket{namespace="api-gateway",job="iam-control",status="complete",le="2.5"}'
+        values: '0+100x40'
+      - series: 'revocation_propagation_seconds_bucket{namespace="api-gateway",job="iam-control",status="complete",le="+Inf"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamRevocationSlow
+        exp_alerts:
+          - exp_labels: { severity: critical, service: iam-control }
+            exp_annotations:
+              summary: The p99 time until a revocation reaches every gateway is above 1 second.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamrevocationslow
+  - name: revocations take less than one second
+    interval: 1m
+    input_series:
+      - series: 'revocation_propagation_seconds_bucket{namespace="api-gateway",job="iam-control",status="complete",le="1"}'
+        values: '0+100x40'
+      - series: 'revocation_propagation_seconds_bucket{namespace="api-gateway",job="iam-control",status="complete",le="2.5"}'
+        values: '0+100x40'
+      - series: 'revocation_propagation_seconds_bucket{namespace="api-gateway",job="iam-control",status="complete",le="+Inf"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamRevocationSlow
+        exp_alerts: []
+  - name: the rate limit store does not answer
+    interval: 1m
+    input_series:
+      - series: 'rate_limit_store_degraded{namespace="api-gateway",job="iam-gateway",pod="a",reason="timeout"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamRateLimitStoreDegraded
+        exp_alerts:
+          - exp_labels: { severity: warning, service: iam-gateway }
+            exp_annotations:
+              summary: iam-gateway limits requests per pod, because the shared store does not answer.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamratelimitstoredegraded
+  - name: the rate limit store answers
+    interval: 1m
+    input_series:
+      - series: 'rate_limit_store_degraded{namespace="api-gateway",job="iam-gateway",pod="a",reason="timeout"}'
+        values: '7x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamRateLimitStoreDegraded
+        exp_alerts: []
+  - name: a new certificate was refused
+    interval: 1m
+    input_series:
+      - series: 'tls_reload_failures_total{namespace="api-gateway",job="iam-gateway",pod="a"}'
+        values: '0x10 1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamCertificateReloadFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, service: iam-gateway }
+            exp_annotations:
+              summary: iam-gateway refused a new certificate and still serves the old one, which will expire.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamcertificatereloadfailed
+  - name: no certificate was refused since the start
+    interval: 1m
+    input_series:
+      - series: 'tls_reload_failures_total{namespace="api-gateway",job="iam-gateway",pod="a"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamCertificateReloadFailed
+        exp_alerts: []
+  - name: the edge passes no readable client address on
+    interval: 1m
+    input_series:
+      - series: 'proxy_header_refused_total{namespace="api-gateway",job="iam-gateway",pod="a"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamClientAddressRefused
+        exp_alerts:
+          - exp_labels: { severity: warning, service: iam-gateway }
+            exp_annotations:
+              summary: iam-gateway cannot read the client address that the edge passes on.
+              runbook_url: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamclientaddressrefused
+  - name: the client addresses can be read
+    interval: 1m
+    input_series:
+      - series: 'proxy_header_refused_total{namespace="api-gateway",job="iam-gateway",pod="a"}'
+        values: '3x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IamClientAddressRefused
+        exp_alerts: []

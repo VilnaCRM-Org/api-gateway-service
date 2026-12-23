@@ -29,6 +29,7 @@ mod iam_role_permissions;
 mod iam_roles;
 mod iam_route_configurations;
 mod iam_routes;
+mod iam_service_accounts;
 mod iam_subgraphs;
 mod iam_supergraph;
 mod iam_trusted_documents;

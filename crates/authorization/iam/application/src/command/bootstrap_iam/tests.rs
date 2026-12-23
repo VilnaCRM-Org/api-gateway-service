@@ -14,7 +14,8 @@ use test_support::role::FakeRoleRepository;
 use test_support::unit_of_work::FakeIamUnitOfWork;
 use test_support::user_role::FakeUserRoleRepository;
 
-use super::{BootstrapIamCommand, BootstrapIamCommandHandler, PAGE, grants_of};
+use super::{BootstrapIamCommand, BootstrapIamCommandHandler, grants_of};
+use crate::command::system_role::PAGE;
 use crate::error::IamError;
 
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -40,6 +41,10 @@ fn command(subject: SubjectRef) -> BootstrapIamCommand {
 
 fn user() -> SubjectRef {
     SubjectRef::user(Uuid::parse(ADMIN).unwrap())
+}
+
+fn other_user() -> SubjectRef {
+    SubjectRef::user(Uuid::parse(OTHER).unwrap())
 }
 
 fn all_grants() -> PermissionGrantSet {
@@ -214,9 +219,28 @@ async fn an_active_global_assignment_refuses_the_bootstrap_and_changes_nothing()
         &unit_of_work,
     );
 
-    let error = handler.handle(command(user())).await.unwrap_err();
+    let error = handler.handle(command(other_user())).await.unwrap_err();
 
     assert!(matches!(error, IamError::Conflict), "{error:?}");
+    assert_eq!(unit_of_work.committed().len(), 0);
+}
+
+#[tokio::test]
+async fn a_repeat_for_an_administrator_that_exists_succeeds_and_changes_nothing() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let other = UserRoleParts {
+        subject: other_user(),
+        ..assignment(CHANGE, None)
+    };
+    let handler = handler(
+        FakeRoleRepository::holding(vec![stored_role(all_grants())]),
+        FakeUserRoleRepository::holding(vec![other, assignment(OTHER, None)]),
+        &unit_of_work,
+    );
+
+    handler.handle(command(user())).await.unwrap();
+    handler.handle(command(other_user())).await.unwrap();
+
     assert_eq!(unit_of_work.committed().len(), 0);
 }
 
@@ -353,7 +377,7 @@ async fn an_active_global_assignment_after_a_full_page_refuses_the_bootstrap() {
         &unit_of_work,
     );
 
-    let error = handler.handle(command(user())).await.unwrap_err();
+    let error = handler.handle(command(other_user())).await.unwrap_err();
 
     assert!(matches!(error, IamError::Conflict), "{error:?}");
     assert_eq!(unit_of_work.committed().len(), 0);

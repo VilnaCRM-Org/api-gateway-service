@@ -85,6 +85,8 @@ mod relay_upkeep;
 #[cfg(test)]
 mod serve;
 #[cfg(test)]
+mod service_account_routes;
+#[cfg(test)]
 mod singleton_tasks;
 #[cfg(test)]
 mod supergraph_composition;

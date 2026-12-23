@@ -1,0 +1,46 @@
+# Publishes the image and the chart of this service (docs/service-release.md).
+#
+# The build for both architectures, SBOM, provenance, signatures and the push by digest are the org
+# workflow `service-publish.yml` of bootstrap-infrastructure, pinned by a full commit SHA. No
+# workflow here writes deploy/chart/release.yaml or moves a deployment: the org workflows
+# `release-pr.yml` and `promote.yml` find a published commit by themselves.
+#
+# The repository variable API_GATEWAY_PUBLISH_ENABLED is the switch. Until it is `true` the job is
+# skipped, not failed. The version commit of release.yml carries `[skip ci]`, so it starts no run.
+name: Publish
+
+on:
+  push:
+    branches: [main]
+    # The release pull request of the org changes only this file. Building again from it would
+    # publish a new digest for every promotion.
+    paths-ignore: [deploy/chart/release.yaml]
+
+permissions:
+  contents: read
+
+# Never cancel a publish on main: a run that is cancelled after the push leaves an unsigned digest.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign and push
+    if: ${{ vars.API_GATEWAY_PUBLISH_ENABLED == 'true' }}
+    # A called workflow cannot exceed the permissions of its caller.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-publish.yml@39155cc08fe2907624a978597ceff3ed65ebf4a8 # v0.53.0
+    with:
+      context: .
+      dockerfile: Dockerfile
+      chart: deploy/chart
+    # Both exist only in the environment `publish`, which admits only `main` and which the job of the
+    # org workflow enters. Never create them as repository or organisation secrets: a workflow of any
+    # branch could read them. GitHub hands them to a called workflow only when the caller names them.
+    secrets:
+      COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+      COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}

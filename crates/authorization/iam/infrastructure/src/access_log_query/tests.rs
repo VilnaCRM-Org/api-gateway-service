@@ -14,13 +14,15 @@ use crate::access_log::stdout_sink::render_entry;
 
 /// A transport that answers the requests in order and keeps their URLs.
 #[derive(Debug)]
-struct ScriptedTransport {
+pub(super) struct ScriptedTransport {
     answers: Mutex<Vec<Result<LokiResponse, AccessLogQueryError>>>,
     urls: Mutex<Vec<String>>,
 }
 
 impl ScriptedTransport {
-    fn answering(mut answers: Vec<Result<LokiResponse, AccessLogQueryError>>) -> Arc<Self> {
+    pub(super) fn answering(
+        mut answers: Vec<Result<LokiResponse, AccessLogQueryError>>,
+    ) -> Arc<Self> {
         answers.reverse();
         Arc::new(Self {
             answers: Mutex::new(answers),
@@ -28,7 +30,7 @@ impl ScriptedTransport {
         })
     }
 
-    fn urls(&self) -> Vec<String> {
+    pub(super) fn urls(&self) -> Vec<String> {
         self.urls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -56,7 +58,7 @@ fn adapter(transport: &Arc<ScriptedTransport>) -> LokiAccessLogQuery {
     LokiAccessLogQuery::new(transport, "http://loki:3100", "iam-gateway", "test")
 }
 
-fn id(n: u64) -> Uuid {
+pub(super) fn id(n: u64) -> Uuid {
     Uuid::parse(&format!("0190f2a8-7b3c-7d4e-8f10-{n:012x}")).unwrap()
 }
 
@@ -86,6 +88,7 @@ fn record(n: u64) -> AccessRecord {
         project_id: None,
         policy_version: None,
         credential_digest_prefix: None,
+        client_address: None,
     }
 }
 
@@ -118,7 +121,7 @@ fn status(status: u16) -> LokiResponse {
     }
 }
 
-fn range() -> AccessLogRange {
+pub(super) fn range() -> AccessLogRange {
     let at = |seconds| {
         SystemTime::UNIX_EPOCH
             .checked_add(Duration::from_secs(seconds))
@@ -127,7 +130,7 @@ fn range() -> AccessLogRange {
     AccessLogRange::new(at(0), at(1_000), Duration::from_hours(1)).unwrap()
 }
 
-fn search(cursor: Option<AccessLogCursor>, limit: u32) -> AccessLogSearch {
+pub(super) fn search(cursor: Option<AccessLogCursor>, limit: u32) -> AccessLogSearch {
     AccessLogSearch {
         range: range(),
         filter: AccessLogFilter::default(),

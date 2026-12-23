@@ -18,9 +18,3 @@ Feature: Health Check Operations
     When GET request is sent to "/api/health"
     Then the response status code should be 500
     And the response body should contain "Database is not available"
-
-  Scenario: Checking the health when the queue service is unavailable
-    Given the message broker is not available
-    When GET request is sent to "/api/health"
-    Then the response status code should be 500
-    And the response body should contain "Message broker is not available"

@@ -1,0 +1,116 @@
+suite: Monitoring, grants and scaling
+templates:
+  - templates/all.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+tests:
+  - it: adds two ServiceMonitors and one PrometheusRule once the platform allows them
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { platformGrants.monitoring: true }
+    asserts:
+      - hasDocuments: { count: 24 }
+
+  - it: scrapes iam-gateway
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { platformGrants.monitoring: true }
+    documentSelector:
+      path: '$[?(@.kind == "ServiceMonitor")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: spec.endpoints, value: [{ port: probe, path: /metrics }] }
+      - equal:
+          path: spec.selector.matchLabels
+          value: { app.kubernetes.io/name: iam-gateway, app.kubernetes.io/instance: api-gateway }
+
+  - it: scrapes iam-control
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { platformGrants.monitoring: true }
+    documentSelector:
+      path: '$[?(@.kind == "ServiceMonitor")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal: { path: spec.endpoints, value: [{ port: http, path: /metrics }] }
+      - equal:
+          path: spec.selector.matchLabels
+          value: { app.kubernetes.io/name: iam-control, app.kubernetes.io/instance: api-gateway }
+
+  - it: alerts on missing replicas of both workloads in prod, with a severity and a runbook
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { platformGrants.monitoring: true }
+    documentSelector:
+      path: '$[?(@.kind == "PrometheusRule")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - lengthEqual: { path: 'spec.groups[0].rules', count: 14 }
+      - equal: { path: 'spec.groups[0].rules[0].alert', value: IamGatewayReplicasNotReady }
+      - equal: { path: 'spec.groups[0].rules[0].for', value: 5m }
+      - equal:
+          {
+            path: 'spec.groups[0].rules[0].labels',
+            value: { severity: critical, service: iam-control },
+          }
+      - equal:
+          {
+            path: 'spec.groups[0].rules[1].labels',
+            value: { severity: critical, service: iam-gateway },
+          }
+      - equal:
+          path: spec.groups[0].rules[1].annotations.runbook_url
+          value: https://github.com/VilnaCRM-Org/api-gateway-service/blob/main/docs/alerts.md#iamgatewayreplicasnotready
+
+  - it: does not alert on replicas where one is declared
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    set: { platformGrants.monitoring: true }
+    documentSelector:
+      path: '$[?(@.kind == "PrometheusRule")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - lengthEqual: { path: 'spec.groups[0].rules', count: 12 }
+      - notContains:
+          {
+            path: 'spec.groups[0].rules',
+            content: { alert: IamGatewayReplicasNotReady },
+            any: true,
+          }
+
+  - it: lets the gateway read EndpointSlices, and nothing else, once the platform allows it
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { platformGrants.endpointSlices: true }
+    documentSelector:
+      path: '$[?(@.kind == "Role")].metadata.name'
+      value: iam-gateway-endpointslices
+    asserts:
+      - equal:
+          path: rules
+          value:
+            [
+              {
+                apiGroups: [discovery.k8s.io],
+                resources: [endpointslices],
+                verbs: [get, list, watch],
+              },
+            ]
+
+  - it: adds one Role and one RoleBinding for that
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { platformGrants.endpointSlices: true }
+    asserts:
+      - hasDocuments: { count: 23 }
+
+  - it: scales the gateway from its replicas to a maximum that fits the budget
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { vilna-service.autoscaling.enabled: true, vilna-service.autoscaling.maxReplicas: 2 }
+    documentSelector:
+      path: '$[?(@.kind == "HorizontalPodAutoscaler")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: spec.minReplicas, value: 2 }
+      - equal: { path: spec.maxReplicas, value: 2 }

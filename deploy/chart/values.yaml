@@ -1,0 +1,168 @@
+# Values shared by both environments (docs/helm-chart.md). The keys below `vilna-service` belong to
+# the library chart and describe `iam-gateway`; `control` holds what `iam-control` has of its own.
+# A Secret is always named here and never written: its value comes from the cluster.
+
+# What the platform must allow before it can be rendered (docs/helm-chart.md, "Platform grants").
+platformGrants:
+  # ServiceMonitor and PrometheusRule.
+  monitoring: false
+  # Role and RoleBinding with which iam-gateway reads the EndpointSlices of its own namespace.
+  endpointSlices: false
+
+# One value for both workloads: the gateways refuse a policy state that is older than this.
+freshnessHardBound: 15s
+
+# Verified tokens that a pod of either workload remembers; about 400 bytes each.
+tokenMemoCapacity: 10000
+
+gateway:
+  # tokio workers. There is no CPU limit, so this is what bounds the CPU of one pod.
+  workerThreads: 2
+
+kafka:
+  # Certificate authority of the brokers, key `ca.crt`.
+  caSecret: iam-kafka-ca
+  # Declared for the platform, which creates them (docs/helm-chart.md, "Kafka"). The replication
+  # is in the values of the environment.
+  topics:
+    iam.policy.state.v1:
+      partitions: 1
+      config:
+        cleanup.policy: compact
+        message.timestamp.type: LogAppendTime
+        min.compaction.lag.ms: '3600000'
+        max.compaction.lag.ms: '86400000'
+        delete.retention.ms: '604800000'
+        max.message.bytes: '1048576'
+        segment.bytes: '67108864'
+        segment.ms: '3600000'
+        min.cleanable.dirty.ratio: '0.1'
+        unclean.leader.election.enable: 'false'
+    iam.events.v1:
+      partitions: 1
+      config:
+        cleanup.policy: delete
+        retention.ms: '604800000'
+  users:
+    iam-control:
+      acls:
+        - type: topic
+          name: iam.policy.state.v1
+          operations: [Write, Describe, DescribeConfigs, Read]
+        - { type: topic, name: iam.events.v1, operations: [Write, Describe, DescribeConfigs] }
+        - { type: transactionalId, name: iam-relay, operations: [Write, Describe] }
+        - { type: topic, name: user.events.v1, operations: [Read, Describe] }
+        - { type: group, name: iam-control-user-events, operations: [Read] }
+        - { type: cluster, operations: [IdempotentWrite, Describe, DescribeConfigs] }
+    iam-gateway:
+      acls:
+        - { type: topic, name: iam.policy.state.v1, operations: [Read, Describe, DescribeConfigs] }
+    iam-gateway-bootstrap:
+      acls:
+        - { type: topic, name: iam.policy.state.v1, operations: [Read, Describe, DescribeConfigs] }
+      quotas:
+        consumerByteRate: 33554432
+    # Proves that a user without rights is refused, so it must never get one.
+    iam-control-probe:
+      acls: []
+
+database:
+  port: 5432
+  name: gateway
+  # Certificate authority of PostgreSQL, key `ca.crt`; the connection is `sslmode=verify-full`.
+  caSecret: iam-database-ca
+  # The login of iam-control and of the bootstrap Job. It cannot change the schema.
+  runtime:
+    user: iam_runtime
+    secret: iam-control-database
+  # The login that owns the tables, for the migration Job only.
+  owner:
+    user: iam_owner
+    secret: iam-migrate-database
+
+accessLog:
+  store: loki
+
+# The header in which the edge passes the client address. Off until the owner of the edge has decided
+# how the address is passed on (docs/helm-chart.md, "Client address").
+clientAddress:
+  header: ''
+  trustedCidrs: []
+
+# Kubernetes service accounts that may call the management API. The bootstrap Job seeds the same
+# list, so an account is never admitted without its role.
+serviceAccounts:
+  enabled: false
+  audience: ''
+  principals: []
+
+# Argo CD PreSync hooks. Off until the project of this service may write Jobs.
+migrate:
+  enabled: false
+bootstrap:
+  enabled: false
+  adminUserId: ''
+  iamHost: ''
+
+alerts:
+  # Provisional, until the cluster is measured: the first bucket above the 3 ms of the test rig.
+  p95BudgetSeconds: 0.005
+  availability:
+    notReadyMinutes: 5
+    saturationMinutes: 10
+    cpuOfRequest: 0.8
+    memoryOfLimit: 0.9
+    p95OfBudget: 0.8
+    staleMinutes: 2
+    proofAgeOfBound: 0.8
+    outboxAgeSeconds: 30
+
+vilna-service:
+  name: iam-gateway
+  image:
+    # No digest here on purpose: a render without one fails, so an unreleased chart cannot run.
+    repository: ghcr.io/vilnacrm-org/api-gateway-service
+  # Decision (9091) and internal (9090) are added by this chart: they have Services of their own.
+  ports:
+    - { name: https, port: 443, containerPort: 8443, protocol: TCP }
+    - { name: probe, port: 9092, containerPort: 9092, protocol: TCP }
+  # The metrics are on the port `probe`, which the library cannot share with its own metrics port.
+  metrics:
+    enabled: false
+  probes:
+    startup: { path: /internal/startup, port: probe, periodSeconds: 3, failureThreshold: 100 }
+    readiness: { path: /internal/ready, port: probe, periodSeconds: 2, failureThreshold: 1 }
+    liveness: { path: /ping, port: probe, periodSeconds: 5, failureThreshold: 3 }
+  # `seconds` is DRAIN_PROPAGATION_DELAY and `drainSeconds` SHUTDOWN_GRACE_PERIOD of the gateway.
+  lifecycle:
+    preStop:
+      seconds: 45
+      exec:
+        command: [/app/service, drain]
+  drainSeconds: 20
+  terminationGracePeriodSeconds: 120
+  topologySpread:
+    whenUnsatisfiable: ScheduleAnyway
+  # Mounts the token with which the gateway reads EndpointSlices.
+  peerDiscovery:
+    enabled: true
+  egress:
+    classes: [kafka, observability, valkey]
+  canary:
+    trafficRouting:
+      enabled: true
+  analysis:
+    enabled: true
+    minRequestRate: 0.5
+  # The gateway answers `/` itself with a 404. Only a 5xx or a slow answer fails a canary.
+  syntheticLoad:
+    enabled: true
+    paths: [/]
+  httpRoute:
+    enabled: true
+    # No sectionName: the route attaches to each listener whose host it lists.
+    parentRefs:
+      - name: edge
+        namespace: edge
+    rules:
+      - port: https

@@ -1,0 +1,192 @@
+suite: Settings, Secrets and switches
+templates:
+  - templates/all.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+tests:
+  - it: connects iam-control to the read-write database of prod as the runtime login
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_URL
+            value: postgres://iam_runtime:$(DATABASE_PASSWORD)@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
+            valueFrom: { secretKeyRef: { name: iam-control-database, key: password } }
+      # Unset, so that LISTEN uses the same instance as DATABASE_URL.
+      - notContains:
+          {
+            path: 'spec.template.spec.containers[0].env',
+            content: { name: DATABASE_LISTEN_URL },
+            any: true,
+          }
+
+  - it: connects iam-control to the read-write database of test as the runtime login
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_URL
+            value: postgres://iam_runtime:$(DATABASE_PASSWORD)@pg-rw.databases-test.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
+            valueFrom: { secretKeyRef: { name: iam-control-database, key: password } }
+      # Unset, so that LISTEN uses the same instance as DATABASE_URL.
+      - notContains:
+          {
+            path: 'spec.template.spec.containers[0].env',
+            content: { name: DATABASE_LISTEN_URL },
+            any: true,
+          }
+
+  - it: takes the namespace of prod from the release and caps the log queries
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal: { path: data.IAM_NAMESPACE, value: api-gateway }
+      - equal: { path: data.GATEWAY_NAMESPACE, value: api-gateway }
+      - equal: { path: data.GATEWAY_FLEET_LABEL, value: app.kubernetes.io/name=iam-gateway }
+      - equal: { path: data.ACCESS_LOG_STORE, value: victorialogs }
+      - equal: { path: data.ACCESS_LOG_QUERY_MAX_RANGE, value: 72h }
+
+  - it: holds no AWS setting and no password in the settings of iam-gateway in prod
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - notExists: { path: data.AWS_REGION }
+      - notExists: { path: data.KAFKA_SASL_PASSWORD }
+      - notExists: { path: data.DATABASE_URL }
+      - notExists: { path: data.ACCESS_LOG_CURSOR_KEY }
+
+  - it: holds no AWS setting and no password in the settings of iam-control in prod
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      - notExists: { path: data.AWS_REGION }
+      - notExists: { path: data.KAFKA_SASL_PASSWORD }
+      - notExists: { path: data.DATABASE_URL }
+      - notExists: { path: data.ACCESS_LOG_CURSOR_KEY }
+
+  - it: takes the namespace of test from the release and caps the log queries
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal: { path: data.IAM_NAMESPACE, value: api-gateway-test }
+      - equal: { path: data.GATEWAY_NAMESPACE, value: api-gateway-test }
+      - equal: { path: data.GATEWAY_FLEET_LABEL, value: app.kubernetes.io/name=iam-gateway }
+      - equal: { path: data.ACCESS_LOG_STORE, value: victorialogs }
+      - equal: { path: data.ACCESS_LOG_QUERY_MAX_RANGE, value: 48h }
+
+  - it: holds no AWS setting and no password in the settings of iam-gateway in test
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - notExists: { path: data.AWS_REGION }
+      - notExists: { path: data.KAFKA_SASL_PASSWORD }
+      - notExists: { path: data.DATABASE_URL }
+      - notExists: { path: data.ACCESS_LOG_CURSOR_KEY }
+
+  - it: holds no AWS setting and no password in the settings of iam-control in test
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      - notExists: { path: data.AWS_REGION }
+      - notExists: { path: data.KAFKA_SASL_PASSWORD }
+      - notExists: { path: data.DATABASE_URL }
+      - notExists: { path: data.ACCESS_LOG_CURSOR_KEY }
+
+  - it: trusts no client-address header by default
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - notExists: { path: data.GATEWAY_CLIENT_ADDRESS_HEADER }
+      - notExists: { path: data.GATEWAY_PROXY_TRUSTED_CIDRS }
+      - notExists: { path: data.GATEWAY_PROXY_PROTOCOL }
+
+  - it: trusts the client-address header only together with its senders
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set:
+      clientAddress: { header: CF-Connecting-IP, trustedCidrs: [10.42.0.0/16, 'fd00::/8'] }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: data.GATEWAY_CLIENT_ADDRESS_HEADER, value: CF-Connecting-IP }
+      - equal: { path: data.GATEWAY_PROXY_TRUSTED_CIDRS, value: '10.42.0.0/16,fd00::/8' }
+
+  - it: admits no service account by default
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      - notExists: { path: data.SERVICE_ACCOUNT_AUDIENCE }
+      - notExists: { path: data.SERVICE_ACCOUNT_ALLOWLIST }
+
+  - it: admits exactly the listed service accounts
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    set:
+      serviceAccounts:
+        enabled: true
+        audience: api-gateway
+        principals:
+          - { name: users, namespace: user-service, serviceAccount: routes, role: route-registrar }
+          - { name: drill, namespace: api-gateway-test, serviceAccount: drill, role: policy-drill }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal: { path: data.SERVICE_ACCOUNT_AUDIENCE, value: api-gateway }
+      - equal:
+          path: data.SERVICE_ACCOUNT_ALLOWLIST
+          value: users=system:serviceaccount:user-service:routes,drill=system:serviceaccount:api-gateway-test:drill
+
+  - it: tells iam-gateway which store it pushes to, because the store decides the tenant
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: data.ACCESS_LOG_STORE, value: victorialogs }
+      - equal: { path: data.TOKEN_MEMO_CAPACITY, value: '50000' }
+      - notExists: { path: data.LOKI_TENANT_ID }

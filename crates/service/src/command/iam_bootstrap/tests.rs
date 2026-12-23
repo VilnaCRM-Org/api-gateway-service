@@ -1,10 +1,13 @@
 use std::io::{self, Write};
 
 use iam_application::IamError;
-use iam_domain::SubjectKind;
+use iam_domain::{ServiceAccountBinding, ServiceAccountTrust, SubjectKind};
 
-use super::{CreateError, Plan, failure_status, host_of, plan_of, report, run, subject_of};
-use crate::bootstrap::AdministratorError;
+use super::{
+    CreateError, Plan, PlanRefusal, failure_status, host_of, listed, plan_of, report, run,
+    subject_of,
+};
+use crate::bootstrap::{AdministratorError, Bootstrapped};
 use crate::cli::IamBootstrapArgs;
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
@@ -102,6 +105,14 @@ fn an_output_that_cannot_be_written_exits_with_1() {
     assert_eq!(stdout, b"");
 }
 
+/// The message of a plan that is refused with the exit status 2.
+fn refused(args: &IamBootstrapArgs) -> String {
+    match plan_of(args) {
+        Err(PlanRefusal::Options(message)) => message,
+        other => panic!("{other:?}"),
+    }
+}
+
 fn args(user: Option<&str>, host: Option<&str>, repair: bool) -> IamBootstrapArgs {
     IamBootstrapArgs {
         admin_user: user.map(str::to_owned),
@@ -144,14 +155,14 @@ fn a_subject_with_or_without_a_host_is_a_create_plan() {
 
 #[test]
 fn an_invalid_host_is_a_message_even_with_a_valid_subject() {
-    let message = plan_of(&args(Some(USER), Some("Nope!"), false)).unwrap_err();
+    let message = refused(&args(Some(USER), Some("Nope!"), false));
 
     assert!(message.starts_with("--iam-host: "), "{message}");
 }
 
 #[test]
 fn the_subject_is_checked_before_the_host() {
-    let message = plan_of(&args(None, Some("Nope!"), false)).unwrap_err();
+    let message = refused(&args(None, Some("Nope!"), false));
 
     assert_eq!(
         message,
@@ -165,18 +176,14 @@ fn repair_needs_a_host_and_takes_no_subject() {
 
     assert!(matches!(plan, Plan::Repair { .. }));
     assert_eq!(
-        plan_of(&args(None, None, true)).unwrap_err(),
+        refused(&args(None, None, true)),
         "--repair-routes requires --iam-host"
     );
     assert_eq!(
-        plan_of(&args(Some(USER), Some("iam.example.test"), true)).unwrap_err(),
+        refused(&args(Some(USER), Some("iam.example.test"), true)),
         "--repair-routes cannot be used with --admin-user or --admin-service"
     );
-    assert!(
-        plan_of(&args(None, Some("Nope!"), true))
-            .unwrap_err()
-            .starts_with("--iam-host: ")
-    );
+    assert!(refused(&args(None, Some("Nope!"), true)).starts_with("--iam-host: "));
 }
 
 #[test]
@@ -203,7 +210,7 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
     let host = host_of(Some("iam.example.test")).unwrap().unwrap();
     let render = |plan: &Plan| {
         let mut stdout = Vec::new();
-        report(plan, &mut stdout).unwrap();
+        report(plan, &[Bootstrapped::Now], &mut stdout).unwrap();
         String::from_utf8(stdout).unwrap()
     };
 
@@ -211,6 +218,7 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
         render(&Plan::Create {
             subject: subject.clone(),
             iam_host: Some(host.clone()),
+            principals: Vec::new(),
         }),
         format!(
             "bootstrapped user:{USER}\nseeded the IAM upstream and routes of iam.example.test\n"
@@ -220,6 +228,7 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
         render(&Plan::Create {
             subject,
             iam_host: None,
+            principals: Vec::new(),
         }),
         format!("bootstrapped user:{USER}\nno IAM routes seeded: --iam-host is absent\n")
     );
@@ -254,4 +263,144 @@ fn any_other_seed_failure_exits_with_1() {
 
     assert_eq!(status, std::process::ExitCode::from(1));
     assert!(String::from_utf8(stderr).unwrap().starts_with("error: "));
+}
+
+const USERS: &str = "users=system:serviceaccount:users:route-register";
+const DRILL: &str = "drill=system:serviceaccount:iam:policy-drill";
+
+fn declaring(principals: &[&str], roles: &[&str]) -> IamBootstrapArgs {
+    IamBootstrapArgs {
+        principals: principals.iter().map(|&text| text.to_owned()).collect(),
+        roles: roles.iter().map(|&text| text.to_owned()).collect(),
+        ..args(Some(USER), None, false)
+    }
+}
+
+/// The names and the roles of the declared principals.
+fn declared(args: &IamBootstrapArgs) -> Vec<String> {
+    match plan_of(args) {
+        Ok(Plan::Create { principals, .. }) => principals
+            .iter()
+            .map(|seed| format!("{} {}", seed.binding.principal(), seed.role.name()))
+            .collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_principal_is_a_route_registrar_unless_a_role_is_named() {
+    assert_eq!(
+        declared(&declaring(&[USERS, DRILL], &["drill=policy-drill"])),
+        ["users route-registrar", "drill policy-drill"]
+    );
+    assert_eq!(
+        declared(&declaring(&[USERS], &["users=route-registrar"])),
+        ["users route-registrar"]
+    );
+    assert_eq!(declared(&declaring(&[], &[])), Vec::<String>::new());
+}
+
+#[test]
+fn an_unknown_role_exits_with_1_before_any_connection() {
+    let (status, stdout, stderr) = run_with(declaring(&[USERS], &["users=iam-platform-admin"]));
+
+    assert_eq!(status, std::process::ExitCode::from(1));
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr,
+        "error: --role: \"iam-platform-admin\" is not one of route-registrar, policy-drill\n"
+    );
+}
+
+#[test]
+fn an_unusable_principal_or_role_option_is_refused() {
+    let message = |principals: &[&str], roles: &[&str]| refused(&declaring(principals, roles));
+
+    assert!(message(&["users"], &[]).starts_with("--principal: \"users\" is not of the form"));
+    assert_eq!(
+        message(&[USERS, USERS], &[]),
+        "--principal: \"users\" is named twice"
+    );
+    assert_eq!(
+        message(&["anonymous=system:serviceaccount:a:b"], &[]),
+        "--principal: the service name anonymous cannot be a route registrar"
+    );
+    assert_eq!(
+        message(&[USERS], &["users"]),
+        "--role: \"users\" is not of the form <name>=<role>"
+    );
+    assert_eq!(
+        message(&[USERS], &["Users=policy-drill"]),
+        "--role: \"Users\" is not a service name"
+    );
+    assert_eq!(
+        message(&[USERS], &["users=policy-drill", "users=route-registrar"]),
+        "--role: users is named twice"
+    );
+    assert_eq!(
+        message(&[USERS], &["drill=policy-drill"]),
+        "--role: drill is no --principal"
+    );
+}
+
+#[test]
+fn a_repair_takes_no_principal_and_no_role() {
+    for (principals, roles) in [(&[USERS][..], &[][..]), (&[], &["users=policy-drill"])] {
+        let args = IamBootstrapArgs {
+            admin_user: None,
+            iam_host: Some("iam.example.test".to_owned()),
+            repair_routes: true,
+            ..declaring(principals, roles)
+        };
+
+        assert_eq!(
+            refused(&args),
+            "--repair-routes cannot be used with --principal or --role"
+        );
+    }
+}
+
+#[test]
+fn a_principal_must_be_the_one_of_the_allow_list_when_there_is_one() {
+    let plan = plan_of(&declaring(&[USERS], &[])).unwrap();
+    let trust = |entry: &str| {
+        let binding = ServiceAccountBinding::parse(entry).unwrap();
+        ServiceAccountTrust::new("iam-control".to_owned(), vec![binding]).unwrap()
+    };
+    let repair = plan_of(&args(None, Some("iam.example.test"), true)).unwrap();
+
+    assert_eq!(listed(&plan, None), Ok(()));
+    assert_eq!(listed(&plan, Some(&trust(USERS))), Ok(()));
+    assert_eq!(listed(&repair, Some(&trust(DRILL))), Ok(()));
+    for other in [DRILL, "notes=system:serviceaccount:users:route-register"] {
+        assert_eq!(
+            listed(&plan, Some(&trust(other))),
+            Err(PlanRefusal::Options(format!(
+                "--principal: SERVICE_ACCOUNT_ALLOWLIST does not hold {USERS}"
+            )))
+        );
+    }
+}
+
+#[test]
+fn the_report_names_what_was_there_already() {
+    let plan = plan_of(&declaring(&[USERS, DRILL], &["drill=policy-drill"])).unwrap();
+    let outcomes = [
+        Bootstrapped::Before,
+        Bootstrapped::Now,
+        Bootstrapped::Before,
+    ];
+    let mut stdout = Vec::new();
+
+    report(&plan, &outcomes, &mut stdout).unwrap();
+
+    assert_eq!(
+        String::from_utf8(stdout).unwrap(),
+        format!(
+            "already bootstrapped user:{USER}\n\
+             bootstrapped service:users as route-registrar\n\
+             already bootstrapped service:drill as policy-drill\n\
+             no IAM routes seeded: --iam-host is absent\n"
+        )
+    );
 }

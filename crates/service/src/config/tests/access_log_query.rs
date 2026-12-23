@@ -6,7 +6,9 @@ use std::time::Duration;
 use rstest::rstest;
 
 use super::{problems, some, valid, variables};
-use crate::config::{AppEnv, Config, DEFAULT_LOKI_QUERY_URL, DEFAULT_MAX_RANGE, DEFAULT_TIMEOUT};
+use crate::config::{
+    AccessLogStore, AppEnv, Config, DEFAULT_LOKI_QUERY_URL, DEFAULT_MAX_RANGE, DEFAULT_TIMEOUT,
+};
 
 #[test]
 fn the_values_that_are_set_are_taken_as_given() {
@@ -150,4 +152,56 @@ fn a_cursor_key_of_the_wrong_length_names_its_variable(#[case] raw: &str) {
     args.access_log_query.cursor_key = some(raw);
 
     assert_eq!(variables(args), ["ACCESS_LOG_CURSOR_KEY"]);
+}
+
+#[rstest]
+#[case::by_default(None, None, AccessLogStore::Loki, "iam")]
+#[case::loki(Some("loki"), Some("tenant-7"), AccessLogStore::Loki, "tenant-7")]
+#[case::victoria_logs(Some("victorialogs"), None, AccessLogStore::VictoriaLogs, "0")]
+#[case::an_account(Some("victorialogs"), Some("7"), AccessLogStore::VictoriaLogs, "7")]
+#[case::a_project(Some("victorialogs"), Some("7:3"), AccessLogStore::VictoriaLogs, "7:3")]
+fn the_store_decides_which_tenants_it_takes(
+    #[case] store: Option<&str>,
+    #[case] tenant: Option<&str>,
+    #[case] expected: AccessLogStore,
+    #[case] expected_tenant: &str,
+) {
+    let mut args = valid();
+    args.access_log_query.store = store.map(str::to_owned);
+    args.access_log_query.loki_tenant_id = tenant.map(str::to_owned);
+
+    let settings = Config::from_args(args).unwrap().access_log_query;
+
+    assert_eq!(settings.store, expected);
+    assert_eq!(settings.tenant_id, expected_tenant);
+}
+
+#[rstest]
+#[case("iam")]
+#[case("")]
+#[case("7:")]
+#[case("7:x")]
+#[case("1:2:3")]
+#[case("4294967296")]
+#[case("+7")]
+fn victoria_logs_takes_no_tenant_that_is_not_a_number(#[case] tenant: &str) {
+    let mut args = valid();
+    args.access_log_query.store = some("victorialogs");
+    args.access_log_query.loki_tenant_id = some(tenant);
+
+    assert_eq!(variables(args), ["LOKI_TENANT_ID"]);
+}
+
+#[test]
+fn a_store_that_does_not_exist_is_a_problem() {
+    let mut args = valid();
+    args.access_log_query.store = some("elasticsearch");
+
+    assert_eq!(
+        problems(args),
+        [(
+            "ACCESS_LOG_STORE",
+            "must be loki or victorialogs".to_owned()
+        )]
+    );
 }

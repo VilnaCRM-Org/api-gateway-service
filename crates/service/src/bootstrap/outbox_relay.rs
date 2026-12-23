@@ -8,13 +8,13 @@ use iam_application::{OutboxRelay, OutboxRelayPorts, OutboxRelaySettings, TopicV
 use iam_domain::{RepositoryError, SingletonLeadership};
 use iam_infrastructure::{
     KrafkaPolicyLogProducer, KrafkaTopicInspector, PgLeaseLeadership, PgOutboxListener,
-    PgOutboxStore, RelayMode,
+    PgOutboxStore, RelayMode, SessionGuard,
 };
 use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
 use tokio::sync::{Notify, watch};
 
 use super::anti_entropy::AntiEntropyAdapters;
-use crate::config::Config;
+use crate::config::{AppEnv, Config};
 
 /// How long the listener waits before it opens its connection again.
 pub(super) const RECONNECT_DELAY: Duration = Duration::from_secs(1);
@@ -66,13 +66,27 @@ impl OutboxRelayAdapters {
                 inspector: Arc::new(KrafkaTopicInspector::new(&config.kafka)),
             },
             settings: OutboxRelaySettings::default(),
-            leadership: Arc::new(PgLeaseLeadership::new(pool.clone(), OutboxRelay::LEASE_KEY)),
+            leadership: Arc::new(PgLeaseLeadership::new(
+                pool.clone(),
+                OutboxRelay::LEASE_KEY,
+                session_guard(config),
+            )),
             verdict: Arc::new(TopicVerdict::default()),
             listen_pool: connect_lazy(&listen)?,
             wake: Arc::new(Notify::new()),
             leading: Arc::new(watch::channel(false).0),
             anti_entropy: Some(AntiEntropyAdapters::connect(config, pool)),
         })
+    }
+}
+
+/// The guard of the session that holds the relay lease: production leads only on a session that
+/// `POD_IP` shows to be direct (Story 16.8).
+fn session_guard(config: &Config) -> SessionGuard {
+    if config.app_env == AppEnv::Prod {
+        SessionGuard::strict(config.relay.pod_ip)
+    } else {
+        SessionGuard::lenient(config.relay.pod_ip)
     }
 }
 

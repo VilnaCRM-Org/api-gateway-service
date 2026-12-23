@@ -43,6 +43,7 @@ fn record(counter: u32, seconds: u64) -> AccessRecord {
         project_id: None,
         policy_version: Some(42),
         credential_digest_prefix: None,
+        client_address: None,
     }
 }
 

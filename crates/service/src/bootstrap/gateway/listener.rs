@@ -31,11 +31,14 @@ use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
-use super::edge::{Edge, EdgeLimits, proxy};
+use super::edge::{Edge, EdgeLimits};
 use crate::config::TlsFiles;
 
 /// How often the certificate files are compared with the pair in force.
 pub const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The metric of the certificate pairs that were not taken into use (Story 16.6).
+pub const RELOAD_FAILURES_METRIC: &str = "tls_reload_failures_total";
 
 /// How long a client may take to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -76,8 +79,9 @@ pub enum CertificateError {
     Key(#[from] rustls::Error),
 }
 
-/// The bytes of the certificate and key files, as they were read.
-#[derive(Clone, PartialEq, Eq)]
+/// The bytes of the certificate and key files, as they were read; none of them, as in the default,
+/// when a file could not be read.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct PemPair {
     cert: Vec<u8>,
     key: Vec<u8>,
@@ -195,14 +199,24 @@ enum Checked {
     Unchanged,
     Replaced(CertifiedKey, Arc<PemPair>),
     Rejected(CertificateError, Arc<PemPair>),
-    Unreadable(CertificateError),
+}
+
+/// What an unreadable file changes: nothing when `current` already is the unreadable pair, so the
+/// failure is logged and counted once and not at every look.
+fn unreadable(error: CertificateError, current: &PemPair) -> Checked {
+    let nothing = PemPair::default();
+    if nothing == *current {
+        Checked::Unchanged
+    } else {
+        Checked::Rejected(error, Arc::new(nothing))
+    }
 }
 
 fn check(files: &TlsFiles, current: &PemPair) -> Checked {
     let pair = match read_pair(files) {
         Ok(pair) if pair == *current => return Checked::Unchanged,
         Ok(pair) => Arc::new(pair),
-        Err(error) => return Checked::Unreadable(error),
+        Err(error) => return unreadable(error, current),
     };
     match parse_pair(&pair) {
         Ok(key) => Checked::Replaced(key, pair),
@@ -225,10 +239,6 @@ fn apply(
         Checked::Rejected(error, pair) => {
             log_rejected(&error);
             pair
-        }
-        Checked::Unreadable(error) => {
-            log_rejected(&error);
-            current
         }
     }
 }
@@ -268,8 +278,8 @@ async fn stopped(mut stopping: watch::Receiver<bool>) {
 /// Replaces the pair of the resolver when the files change, until the stop flag is set.
 ///
 /// The files are compared with `loaded` every `interval`. A pair that changed and parses becomes
-/// the pair of every later handshake; one that does not parse is logged and leaves the last valid
-/// pair in force.
+/// the pair of every later handshake; one that cannot be read or does not parse is logged and
+/// counted once and leaves the last valid pair in force.
 pub async fn watch_files(
     resolver: Arc<ReloadableCertificate>,
     files: TlsFiles,
@@ -390,13 +400,7 @@ async fn client_of(stream: &mut TcpStream, peer: SocketAddr, edge: &Edge) -> Opt
     if !edge.proxy_protocol() {
         return Some(peer);
     }
-    match proxy::read_header_within(stream, edge.limits().header_read_timeout).await {
-        Ok(client) => Some(client.unwrap_or(peer)),
-        Err(error) => {
-            log_proxy_refused(peer, &error);
-            None
-        }
-    }
+    edge.client_behind(stream, peer).await
 }
 
 async fn handshake(
@@ -460,11 +464,19 @@ fn log_reloaded() {
 }
 
 fn log_rejected(error: &CertificateError) {
-    tracing::error!(error = %error, "gateway certificate reload failed, the last valid pair stays in force");
+    tracing::error!(
+        metric = RELOAD_FAILURES_METRIC,
+        error = %error,
+        "gateway certificate reload failed, the last valid pair stays in force"
+    );
 }
 
 fn log_reload_failed(error: &tokio::task::JoinError) {
-    tracing::error!(error = %error, "gateway certificate reload task failed");
+    tracing::error!(
+        metric = RELOAD_FAILURES_METRIC,
+        error = %error,
+        "gateway certificate reload task failed"
+    );
 }
 
 fn log_no_delay(result: io::Result<()>) {
@@ -483,10 +495,6 @@ fn log_accept_failed(error: &io::Error) {
 
 fn log_handshake_failed(peer: SocketAddr, error: &io::Error) {
     tracing::debug!(%peer, error = %error, "TLS handshake failed");
-}
-
-fn log_proxy_refused(peer: SocketAddr, error: &proxy::ProxyHeaderError) {
-    tracing::debug!(%peer, error = %error, "connection without a valid Proxy Protocol header closed");
 }
 
 fn log_handshake_timed_out(peer: SocketAddr) {

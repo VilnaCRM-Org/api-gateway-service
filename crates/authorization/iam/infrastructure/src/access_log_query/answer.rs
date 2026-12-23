@@ -6,6 +6,7 @@
 //! decision of the gateway makes the whole answer unusable: a record that cannot be read is never
 //! dropped silently.
 
+use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
@@ -36,32 +37,33 @@ struct Stream {
 
 /// The JSON line of a decision, as `render_entry` writes it.
 #[derive(Debug, Deserialize)]
-struct Line {
-    kind: String,
-    decision_id: String,
-    occurred_at: u64,
-    method: String,
-    host: String,
-    route_id: Option<String>,
-    route_template: Option<String>,
-    status: u16,
-    upstream: Option<String>,
+pub(super) struct Line {
+    pub(super) kind: String,
+    pub(super) decision_id: String,
+    pub(super) occurred_at: u64,
+    pub(super) method: String,
+    pub(super) host: String,
+    pub(super) route_id: Option<String>,
+    pub(super) route_template: Option<String>,
+    pub(super) status: u16,
+    pub(super) upstream: Option<String>,
     /// Absent from the lines written before the bypass of the router recorded its subgraph.
     #[serde(default)]
-    subgraph: Option<String>,
-    latency_us: u64,
-    bytes_in: u64,
-    bytes_out: u64,
-    request_id: Option<String>,
-    subject_id: Option<String>,
-    subject_kind: Option<String>,
-    decision: String,
-    reason: String,
-    permission_key: Option<String>,
-    denied: Vec<String>,
-    project_id: Option<String>,
-    policy_version: Option<i64>,
-    credential_digest_prefix: Option<String>,
+    pub(super) subgraph: Option<String>,
+    pub(super) latency_us: u64,
+    pub(super) bytes_in: u64,
+    pub(super) bytes_out: u64,
+    pub(super) request_id: Option<String>,
+    pub(super) subject_id: Option<String>,
+    pub(super) subject_kind: Option<String>,
+    pub(super) decision: String,
+    pub(super) reason: String,
+    pub(super) permission_key: Option<String>,
+    pub(super) denied: Vec<String>,
+    pub(super) project_id: Option<String>,
+    pub(super) policy_version: Option<i64>,
+    pub(super) credential_digest_prefix: Option<String>,
+    pub(super) client_address: Option<IpAddr>,
 }
 
 /// The entries of `body`, newest first; entries of equal timestamps keep the order of Loki.
@@ -106,7 +108,7 @@ fn entry_of(value: &[Value]) -> Result<AccessLogEntry, AccessLogQueryError> {
 }
 
 /// The record of a line; none when a value of it is not one that the gateway writes.
-fn record_of(line: Line) -> Option<AccessRecord> {
+pub(super) fn record_of(line: Line) -> Option<AccessRecord> {
     Some(AccessRecord {
         decision_id: Uuid::parse(&line.decision_id).ok()?,
         occurred_at: SystemTime::UNIX_EPOCH.checked_add(Duration::from_micros(line.occurred_at))?,
@@ -140,6 +142,7 @@ fn record_of(line: Line) -> Option<AccessRecord> {
             .ok()?,
         policy_version: line.policy_version,
         credential_digest_prefix: line.credential_digest_prefix,
+        client_address: line.client_address,
     })
 }
 

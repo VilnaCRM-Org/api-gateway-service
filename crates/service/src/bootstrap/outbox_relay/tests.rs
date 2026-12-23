@@ -10,7 +10,11 @@ use test_support::singleton_leadership::FakeSingletonLeadership;
 use test_support::topic_inspector::FakeTopicInspector;
 use tokio::sync::{Notify, watch};
 
-use super::{OutboxRelayAdapters, RECONNECT_DELAY, forward_notifications, pause};
+use super::{
+    OutboxRelayAdapters, RECONNECT_DELAY, SessionGuard, forward_notifications, pause, session_guard,
+};
+use crate::config::tests::valid;
+use crate::config::{AppEnv, Config};
 
 /// A pool that points at a database that does not exist, so every connection attempt fails.
 fn unreachable_pool() -> PgPool {
@@ -87,4 +91,21 @@ async fn a_pause_ends_early_when_the_service_stops() {
     pause(&mut stopping).await;
 
     assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[test]
+fn only_production_needs_a_session_it_can_check() {
+    let mut config = Config::from_args(valid()).unwrap();
+    config.relay.pod_ip = Some("10.42.0.5".parse().unwrap());
+
+    config.app_env = AppEnv::Prod;
+    assert_eq!(
+        session_guard(&config),
+        SessionGuard::strict(config.relay.pod_ip)
+    );
+    config.app_env = AppEnv::Test;
+    assert_eq!(
+        session_guard(&config),
+        SessionGuard::lenient(config.relay.pod_ip)
+    );
 }

@@ -97,7 +97,6 @@ impl Answer {
 fn config(app_env: &str) -> Config {
     let mut args = ServeArgs {
         app_env: Some(app_env.to_owned()),
-        aws_region: Some("us-east-1".to_owned()),
         ..ServeArgs::default()
     };
     args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned());
@@ -116,7 +115,7 @@ fn healthy_probes() -> Vec<Arc<dyn HealthProbe>> {
     vec![
         Arc::new(StubProbe::healthy(Dependency::Database)),
         Arc::new(StubProbe::healthy(Dependency::Cache)),
-        Arc::new(StubProbe::healthy(Dependency::MessageBroker)),
+        Arc::new(StubProbe::healthy(Dependency::Kafka)),
     ]
 }
 
@@ -137,6 +136,7 @@ fn adapters() -> Adapters {
         access_log_query: Arc::new(FakeAccessLogQuery::new()),
         rejected_attempts: Arc::new(BufferedRejectedAttemptLog::new()),
         startup_lock: Arc::new(FakeStartupLock::new()),
+        iam_namespace: None,
         singleton_leadership: Arc::new(FakeSingletonLeadership::leading()),
         maintenance_store: Arc::new(FakeMaintenanceStore::new()),
         expired_revocations: Arc::new(FakeExpiredRevocationStore::new()),
@@ -150,6 +150,7 @@ fn adapters() -> Adapters {
         routes: Arc::new(FakeRouteRepository::new()),
         rate_policies: Arc::new(FakeRatePolicyRepository::new()),
         trusted_documents: Arc::new(FakeTrustedDocumentRepository::new()),
+        service_accounts: None,
         propagation: None,
         user_events: None,
         unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
@@ -384,11 +385,7 @@ async fn with_probe_keeps_the_order_and_the_other_probes() {
         .collect();
     assert_eq!(
         dependencies,
-        [
-            Dependency::Database,
-            Dependency::Cache,
-            Dependency::MessageBroker
-        ]
+        [Dependency::Database, Dependency::Cache, Dependency::Kafka]
     );
     let outcomes: Vec<_> = {
         let mut outcomes = Vec::new();
@@ -567,7 +564,7 @@ fn config_with_own_key_file(name: &str) -> (Config, std::path::PathBuf) {
 
 #[tokio::test]
 async fn connect_wires_the_jwt_verifier_of_the_configured_key_file() {
-    let adapters = Adapters::connect(&config("test")).await.unwrap();
+    let adapters = Adapters::connect(&config("test")).unwrap();
 
     assert_eq!(verify(&adapters, " "), Err(TokenRejection::Missing));
     assert_eq!(verify(&adapters, "a.b.c"), Err(TokenRejection::Invalid));
@@ -575,7 +572,7 @@ async fn connect_wires_the_jwt_verifier_of_the_configured_key_file() {
 
 #[tokio::test]
 async fn connect_wires_the_outbox_relay_and_its_listener_without_opening_a_connection() {
-    let adapters = Adapters::connect(&config("test")).await.unwrap();
+    let adapters = Adapters::connect(&config("test")).unwrap();
 
     let relay = adapters.outbox_relay.unwrap();
 
@@ -604,7 +601,7 @@ async fn connect_refuses_a_key_file_that_no_longer_holds_a_key_set() {
     let (config, path) = config_with_own_key_file("emptied");
     std::fs::write(&path, "").unwrap();
 
-    let error = Adapters::connect(&config).await.unwrap_err();
+    let error = Adapters::connect(&config).unwrap_err();
 
     assert!(matches!(error, BootstrapError::KeyFile(_)), "{error:?}");
     assert_eq!(error.to_string(), "invalid JWT_PUBLIC_KEYS_FILE");
@@ -618,7 +615,7 @@ fn the_key_file_is_polled_every_five_seconds() {
 
 #[tokio::test]
 async fn connect_wires_a_token_repository_that_refuses_before_reading_the_revocation_state() {
-    let adapters = Adapters::connect(&config("test")).await.unwrap();
+    let adapters = Adapters::connect(&config("test")).unwrap();
 
     for (raw, rejection) in [
         (" ", TokenRejection::Missing),

@@ -25,6 +25,7 @@ use hyper::client::conn::{http1, http2};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use service::bootstrap::gateway::edge::{Edge, EdgeLimits, proxy};
 use service::bootstrap::gateway::shedding::{ConnectionSignals, serve_with_edge};
+use service::config::{ClientAddressSettings, TrustedPeers};
 use test_support::seed::TestRng;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -292,6 +293,126 @@ async fn a_client_that_sends_its_headers_too_slowly_is_closed_after_10_seconds()
 
     assert!(started.elapsed() >= Duration::from_secs(10));
     assert_eq!(rig.upstream.received().len(), 0);
+    rig.finish().await;
+}
+
+/// The header in which the edge of these tests names the client.
+const CLIENT_HEADER: &str = "x-edge-client-ip";
+
+/// An edge that reads the client address from [`CLIENT_HEADER`] of the peers inside `trusted`.
+fn behind(trusted: &str, limits: EdgeLimits) -> Edge {
+    Edge::new(limits, false, None).with_client_address(ClientAddressSettings {
+        header: Some(CLIENT_HEADER.parse().unwrap()),
+        trusted: TrustedPeers::parse(trusted).unwrap(),
+    })
+}
+
+/// The request of [`client`] with `address` in the header of the edge.
+fn client_at(id: &str, address: &str) -> Request<Empty<Bytes>> {
+    let mut request = client(id);
+    request
+        .headers_mut()
+        .insert(CLIENT_HEADER, address.parse().unwrap());
+    request
+}
+
+#[tokio::test]
+async fn a_trusted_edge_names_the_client_of_every_request_of_one_connection() {
+    let rig = start(behind("127.0.0.0/8", EdgeLimits::default())).await;
+    let (mut sender, _ended) = h2(rig.address).await;
+
+    for address in ["203.0.113.9", "2001:db8::7", "203.0.113.9, 10.0.0.1", ""] {
+        sender.ready().await.unwrap();
+        let response = sender.send_request(client_at("1", address)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{address:?}");
+        response.into_body().collect().await.unwrap();
+    }
+
+    let received = rig.upstream.received();
+    let forwarded: Vec<&str> = received
+        .iter()
+        .map(|headers| headers["x-forwarded-for"].to_str().unwrap())
+        .collect();
+    assert_eq!(
+        forwarded,
+        ["203.0.113.9", "2001:db8::7", "127.0.0.1", "127.0.0.1"]
+    );
+    assert!(
+        received
+            .iter()
+            .all(|headers| !headers.contains_key(CLIENT_HEADER))
+    );
+    drop(sender);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_client_address_from_an_untrusted_peer_is_ignored_and_never_reaches_the_upstream() {
+    let rig = start(behind("10.42.0.0/16", EdgeLimits::default())).await;
+    let (mut sender, _ended) = h1(rig.address).await;
+
+    sender.ready().await.unwrap();
+    let response = sender
+        .send_request(client_at("1", "203.0.113.9"))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let received = rig.upstream.received();
+    assert_eq!(received[0]["x-forwarded-for"], "127.0.0.1");
+    assert!(!received[0].contains_key(CLIENT_HEADER));
+    drop(sender);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_pooled_edge_may_hold_more_connections_than_a_client() {
+    let rig = start(behind("127.0.0.0/8", EdgeLimits::default())).await;
+    let mut held = Vec::new();
+
+    for _ in 0..70 {
+        let (mut sender, ended) = h1(rig.address).await;
+        sender.ready().await.unwrap();
+        let response = sender
+            .send_request(client_at("1", "203.0.113.9"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.into_body().collect().await.unwrap();
+        held.push((sender, ended));
+    }
+
+    assert_eq!(rig.upstream.received().len(), 70);
+    drop(held);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn one_client_of_the_edge_reaches_its_open_requests_and_the_other_is_served() {
+    let limits = EdgeLimits {
+        in_flight_per_ip: 1,
+        ..EdgeLimits::default()
+    };
+    let rig = start(behind("127.0.0.0/8", limits)).await;
+    let (mut sender, _ended) = h2(rig.address).await;
+    sender.ready().await.unwrap();
+    let blocked = tokio::spawn(sender.send_request(client_at("blocked", "203.0.113.9")));
+    timeout(LIMIT, rig.upstream.entered.notified())
+        .await
+        .unwrap();
+
+    let mut statuses = Vec::new();
+    for address in ["203.0.113.9", "203.0.113.10"] {
+        sender.ready().await.unwrap();
+        let response = sender.send_request(client_at("1", address)).await.unwrap();
+        statuses.push(response.status());
+    }
+    rig.upstream.release.notify_one();
+    let released = timeout(LIMIT, blocked).await.unwrap().unwrap().unwrap();
+
+    assert_eq!(statuses, [StatusCode::TOO_MANY_REQUESTS, StatusCode::OK]);
+    assert_eq!(released.status(), StatusCode::OK);
+    drop(sender);
     rig.finish().await;
 }
 

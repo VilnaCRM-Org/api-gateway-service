@@ -117,6 +117,9 @@ fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
         "credential_digest_prefix".to_owned(),
         json!(record.credential_digest_prefix),
     );
+    if let Some(client) = record.client_address {
+        fields.insert("client_address".to_owned(), json!(client));
+    }
     Value::Object(fields)
 }
 

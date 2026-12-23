@@ -54,7 +54,7 @@ curl http://localhost:8081/ping
 curl -i http://localhost:8081/api/health
 ```
 
-`/ping` answers `pong` (liveness). `/api/health` answers 204 when the database, the cache and the message broker respond, and a 500 problem document that lists every failing dependency otherwise.
+`/ping` answers `pong` (liveness). `/api/health` answers 204 when the database, the cache, Kafka and the access log store respond, and a 500 problem document that lists every failing dependency otherwise.
 
 | URL | Content |
 | --- | --- |
@@ -114,5 +114,6 @@ Two things carry the name.
 ## Next steps
 
 - Run every quality gate with `make ci`. The ordered list of gates is in the verification section of [`AGENTS.md`](../AGENTS.md#verification).
+- Run the gateway from its chart in a local cluster: [`local-kubernetes.md`](local-kubernetes.md).
 - Create your own service from the template: [`new-service.md`](new-service.md).
 - Look up a variable or a target: [`environment.md`](environment.md), [`make-targets.md`](make-targets.md).

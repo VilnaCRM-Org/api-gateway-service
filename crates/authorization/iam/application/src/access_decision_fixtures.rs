@@ -72,6 +72,7 @@ pub(crate) fn entry(n: u64, nanos: u64) -> AccessLogEntry {
             project_id: None,
             policy_version: Some(7),
             credential_digest_prefix: Some("deadbeef".to_owned()),
+            client_address: None,
         },
     }
 }

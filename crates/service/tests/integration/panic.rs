@@ -82,7 +82,6 @@ fn config() -> Config {
     let Command::Serve(mut args) = Cli::parse_from(["service", "serve"]).command else {
         panic!("`serve` arguments expected");
     };
-    args.aws_region = Some("us-east-1".to_owned());
     args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned());
     args.tokens.public_keys_file = Some(DEVELOPMENT_PUBLIC_KEYS_FILE.to_owned());
     Config::from_args(args).unwrap()
@@ -109,6 +108,7 @@ async fn a_panic_is_one_json_line_with_the_request_id_and_a_500_problem() {
         security_audit_log: Arc::new(FakeSecurityAuditLog::new()),
         access_log_query: Arc::new(FakeAccessLogQuery::new()),
         startup_lock: Arc::new(FakeStartupLock::new()),
+        iam_namespace: None,
         singleton_leadership: Arc::new(FakeSingletonLeadership::leading()),
         maintenance_store: Arc::new(FakeMaintenanceStore::new()),
         expired_revocations: Arc::new(FakeExpiredRevocationStore::new()),
@@ -122,6 +122,7 @@ async fn a_panic_is_one_json_line_with_the_request_id_and_a_500_problem() {
         routes: Arc::new(FakeRouteRepository::new()),
         rate_policies: Arc::new(FakeRatePolicyRepository::new()),
         trusted_documents: Arc::new(FakeTrustedDocumentRepository::new()),
+        service_accounts: None,
         propagation: None,
         user_events: None,
         unit_of_work: Arc::new(FakeIamUnitOfWork::new()),
@@ -197,4 +198,22 @@ async fn a_panic_is_one_json_line_with_the_request_id_and_a_500_problem() {
             .contains("stub probe panic"),
         "{captured}"
     );
+}
+
+#[test]
+fn an_entry_of_a_nested_span_carries_every_open_span_outermost_first() {
+    let output = Captured::default();
+    let sink = output.clone();
+    telemetry::init("info", move || sink.clone()).unwrap();
+
+    let request = tracing::info_span!("http.request", request_id = REQUEST_ID);
+    let call = request.in_scope(|| tracing::info_span!("call"));
+    call.in_scope(|| tracing::info!("answered"));
+
+    let text = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    let entry: Value = serde_json::from_str(text.trim()).unwrap();
+    assert_eq!(entry["span"]["name"], "call");
+    assert_eq!(entry["spans"][0]["name"], "http.request");
+    assert_eq!(entry["spans"][0]["request_id"], REQUEST_ID);
+    assert_eq!(entry["spans"][1]["name"], "call");
 }

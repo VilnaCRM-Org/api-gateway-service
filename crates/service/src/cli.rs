@@ -117,48 +117,6 @@ pub struct ServeArgs {
     /// Settings of the PostgreSQL pool.
     #[command(flatten)]
     pub database: DatabaseArgs,
-    /// AWS region of the message broker (required).
-    #[arg(long = "aws-region", env = "AWS_REGION", hide_env_values = true)]
-    pub aws_region: Option<String>,
-    /// `http://` or `https://` endpoint of SQS (default: the regional AWS endpoint).
-    #[arg(
-        long = "aws-endpoint-url-sqs",
-        env = "AWS_ENDPOINT_URL_SQS",
-        hide_env_values = true
-    )]
-    pub aws_endpoint_url_sqs: Option<String>,
-    /// Access key id; only validated as a pair with the secret, the AWS SDK reads it itself.
-    #[arg(long, env = "AWS_ACCESS_KEY_ID", hide_env_values = true, hide = true)]
-    pub aws_access_key_id: Option<String>,
-    /// Secret access key; only validated as a pair with the key id, the AWS SDK reads it itself.
-    #[arg(
-        long,
-        env = "AWS_SECRET_ACCESS_KEY",
-        hide_env_values = true,
-        hide = true
-    )]
-    pub aws_secret_access_key: Option<String>,
-    /// Timeout of establishing an SQS connection (default 500ms).
-    #[arg(
-        long = "sqs-connect-timeout",
-        env = "SQS_CONNECT_TIMEOUT",
-        hide_env_values = true
-    )]
-    pub sqs_connect_timeout: Option<String>,
-    /// Timeout of one SQS attempt and of the whole operation (default 2s).
-    #[arg(
-        long = "sqs-operation-timeout",
-        env = "SQS_OPERATION_TIMEOUT",
-        hide_env_values = true
-    )]
-    pub sqs_operation_timeout: Option<String>,
-    /// SQS attempts per operation, 1 to 5 (default 1).
-    #[arg(
-        long = "sqs-max-attempts",
-        env = "SQS_MAX_ATTEMPTS",
-        hide_env_values = true
-    )]
-    pub sqs_max_attempts: Option<String>,
     /// Timeout of one health probe (default 3s).
     #[arg(
         long = "health-probe-timeout",
@@ -190,6 +148,9 @@ pub struct ServeArgs {
     /// Settings of the offline validation of User service access tokens.
     #[command(flatten)]
     pub tokens: TokenArgs,
+    /// Settings of the `ServiceAccount` tokens the management API accepts.
+    #[command(flatten)]
+    pub service_accounts: ServiceAccountArgs,
     /// Settings of the control-plane Kafka connection.
     #[command(flatten)]
     pub kafka: KafkaArgs,
@@ -313,13 +274,21 @@ pub struct AccessLogQueryArgs {
         hide_env_values = true
     )]
     pub loki_query_url: Option<String>,
-    /// The tenant of the Loki requests, sent as `X-Scope-OrgID` (default `iam`).
+    /// The tenant of the Loki requests, sent as `X-Scope-OrgID` (default `iam`; with
+    /// `victorialogs` a number or `number:number`, default `0`).
     #[arg(
         long = "loki-tenant-id",
         env = "LOKI_TENANT_ID",
         hide_env_values = true
     )]
     pub loki_tenant_id: Option<String>,
+    /// The kind of the store at the Loki URLs, `loki` or `victorialogs` (default `loki`).
+    #[arg(
+        long = "access-log-store",
+        env = "ACCESS_LOG_STORE",
+        hide_env_values = true
+    )]
+    pub store: Option<String>,
     /// The longest time range of one access decision query, a positive duration of at most 7 days
     /// (default `24h`).
     #[arg(
@@ -432,6 +401,10 @@ pub struct RelayArgs {
         hide_env_values = true
     )]
     pub listen_url: Option<String>,
+    /// The address of the pod, from the downward API; the relay leads only on a database session
+    /// that comes from it (required for leadership with `APP_ENV=prod`).
+    #[arg(long = "pod-ip", env = "POD_IP", hide_env_values = true)]
+    pub pod_ip: Option<String>,
     /// `transaction.timeout.ms` of the transactional relay producer, from 1s to 10s (default
     /// 10s).
     #[arg(
@@ -539,6 +512,22 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_proxy_protocol: Option<String>,
+    /// The header in which a peer of `GATEWAY_PROXY_TRUSTED_CIDRS` names the client address of a
+    /// request (default none: the address is the one of the connection).
+    #[arg(
+        long = "gateway-client-address-header",
+        env = "GATEWAY_CLIENT_ADDRESS_HEADER",
+        hide_env_values = true
+    )]
+    pub gateway_client_address_header: Option<String>,
+    /// The comma-separated networks whose peers may name a client address, in the header or in a
+    /// Proxy Protocol header (default none).
+    #[arg(
+        long = "gateway-proxy-trusted-cidrs",
+        env = "GATEWAY_PROXY_TRUSTED_CIDRS",
+        hide_env_values = true
+    )]
+    pub gateway_proxy_trusted_cidrs: Option<String>,
     /// The comma-separated hosts on which the public listener serves the merged `OpenAPI`
     /// document itself (default none).
     #[arg(
@@ -949,8 +938,8 @@ pub struct KafkaArgs {
         hide_env_values = true
     )]
     pub retry_delay: Option<String>,
-    /// `enforce` or `relaxed`; `relaxed` only when `APP_ENV` is `dev` or `test` (default
-    /// `enforce`).
+    /// `enforce`, `single-broker` (replication factor 1, every other rule kept) or `relaxed`;
+    /// `relaxed` only when `APP_ENV` is `dev` or `test` (default `enforce`).
     #[arg(
         long = "kafka-config-gates",
         env = "KAFKA_CONFIG_GATES",
@@ -1026,6 +1015,29 @@ pub struct TokenArgs {
     pub service_token_max_lifetime: Option<String>,
 }
 
+/// Settings of the `ServiceAccount` tokens the management API accepts (Story 16.7).
+#[derive(Debug, Clone, Default, Args)]
+pub struct ServiceAccountArgs {
+    /// Audience a `ServiceAccount` token must be issued for, such as `iam-control`; set together
+    /// with the allow-list (default: none, no such token is accepted).
+    #[arg(
+        id = "service_account_audience",
+        long = "service-account-audience",
+        env = "SERVICE_ACCOUNT_AUDIENCE",
+        hide_env_values = true
+    )]
+    pub audience: Option<String>,
+    /// The accepted accounts, comma-separated `name=system:serviceaccount:namespace:account`
+    /// entries, where `name` is the service principal the account acts as (default: none).
+    #[arg(
+        id = "service_account_allowlist",
+        long = "service-account-allowlist",
+        env = "SERVICE_ACCOUNT_ALLOWLIST",
+        hide_env_values = true
+    )]
+    pub allowlist: Option<String>,
+}
+
 /// Settings of `migrate` and `migrate revert`.
 #[derive(Debug, Clone, Args)]
 pub struct MigrateArgs {
@@ -1066,6 +1078,13 @@ pub struct IamBootstrapArgs {
     /// administrator; `--iam-host` is required and the subject options are not accepted.
     #[arg(long = "repair-routes")]
     pub repair_routes: bool,
+    /// A service principal to seed, `name=system:serviceaccount:namespace:account`; repeatable.
+    /// It gets the role `route-registrar` unless `--role` names another one.
+    #[arg(long = "principal")]
+    pub principals: Vec<String>,
+    /// The role of a principal, `name=role` with `route-registrar` or `policy-drill`; repeatable.
+    #[arg(long = "role")]
+    pub roles: Vec<String>,
 }
 
 /// Arguments of `openapi-export` and `graphql-export`.

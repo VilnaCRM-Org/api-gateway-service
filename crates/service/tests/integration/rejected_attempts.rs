@@ -54,7 +54,7 @@ async fn wiring(pool: &PgPool, name: &str, key: &TestKey) -> Wiring {
         )
         .unwrap(),
     );
-    let mut adapters = Adapters::connect(&config).await.unwrap();
+    let mut adapters = Adapters::connect(&config).unwrap();
     adapters.tokens = token_repository(&config, verifier, &clock, pool);
     let ids: Arc<dyn UuidGenerator> = Arc::clone(&adapters.uuid_generator);
     let writer = RejectedAttemptWriter::new(

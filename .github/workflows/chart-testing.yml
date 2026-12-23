@@ -1,0 +1,106 @@
+# Lints, unit-tests and renders deploy/chart on every pull request, checks each render against the
+# admission rules of bootstrap-infrastructure and runs the tests of the alert rules
+# (docs/helm-chart.md). A second job checks the migrations that its PreSync hook runs.
+#
+# The library chart comes from GHCR, by version and by the digest recorded in
+# deploy/chart/vilna-service.digest. There is no fallback to a local copy and no skip, so this job
+# can never report a chart it did not test.
+name: Chart testing
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chart:
+    name: Service chart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # Same pins as bootstrap-infrastructure platform/versions.yaml.
+      HELM_VERSION: 3.22.1
+      HELM_SHA256: 896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+      HELM_UNITTEST_VERSION: 1.3.0
+      HELM_UNITTEST_SHA256: 086174ce86e866266a70d1144764a8eac7dc04b9825141df09df0900773b040a
+      COSIGN_VERSION: 3.1.6
+      COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The commit of `main` that published the library in deploy/chart/vilna-service.digest
+      # (v0.47.0). Move the two together.
+      - name: Check out the admission rules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: VilnaCRM-Org/bootstrap-infrastructure
+          ref: 00b52820a374c253bdd2f6f7be67a42ae9b40fd6
+          path: .bootstrap-infrastructure
+          sparse-checkout: scripts/platform_chart_admission.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Verify the signature of the library chart
+        run: |
+          set -euo pipefail
+          digest="$(cat deploy/chart/vilna-service.digest)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo "::error file=deploy/chart/vilna-service.digest::the digest of vilna-service is not recorded"
+            exit 1
+          }
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            --output "$RUNNER_TEMP/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $RUNNER_TEMP/cosign" | sha256sum --check --strict -
+          chmod 0755 "$RUNNER_TEMP/cosign"
+          "$RUNNER_TEMP/cosign" verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity https://github.com/VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/library-chart-publish.yml@refs/heads/main \
+            "ghcr.io/vilnacrm-org/charts/vilna-service@${digest}" > /dev/null
+
+      - name: Install the pinned helm and helm-unittest
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            --output "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm.tar.gz" | sha256sum --check --strict -
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            --output "$RUNNER_TEMP/unittest.tgz" \
+            "https://github.com/helm-unittest/helm-unittest/releases/download/v${HELM_UNITTEST_VERSION}/helm-unittest-linux-amd64-${HELM_UNITTEST_VERSION}.tgz"
+          echo "${HELM_UNITTEST_SHA256}  $RUNNER_TEMP/unittest.tgz" | sha256sum --check --strict -
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/helm-plugins/unittest"
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 linux-amd64/helm
+          tar -xzf "$RUNNER_TEMP/unittest.tgz" -C "$RUNNER_TEMP/helm-plugins/unittest"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "HELM_PLUGINS=$RUNNER_TEMP/helm-plugins" >> "$GITHUB_ENV"
+
+      # The script and not `make test-chart`: a workflow may name only the gates of `make ci`, and
+      # the chart targets are not among them yet (docs/service-release.md, "Open requests").
+      - name: Test the chart
+        env:
+          CHART_ADMISSION_CHECKER: .bootstrap-infrastructure/scripts/platform_chart_admission.py
+        run: scripts/ci/test-chart.sh
+
+  # Migrations run before the new version, while the old one still serves.
+  migrations:
+    name: Additive migrations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Refuse a migration that the running version could not survive
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: scripts/ci/check-additive-migrations.sh --base "$BASE_SHA"

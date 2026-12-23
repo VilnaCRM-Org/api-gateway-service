@@ -1,0 +1,149 @@
+# Helm chart
+
+`deploy/chart` runs this service on the platform clusters. It renders two workloads from one image:
+
+- `iam-gateway`, the data plane (`service gateway`), which the edge reaches;
+- `iam-control`, the control plane (`service serve`), which only the cluster reaches.
+
+Most objects come from the library chart `vilna-service` of bootstrap-infrastructure. The library renders one component per release, so this chart calls its templates twice. The values under `vilna-service` describe `iam-gateway`; `api-gateway.controlValues` in `deploy/chart/templates/_helpers.tpl` replaces the keys in which `iam-control` differs. Local templates then patch what the library has no key for: arguments, variables from Secrets, more ports, Secret volumes and `minReadySeconds`.
+
+| File | Holds |
+| --- | --- |
+| `deploy/chart/values.yaml` | What both environments share |
+| `deploy/chart/values-test.yaml` | `api.vilnacrmtest.com`, namespace `api-gateway-test`, one pod of each workload, one Kafka broker |
+| `deploy/chart/values-prod.yaml` | `api.vilnacrm.com`, namespace `api-gateway`, two pods of each workload, three Kafka brokers |
+| `deploy/chart/values.schema.json` | The rules of this chart on top of the schema of the library |
+| `deploy/chart/vilna-service.digest` | The digest that the library must have in the registry |
+
+The release record `release.yaml` next to them is the placeholder of a service that was never released. Only the release App of the organisation changes it ([service-release.md](service-release.md)). Without the image digest of a release the chart does not render.
+
+## What the chart does not render
+
+The manifests under `deploy/kubernetes/` stay until a maintainer retires them with their protected tests. They are not deployed by this chart, and these parts of them have no counterpart in it:
+
+| Part | Why |
+| --- | --- |
+| NetworkPolicy, Certificate, Secret, ClusterRole | The platform owns them; the admission rules refuse them in a service chart |
+| The federation router sidecar | It needs a second published image. Without it the federated route has no router ([operations.md](operations.md#the-federated-route-and-its-router-sidecar)) |
+| The Service of the mesh listener | Nothing calls it. The gateway still opens port 8444, with the same checks as the public port, until the listener is removed with its protected tests; the network policy must not admit it |
+| The gateway dashboard | The library has no dashboard template yet, and the admission rules know no dashboard kind |
+
+## Invariants
+
+The tests under `deploy/chart/tests/` hold the retained invariants of ADR 0028 with the values for one site:
+
+- two pods in prod and one in test, spread over nodes with `ScheduleAnyway`, no zone rule, no node pool, `READINESS_AZ_FLOOR=1`;
+- a CPU request without a limit, and a memory request equal to the limit;
+- `service drain` before the stop, and a grace period of at least 120 seconds that also covers the drain, the shutdown, 5 seconds of jitter and 30 seconds for the edge;
+- one container in each pod, not root, a read-only file system, no capability, the default seccomp profile, an image by digest;
+- Secrets mounted as directories, so that a renewed certificate reaches a running pod.
+
+`APP_ENV` is `prod` in both environments, because every other value switches checks of the service off.
+
+## Platform grants
+
+Some objects need a right that the tenancy of the platform does not give to this service yet. They are off, so that a sync does not fail:
+
+| Value | Renders | Without it |
+| --- | --- | --- |
+| `platformGrants.monitoring` | ServiceMonitor for both workloads, PrometheusRule | No metrics and no [alerts](alerts.md) |
+| `platformGrants.endpointSlices` | Role and RoleBinding of `iam-gateway` for the EndpointSlices of its own namespace | The gateway cannot find its peers |
+| `migrate.enabled` | The PreSync Job `iam-migrate` | Somebody runs `service migrate` before the sync |
+| `bootstrap.enabled` | The PreSync Job `iam-bootstrap`, after the migration | Somebody runs `service iam-bootstrap` |
+
+These rights are never part of the chart, because the admission rules refuse them. The platform has to bind them to the ServiceAccounts:
+
+- `iam-gateway`: `get`, `list` and `watch` on EndpointSlices in the namespace of every upstream;
+- `iam-control`: `get` and `list` on pods in its own namespace, for the Sync-Fence;
+- `iam-control`: `create` on `tokenreviews`, once `serviceAccounts.enabled` is on;
+- both: egress to the Kubernetes API.
+
+## Secrets
+
+The chart names Secrets and never writes one. They must exist in the namespace before the first sync:
+
+| Secret | Keys | Used by |
+| --- | --- | --- |
+| `iam-gateway-tls` | `tls.crt`, `tls.key` | gateway |
+| `iam-jwt-public-keys` | `jwt-public-keys.pem` | gateway, control, bootstrap |
+| `iam-kafka-ca` | `ca.crt` | gateway, control, bootstrap |
+| `iam-gateway`, `iam-gateway-bootstrap` | `password` | gateway |
+| `iam-valkey` | `url` | gateway |
+| `iam-control` | `password` | control, bootstrap |
+| `iam-control-probe` | `password` | control |
+| `iam-control-access-log` | `cursor-key` | control, bootstrap |
+| `iam-database-ca` | `ca.crt` | control, both Jobs |
+| `iam-control-database` | `password` | control, bootstrap |
+| `iam-migrate-database` | `password` | migration |
+
+The chart builds `DATABASE_URL` from the values and the password, so **a database password may hold only letters, digits, `-`, `_`, `.` and `~`**. Any other character would change the URL.
+
+## The first administrator
+
+The bootstrap Job accepts only the administrator that holds the platform role. When another user or service takes over, set `bootstrap` to them in the same change. Otherwise the Job fails and stops every later sync.
+
+## Access log
+
+Each cluster has a log store of its own under the same Service name, so test and prod do not share decisions although both run with `APP_ENV=prod`. Give each environment its own `LOKI_TENANT_ID` before two of them ever share one store.
+
+## Database
+
+`database.host` accepts only `pg-rw` in the namespace of the environment. The outbox relay holds a session for its lease, which a replica or a pooler cannot give it. For the same reason `iam-control` cannot get a second container. The migration uses the login that owns the tables, everything else the runtime login ([database roles](operations.md#database-roles)).
+
+## Kafka
+
+`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The settings equal those of `deploy/platform/strimzi/`, except for test, which has one broker.
+
+The schema ties the gate level to the replication. `enforce` needs three replicas with two in sync, and prod accepts nothing else. `single-broker` needs one of each and is for test. `relaxed` is refused.
+
+## Client address
+
+The gateway sees the address of the edge pod as its peer. `clientAddress.header` names the header with the real address, and `clientAddress.trustedCidrs` the networks from which it is believed.
+
+**Both are empty.** The owner of the edge has not decided how the address is passed on, and no backend may trust `CF-Connecting-IP` before that. Until then every per-address limit counts all clients of one edge pod together. The schema refuses a header without networks and a network that covers every address.
+
+## Service accounts
+
+`serviceAccounts.principals` lists the Kubernetes service accounts that may call the management API. Each has a name, a namespace, an account and one role, `route-registrar` or `policy-drill`. The list feeds the allow-list of `iam-control` and the arguments of the bootstrap Job, so the two cannot differ. It is off by default.
+
+## Rollout
+
+A new version of `iam-gateway` gets a share of the requests: 25 and 50 percent in prod, 50 percent in test. After each step an analysis compares its errors, latency and restarts with the running version. A synthetic load supplies the requests. It asks for `/`, which the gateway answers with a 404; only a 5xx or a slow answer fails a version.
+
+No route of the edge names `iam-control`, so nothing measures its requests. Its new version gets half of the pods for a minute, and a pod that does not become ready stops the rollout.
+
+## Capacity
+
+The sizes are provisional. They follow the memory measurements in [operations.md](operations.md#memory-and-the-allocator-story-22-of-23) and wait for a measurement in the cluster.
+
+| | Test | Prod |
+| --- | --- | --- |
+| `iam-gateway` | 1 pod, 100m, 128Mi | 2 pods, 150m, 160Mi |
+| `iam-control` | 1 pod, 50m, 96Mi | 2 pods, 50m, 96Mi |
+| Memory requests in total | 224Mi | 512Mi |
+| The most during a rollout | 512Mi | 992Mi |
+
+`capacity` holds the memory and the CPU that the namespace admits. The render fails when a rollout of both workloads, with the load, could request more. A canary of `iam-gateway` grows to the size of the running version, so its pods count twice. Pods that are still stopping are not counted. While one of them holds memory in prod, a new pod may have to wait for it.
+
+These sizes hold for a small policy. A gateway pod then needs about 37 MiB, up to 64 MiB for analysed GraphQL documents and about 400 bytes for each remembered token, so `tokenMemoCapacity` is lower than the default of the service. A policy with 1,000,000 users needs up to 1.62 GiB in each gateway pod ([gateway pod sizing](operations.md#gateway-pod-sizing)).
+
+There is no HorizontalPodAutoscaler. `vilna-service.autoscaling.enabled` adds one for `iam-gateway`, but in prod the memory leaves no room for a third pod. To scale by hand, raise `capacity.memoryRequestsMi` together with the quota of the namespace, then `vilna-service.replicas`, in one pull request.
+
+## Run the checks
+
+`make test-chart` runs what the pull request runs. It needs Docker, Python with PyYAML, Helm and the plugin helm-unittest, in the versions that `.github/workflows/chart-testing.yml` pins.
+
+| Target | Checks |
+| --- | --- |
+| `make chart-lint` | `helm lint --strict` |
+| `make chart-test` | The tests under `deploy/chart/tests/` |
+| `make chart-render` | Every render against the admission rules of the platform |
+| `make chart-rules-test` | One firing and one quiet case for each alert, and its heading in [alerts.md](alerts.md) |
+
+| Variable | Meaning |
+| --- | --- |
+| `VILNA_SERVICE_CHART_DIR` | Use this unpacked library and not the published one. Refused in CI |
+| `CHART_ADMISSION_CHECKER` | Path of `platform_chart_admission.py` in a checkout of bootstrap-infrastructure. Without it `chart-render` reports that the admission check was skipped; CI refuses that |
+| `CHART_OUTPUT_DIR` | Keep the renders here |
+
+To move to a new library version, change the version in `deploy/chart/Chart.yaml`, run `helm dependency update` in a copy of the chart, take over the new `deploy/chart/Chart.lock`, and record the digest of the registry in `deploy/chart/vilna-service.digest`.

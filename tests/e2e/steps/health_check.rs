@@ -15,11 +15,6 @@ fn database_is_not_available(world: &mut AppWorld) {
     world.fail(Dependency::Database);
 }
 
-#[given("the message broker is not available")]
-fn message_broker_is_not_available(world: &mut AppWorld) {
-    world.fail(Dependency::MessageBroker);
-}
-
 #[given("Kafka is not available")]
 fn kafka_is_not_available(world: &mut AppWorld) {
     world.fail(Dependency::Kafka);

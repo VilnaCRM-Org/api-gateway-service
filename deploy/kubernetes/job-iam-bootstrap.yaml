@@ -47,11 +47,6 @@ spec:
             # `iam-bootstrap` loads the whole service configuration (docs/environment.md), so the Job carries the
             # variables that `serve` requires. It writes to PostgreSQL only: the Kafka and Loki values are checked at
             # start-up and never dialled, which is why the Job's egress rule needs no rule for them.
-            - name: AWS_REGION
-              valueFrom:
-                configMapKeyRef:
-                  name: iam-fleet
-                  key: AWS_REGION
             - name: KAFKA_BOOTSTRAP_SERVERS
               valueFrom:
                 configMapKeyRef:

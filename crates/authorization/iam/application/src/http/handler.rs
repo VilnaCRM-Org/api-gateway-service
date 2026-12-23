@@ -35,7 +35,7 @@ pub(crate) async fn resolve_credential(
 ///
 /// # Errors
 ///
-/// A problem document: 500 when the revocation state cannot be read.
+/// A problem document: 503 when the revocation state cannot be read.
 #[utoipa::path(
     post,
     path = "/token-resolutions",
@@ -59,6 +59,7 @@ pub(crate) async fn resolve_credential(
         (status = 413, description = "Request body too large.", body = Problem, content_type = "application/problem+json"),
         (status = 415, description = "Unsupported media type.", body = Problem, content_type = "application/problem+json"),
         (status = 422, description = "Validation failed.", body = Problem, content_type = "application/problem+json"),
+        (status = 503, description = "The token cannot be checked now.", body = Problem, content_type = "application/problem+json"),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json"),
     )
 )]

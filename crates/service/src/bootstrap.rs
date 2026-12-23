@@ -12,7 +12,7 @@ use axum::http::header::InvalidHeaderValue;
 use health_check_application::HealthCheckState;
 use health_check_application::HealthService;
 use health_check_domain::HealthProbe;
-use health_check_infrastructure::{CacheProbe, PostgresProbe, SqsProbe};
+use health_check_infrastructure::{CacheProbe, PostgresProbe};
 use iam_application::MaintenanceSettings;
 use iam_application::PublishingUnitOfWork;
 use iam_application::VerifySecurityAuditChainQueryHandler;
@@ -122,6 +122,7 @@ use iam_domain::{RevocationRepository, RevocationView, TokenMemo, TokenRepositor
 use iam_infrastructure::BufferedRejectedAttemptLog;
 use iam_infrastructure::HmacCursorSeal;
 use iam_infrastructure::KrafkaTopicInspector;
+use iam_infrastructure::KubernetesSettings;
 use iam_infrastructure::MatchitRouteTableCompiler;
 use iam_infrastructure::PgGraphQlPermissionRepository;
 use iam_infrastructure::PgGraphQlSpecRepository;
@@ -157,7 +158,6 @@ use shared_infrastructure::bus::{
 use shared_infrastructure::cache::MokaCache;
 use shared_infrastructure::clock::SystemClock;
 use shared_infrastructure::id::UuidV7Generator;
-use shared_infrastructure::messaging::sqs_client;
 use shared_infrastructure::persistence::connect_lazy;
 use some_module_application::http::SomeModuleState;
 use some_module_application::{
@@ -177,12 +177,14 @@ use propagation::register_propagation_queries;
 pub use access_log_query::{HyperLokiQueryTransport, access_log_query};
 pub use access_log_store_probe::AccessLogStoreProbe;
 pub use administrator::{
-    AdministratorError, bootstrap_administrator, bootstrap_with_routes, repair_gateway_routes,
+    AdministratorError, Bootstrapped, PrincipalSeed, bootstrap_administrator,
+    bootstrap_with_routes, repair_gateway_routes, seed_principals,
 };
 pub use anti_entropy::AntiEntropyAdapters;
 pub use kafka_probe::KafkaProbe;
 pub use outbox_relay::{OutboxRelayAdapters, forward_notifications};
 pub use propagation::PropagationAdapters;
+pub use service_accounts::ServiceAccountAdapters;
 pub use tasks::{TaskMode, TaskStop, TaskSupervisor, singleton_set, start_tasks};
 pub use user_events::UserEventAdapters;
 
@@ -214,6 +216,8 @@ pub struct Adapters {
     pub rejected_attempts: Arc<dyn RejectedAttemptLog>,
     /// The cross-instance lock that serializes the startup registration of IAM's specifications.
     pub startup_lock: Arc<dyn StartupLock>,
+    /// `IAM_NAMESPACE`: where the seeded upstream of the management API points.
+    pub iam_namespace: Option<String>,
     /// Fences each batch of a singleton task to one replica with an advisory lock.
     pub singleton_leadership: Arc<dyn SingletonLeadership>,
     /// Finds and removes what the maintenance task keeps small, and anchors the audit chain.
@@ -272,6 +276,9 @@ pub struct Adapters {
     pub access_tokens: Arc<dyn AccessTokenVerifier>,
     /// Resolver of bearer credentials: memoized verification and the revocation check.
     pub tokens: Arc<dyn TokenRepository>,
+    /// What the management API needs to accept `ServiceAccount` tokens of the cluster; `None`
+    /// accepts none, as when `SERVICE_ACCOUNT_ALLOWLIST` is unset.
+    pub service_accounts: Option<ServiceAccountAdapters>,
     /// Writer and reader of session revocations, cut-offs and consumed User service events.
     pub revocations: Arc<dyn RevocationRepository>,
     /// The longest `MAX_TOKEN_LIFETIME` ever configured, which sizes how long revocation records
@@ -279,7 +286,7 @@ pub struct Adapters {
     pub token_lifetime_floor: Arc<dyn TokenLifetimeFloor>,
     /// The `MAX_TOKEN_LIFETIME` of this start, raised into the floor at startup.
     pub max_token_lifetime: Duration,
-    /// Health probes in the order database, cache, message broker, Kafka, access log store.
+    /// Health probes in the order database, cache, Kafka, access log store.
     pub probes: Vec<Arc<dyn HealthProbe>>,
     /// Bus the command handlers publish domain events to.
     pub event_bus: Arc<dyn EventBus>,
@@ -319,6 +326,9 @@ pub enum BootstrapError {
     /// The Kubernetes client that lists the gateway pods for Sync-Fence cannot be built.
     #[error("the gateway pods cannot be listed through the Kubernetes API")]
     PodDiscovery(#[from] iam_infrastructure::KubernetesSetupError),
+    /// The Kubernetes client that reviews `ServiceAccount` tokens cannot be built.
+    #[error("the ServiceAccount tokens cannot be reviewed through the Kubernetes API")]
+    ServiceAccounts(#[source] iam_infrastructure::KubernetesSetupError),
 }
 
 /// How often the key file of `JWT_PUBLIC_KEYS_FILE` is checked for a replacement.
@@ -326,7 +336,7 @@ pub const KEY_FILE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 impl Adapters {
     /// The production wiring: a lazy connection pool, an in-process cache behind the cache
-    /// probe, the SQS client and the in-process event bus.
+    /// probe and the in-process event bus.
     ///
     /// Nothing here touches the network; the first connection is made by the first request that
     /// needs it.
@@ -335,7 +345,7 @@ impl Adapters {
     ///
     /// Returns [`BootstrapError::Database`] when the database URL cannot be parsed and
     /// [`BootstrapError::KeyFile`] when the key file no longer holds a valid key set.
-    pub async fn connect(config: &Config) -> Result<Self, BootstrapError> {
+    pub fn connect(config: &Config) -> Result<Self, BootstrapError> {
         let (pool, wired) = wired(config)?;
         Ok(Self {
             repository: Arc::new(PgExampleApiResourceRepository::new(pool.clone())),
@@ -349,12 +359,13 @@ impl Adapters {
             security_audit_log: Arc::new(PgSecurityAuditLog::new(pool.clone())),
             rejected_attempts: Arc::new(BufferedRejectedAttemptLog::new()),
             startup_lock: Arc::new(PgStartupLock::new(pool.clone())),
+            iam_namespace: config.iam_namespace.clone(),
             singleton_leadership: Arc::new(AdvisoryLockLeadership::new(pool.clone())),
             maintenance_store: maintenance_store(config, &pool),
             expired_revocations: Arc::new(PgMaintenanceStore::new(pool.clone())),
             task_states: Arc::new(PgTaskStateRepository::new(pool.clone())),
             maintenance: config.maintenance,
-            outbox_relay: Some(OutboxRelayAdapters::connect(config, &pool)?),
+            outbox_relay: Some(wired.outbox_relay),
             change_receipts: Arc::new(PgChangeReceiptRepository::new(pool.clone())),
             idempotency_records: Arc::new(PgIdempotencyRepository::new(pool.clone())),
             roles: Arc::new(PgRoleRepository::new(pool.clone())),
@@ -374,11 +385,12 @@ impl Adapters {
             graphql_permissions: Arc::new(PgGraphQlPermissionRepository::new(pool.clone())),
             rest_permissions: Arc::new(PgRestPermissionRepository::new(pool.clone())),
             tokens: wired.tokens,
+            service_accounts: wired.service_accounts,
             revocations: Arc::new(PgRevocationRepository::new(pool.clone())),
             token_lifetime_floor: Arc::new(PgTokenLifetimeFloor::new(pool.clone())),
             max_token_lifetime: config.tokens.jwt.lifetime.max_lifetime(),
             access_tokens: wired.access_tokens,
-            probes: probes(config, pool, Arc::clone(&wired.access_log_query)).await,
+            probes: probes(config, pool, Arc::clone(&wired.access_log_query)),
             access_log_query: wired.access_log_query,
             event_bus: event_bus(),
             clock: wired.clock,
@@ -403,6 +415,8 @@ impl Adapters {
 
 /// The adapters that are built from the Sync-Fence coordinator, and the two that can fail to build.
 struct Wired {
+    outbox_relay: OutboxRelayAdapters,
+    service_accounts: Option<ServiceAccountAdapters>,
     clock: Arc<dyn Clock>,
     propagation: PropagationAdapters,
     user_events: Option<UserEventAdapters>,
@@ -428,6 +442,8 @@ fn wired(config: &Config) -> Result<(sqlx::PgPool, Wired), BootstrapError> {
     let (unit_of_work, write_unit_of_work) = units_of_work(config, &pool, &clock, fence);
     let access_tokens = access_token_verifier(config, Arc::clone(&clock))?;
     let wired = Wired {
+        outbox_relay: OutboxRelayAdapters::connect(config, &pool)?,
+        service_accounts: service_accounts::wire(config, &KubernetesSettings::in_cluster(), &pool)?,
         tokens: token_repository(config, Arc::clone(&access_tokens), &clock, &pool),
         access_tokens,
         access_log_query: access_log_query(&config.access_log_query, config.app_env)?,
@@ -476,19 +492,17 @@ fn units_of_work(
     (unit_of_work, write_unit_of_work)
 }
 
-/// The production probes: PostgreSQL over `pool`, an in-process cache, the SQS client, the
-/// Kafka topic inspector and the ready endpoint of the access log store.
-async fn probes(
+/// The production probes: PostgreSQL over `pool`, an in-process cache, the Kafka
+/// topic inspector and the ready endpoint of the access log store.
+fn probes(
     config: &Config,
     pool: sqlx::PgPool,
     access_log_query: Arc<dyn AccessLogQuery>,
 ) -> Vec<Arc<dyn HealthProbe>> {
-    let sqs = sqs_client(&config.sqs).await;
     let cache = Arc::new(MokaCache::new());
     vec![
         Arc::new(PostgresProbe::new(pool)),
         Arc::new(CacheProbe::new(cache)),
-        Arc::new(SqsProbe::new(sqs)),
         Arc::new(KafkaProbe::new(Arc::new(KrafkaTopicInspector::new(
             &config.kafka,
         )))),
@@ -926,15 +940,19 @@ fn register_change_queries(
 /// Registers the handlers that resolve bearer tokens: the one that authenticates the callers of
 /// IAM's own API, and the one behind the token-resolution operation.
 ///
-/// Both resolve tokens through the token repository; only the first applies the caller rule of
-/// `JWT_CALLER_AUDIENCE` and `JWT_SERVICE_TOKEN_MAX_LIFETIME`.
+/// Both resolve tokens through the token repository; only the first accepts the `ServiceAccount`
+/// tokens of the allow-list and applies the caller rule of `JWT_CALLER_AUDIENCE` and
+/// `JWT_SERVICE_TOKEN_MAX_LIFETIME`.
 fn register_token_queries(
     bus: InMemoryQueryBus,
-    tokens: &Arc<dyn TokenRepository>,
+    adapters: &Adapters,
     config: &Config,
 ) -> Result<InMemoryQueryBus, BootstrapError> {
-    let resolve = ResolveTokenQueryHandler::new(Arc::clone(tokens), config.tokens.callers.clone());
-    let subject = ResolveSubjectTokenQueryHandler::new(Arc::clone(tokens));
+    let resolve = ResolveTokenQueryHandler::new(
+        service_accounts::caller_tokens(adapters, config),
+        config.tokens.callers.clone(),
+    );
+    let subject = ResolveSubjectTokenQueryHandler::new(Arc::clone(&adapters.tokens));
     Ok(bus.register(resolve)?.register(subject)?)
 }
 
@@ -1309,7 +1327,7 @@ fn register_buses(adapters: &Adapters, config: &Config) -> Result<Buses, Bootstr
     let queries = register_access_decision_queries(queries, adapters, config)?;
     let queries = register_revocation_queries(queries, adapters)?;
     let queries = register_propagation_queries(queries, adapters)?;
-    let queries = register_token_queries(queries, &adapters.tokens, config)?;
+    let queries = register_token_queries(queries, adapters, config)?;
     let queries = register_access_validation_queries(queries, adapters)?;
     Ok((Arc::new(commands), Arc::new(queries)))
 }
@@ -1459,6 +1477,7 @@ mod anti_entropy;
 mod kafka_probe;
 mod outbox_relay;
 mod propagation;
+mod service_accounts;
 mod subgraphs;
 mod sync_fence;
 mod tasks;

@@ -7,20 +7,29 @@
 //! to the HTTP server of a connection. [`framing`] refuses ambiguous requests and [`proxy`] reads
 //! the Proxy Protocol v2 header.
 //!
+//! A connection of the pool of the edge proxy ([`client_address`]) carries the requests of many
+//! clients, so the counts per connection do not apply to it: the pool has a cap of its own, and
+//! what is counted per client address and per subject are the requests in flight.
+//!
 //! Limits that hyper enforces itself (the header block, the header read timeout, the HTTP/2
 //! streams and header list, the buffers) are set on the connection builder; the others are
 //! enforced here, per connection.
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use iam_domain::Rng;
+use tokio::io::AsyncRead;
 
+use self::client_address::{PeerRule, count_refused};
+use crate::config::ClientAddressSettings;
+
+pub mod client_address;
 pub mod framing;
 pub mod proxy;
 
@@ -47,6 +56,12 @@ pub struct EdgeLimits {
     pub connections_per_ip: usize,
     /// Connections one subject may hold.
     pub connections_per_subject: usize,
+    /// Connections one peer of the edge proxy may hold in its pool.
+    pub connections_per_edge: usize,
+    /// Requests one client address behind the edge proxy may have in flight.
+    pub in_flight_per_ip: usize,
+    /// Requests one subject behind the edge proxy may have in flight.
+    pub in_flight_per_subject: usize,
     /// How long an HTTP/2 connection may stay idle before the gateway pings it.
     pub keep_alive_idle: Duration,
     /// The age after which a connection is ended with `GOAWAY`, before jitter.
@@ -71,6 +86,9 @@ impl Default for EdgeLimits {
             buffered_per_connection: 256 * 1024,
             connections_per_ip: 64,
             connections_per_subject: 32,
+            connections_per_edge: 1024,
+            in_flight_per_ip: 128,
+            in_flight_per_subject: 64,
             keep_alive_idle: Duration::from_secs(120),
             connection_age: Duration::from_secs(600),
             age_jitter_percent: 20,
@@ -163,13 +181,40 @@ pub type IpPermit = Permit<IpAddr>;
 
 /// The subjects one connection has claimed, so that a subject holds at most
 /// `connections_per_subject` connections whatever the number of its requests.
+///
+/// A request of the edge proxy's pool has claims of its own, which also hold the slot of its
+/// client address.
 #[derive(Debug)]
 pub struct SubjectClaims {
+    address: AddressSlot,
     counter: Arc<Counter<String>>,
     claimed: Mutex<HashMap<String, Permit<String>>>,
 }
 
+/// The slot of a request among those of its client address.
+#[derive(Debug)]
+enum AddressSlot {
+    /// The requests of the connection are not counted.
+    Uncounted,
+    /// The request holds this slot.
+    Held { _permit: IpPermit },
+    /// The address has the most requests in flight that it may.
+    Refused,
+}
+
 impl SubjectClaims {
+    /// Whether the client address of the request has too many requests in flight.
+    #[must_use]
+    pub const fn address_refused(&self) -> bool {
+        matches!(self.address, AddressSlot::Refused)
+    }
+
+    /// Whether these are the claims of one request, not those of a connection.
+    #[must_use]
+    pub const fn counts_requests(&self) -> bool {
+        !matches!(self.address, AddressSlot::Uncounted)
+    }
+
     /// Claims a slot of `subject` for this connection; a subject the connection already holds
     /// costs nothing more. Returns `false` when the subject is at its limit.
     #[must_use]
@@ -201,9 +246,13 @@ pub struct Edge {
     limits: EdgeLimits,
     proxy_protocol: bool,
     header_in_serve: bool,
+    client_address: ClientAddressSettings,
     rng: Option<Arc<dyn Rng>>,
     ips: Arc<Counter<IpAddr>>,
     subjects: Arc<Counter<String>>,
+    pools: Arc<Counter<IpAddr>>,
+    ips_in_flight: Arc<Counter<IpAddr>>,
+    subjects_in_flight: Arc<Counter<String>>,
 }
 
 impl Edge {
@@ -214,9 +263,13 @@ impl Edge {
         Self {
             ips: Counter::new(limits.connections_per_ip),
             subjects: Counter::new(limits.connections_per_subject),
+            pools: Counter::new(limits.connections_per_edge),
+            ips_in_flight: Counter::new(limits.in_flight_per_ip),
+            subjects_in_flight: Counter::new(limits.in_flight_per_subject),
             limits,
             proxy_protocol,
             header_in_serve: false,
+            client_address: ClientAddressSettings::default(),
             rng,
         }
     }
@@ -233,6 +286,41 @@ impl Edge {
     pub const fn reading_header_in_serve(mut self, in_serve: bool) -> Self {
         self.header_in_serve = in_serve;
         self
+    }
+
+    /// The same edge, whose trusted peers may name the client address as `settings` say.
+    #[must_use]
+    pub fn with_client_address(mut self, settings: ClientAddressSettings) -> Self {
+        self.client_address = settings;
+        self
+    }
+
+    /// What the peer of a connection may say about its clients.
+    #[must_use]
+    pub fn rule_of(&self, peer: SocketAddr) -> PeerRule {
+        PeerRule::new(&self.client_address, peer)
+    }
+
+    /// The client address that the Proxy Protocol header of a connection names, or the one of
+    /// `peer` when the header keeps it. `None`, after the refusal was counted, when the header is
+    /// missing or invalid or `peer` is not trusted; without `GATEWAY_PROXY_TRUSTED_CIDRS`, which
+    /// production requires, every peer is.
+    pub async fn client_behind<Io>(&self, io: &mut Io, peer: SocketAddr) -> Option<SocketAddr>
+    where
+        Io: AsyncRead + Unpin,
+    {
+        let trusted = &self.client_address.trusted;
+        if !trusted.is_empty() && !trusted.contains(peer.ip()) {
+            count_refused(peer.ip(), "untrusted peer");
+            return None;
+        }
+        match proxy::read_header_within(io, self.limits.header_read_timeout).await {
+            Ok(client) => Some(client.unwrap_or(peer)),
+            Err(error) => {
+                count_refused(peer.ip(), &error.to_string());
+                None
+            }
+        }
     }
 
     /// The limits of this edge.
@@ -259,10 +347,34 @@ impl Edge {
         self.ips.acquire(ip)
     }
 
+    /// A slot among the connections that `ip`, a peer of the edge proxy, holds in its pool.
+    #[must_use]
+    pub fn admit_to_pool(&self, ip: IpAddr) -> Option<IpPermit> {
+        self.pools.acquire(ip)
+    }
+
+    /// The claims of one request of the edge proxy's pool, whose client is `ip`: they count the
+    /// requests in flight and give their slots back when the last holder drops them.
+    #[must_use]
+    pub fn request_claims(&self, ip: IpAddr) -> Arc<SubjectClaims> {
+        let address = self
+            .ips_in_flight
+            .acquire(ip)
+            .map_or(AddressSlot::Refused, |permit| AddressSlot::Held {
+                _permit: permit,
+            });
+        Arc::new(SubjectClaims {
+            address,
+            counter: Arc::clone(&self.subjects_in_flight),
+            claimed: Mutex::new(HashMap::new()),
+        })
+    }
+
     /// The claims of a new connection on the subjects it will authenticate as.
     #[must_use]
     pub fn claims(&self) -> Arc<SubjectClaims> {
         Arc::new(SubjectClaims {
+            address: AddressSlot::Uncounted,
             counter: Arc::clone(&self.subjects),
             claimed: Mutex::new(HashMap::new()),
         })
@@ -275,6 +387,11 @@ impl Edge {
         self.rng.as_ref().map_or(base, |rng| {
             jitter_age(base, self.limits.age_jitter_percent, rng.next_u64())
         })
+    }
+
+    /// Completes when a connection of the edge proxy's pool must end: it reached its age.
+    pub async fn retire_pooled(&self) {
+        tokio::time::sleep(self.connection_age()).await;
     }
 
     /// Completes when a connection that counts its requests in `requests` must end: it reached its

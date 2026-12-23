@@ -152,6 +152,9 @@ pub enum IamError {
     /// property.
     #[error("The request holds invalid values.")]
     Invalid(Vec<Violation>),
+    /// The cursor of a page of access decisions was not issued by this service, or was changed.
+    #[error("The cursor was not issued by this service.")]
+    InvalidCursor,
     /// The subgraphs of the registered services, with the candidate version substituted, do not
     /// compose into a supergraph; each failure names its rule, coordinate and subgraphs.
     ///
@@ -171,6 +174,10 @@ pub enum IamError {
     /// reads cannot be read.
     #[error("The policy propagation state is unavailable.")]
     PropagationUnavailable,
+    /// The credential cannot be checked now, because the revocation state or the Kubernetes API
+    /// that confirms it cannot be read; the caller is refused and may try again.
+    #[error("The credential cannot be checked at the moment.")]
+    CredentialUnchecked,
     /// The storage failed.
     #[error("the IAM storage is unavailable")]
     Storage(#[source] BoxError),
@@ -233,6 +240,7 @@ impl IamError {
             Self::Storage(_)
                 | Self::Conflict
                 | Self::PropagationUnavailable
+                | Self::CredentialUnchecked
                 | Self::AccessLogUnavailable
                 | Self::AccessLogTimeout
         )
@@ -308,11 +316,11 @@ impl From<AccessLogQueryError> for IamError {
 }
 
 impl From<TokenRejection> for IamError {
-    /// Every refusal of the credential is [`IamError::Unauthenticated`]; a revocation state that
-    /// cannot be read is a storage failure.
+    /// Every refusal of the credential is [`IamError::Unauthenticated`]; a credential that
+    /// cannot be checked is [`IamError::CredentialUnchecked`], which the adapter has logged.
     fn from(rejection: TokenRejection) -> Self {
         match rejection {
-            TokenRejection::Unavailable => Self::Storage(Box::new(rejection)),
+            TokenRejection::Unavailable => Self::CredentialUnchecked,
             TokenRejection::Missing
             | TokenRejection::Invalid
             | TokenRejection::Expired
@@ -458,6 +466,7 @@ impl From<IamError> for Problem {
             IamError::Unauthenticated => StatusCode::UNAUTHORIZED,
             IamError::Forbidden | IamError::PermissionDenied => StatusCode::FORBIDDEN,
             IamError::NotFound => StatusCode::NOT_FOUND,
+            IamError::InvalidCursor => return cursor_problem(&error),
             IamError::Conflict
             | IamError::LastAdministrator
             | IamError::SystemEntry
@@ -466,9 +475,9 @@ impl From<IamError> for Problem {
             | IamError::BoundToSubgraph(_)
             | IamError::TrustedDocumentLimit => StatusCode::CONFLICT,
             IamError::AccessLogTimeout => StatusCode::GATEWAY_TIMEOUT,
-            IamError::AccessLogUnavailable | IamError::PropagationUnavailable => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            IamError::AccessLogUnavailable
+            | IamError::PropagationUnavailable
+            | IamError::CredentialUnchecked => StatusCode::SERVICE_UNAVAILABLE,
             IamError::IdempotencyMismatch => StatusCode::UNPROCESSABLE_ENTITY,
             IamError::PreconditionRequired => StatusCode::PRECONDITION_REQUIRED,
             IamError::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
@@ -519,12 +528,26 @@ const fn problem_type(error: &IamError) -> &'static str {
         | IamError::PreconditionRequired
         | IamError::PreconditionFailed
         | IamError::Invalid(_)
+        | IamError::InvalidCursor
         | IamError::CompositionFailed(_)
         | IamError::AccessLogTimeout
         | IamError::AccessLogUnavailable
         | IamError::PropagationUnavailable
+        | IamError::CredentialUnchecked
         | IamError::Storage(_)
         | IamError::Internal(_) => TYPE_BLANK,
+    }
+}
+
+/// The 400 problem of a cursor that this service did not issue, with a violation that names `after`.
+fn cursor_problem(error: &IamError) -> Problem {
+    Problem {
+        violations: vec![Violation {
+            property_path: "after".to_owned(),
+            message: "This value is not a valid cursor.".to_owned(),
+            code: "format".to_owned(),
+        }],
+        ..Problem::new(StatusCode::BAD_REQUEST).with_detail(error.to_string())
     }
 }
 

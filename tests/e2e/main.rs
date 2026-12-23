@@ -17,6 +17,8 @@ mod gateway_state;
 #[cfg(test)]
 mod gateway_streams;
 #[cfg(test)]
+mod service_accounts;
+#[cfg(test)]
 mod steps;
 #[cfg(test)]
 mod tokens;

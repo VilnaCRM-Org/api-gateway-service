@@ -33,6 +33,7 @@ pub(crate) fn allowed() -> AccessFacts {
             request_id: Some("req-1".to_owned()),
             bytes_in: 0,
             credential_digest_prefix: Some("0a1b2c3d".to_owned()),
+            client_address: Some(std::net::IpAddr::from([203, 0, 113, 7])),
         },
         route: Some(RouteFacts {
             id: Some(decision_id(100)),

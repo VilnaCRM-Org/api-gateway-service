@@ -43,7 +43,7 @@ impl Authenticator {
     ///
     /// # Errors
     ///
-    /// The problem of the refusal: 401 for a missing or refused token, 500 when the revocation
+    /// The problem of the refusal: 401 for a missing or refused token, 503 when the revocation
     /// state cannot be read.
     pub async fn authenticate(&self, headers: &HeaderMap) -> Result<Principal, Problem> {
         let query = ResolveTokenQuery {

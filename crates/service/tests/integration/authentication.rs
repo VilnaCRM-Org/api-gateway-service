@@ -92,7 +92,7 @@ async fn app(pool: &PgPool, name: &str, key: &TestKey) -> Router {
         )
         .unwrap(),
     );
-    let mut adapters = Adapters::connect(&config).await.unwrap();
+    let mut adapters = Adapters::connect(&config).unwrap();
     adapters.tokens = token_repository(&config, verifier, &clock, pool);
     let routes: Router<AppState> = Router::new().route(PROTECTED, get(caller));
     router_with_iam_routes(adapters, &config, routes).unwrap()

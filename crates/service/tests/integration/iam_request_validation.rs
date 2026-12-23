@@ -51,7 +51,7 @@ async fn app(pool: &PgPool, name: &str) -> (Router, String) {
         )
         .unwrap(),
     );
-    let mut adapters = Adapters::connect(&config).await.unwrap();
+    let mut adapters = Adapters::connect(&config).unwrap();
     adapters.tokens = token_repository(&config, verifier, &clock, pool);
     bootstrap_administrator(
         &adapters,

@@ -42,6 +42,13 @@ Feature: IAM access decision log
     And the JSON array at "/items" should have 3 items
     And the JSON pointer "/nextCursor" should be absent
 
+  Scenario: A cursor that this service did not issue is refused with 400
+    Given a caller authenticated as the bootstrapped administrator
+    When the access decisions of the subject "carol" are searched over REST with "limit=10&after=forged"
+    Then the response status code should be 400
+    And the JSON pointer "/violations/0/propertyPath" should equal "after"
+    And the JSON pointer "/violations/0/code" should equal "format"
+
   Scenario: A holder of iam:audit:read searches the decisions in Loki over GraphQL
     Given a caller authenticated as the bootstrapped administrator
     And the compose Loki holds 3 decisions of the subject "dave" denied with status 403

@@ -7,20 +7,14 @@ use serde_json::Value;
 use sqlx::{AssertSqlSafe, Connection as _, PgPool};
 use tokio::time::Instant;
 
-use crate::support::{
-    DEAD_DATABASE_URL, Scratch, Server, VALID_ENVIRONMENT, database_url, serve, stack_with,
-};
+use crate::support::{DEAD_DATABASE_URL, Scratch, Server, database_url, serve, stack_with};
 
 const REQUEST_ID: &str = "serve-test-1";
 
 mod faults;
 
 /// The configuration of a service whose dependencies do not answer.
-const DEAD_DEPENDENCIES: [(&str, &str); 3] = [
-    ("DATABASE_URL", DEAD_DATABASE_URL),
-    ("AWS_REGION", "us-east-1"),
-    ("AWS_ENDPOINT_URL_SQS", "http://127.0.0.1:1"),
-];
+const DEAD_DEPENDENCIES: [(&str, &str); 1] = [("DATABASE_URL", DEAD_DATABASE_URL)];
 
 /// Messages written outside a request.
 const OUTSIDE_REQUESTS: [&str; 3] = ["listening", "shutdown signal received", "stopped"];
@@ -308,7 +302,7 @@ fn an_invalid_variable_is_one_json_entry_per_problem_and_exit_status_2() {
         .iter()
         .map(|line| line["variable"].as_str().unwrap())
         .collect();
-    assert_eq!(named, ["APP_PORT", "DATABASE_URL", "AWS_REGION"]);
+    assert_eq!(named, ["APP_PORT", "DATABASE_URL"]);
     for line in &lines {
         assert_eq!(line["message"], "invalid configuration");
         assert_eq!(line["level"], "ERROR");
@@ -322,13 +316,13 @@ fn an_invalid_variable_is_one_json_entry_per_problem_and_exit_status_2() {
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
-async fn an_unreachable_message_broker_does_not_stop_ping_and_health_names_it(pool: PgPool) {
+async fn an_unreachable_kafka_does_not_stop_ping_and_health_names_it(pool: PgPool) {
     let scratch = Scratch::new();
     let started = Instant::now();
     let server = live_server(
         &scratch,
         &pool,
-        &[("AWS_ENDPOINT_URL_SQS", "http://127.0.0.1:1")],
+        &[("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:1")],
     )
     .await;
 
@@ -344,7 +338,7 @@ async fn an_unreachable_message_broker_does_not_stop_ping_and_health_names_it(po
     assert_eq!(health.status, 500);
     assert!(probe_took < Duration::from_secs(4), "{probe_took:?}");
     assert!(!health.body.contains("Database"), "{}", health.body);
-    assert!(health.body.contains("Message broker"), "{}", health.body);
+    assert!(health.body.contains("Kafka"), "{}", health.body);
     assert!(!health.body.contains("Cache"), "{}", health.body);
     assert_eq!(finished.code, Some(0));
 }
@@ -352,9 +346,7 @@ async fn an_unreachable_message_broker_does_not_stop_ping_and_health_names_it(po
 #[test]
 fn the_database_url_and_credentials_are_never_logged() {
     let scratch = Scratch::new();
-    let mut variables = VALID_ENVIRONMENT.to_vec();
-    variables.push(("AWS_ENDPOINT_URL_SQS", "http://127.0.0.1:1"));
-    variables[0] = ("DATABASE_URL", "postgres://app:s3cret-pass@127.0.0.1:1/app");
+    let variables = [("DATABASE_URL", "postgres://app:s3cret-pass@127.0.0.1:1/app")];
 
     let output = scratch.run(&["serve"], &variables);
 
@@ -413,7 +405,7 @@ async fn serve_applies_no_migration_and_fails_on_a_database_that_was_never_migra
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
-async fn entries_inside_nested_spans_carry_the_request_id(pool: PgPool) {
+async fn entries_of_other_libraries_during_a_request_carry_the_request_id(pool: PgPool) {
     let scratch = Scratch::new();
     let url = database_url(&pool).await;
     let mut owned = stack_with(&url);
@@ -429,8 +421,7 @@ async fn entries_inside_nested_spans_carry_the_request_id(pool: PgPool) {
     assert_eq!(health.status, 204, "{}", health.body);
     assert_eq!(finished.code, Some(0));
     // The one request is the only work of a request between the start-up marker and the signal;
-    // entries of start-up (the AWS configuration is read in spans of its own) come before the
-    // marker, the batches of the singleton tasks write inside a `singleton.batch` span, the
+    // entries of start-up come before the marker, the batches of the singleton tasks write inside a `singleton.batch` span, the
     // outbox listener, which starts whenever this replica takes the lead, inside an
     // `outbox.listener` span, and the inspection and the cleanup of the relay inside
     // `outbox.inspection` and `outbox.cleanup` spans.
@@ -454,10 +445,8 @@ async fn entries_inside_nested_spans_carry_the_request_id(pool: PgPool) {
         })
         .collect();
     assert!(
-        inside
-            .iter()
-            .any(|line| line["span"]["name"] != "http.request"),
-        "no entry was written inside a nested span: {inside:?}"
+        inside.iter().any(|line| line["target"] == "sqlx::query"),
+        "the database client wrote no entry: {inside:?}"
     );
     for line in inside {
         assert_eq!(line["spans"][0]["name"], "http.request", "{line}");

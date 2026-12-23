@@ -1,0 +1,237 @@
+suite: Services, routes and probes
+templates:
+  - templates/all.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+tests:
+  - it: renders the Service iam-gateway
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Service")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: spec.type, value: ClusterIP }
+      - equal:
+          path: spec.ports
+          value:
+            [
+              { name: https, port: 443, targetPort: https, protocol: TCP },
+              { name: probe, port: 9092, targetPort: probe, protocol: TCP },
+            ]
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: iam-gateway
+            app.kubernetes.io/instance: api-gateway
+
+  - it: renders the Service iam-gateway-canary
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Service")].metadata.name'
+      value: iam-gateway-canary
+    asserts:
+      - equal: { path: spec.type, value: ClusterIP }
+      - equal:
+          path: spec.ports
+          value:
+            [
+              { name: https, port: 443, targetPort: https, protocol: TCP },
+              { name: probe, port: 9092, targetPort: probe, protocol: TCP },
+            ]
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: iam-gateway
+            app.kubernetes.io/instance: api-gateway
+
+  - it: renders the Service iam-control
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Service")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal: { path: spec.type, value: ClusterIP }
+      - equal:
+          path: spec.ports
+          value: [{ name: http, port: 80, targetPort: http, protocol: TCP }]
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: iam-control
+            app.kubernetes.io/instance: api-gateway
+
+  - it: renders the Service iam-gateway-decision
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Service")].metadata.name'
+      value: iam-gateway-decision
+    asserts:
+      - equal: { path: spec.type, value: ClusterIP }
+      - equal:
+          path: spec.ports
+          value: [{ name: decision, port: 9091, targetPort: decision, protocol: TCP }]
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: iam-gateway
+            app.kubernetes.io/instance: api-gateway
+
+  - it: renders the Service iam-gateway-internal
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Service")].metadata.name'
+      value: iam-gateway-internal
+    asserts:
+      - equal: { path: spec.type, value: ClusterIP }
+      - equal:
+          path: spec.ports
+          value: [{ name: internal, port: 9090, targetPort: internal, protocol: TCP }]
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: iam-gateway
+            app.kubernetes.io/instance: api-gateway
+
+  - it: renders the Service iam-gateway-peers
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Service")].metadata.name'
+      value: iam-gateway-peers
+    asserts:
+      - equal: { path: spec.type, value: ClusterIP }
+      - equal:
+          path: spec.ports
+          value: [{ name: internal, port: 9090, targetPort: internal, protocol: TCP }]
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: iam-gateway
+            app.kubernetes.io/instance: api-gateway
+      - equal: { path: spec.clusterIP, value: None }
+      - equal: { path: 'metadata.labels["app.kubernetes.io/name"]', value: iam-gateway-peers }
+
+  - it: opens the four ports of the gateway and no port of the retired mesh
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - { name: https, containerPort: 8443, protocol: TCP }
+            - { name: probe, containerPort: 9092, protocol: TCP }
+            - { name: internal, containerPort: 9090, protocol: TCP }
+            - { name: decision, containerPort: 9091, protocol: TCP }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].startupProbe.httpGet',
+            value: { path: /internal/startup, port: probe },
+          }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].readinessProbe.httpGet',
+            value: { path: /internal/ready, port: probe },
+          }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].livenessProbe.httpGet',
+            value: { path: /ping, port: probe },
+          }
+
+  - it: probes iam-control on its only port and stops it with a pause
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value: [{ name: http, containerPort: 8081, protocol: TCP }]
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].startupProbe.httpGet',
+            value: { path: /api/health, port: http },
+          }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].readinessProbe.httpGet',
+            value: { path: /api/health, port: http },
+          }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].livenessProbe.httpGet',
+            value: { path: /ping, port: http },
+          }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].lifecycle.preStop',
+            value: { sleep: { seconds: 10 } },
+          }
+
+  - it: routes only api.vilnacrm.com in prod, over HTTPS to both versions
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "HTTPRoute")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: spec.hostnames, value: [api.vilnacrm.com] }
+      - equal:
+          path: spec.parentRefs
+          value: [{ group: gateway.networking.k8s.io, kind: Gateway, name: edge, namespace: edge }]
+      - equal:
+          path: spec.rules[0].backendRefs
+          value:
+            - { group: '', kind: Service, name: iam-gateway, port: 443, weight: 100 }
+            - { group: '', kind: Service, name: iam-gateway-canary, port: 443, weight: 0 }
+
+  - it: routes only api.vilnacrmtest.com in test, over HTTPS to both versions
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector:
+      path: '$[?(@.kind == "HTTPRoute")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: spec.hostnames, value: [api.vilnacrmtest.com] }
+      - equal:
+          path: spec.parentRefs
+          value: [{ group: gateway.networking.k8s.io, kind: Gateway, name: edge, namespace: edge }]
+      - equal:
+          path: spec.rules[0].backendRefs
+          value:
+            - { group: '', kind: Service, name: iam-gateway, port: 443, weight: 100 }
+            - { group: '', kind: Service, name: iam-gateway-canary, port: 443, weight: 0 }
+
+  - it: measures the canary of the gateway before every promotion in prod
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: 'spec.strategy.canary.steps[0]', value: { setWeight: 25 } }
+      - lengthEqual: { path: 'spec.strategy.canary.steps[1].analysis.templates', count: 3 }
+      - equal: { path: 'spec.strategy.canary.steps[2]', value: { setWeight: 50 } }
+      - lengthEqual: { path: 'spec.strategy.canary.steps[3].analysis.templates', count: 3 }
+
+  - it: replaces iam-control by a share of its pods, because no route names it
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
+      - notExists: { path: spec.strategy.canary.trafficRouting }
+      - notExists: { path: spec.strategy.canary.analysis }
+      - equal:
+          path: spec.strategy.canary.steps
+          value: [{ setWeight: 50 }, { pause: { duration: 60s } }]

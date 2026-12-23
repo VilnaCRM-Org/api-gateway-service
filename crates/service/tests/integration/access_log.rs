@@ -486,6 +486,7 @@ fn facts(reason: DecisionReason) -> AccessFacts {
             request_id: Some("req-1".to_owned()),
             bytes_in: 0,
             credential_digest_prefix: Some("0a1b2c3d".to_owned()),
+            client_address: None,
         },
         route: Some(RouteFacts {
             id: Some(Uuid::parse("00000000-0000-7000-8000-000000000100").unwrap()),

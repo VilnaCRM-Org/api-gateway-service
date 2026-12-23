@@ -8,7 +8,8 @@
 //! answered 429 `rate_limited` with `Retry-After`.
 //!
 //! The client address is the peer of the connection, which the accept loop of the public server
-//! hands to the pipeline as a [`ClientAddress`] request extension.
+//! hands to the pipeline as a [`ClientAddress`] request extension; behind the edge proxy it is the
+//! address that the proxy names.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -38,15 +39,44 @@ pub const TYPE_RATE_LIMITED: &str = "/problems/rate_limited";
 /// The most buckets each pool of the local limiter keeps.
 const BUCKET_CAPACITY: usize = 100_000;
 
-/// The address of the client of a connection, as the accept loop saw it.
+/// The address of the client of a request: the peer of the connection or, behind the edge proxy,
+/// the one its header names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClientAddress(IpAddr);
+pub struct ClientAddress {
+    ip: IpAddr,
+    recorded: bool,
+}
 
 impl ClientAddress {
     /// The address of the peer.
     #[must_use]
     pub const fn ip(self) -> IpAddr {
-        self.0
+        self.ip
+    }
+
+    /// The same address, which the access record of the request carries.
+    #[must_use]
+    pub const fn recorded(self) -> Self {
+        Self {
+            recorded: true,
+            ..self
+        }
+    }
+
+    /// The address for the access record; `None` unless the gateway reads client addresses from
+    /// the header of the edge proxy.
+    #[must_use]
+    pub fn for_record(self) -> Option<IpAddr> {
+        self.recorded.then_some(self.ip)
+    }
+}
+
+impl From<IpAddr> for ClientAddress {
+    fn from(ip: IpAddr) -> Self {
+        Self {
+            ip,
+            recorded: false,
+        }
     }
 }
 
@@ -69,7 +99,7 @@ pub const fn rate_key(ip: IpAddr) -> IpAddr {
 
 impl From<SocketAddr> for ClientAddress {
     fn from(peer: SocketAddr) -> Self {
-        Self(peer.ip())
+        Self::from(peer.ip())
     }
 }
 

@@ -2,6 +2,8 @@
 
 Status: accepted.
 
+Amendments proposed: [ADR 0035](0035-one-zone-sizing-behind-the-shared-edge.md) (the platform of the VilnaCRM clusters) and [ADR 0037](0037-single-broker-kafka-gate-level.md) (the gate level `single-broker`).
+
 Planning decisions: sections 9.1, 17.11 and 17.12 of `specs/8-iam-scaffolding-and-spikes/architecture.md` and requirements FR-53, FR-72, FR-88 and NFR-25 of its `prd.md`. Story 15.4 ships the platform resources; this record is added with it.
 
 ## Context

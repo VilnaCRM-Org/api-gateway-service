@@ -28,7 +28,7 @@ fn with_problem_statuses<'a>(statuses: &[&'a str]) -> Vec<&'a str> {
     "get",
     "api_health_get",
     "HealthCheck",
-    ("Checks the health of the service.", "Returns 204 when the database, the cache and the message broker respond. Returns a 500 problem document that lists every failing dependency otherwise.", "204 500 default")
+    ("Checks the health of the service.", "Returns 204 when the database, the cache, Kafka and the access log store respond. Returns a 500 problem document that lists every failing dependency otherwise.", "204 500 default")
 )]
 #[case(
     "/api/example_api_resources",
@@ -244,7 +244,9 @@ fn documents_the_token_resolution_with_the_bearer_requirement_and_the_iam_tag() 
     documented.sort_unstable();
     assert_eq!(
         documented,
-        ["200", "400", "401", "403", "413", "415", "422", "default"]
+        [
+            "200", "400", "401", "403", "413", "415", "422", "503", "default"
+        ]
     );
     for status in ["400", "401", "403", "413", "415", "422", "default"] {
         assert_eq!(

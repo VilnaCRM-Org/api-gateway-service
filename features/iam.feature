@@ -21,10 +21,3 @@ Feature: IAM context
     Then the response status code should be 500
     And the response body should contain "Database is not available"
     And the IAM policy epoch should be the one of the startup registration
-
-  Scenario: The health check still reports the message broker
-    Given the message broker is not available
-    When GET request is sent to "/api/health"
-    Then the response status code should be 500
-    And the response body should contain "Message broker is not available"
-    And the IAM policy epoch should be the one of the startup registration

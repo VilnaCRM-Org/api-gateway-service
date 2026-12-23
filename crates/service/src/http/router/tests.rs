@@ -68,7 +68,6 @@ struct Answer {
 fn config(app_env: &str) -> Config {
     let mut args = ServeArgs {
         app_env: Some(app_env.to_owned()),
-        aws_region: Some("us-east-1".to_owned()),
         ..ServeArgs::default()
     };
     args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned());
@@ -87,7 +86,7 @@ fn adapters() -> Adapters {
     let probes: Vec<Arc<dyn HealthProbe>> = vec![
         Arc::new(StubProbe::healthy(Dependency::Database)),
         Arc::new(StubProbe::healthy(Dependency::Cache)),
-        Arc::new(StubProbe::healthy(Dependency::MessageBroker)),
+        Arc::new(StubProbe::healthy(Dependency::Kafka)),
     ];
     Adapters {
         repository: Arc::new(InMemoryExampleApiResourceRepository::new()),
@@ -105,6 +104,7 @@ fn adapters() -> Adapters {
         access_log_query: Arc::new(FakeAccessLogQuery::new()),
         rejected_attempts: Arc::new(BufferedRejectedAttemptLog::new()),
         startup_lock: Arc::new(FakeStartupLock::new()),
+        iam_namespace: None,
         singleton_leadership: Arc::new(FakeSingletonLeadership::leading()),
         maintenance_store: Arc::new(FakeMaintenanceStore::new()),
         expired_revocations: Arc::new(FakeExpiredRevocationStore::new()),
@@ -118,6 +118,7 @@ fn adapters() -> Adapters {
         routes: Arc::new(FakeRouteRepository::new()),
         rate_policies: Arc::new(FakeRatePolicyRepository::new()),
         trusted_documents: Arc::new(FakeTrustedDocumentRepository::new()),
+        service_accounts: None,
         propagation: None,
         user_events: None,
         unit_of_work: Arc::new(FakeIamUnitOfWork::new()),

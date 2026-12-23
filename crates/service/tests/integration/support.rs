@@ -14,15 +14,12 @@ use serde_json::Value;
 use test_support::access_token::DEVELOPMENT_PUBLIC_KEYS_FILE;
 use test_support::endpoint_watch::DEVELOPMENT_ENDPOINTS_FILE;
 
-/// Every variable of a valid configuration that has no default: the database and the region
+/// Every variable of a valid configuration that has no default: the database
 /// (`JWT_PUBLIC_KEYS_FILE` is added by [`Scratch::service`]).
-pub(crate) const VALID_ENVIRONMENT: [(&str, &str); 2] = [
-    (
-        "DATABASE_URL",
-        "postgres://app:local-dev-only@127.0.0.1:5432/app",
-    ),
-    ("AWS_REGION", "us-east-1"),
-];
+pub(crate) const VALID_ENVIRONMENT: [(&str, &str); 1] = [(
+    "DATABASE_URL",
+    "postgres://app:local-dev-only@127.0.0.1:5432/app",
+)];
 
 /// The Kafka variables that [`Scratch::service`] sets so that a configuration is valid in every
 /// `APP_ENV` and run mode: a bootstrap address that nothing listens on, the SASL credentials of the
@@ -144,7 +141,7 @@ pub(crate) fn silent_listener() -> std::net::TcpListener {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap()
 }
 
-/// A variable of the test stack (`AWS_ENDPOINT_URL_SQS` and the like), taken from the environment
+/// A variable of the test stack (`KAFKA_BOOTSTRAP_SERVERS` and the like), taken from the environment
 /// of the test process.
 pub(crate) fn stack_variable(name: &str) -> String {
     from_environment(name)
@@ -153,12 +150,12 @@ pub(crate) fn stack_variable(name: &str) -> String {
         .unwrap()
 }
 
-/// The variables that let `serve` start against the compose services: the AWS ones of the test
-/// stack, the compose broker with the relaxed gates that only `APP_ENV=test` allows, the compose Loki
+/// The variables that let `serve` start against the compose services: the compose
+/// broker with the relaxed gates that only `APP_ENV=test` allows, the compose Loki
 /// that the access log store probe asks, and the given
 /// database URL, with long budgets so that a request that must succeed does
 /// not depend on how fast a loaded machine opens its first connection (request > probe >=
-/// acquire and operation, as the configuration requires).
+/// acquire, as the configuration requires).
 pub(crate) fn stack_with(database_url: &str) -> Vec<(&'static str, String)> {
     vec![
         ("DATABASE_URL", database_url.to_owned()),
@@ -170,19 +167,7 @@ pub(crate) fn stack_with(database_url: &str) -> Vec<(&'static str, String)> {
         ("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT".to_owned()),
         ("KAFKA_CONFIG_GATES", "relaxed".to_owned()),
         ("LOKI_QUERY_URL", stack_variable("LOKI_QUERY_URL")),
-        ("AWS_REGION", stack_variable("AWS_REGION")),
-        (
-            "AWS_ENDPOINT_URL_SQS",
-            stack_variable("AWS_ENDPOINT_URL_SQS"),
-        ),
-        ("AWS_ACCESS_KEY_ID", stack_variable("AWS_ACCESS_KEY_ID")),
-        (
-            "AWS_SECRET_ACCESS_KEY",
-            stack_variable("AWS_SECRET_ACCESS_KEY"),
-        ),
         ("DATABASE_ACQUIRE_TIMEOUT", "30s".to_owned()),
-        ("SQS_CONNECT_TIMEOUT", "10s".to_owned()),
-        ("SQS_OPERATION_TIMEOUT", "30s".to_owned()),
         ("HEALTH_PROBE_TIMEOUT", "40s".to_owned()),
         ("HTTP_REQUEST_TIMEOUT", "60s".to_owned()),
         // No cluster to list the gateway pods of: a fixed list keeps the start-up log to the
@@ -278,7 +263,7 @@ impl Finished {
 }
 
 /// Starts `service serve` on `127.0.0.1` with an ephemeral port and waits for its `listening`
-/// entry. `variables` complete the configuration (`DATABASE_URL`, `AWS_REGION`, ..).
+/// entry. `variables` complete the configuration (`DATABASE_URL`, ..).
 pub(crate) fn serve(scratch: &Scratch, variables: &[(&str, &str)]) -> Server {
     let mut all = vec![("APP_PORT", "0"), ("APP_HOST", "127.0.0.1")];
     all.extend_from_slice(variables);

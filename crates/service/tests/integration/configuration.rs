@@ -34,6 +34,7 @@ const REMOVED_VARIABLES: [&str; 14] = [
 /// certificates that only `SASL_SSL` and TLS deployments (outside `dev` and `test`) carry. Each has a
 /// documented default or requirement all the same.
 const WITHOUT_LOCAL_VALUE: &[&str] = &[
+    "ACCESS_LOG_STORE",
     "APP_HOST",
     "DATABASE_ACQUIRE_TIMEOUT",
     "DATABASE_MAX_CONNECTIONS",
@@ -58,11 +59,11 @@ const WITHOUT_LOCAL_VALUE: &[&str] = &[
     "KAFKA_SASL_MECHANISM",
     "KAFKA_SASL_PASSWORD",
     "KAFKA_SASL_USERNAME",
+    "POD_IP",
     "RATE_LIMIT_STORE_CA_FILE",
+    "SERVICE_ACCOUNT_ALLOWLIST",
+    "SERVICE_ACCOUNT_AUDIENCE",
     "SHUTDOWN_GRACE_PERIOD",
-    "SQS_CONNECT_TIMEOUT",
-    "SQS_MAX_ATTEMPTS",
-    "SQS_OPERATION_TIMEOUT",
 ];
 
 /// The fewest variables the command line declares; a smaller count means the reader below lost sight

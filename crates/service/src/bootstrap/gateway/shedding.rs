@@ -10,17 +10,20 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::{Context, Poll};
 
 use axum::Router;
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::Request;
 use axum::http::header::CONNECTION;
-use axum::http::{HeaderValue, Version};
+use axum::http::{HeaderMap, HeaderValue, Version};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::serve::Listener;
+use hyper::body::{Frame, SizeHint};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
@@ -29,8 +32,9 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tower::util::MapRequest;
 
+use super::edge::client_address::PeerRule;
 use super::edge::framing::{Scanned, WireFraming};
-use super::edge::{Edge, EdgeLimits, SubjectClaims, proxy};
+use super::edge::{Edge, EdgeLimits, SubjectClaims};
 use super::pipeline::{ClientAddress, rate_key};
 
 /// The two flags that steer the connections of a server.
@@ -104,18 +108,56 @@ impl RequestCount {
 struct ConnectionContext {
     shed: ShedState,
     requests: RequestCount,
-    client: ClientAddress,
-    claims: Arc<SubjectClaims>,
+    clients: Clients,
     wire: Arc<WireFraming>,
+}
+
+/// Whose requests a connection carries.
+#[derive(Debug, Clone)]
+enum Clients {
+    /// Those of one client: every request has its address and shares the claims of the connection.
+    One {
+        rule: PeerRule,
+        claims: Arc<SubjectClaims>,
+    },
+    /// Those of many clients behind the edge proxy: every request has the address that its header
+    /// names and claims of its own.
+    Many { rule: PeerRule, edge: Arc<Edge> },
+}
+
+impl Clients {
+    /// The address of the client of a request with `headers`, without the header that named it,
+    /// and the claims of the request.
+    fn of(&self, headers: &mut HeaderMap) -> (ClientAddress, Arc<SubjectClaims>) {
+        match self {
+            Self::One { rule, claims } => (client_of(rule, headers), Arc::clone(claims)),
+            Self::Many { rule, edge } => {
+                let client = client_of(rule, headers);
+                (client, edge.request_claims(rate_key(client.ip())))
+            }
+        }
+    }
+}
+
+/// The client of a request, noted for the access record when the gateway reads the address from a
+/// header.
+fn client_of(rule: &PeerRule, headers: &mut HeaderMap) -> ClientAddress {
+    let client = ClientAddress::from(rule.take(headers));
+    if rule.reads_header() {
+        client.recorded()
+    } else {
+        client
+    }
 }
 
 impl ConnectionContext {
     fn attach<B>(&self, mut request: axum::http::Request<B>) -> axum::http::Request<B> {
+        let (client, claims) = self.clients.of(request.headers_mut());
         let extensions = request.extensions_mut();
         extensions.insert(self.shed.clone());
         extensions.insert(self.requests.clone());
-        extensions.insert(self.client);
-        extensions.insert(Arc::clone(&self.claims));
+        extensions.insert(client);
+        extensions.insert(claims);
         extensions.insert(Arc::clone(&self.wire));
         request
     }
@@ -138,6 +180,48 @@ async fn close_on_shed(request: Request, next: Next) -> Response {
     response
 }
 
+/// A response body that holds the claims of its request until it is dropped.
+struct HeldBody {
+    body: Body,
+    _claims: Arc<SubjectClaims>,
+}
+
+impl HttpBody for HeldBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        Pin::new(&mut self.body).poll_frame(context)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// Keeps the claims of a request until its response ended, so that a request is in flight for as
+/// long as its body is.
+async fn hold_claims(request: Request, next: Next) -> Response {
+    let claims = request.extensions().get::<Arc<SubjectClaims>>().cloned();
+    let response = next.run(request).await;
+    match claims {
+        Some(claims) if claims.counts_requests() => response.map(|body| {
+            Body::new(HeldBody {
+                body,
+                _claims: claims,
+            })
+        }),
+        _ => response,
+    }
+}
+
 /// Counts the requests of a connection.
 async fn count_requests(request: Request, next: Next) -> Response {
     if let Some(requests) = request.extensions().get::<RequestCount>() {
@@ -150,6 +234,7 @@ async fn count_requests(request: Request, next: Next) -> Response {
 /// starts, and each connection only attaches its [`ConnectionContext`] to its requests.
 fn layered(router: Router) -> Router {
     router
+        .layer(middleware::from_fn(hold_claims))
         .layer(middleware::from_fn(close_on_shed))
         .layer(middleware::from_fn(count_requests))
 }
@@ -189,6 +274,16 @@ fn log_failed(error: &BoxError) {
     tracing::debug!(%error, "a connection ended with an error");
 }
 
+/// Completes when the connection must end because of its age or, unless it is one of the edge
+/// proxy's pool, because of the requests it carried.
+async fn retire(edge: &Edge, pooled: bool, requests: &RequestCount) {
+    if pooled {
+        edge.retire_pooled().await;
+    } else {
+        edge.retire(|| requests.seen()).await;
+    }
+}
+
 /// Serves one connection until it ends, until the service stops, or until the edge retires it: a
 /// connection that reached its age, or carries too many requests too fast, is shut down
 /// gracefully, which sends `GOAWAY` on HTTP/2 and lets its streams finish.
@@ -203,6 +298,7 @@ async fn connection<Io>(
 {
     let protocol = Arc::clone(&context.shed.protocol);
     let requests = context.requests.clone();
+    let pooled = matches!(context.clients, Clients::Many { .. });
     let service = MapRequest::new(router, move |request| context.attach(request));
     let mut builder = Builder::new(TokioExecutor::new());
     edge.tune(&mut builder);
@@ -212,9 +308,7 @@ async fn connection<Io>(
     tokio::select! {
         result = served.as_mut() => return log_ended(&result),
         () = leave(&mut signals, &protocol) => served.as_mut().graceful_shutdown(),
-        () = edge.retire(move || requests.seen()) => {
-            served.as_mut().graceful_shutdown();
-        }
+        () = retire(edge, pooled, &requests) => served.as_mut().graceful_shutdown(),
     }
     log_ended(&served.await);
 }
@@ -228,17 +322,7 @@ where
     if !edge.header_in_serve() {
         return Some(peer);
     }
-    match proxy::read_header_within(io, edge.limits().header_read_timeout).await {
-        Ok(client) => Some(client.unwrap_or(peer)),
-        Err(error) => {
-            log_proxy_refused(peer, &error);
-            None
-        }
-    }
-}
-
-fn log_proxy_refused(peer: SocketAddr, error: &proxy::ProxyHeaderError) {
-    tracing::debug!(%peer, error = %error, "connection without a valid Proxy Protocol header closed");
+    edge.client_behind(io, peer).await
 }
 
 fn log_refused(peer: SocketAddr) {
@@ -260,8 +344,25 @@ async fn admit_and_serve<Io>(
     let Some(peer) = resolve_peer(&mut io, peer, &edge).await else {
         return;
     };
-    let Some(_slot) = edge.admit(rate_key(peer.ip())) else {
+    let rule = edge.rule_of(peer);
+    let slot = if rule.is_pooled() {
+        edge.admit_to_pool(peer.ip().to_canonical())
+    } else {
+        edge.admit(rate_key(peer.ip()))
+    };
+    let Some(_slot) = slot else {
         return log_refused(peer);
+    };
+    let clients = if rule.is_pooled() {
+        Clients::Many {
+            rule,
+            edge: Arc::new(edge.clone()),
+        }
+    } else {
+        Clients::One {
+            rule,
+            claims: edge.claims(),
+        }
     };
     let (io, wire) = Scanned::new(io);
     let context = ConnectionContext {
@@ -270,8 +371,7 @@ async fn admit_and_serve<Io>(
             protocol: Arc::new(Protocol::default()),
         },
         requests: RequestCount::default(),
-        client: ClientAddress::from(peer),
-        claims: edge.claims(),
+        clients,
         wire,
     };
     connection(io, router, context, signals, &edge).await;

@@ -210,13 +210,16 @@ fn every_refused_credential_is_unauthenticated(#[case] rejection: TokenRejection
 }
 
 #[test]
-fn an_unreadable_revocation_state_is_a_storage_failure() {
+fn a_credential_that_cannot_be_checked_is_the_503_problem_and_can_be_retried() {
     let error = IamError::from(TokenRejection::Unavailable);
 
-    assert!(matches!(error, IamError::Storage(_)));
+    assert!(!error.is_refusal());
+    let problem = Problem::from(error);
+    assert_eq!(problem.status, 503);
+    assert_eq!(problem.r#type, TYPE_BLANK);
     assert_eq!(
-        error.source().map(ToString::to_string).as_deref(),
-        Some("the credential could not be checked")
+        problem.detail.as_deref(),
+        Some("The credential cannot be checked at the moment.")
     );
 }
 
@@ -870,4 +873,18 @@ fn an_upstream_that_subgraphs_are_bound_to_is_the_409_problem_naming_them() {
         )
     );
     assert_eq!(recorder.lines().len(), 0);
+}
+
+#[test]
+fn an_invalid_cursor_is_a_400_that_names_the_parameter_and_not_the_value() {
+    let problem = Problem::from(IamError::InvalidCursor);
+
+    assert_eq!(problem.status, 400);
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some("The cursor was not issued by this service.")
+    );
+    assert_eq!(problem.violations.len(), 1);
+    assert_eq!(problem.violations[0].property_path, "after");
+    assert_eq!(problem.violations[0].code, "format");
 }

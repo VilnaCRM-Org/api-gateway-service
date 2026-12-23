@@ -7,6 +7,7 @@ Index of the documents in this directory. The PHP-to-Rust mappings are part of t
 | Document | Content |
 | --- | --- |
 | [Getting started](getting-started.md) | prerequisites, `make doctor`, `make bootstrap`, the first request, native mode, container mode, the development container, stopping and cleaning |
+| [The gateway in a local cluster](local-kubernetes.md) | the Tilt fragment, its ports and what the local chart values must set |
 | [Creating a service](new-service.md) | package identity, the example context, `make new-context`, wiring, service-owned Make targets, secrets, variables and labels, the choice of a sync flavour |
 | [Troubleshooting](troubleshooting.md) | doctor findings, Docker versions, slow first start, port clashes, stale query metadata, an interrupted Bats run, rate-limited tool installation, builds behind a TLS-intercepting proxy |
 

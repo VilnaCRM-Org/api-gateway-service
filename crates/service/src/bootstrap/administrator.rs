@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use iam_application::{
     BootstrapIamCommand, BootstrapIamCommandHandler, IamError, SeedIamGatewayCommand,
-    SeedIamGatewayCommandHandler, SeedMode,
+    SeedIamGatewayCommandHandler, SeedMode, SeedServicePrincipalCommand,
+    SeedServicePrincipalCommandHandler,
 };
 use iam_domain::{
-    BOOTSTRAP_LOCK, ChangeId, RepositoryError, RoleId, RouteHost, SubjectRef, UserRoleId,
+    AutomationRole, BOOTSTRAP_LOCK, ChangeId, RepositoryError, RoleId, RouteHost, ServiceName,
+    SubjectRef, UserRoleId,
 };
 use shared_domain::CommandHandler as _;
 
@@ -22,7 +24,7 @@ pub enum AdministratorError {
     /// IAM's own specifications could not be registered.
     #[error("IAM's own specifications could not be registered: {0}")]
     Registration(#[source] BootstrapError),
-    /// An active administrator assignment exists already.
+    /// Another subject holds an active administrator assignment already.
     #[error("an active assignment of iam-platform-admin exists already")]
     AlreadyBootstrapped,
     /// The role or its assignment could not be created.
@@ -31,6 +33,33 @@ pub enum AdministratorError {
     /// The upstream `iam-control` or the routes of IAM's management API could not be written.
     #[error("the IAM upstream and routes could not be written: {0}")]
     GatewaySeed(#[source] IamError),
+    /// A service principal could not get its role.
+    #[error("the service principal {principal} could not be seeded: {error}")]
+    Principal {
+        /// The principal.
+        principal: ServiceName,
+        /// Why it was not seeded.
+        #[source]
+        error: IamError,
+    },
+}
+
+/// Whether a run of the bootstrap changed anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bootstrapped {
+    /// The run wrote the declared state.
+    Now,
+    /// The declared state was stored already.
+    Before,
+}
+
+/// A service principal and the role the bootstrap gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrincipalSeed {
+    /// The service principal.
+    pub principal: ServiceName,
+    /// Its role.
+    pub role: AutomationRole,
 }
 
 /// Creates the first administrator.
@@ -38,19 +67,21 @@ pub enum AdministratorError {
 /// It takes a transaction-level advisory lock, registers IAM's
 /// own specifications through [`register_iam_specs`], then creates the system role
 /// `iam-platform-admin` with its keys and assigns it globally to `subject`, as
-/// `system:bootstrap`. Of two runs that start together, the second finds the assignment of the
-/// first and fails with [`AdministratorError::AlreadyBootstrapped`] without a change.
+/// `system:bootstrap`. A repeat for the same subject changes nothing and answers
+/// [`Bootstrapped::Before`]. Of two runs for two subjects that start together, the second finds the
+/// assignment of the first and fails with [`AdministratorError::AlreadyBootstrapped`] without a
+/// change.
 ///
 /// # Errors
 ///
 /// [`AdministratorError::Lock`] when the lock cannot be taken,
 /// [`AdministratorError::Registration`] when the specifications cannot be registered,
-/// [`AdministratorError::AlreadyBootstrapped`] when an active global assignment of the role exists
-/// and [`AdministratorError::Creation`] for any other failure of the change.
+/// [`AdministratorError::AlreadyBootstrapped`] when other subjects only hold an active global
+/// assignment of the role and [`AdministratorError::Creation`] for any other failure of the change.
 pub async fn bootstrap_administrator(
     adapters: &Adapters,
     subject: SubjectRef,
-) -> Result<(), AdministratorError> {
+) -> Result<Bootstrapped, AdministratorError> {
     bootstrap_with_routes(adapters, subject, None).await
 }
 
@@ -60,9 +91,9 @@ pub async fn bootstrap_administrator(
 /// and the routes of IAM's management API on that host are seeded under the same lock, as
 /// `system:bootstrap`; an entry that exists is left as it is.
 ///
-/// The seed follows the administrator, so a run that finds an administrator refuses before it
+/// The seed follows the administrator, so a run that finds another administrator refuses before it
 /// writes anything. A run that fails while it seeds leaves the administrator in place; the repair
-/// of [`repair_gateway_routes`] completes the seed.
+/// of [`repair_gateway_routes`] and a repeat with the same arguments complete the seed.
 ///
 /// # Errors
 ///
@@ -72,7 +103,7 @@ pub async fn bootstrap_with_routes(
     adapters: &Adapters,
     subject: SubjectRef,
     iam_host: Option<RouteHost>,
-) -> Result<(), AdministratorError> {
+) -> Result<Bootstrapped, AdministratorError> {
     let _lock = adapters
         .startup_lock
         .acquire(BOOTSTRAP_LOCK)
@@ -88,16 +119,90 @@ pub async fn bootstrap_with_routes(
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),
     );
+    let change_id = ChangeId::from_uuid(adapters.uuid_generator.generate());
     let command = BootstrapIamCommand {
-        change_id: ChangeId::from_uuid(adapters.uuid_generator.generate()),
+        change_id,
         role_id: RoleId::from_uuid(adapters.uuid_generator.generate()),
         user_role_id: UserRoleId::from_uuid(adapters.uuid_generator.generate()),
         subject,
     };
     handler.handle(command).await.map_err(refusal_of)?;
-    match iam_host {
-        Some(host) => seed_gateway(adapters, host, SeedMode::Seed).await,
-        None => Ok(()),
+    let outcome = outcome_of(adapters, change_id)
+        .await
+        .map_err(AdministratorError::Creation)?;
+    if let Some(host) = iam_host {
+        seed_gateway(adapters, host, SeedMode::Seed).await?;
+    }
+    Ok(outcome)
+}
+
+/// Gives every principal of `seeds` its role, under the bootstrap lock, and says for each whether
+/// that changed anything.
+///
+/// IAM's own specifications must be registered, as [`bootstrap_with_routes`] does. Each principal
+/// is a change of its own: a run that fails keeps the principals before the failure, and a repeat
+/// seeds the others.
+///
+/// # Errors
+///
+/// [`AdministratorError::Lock`] when the lock cannot be taken and
+/// [`AdministratorError::Principal`] for the first principal that cannot be seeded.
+pub async fn seed_principals(
+    adapters: &Adapters,
+    seeds: &[PrincipalSeed],
+) -> Result<Vec<Bootstrapped>, AdministratorError> {
+    if seeds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _lock = adapters
+        .startup_lock
+        .acquire(BOOTSTRAP_LOCK)
+        .await
+        .map_err(AdministratorError::Lock)?;
+    let mut outcomes = Vec::new();
+    for seed in seeds {
+        let seeded = seed_principal(adapters, seed).await;
+        outcomes.push(seeded.map_err(|error| AdministratorError::Principal {
+            principal: seed.principal.clone(),
+            error,
+        })?);
+    }
+    Ok(outcomes)
+}
+
+async fn seed_principal(
+    adapters: &Adapters,
+    seed: &PrincipalSeed,
+) -> Result<Bootstrapped, IamError> {
+    let handler = SeedServicePrincipalCommandHandler::new(
+        Arc::clone(&adapters.roles),
+        Arc::clone(&adapters.user_roles),
+        Arc::clone(&adapters.unit_of_work),
+        Arc::clone(&adapters.clock),
+        Arc::clone(&adapters.uuid_generator),
+    );
+    let change_id = ChangeId::from_uuid(adapters.uuid_generator.generate());
+    let command = SeedServicePrincipalCommand {
+        change_id,
+        role_id: RoleId::from_uuid(adapters.uuid_generator.generate()),
+        user_role_id: UserRoleId::from_uuid(adapters.uuid_generator.generate()),
+        principal: seed.principal.clone(),
+        role: seed.role,
+    };
+    handler.handle(command).await?;
+    outcome_of(adapters, change_id).await
+}
+
+/// Whether the change was committed: a command that found the declared state leaves no receipt.
+async fn outcome_of(adapters: &Adapters, change_id: ChangeId) -> Result<Bootstrapped, IamError> {
+    outcome_from(adapters.change_receipts.find(change_id).await)
+}
+
+fn outcome_from<T>(found: Result<T, RepositoryError>) -> Result<Bootstrapped, IamError> {
+    match found {
+        Ok(_receipt) => Ok(Bootstrapped::Now),
+        Err(RepositoryError::NotFound) => Ok(Bootstrapped::Before),
+        Err(error) => Err(IamError::from(error)),
     }
 }
 
@@ -137,12 +242,16 @@ async fn seed_gateway(
         Arc::clone(&adapters.uuid_generator),
     );
     handler
-        .handle(SeedIamGatewayCommand { host, mode })
+        .handle(SeedIamGatewayCommand {
+            host,
+            namespace: adapters.iam_namespace.clone(),
+            mode,
+        })
         .await
         .map_err(AdministratorError::GatewaySeed)
 }
 
-/// The error of a bootstrap whose change failed: a conflict means the administrator exists.
+/// The error of a bootstrap whose change failed: a conflict means another administrator exists.
 fn refusal_of(error: IamError) -> AdministratorError {
     if matches!(error, IamError::Conflict) {
         AdministratorError::AlreadyBootstrapped

@@ -1,11 +1,12 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use iam_domain::Rng;
 
-use super::{Edge, EdgeLimits, jitter_age, retire_early};
+use super::{Edge, EdgeLimits, jitter_age, proxy, retire_early};
+use crate::config::{ClientAddressSettings, TrustedPeers};
 
 #[derive(Debug)]
 struct Fixed(u64);
@@ -31,6 +32,9 @@ fn the_default_limits_are_the_numbers_of_the_story() {
     assert_eq!(limits.buffered_per_connection, 256 * 1024);
     assert_eq!(limits.connections_per_ip, 64);
     assert_eq!(limits.connections_per_subject, 32);
+    assert_eq!(limits.connections_per_edge, 1024);
+    assert_eq!(limits.in_flight_per_ip, 128);
+    assert_eq!(limits.in_flight_per_subject, 64);
     assert_eq!(limits.keep_alive_idle, Duration::from_secs(120));
     assert_eq!(limits.connection_age, Duration::from_secs(600));
     assert_eq!(limits.early_rate, 2000);
@@ -185,4 +189,98 @@ async fn a_connection_ends_early_when_it_carries_too_many_requests() {
     });
 
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn the_pool_of_an_edge_pod_has_a_cap_of_its_own() {
+    let limits = EdgeLimits {
+        connections_per_ip: 1,
+        connections_per_edge: 2,
+        ..EdgeLimits::default()
+    };
+    let edge = Edge::new(limits, false, None);
+    let _first = edge.admit_to_pool(ip(1)).unwrap();
+    let second = edge.admit_to_pool(ip(1)).unwrap();
+
+    assert!(edge.admit_to_pool(ip(1)).is_none());
+    assert!(edge.admit_to_pool(ip(2)).is_some());
+    assert!(edge.admit(ip(1)).is_some());
+    drop(second);
+    assert!(edge.admit_to_pool(ip(1)).is_some());
+}
+
+#[test]
+fn the_claims_of_a_request_count_the_requests_in_flight_of_its_address_and_subject() {
+    let limits = EdgeLimits {
+        connections_per_subject: 0,
+        in_flight_per_ip: 2,
+        in_flight_per_subject: 1,
+        ..EdgeLimits::default()
+    };
+    let edge = Edge::new(limits, false, None);
+    let first = edge.request_claims(ip(1));
+    let second = edge.request_claims(ip(1));
+
+    assert!(first.counts_requests() && !first.address_refused());
+    assert!(!second.address_refused());
+    assert!(edge.request_claims(ip(1)).address_refused());
+    assert!(!edge.request_claims(ip(2)).address_refused());
+    assert!(first.claim("subject"));
+    assert!(!second.claim("subject"));
+    drop(first);
+    assert!(second.claim("subject"));
+    assert!(!edge.request_claims(ip(1)).address_refused());
+    assert!(!edge.claims().counts_requests() && !edge.claims().address_refused());
+}
+
+/// The client behind a connection of `peer` that starts with `header`, for an edge that trusts
+/// `networks`.
+async fn client_behind(networks: &str, peer: IpAddr, header: &[u8]) -> Option<String> {
+    let edge =
+        Edge::new(EdgeLimits::default(), true, None).with_client_address(ClientAddressSettings {
+            header: None,
+            trusted: TrustedPeers::parse(networks).unwrap(),
+        });
+    let mut stream = header;
+    edge.client_behind(&mut stream, SocketAddr::new(peer, 4000))
+        .await
+        .map(|client| client.ip().to_string())
+}
+
+#[tokio::test]
+async fn a_proxy_header_counts_only_from_a_trusted_peer() {
+    let mut header = proxy::SIGNATURE.to_vec();
+    header.extend([0x21, 0x11, 0x00, 0x0C, 203, 0, 113, 9, 10, 0, 0, 1]);
+    header.extend([0x30, 0x39, 0x01, 0xBB]);
+    let named = Some("203.0.113.9".to_owned());
+
+    assert_eq!(client_behind("192.0.2.0/24", ip(1), &header).await, named);
+    assert_eq!(client_behind("", ip(1), &header).await, named);
+    assert_eq!(client_behind("10.42.0.0/16", ip(1), &header).await, None);
+    assert_eq!(client_behind("192.0.2.0/24", ip(1), b"GET").await, None);
+}
+
+#[tokio::test]
+async fn every_refused_proxy_header_is_counted() {
+    let (log, _guard) = test_support::log::LogRecorder::install();
+
+    client_behind("10.42.0.0/16", ip(1), b"").await;
+    client_behind("192.0.2.0/24", ip(1), b"").await;
+
+    let counted = log
+        .lines()
+        .iter()
+        .filter(|line| line.field("metric") == Some("proxy_header_refused_total"))
+        .count();
+    assert_eq!(counted, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_of_the_pool_ends_at_its_age_only() {
+    let edge = Edge::new(EdgeLimits::default(), false, None);
+    let started = tokio::time::Instant::now();
+
+    edge.retire_pooled().await;
+
+    assert_eq!(started.elapsed().as_secs(), 600);
 }

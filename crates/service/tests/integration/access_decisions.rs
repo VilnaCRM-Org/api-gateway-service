@@ -115,6 +115,7 @@ fn record(subject: &str, occurred_at: SystemTime) -> AccessRecord {
         project_id: None,
         policy_version: None,
         credential_digest_prefix: None,
+        client_address: None,
     }
 }
 

@@ -69,11 +69,12 @@ impl KrafkaTopicInspector {
         let settings = cluster.topic_settings(&self.topic).await?;
         let layout = cluster.topic_layout(&self.topic).await?;
         let (writers, allow_everyone) = match (self.gates, self.acl_checks) {
-            (ConfigGates::Enforce, true) => (
+            (ConfigGates::Enforce | ConfigGates::SingleBroker, true) => (
                 cluster.topic_writers(&self.topic).await?,
                 self.allow_everyone(cluster).await?,
             ),
-            (ConfigGates::Enforce, false) | (ConfigGates::Relaxed, _) => (Vec::new(), None),
+            (ConfigGates::Enforce | ConfigGates::SingleBroker, false)
+            | (ConfigGates::Relaxed, _) => (Vec::new(), None),
         };
         Ok(TopicObservation {
             cleanup_policy: settings.cleanup_policy,

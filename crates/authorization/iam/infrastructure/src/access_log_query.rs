@@ -5,6 +5,9 @@
 //! The transport owns the network, the tenant header and the time a query may take; this adapter
 //! owns what is asked and how the answer is understood. A page is never partial: an answer that
 //! cannot be read in full is an error.
+//!
+//! [`VictoriaLogsAccessLogQuery`] answers the same searches from a `VictoriaLogs` (Story 16.4, ADR
+//! 0038), over the same transport and with the same pages.
 
 use std::sync::Arc;
 
@@ -17,8 +20,11 @@ use shared_domain::Uuid;
 use self::answer::entries_of;
 use self::logql::{Labels, find_query, query_url, ready_url, search_query};
 
+pub use self::victoria_logs::VictoriaLogsAccessLogQuery;
+
 mod answer;
 mod logql;
+mod victoria_logs;
 
 /// What Loki answered to a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,25 +93,10 @@ impl LokiAccessLogQuery {
         &self,
         search: &AccessLogSearch,
     ) -> Result<Vec<AccessLogEntry>, AccessLogQueryError> {
-        let skip = search
-            .cursor
-            .map_or(0, |cursor| cursor.returned.min(MAX_CURSOR_RETURNED));
-        let range = search.cursor.map_or(search.range, |cursor| {
-            search.range.ending_at(cursor.timestamp_nanos)
-        });
         let query = search_query(&self.labels, &search.filter);
-        let mut entries = self
-            .query(
-                &query,
-                range,
-                search.limit.saturating_add(skip).min(MAX_LOG_READ),
-            )
-            .await?;
-        if let Some(cursor) = search.cursor {
-            drop_returned(&mut entries, cursor.timestamp_nanos, skip);
-        }
-        entries.truncate(usize::try_from(search.limit).unwrap_or(usize::MAX));
-        Ok(entries)
+        let (range, limit) = read_of(search);
+        let entries = self.query(&query, range, limit).await?;
+        Ok(page_of(search, entries))
     }
 
     async fn find_entry(&self, id: Uuid) -> Result<Option<AccessLogEntry>, AccessLogQueryError> {
@@ -124,6 +115,34 @@ impl LokiAccessLogQuery {
     }
 }
 
+/// How many entries at the timestamp of its cursor `search` skips.
+fn skipped(search: &AccessLogSearch) -> u32 {
+    search
+        .cursor
+        .map_or(0, |cursor| cursor.returned.min(MAX_CURSOR_RETURNED))
+}
+
+/// The range and the number of entries that a store has to read for `search`.
+fn read_of(search: &AccessLogSearch) -> (AccessLogRange, u32) {
+    let range = search.cursor.map_or(search.range, |cursor| {
+        search.range.ending_at(cursor.timestamp_nanos)
+    });
+    let limit = search
+        .limit
+        .saturating_add(skipped(search))
+        .min(MAX_LOG_READ);
+    (range, limit)
+}
+
+/// The page of `search` in the `entries` that [`read_of`] asked for.
+fn page_of(search: &AccessLogSearch, mut entries: Vec<AccessLogEntry>) -> Vec<AccessLogEntry> {
+    if let Some(cursor) = search.cursor {
+        drop_returned(&mut entries, cursor.timestamp_nanos, skipped(search));
+    }
+    entries.truncate(usize::try_from(search.limit).unwrap_or(usize::MAX));
+    entries
+}
+
 /// Removes the first `skip` entries at `timestamp_nanos`, which earlier pages returned.
 fn drop_returned(entries: &mut Vec<AccessLogEntry>, timestamp_nanos: u64, skip: u32) {
     let mut left = skip;
@@ -136,7 +155,7 @@ fn drop_returned(entries: &mut Vec<AccessLogEntry>, timestamp_nanos: u64, skip: 
     });
 }
 
-/// Whether Loki answered with a success status; a 504 is a query that took too long inside Loki.
+/// Whether the store answered with a success status; a 504 is a query that took too long inside it.
 const fn answered(response: &LokiResponse) -> Result<(), AccessLogQueryError> {
     match response.status {
         200..=299 => Ok(()),

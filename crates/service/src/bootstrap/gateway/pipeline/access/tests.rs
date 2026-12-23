@@ -16,6 +16,7 @@ use iam_domain::{
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
 
+use super::super::rate_limit::ClientAddress;
 use super::{Observed, PipelineAccessLog, announced_length};
 
 #[derive(Debug)]
@@ -108,6 +109,24 @@ fn a_record_carries_the_request_the_verdict_and_the_response_and_none_of_the_sec
             !text.contains(secret),
             "forbidden value {index} leaked into the record"
         );
+    }
+}
+
+#[test]
+fn a_record_names_the_client_only_when_the_gateway_reads_it_from_the_edge_proxy() {
+    let (step, receiver) = step();
+    let client = ClientAddress::from(std::net::IpAddr::from([203, 0, 113, 7]));
+
+    for (address, expected) in [(client, None), (client.recorded(), Some(client.ip()))] {
+        let mut request = request();
+        request.extensions.insert(address);
+        step.finish(
+            PipelineAccessLog::begin(&request),
+            Observed::default(),
+            (Decision::Deny, DecisionReason::PermissionMissing),
+            &response(StatusCode::FORBIDDEN, None),
+        );
+        assert_eq!(receiver.try_next().unwrap().record.client_address, expected);
     }
 }
 
