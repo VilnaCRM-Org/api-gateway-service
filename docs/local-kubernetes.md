@@ -2,7 +2,7 @@
 
 `deploy/Tiltfile` runs the gateway in a k3d cluster on a laptop, from the same chart as test and prod. It is for work on the chart, the edge and the platform. For work on the service itself, the compose stack of [getting-started.md](getting-started.md) is faster.
 
-**Not run yet.** The fragment has never run in a cluster. It needs the local cluster of the organisation and `deploy/chart/values-local.yaml`, and neither exists yet. The chart also refuses to render for it: its schema admits only the two hosts of the clusters and wants the image digest of a release. Both need a local variant first.
+**Not run yet.** The fragment has never run in a cluster. It needs the local cluster of the organisation and a file `values-local.yaml` beside the chart values, and neither exists yet. The chart also refuses to render for it: its schema admits only the two hosts of the clusters and wants the image digest of a release. Both need a local variant first.
 
 ## Start it
 

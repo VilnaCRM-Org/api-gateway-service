@@ -38,7 +38,7 @@ To bootstrap-infrastructure:
 
 - **Name.** The release checks take the service from the repository, `api-gateway-service`. The tenancy and the Applications use the tenant name, `api-gateway`, for the repository, the chart and the image too. Until the platform tells the two apart, or the owner picks one name, nothing can be deployed.
 - **Tenant.** The catalog has no entry for `api-gateway`. It needs the ports 8443, 8081 and 9092, egress to Kafka, Valkey, databases and observability, and the rights under [platform grants](helm-chart.md#platform-grants).
-- **Release origin.** `BASELINES` in `scripts/_release_origin.py` lists only the website. Until it has an entry for `api-gateway-service`, no release pull request can open.
+- **Release origin.** The list `BASELINES` of bootstrap-infrastructure holds only the website. Until it has an entry for `api-gateway-service`, no release pull request can open.
 - **Build time.** The arm64 image is built under emulation with a limit of 60 minutes. That was never timed for this service. If it is too slow, the build needs a native arm64 runner.
 - **Edge.** There is no listener for `api.vilnacrm.com` and `api.vilnacrmtest.com`, the edge may reach only port 8080, and the synthetic load admits only the website.
 - **TLS to the pod.** The Service port is HTTPS, so the edge must be told which certificate to accept.
