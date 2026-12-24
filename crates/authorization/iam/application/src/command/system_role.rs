@@ -88,16 +88,16 @@ impl SystemRolePorts {
                 kind: Some(RoleKind::System),
             };
             let page = self.roles.find_page(&query).await?;
-            let next = is_full(page.len())
-                .then(|| page.last().map(|role| role.parts().id))
-                .flatten();
+            let Some(last) = page.last().map(|role| role.parts().id) else {
+                return Ok(None);
+            };
             let found = page
                 .into_iter()
                 .find(|role| role.parts().name.as_str() == name);
-            if found.is_some() || next.is_none() {
+            if found.is_some() {
                 return Ok(found);
             }
-            after = next;
+            after = Some(last);
         }
     }
 
@@ -137,14 +137,11 @@ impl SystemRolePorts {
                 now,
             };
             let page = self.user_roles.find_page(&query).await?;
-            let next = is_full(page.len())
-                .then(|| page.last().map(|user_role| user_role.parts().id))
-                .flatten();
-            found.extend(page);
-            if next.is_none() {
+            let Some(last) = page.last().map(|user_role| user_role.parts().id) else {
                 return Ok(found);
-            }
-            after = next;
+            };
+            found.extend(page);
+            after = Some(last);
         }
     }
 
@@ -350,9 +347,4 @@ impl SystemRolePorts {
         };
         Ok(SecurityAuditEvent::record(parts)?)
     }
-}
-
-/// Whether a page of `length` entries can be followed by another one.
-fn is_full(length: usize) -> bool {
-    u32::try_from(length).is_ok_and(|length| length >= PAGE)
 }

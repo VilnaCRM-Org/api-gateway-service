@@ -15,6 +15,13 @@ fn database_is_not_available(world: &mut AppWorld) {
     world.fail(Dependency::Database);
 }
 
+/// The service has no message queue. The scenario belongs to the file of the template, which stays as
+/// it is, and shows that a failing probe of that dependency would be reported.
+#[given("the message broker is not available")]
+fn message_broker_is_not_available(world: &mut AppWorld) {
+    world.fail(Dependency::MessageBroker);
+}
+
 #[given("Kafka is not available")]
 fn kafka_is_not_available(world: &mut AppWorld) {
     world.fail(Dependency::Kafka);

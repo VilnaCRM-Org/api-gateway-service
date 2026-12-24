@@ -238,6 +238,7 @@ The suite tests the targets that are not gates and the surface behaviour; the pa
 - `format`, `format-repo`, `static-analysis-fix`, `unused-dependencies-fix` and `sqlx-prepare`: fix-style targets that rewrite tracked files.
 - `ci` in full: tested with `CI_STAGES` and a Make dry run (`-n`).
 - `bench-spikes` and `schemathesis-iam` (service targets, see [make-targets-service.md](make-targets-service.md)): `bench-spikes` is a minutes-long benchmark run and `schemathesis-iam` needs the isolated environment and Docker; neither is part of `make ci`.
+- `chart-lint`, `chart-render`, `chart-rules-test`, `chart-test`, `check-additive-migrations`, `test-chart`, `test-delivery-scripts` and `verify-image` (service targets, see [make-targets-service.md](make-targets-service.md)): the chart targets pull the library chart and their containers, `test-delivery-scripts` is itself a Bats run over `tests/delivery`, which also tests the script of `check-additive-migrations`, and `verify-image` builds an image. None is part of `make ci`.
 
 The aliases and helper targets have no test of their own either; the target they point at, or the target that calls them, carries the test:
 

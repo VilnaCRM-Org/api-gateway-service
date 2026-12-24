@@ -222,7 +222,7 @@ async fn drop_named(connection: &mut PgConnection, name: &str) {
 }
 
 impl AppWorld {
-    /// Marks a dependency as failing: its probe is replaced before the next request.
+    /// Marks a dependency as failing: a failing probe takes its place before the next request.
     pub(crate) fn fail(&mut self, dependency: Dependency) {
         self.failing.push(dependency);
     }
@@ -1302,7 +1302,12 @@ impl AppWorld {
         )));
         adapters.service_accounts.clone_from(&self.service_accounts);
         for dependency in &self.failing {
-            adapters = adapters.with_probe(Arc::new(StubProbe::failing(*dependency)));
+            adapters
+                .probes
+                .retain(|probe| probe.dependency() != *dependency);
+            adapters
+                .probes
+                .push(Arc::new(StubProbe::failing(*dependency)));
         }
         let mut request = Request::builder().method(method).uri(self.substitute(path));
         if let Some(content_type) = content_type {
