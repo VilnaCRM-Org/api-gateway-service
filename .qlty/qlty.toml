@@ -84,7 +84,7 @@ mode = "comment"
 [[plugin]]
 name = "eslint"
 package_file = "tests/Load/package.json"
-package_filters = ["eslint", "prettier"]
+package_filters = ["eslint", "globals", "prettier"]
 
 [[plugin]]
 name = "gitleaks"

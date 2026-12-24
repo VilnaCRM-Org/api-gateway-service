@@ -35,7 +35,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = answer
 
     def log_message(self, *_args):
-        pass
+        """Stay silent: the requests are in the `requests` file, stderr would only add noise."""
 
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
