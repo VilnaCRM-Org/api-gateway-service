@@ -142,7 +142,7 @@ async fn a_terminated_lock_holder_is_rolled_back_and_the_other_replica_leads(poo
     gated.started.notified().await;
 
     let terminated: i64 = sqlx::query_scalar(
-        "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
+        "SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity \
          WHERE datname = current_database() AND state = 'idle in transaction' \
          AND query LIKE '%pg_try_advisory_xact_lock%'",
     )
