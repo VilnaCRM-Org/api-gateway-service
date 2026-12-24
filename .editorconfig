@@ -28,6 +28,10 @@ indent_size = 2
 [*.feature]
 indent_size = 2
 
+# Helm templates and the lock file that Helm writes hold two-space YAML.
+[{*.tpl,Chart.lock}]
+indent_size = 2
+
 # Cargo writes Cargo.lock; its layout is not ours to choose.
 [Cargo.lock]
 indent_size = unset
