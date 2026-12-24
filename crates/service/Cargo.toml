@@ -35,7 +35,7 @@ rustls-pki-types.workspace = true
 serde.workspace = true
 sha2.workspace = true
 # preserve_order: the OpenAPI document and its snapshot keep the order in which the operations are declared, with or
-# without the other members of the workspace that enable it (the AWS client does).
+# without the other members of the workspace that enable it.
 serde_json = { workspace = true, features = ["raw_value", "preserve_order"] }
 shared-application.workspace = true
 shared-domain.workspace = true

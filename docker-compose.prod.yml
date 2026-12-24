@@ -8,10 +8,6 @@ services:
     environment:
       APP_ENV: prod
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
-      AWS_REGION: ${AWS_REGION:?AWS_REGION is required}
-      AWS_ENDPOINT_URL_SQS: !reset null # real SQS through the default credential chain
-      AWS_ACCESS_KEY_ID: !reset null
-      AWS_SECRET_ACCESS_KEY: !reset null
       # The production cluster: SASL SCRAM over TLS and the enforced gates. KAFKA_CA_FILE needs a file mounted
       # into the container, which a deployment adds.
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:?KAFKA_BOOTSTRAP_SERVERS is required}
@@ -102,9 +98,6 @@ services:
           memory: 128M
 
   database:
-    profiles: [local]
-
-  localstack:
     profiles: [local]
 
   kafka:

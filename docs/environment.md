@@ -20,10 +20,6 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `DATABASE_ACQUIRE_TIMEOUT` | duration | `2s` | no | `service` | none |
 | `DATABASE_STATEMENT_TIMEOUT` | duration, `1ms` to `24d` (`0`, a value below `1ms` and a value above `24d` are rejected) | `5s` | no | `service`, including `service migrate` (see [Migrations and rollback](operations.md#migrations-and-rollback)) | none |
 | `DATABASE_WAIT_TIMEOUT` | duration | `30s` | no | `service migrate` (one attempt per second until it elapses) | entrypoint loop, 60 tries |
-| `AWS_REGION` | string | `us-east-1` in `.env` | only for `docker-compose.prod.yml`, which still interpolates it | nothing in the service: IAM reads no AWS variable since SQS was removed (issue #44). Compose and the local dry run of `aws-load-tests` keep the name until step 2 of issue #44 | `AWS_SQS_REGION` |
-| `AWS_ENDPOINT_URL_SQS` | `http://` or `https://` URL | the LocalStack URL in `.env` | no | nothing in the service: IAM reads no AWS variable since SQS was removed (issue #44). The test of the retired SQS adapter in `shared-infrastructure` reads it until step 2 | `AWS_SQS_ENDPOINT_BASE` + `LOCALSTACK_PORT` |
-| `AWS_ACCESS_KEY_ID` | string | `test` in `.env` | no | nothing in the service: IAM reads no AWS variable since SQS was removed (issue #44). `aws-load-tests` reads the caller's own value | `AWS_SQS_KEY` |
-| `AWS_SECRET_ACCESS_KEY` | string | `test` in `.env` | no | nothing in the service: IAM reads no AWS variable since SQS was removed (issue #44). `aws-load-tests` reads the caller's own value | `AWS_SQS_SECRET` |
 | `HEALTH_PROBE_TIMEOUT` | duration | `3s` | no | `service` | none |
 | `HTTP_REQUEST_TIMEOUT` | duration | `10s` | no | `service` | none |
 | `HTTP_MAX_BODY_BYTES` | integer 1 024 to 10 485 760 | `65536` | no | `service` | none |
@@ -147,8 +143,6 @@ Cross-field rules checked at start-up: `HEALTH_PROBE_TIMEOUT >= DATABASE_ACQUIRE
 | `DB_NAME` | string | `app` | no | compose; `.env` interpolation | `DB_NAME` |
 | `DB_USER` | string | `app` | no | compose; `.env` interpolation | `DB_USER` |
 | `DB_PASSWORD` | string | `local-dev-only` | no | compose; `.env` interpolation | `DB_PASSWORD` |
-| `LOCALSTACK_HOST` | host name | `localhost` | no | `.env` interpolation; compose sets `localstack` inside containers | `AWS_SQS_ENDPOINT_BASE` |
-| `LOCALSTACK_PORT` | integer | `4566` | no | compose (the host port of `localstack`); `.env` interpolation; compose sets `4566`, the port inside the compose network, in the `app` container | `LOCALSTACK_PORT` |
 | `KAFKA_HOST` | host name | `localhost` | no | `.env` interpolation of `KAFKA_BOOTSTRAP_SERVERS`; compose sets `kafka` inside the `app` container | none |
 | `KAFKA_PORT` | integer | `9092` | no | compose (the host port of `kafka`, and the port its `PLAINTEXT` listener advertises); `.env` interpolation; compose sets `19092`, the in-network listener, in the `app` container | none |
 | `VALKEY_HOST` | host name | `localhost` | no | `.env` interpolation of `RATE_LIMIT_STORE_URL`; compose sets `valkey` inside the `app` container | none |
@@ -200,7 +194,7 @@ Every variable a caller may set, except `PROJECT_NAME` (see below the table), is
 | `APP_IMAGE` | `$(PROJECT_NAME)-app:prod` | exported; image name used by the compose files | none |
 | `DEV_IMAGE` | `$(PROJECT_NAME)-app:dev` | exported; image name used by the compose files | none |
 | `BUILD_IMAGE` | `1` | exported; `0`: `start`, `build-prod-image` and the isolated-environment wrapper use images that are already built and pass `--no-build` | none |
-| `DEPS` | `database localstack` | compose services that `start-deps` starts | none |
+| `DEPS` | `database` | compose services that `start-deps` starts | none |
 | `base_ref` | `origin/main` | base of `validate-configuration`, `openapi-diff`, `graphql-diff` and `mutation-tests-diff` | `base_ref` |
 | `CONFIG_CHANGE_APPROVED` | empty | `true` waives the approval of a protected-configuration change (set by CI from the label) | none |
 | `BREAKING_CHANGE_APPROVED` | empty | `true` waives the approval of a breaking API change (set by CI from the label) | none |
@@ -212,16 +206,6 @@ Every variable a caller may set, except `PROJECT_NAME` (see below the table), is
 | `runAverage` | `true` | parameter of `execute-load-tests-script` | `runAverage` |
 | `runStress` | `true` | parameter of `execute-load-tests-script` | `runStress` |
 | `runSpike` | `true` | parameter of `execute-load-tests-script` | `runSpike` |
-| `LOCAL_MODE_ENV` | `false` | `true`: the AWS load scripts talk to LocalStack | none |
-| `region` | empty (the script default applies) | `aws-load-tests`, passed as `-r` | none |
-| `ami` | empty (the script default applies) | `aws-load-tests`, passed as `-a` | none |
-| `instance_type` | empty (the script default applies) | `aws-load-tests`, passed as `-t` | none |
-| `instance_tag` | empty (the script default applies) | `aws-load-tests`, passed as `-i` | none |
-| `role` | empty (the script default applies) | `aws-load-tests`, passed as `-o` | none |
-| `branch` | empty (the script default applies) | `aws-load-tests`, passed as `-b` | none |
-| `repo_url` | empty (the `origin` remote is used) | `aws-load-tests`, passed as `-u` | none |
-| `security_group` | empty (the script default applies) | `aws-load-tests`, passed as `-s` | none |
-| `load_target` | empty (the script default applies) | `aws-load-tests`, passed as `-l` | none |
 | `name` | empty | parameter of `create-migration` (snake_case description) | none |
 | `group` | empty | parameter of `new-context` | none |
 | `context` | empty | parameter of `new-context` | none |
@@ -245,12 +229,9 @@ Four names that the `Makefile` computes are not rows of the table, because the d
 | PHP name | Rust name | Note |
 | --- | --- | --- |
 | `DB_URL` | `DATABASE_URL` | the URL is built from the `DB_*` parts in `.env` |
-| `AWS_SQS_REGION` | `AWS_REGION` | the standard AWS name |
-| `AWS_SQS_KEY`, `AWS_SQS_SECRET` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | the standard AWS names; both or neither |
-| `AWS_SQS_ENDPOINT_BASE` and `LOCALSTACK_PORT` | `AWS_ENDPOINT_URL_SQS` | one URL; in `.env` it is built from `LOCALSTACK_HOST` and `LOCALSTACK_PORT` |
-| `APP_ENV`, `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `LOCALSTACK_PORT`, `STRUCTURIZR_PORT` | same names | kept |
+| `APP_ENV`, `DB_VERSION`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `STRUCTURIZR_PORT` | same names | kept |
 
-PHP variables that are not carried over: `APP_SECRET`, `AWS_SQS_VERSION`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT` and `HTTP3_PORT`. The framework, the mail queue, Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
+PHP variables that are not carried over: `APP_SECRET`, `AWS_SQS_*`, `LOCALSTACK_PORT`, `EMAIL_QUEUE_NAME`, `MESSENGER_TRANSPORT_DSN`, `CADDY_MERCURE_JWT_SECRET`, `SERVER_NAME`, `APP_RUNTIME_HTTP_ENV`, `XDEBUG_MODE`, `KERNEL_CLASS`, `PANTHER_*`, `SYMFONY_DEPRECATIONS_HELPER`, `LOAD_TEST_CONFIG`, `HTTP_PORT`, `HTTPS_PORT` and `HTTP3_PORT`. The framework, the mail queue, SQS (issue #44), Mercure, the Caddy server and the PHP debugger have no counterpart in the Rust service.
 
 ## Committed environment files
 
@@ -258,7 +239,7 @@ PHP variables that are not carried over: `APP_SECRET`, `AWS_SQS_VERSION`, `EMAIL
 
 - `.env` holds the development defaults, for the compose stack and for `cargo run -p service -- serve`.
 - `.env.test` holds only the values that differ from `.env` (`APP_ENV=test`, `LOG_LEVEL=warn` and a `DATABASE_URL` that ends in `_test`), so each value is defined in one place. It is always read after `.env`.
-- `${NAME}` references are resolved by the service (`dotenvy`), by Docker Compose and by `scripts/with-env.sh`, and in all three a value already present in the process environment wins. That is how the same file works on a host (`localhost`) and inside a container, where compose sets `DB_HOST=database` and `LOCALSTACK_HOST=localstack` and the in-network ports `DB_PORT=5432` and `LOCALSTACK_PORT=4566`, so a host port changed in `.env` changes only what compose publishes.
+- `${NAME}` references are resolved by the service (`dotenvy`), by Docker Compose and by `scripts/with-env.sh`, and in all three a value already present in the process environment wins. That is how the same file works on a host (`localhost`) and inside a container, where compose sets `DB_HOST=database` and the in-network port `DB_PORT=5432`, so a host port changed in `.env` changes only what compose publishes.
 - The test targets run with the variables of `.env` and then of `.env.test` exported (`env -u DATABASE_URL scripts/with-env.sh .env .env.test --`); a variable the caller has already set overrides both, with one exception: `DATABASE_URL` is removed from the caller's environment first, so the test targets always use the `_test` database of `.env.test` and never the database that a `DATABASE_URL` exported in the shell names (for `sqlx-cli`, for example). To move the test database, set `DB_PORT`, `DB_HOST` or `DB_NAME`: the URL of `.env.test` is built from them. `scripts/setup-test-db.sh`, which drops and recreates its database, additionally refuses with status 2 any database whose name does not end in `_test`. The `Makefile` includes neither file.
 - `scripts/with-env.sh` reads a value like the service and Compose do, for the forms the three read the same way: `NAME=value`, a value in double quotes (`\"`, `\\` and `\n` are unescaped) or in single quotes (literal), and an inline comment after whitespace (`NAME=value # comment`). It refuses with status 2 the forms they read differently: an unquoted value that holds whitespace, a quote or a backslash, a `$` that does not start `${NAME}`, an unknown escape, a quote that does not close on its line, and a comment right after the `=`. Write such a value in quotes.
 - Sourcing a file in a shell (`set -a; . ./.env`) overrides the caller's values and must not be used.

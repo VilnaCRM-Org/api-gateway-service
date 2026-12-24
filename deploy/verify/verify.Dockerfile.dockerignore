@@ -10,5 +10,3 @@
 tests/Load/node_modules/
 tests/Load/results/
 tests/Load/config.json
-tests/Load/aws*
-tests/Load/*policy*.json
