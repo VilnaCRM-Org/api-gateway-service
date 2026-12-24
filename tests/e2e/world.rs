@@ -18,7 +18,7 @@ use iam_domain::{
     RouteHost, ServiceAccountBinding, ServiceAccountTrust, ServiceName, SessionId,
     SessionRevocation, SessionRevocationId, SubjectRef, SystemComponent, UserTokenCutoff,
 };
-use iam_infrastructure::PgRevocationView;
+use iam_infrastructure::{KrafkaPolicyLogProducer, PgRevocationView, RelayMode};
 use serde_json::Value;
 use service::bootstrap::{
     Adapters, PrincipalSeed, ServiceAccountAdapters, TaskMode, TaskSupervisor,
@@ -1183,6 +1183,15 @@ impl AppWorld {
         // checks: a relay with a hold publishes only after a completed check (FR-77).
         if let Some(relay) = adapters.outbox_relay.as_mut() {
             relay.anti_entropy = None;
+            // Kafka fences every other producer of a transactional id, and scenarios run
+            // concurrently, so the relay of each scenario has an id of its own.
+            let mode = RelayMode::Transactional {
+                transaction_timeout: config.relay.transaction_timeout,
+            };
+            relay.ports.producer = Arc::new(
+                KrafkaPolicyLogProducer::new(&config.kafka, mode)
+                    .with_transactional_id(format!("iam-relay-{database}")),
+            );
         }
         register_iam_specs(&adapters)
             .await
