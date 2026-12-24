@@ -258,6 +258,7 @@ Story 4.1 of issue #23 changes the management API contract in ways that break ex
 ## Migration notes for issue #29
 
 - With `APP_ENV=prod` the outbox relay leads only when `POD_IP` names the address that PostgreSQL sees. The chart and `deploy/kubernetes/` set it. A compose deployment gives the container a fixed address and sets `POD_IP` in its environment file. Without it no policy change reaches a gateway.
+- With `APP_ENV=prod` the gateway still refuses to start without a certificate pair. `GATEWAY_PLAIN_HTTP=true` is the one exception, for a gateway behind an edge that ends TLS; the chart sets it and listens on 8080.
 - With `APP_ENV=prod` and `GATEWAY_PROXY_PROTOCOL=true` the gateway starts only with `GATEWAY_PROXY_TRUSTED_CIDRS`, the networks of the load balancer.
 - An altered `after` cursor of the access decisions is refused with 400 and no longer with 422.
 - A credential that cannot be checked, because the revocation state cannot be read, is refused with 503 and no longer with 500.

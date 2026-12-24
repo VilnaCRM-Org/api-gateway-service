@@ -125,7 +125,7 @@ fn spawn_probe_server(
 
 /// The TLS configuration of the proxy listeners, with the watcher that replaces the certificate
 /// without a restart; `None` serves plain HTTP, which the configuration allows only in `dev` and
-/// `test`. The public and the east-west listener share it, so they present the same certificate.
+/// `test` or with `GATEWAY_PLAIN_HTTP`. The public and the east-west listener share it, so they present the same certificate.
 fn tls_config(
     tls: Option<&TlsFiles>,
     tasks: &mut TaskSupervisor,

@@ -21,12 +21,12 @@ UPSTREAM_DISCOVERY: kubernetes
 UPSTREAM_ZONE_AWARE: "false"
 DRAIN_PROPAGATION_DELAY: {{ printf "%ds" (int $v.lifecycle.preStop.seconds) | quote }}
 SHUTDOWN_GRACE_PERIOD: {{ printf "%ds" (int $v.drainSeconds) | quote }}
-GATEWAY_LISTEN: "0.0.0.0:8443"
+GATEWAY_LISTEN: "0.0.0.0:8080"
 GATEWAY_INTERNAL_LISTEN: "0.0.0.0:9090"
 GATEWAY_DECISION_LISTEN: "0.0.0.0:9091"
 GATEWAY_PROBE_LISTEN: "0.0.0.0:9092"
-GATEWAY_TLS_CERT_FILE: /etc/service/tls/tls.crt
-GATEWAY_TLS_KEY_FILE: /etc/service/tls/tls.key
+GATEWAY_PLAIN_HTTP: "true"
+RATE_LIMIT_STORE_CA_FILE: /etc/service/valkey-ca/ca.crt
 JWT_PUBLIC_KEYS_FILE: /etc/service/jwt/jwt-public-keys.pem
 ACCESS_LOG_STORE: {{ .Values.accessLog.store | quote }}
 LOKI_PUSH_URL: {{ .Values.accessLog.pushUrl | quote }}
@@ -107,20 +107,20 @@ Args: dict "root" "login" (database.runtime or database.owner).
   value: {{ printf "postgres://%s:$(DATABASE_PASSWORD)@%s:%d/%s?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt" .login.user $db.host (int $db.port) $db.name | quote }}
 {{- end -}}
 
-{{/* A read-only volume and its mount. Args: list name secret mountPath. A directory, never a subPath,
-so that a renewed Secret reaches the running pod. */}}
-{{- define "api-gateway.secretVolumes" -}}
+{{/* Read-only volumes and their mounts. Args: a list of lists name, kind (`secret` or `configMap`),
+object, mountPath. A directory, never a subPath, so that a renewed file reaches the running pod. */}}
+{{- define "api-gateway.fileVolumes" -}}
 {{- range . }}
 - name: {{ index . 0 }}
-  secret:
-    secretName: {{ index . 1 }}
+  {{ index . 1 }}:
+    {{ ternary "secretName" "name" (eq (index . 1) "secret") }}: {{ index . 2 }}
 {{- end }}
 {{- end -}}
 
-{{- define "api-gateway.secretMounts" -}}
+{{- define "api-gateway.fileMounts" -}}
 {{- range . }}
 - name: {{ index . 0 }}
-  mountPath: {{ index . 2 }}
+  mountPath: {{ index . 3 }}
   readOnly: true
 {{- end }}
 {{- end -}}

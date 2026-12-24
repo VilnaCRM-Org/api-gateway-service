@@ -469,7 +469,8 @@ pub struct GatewayArgs {
     )]
     pub mesh_listen: Option<String>,
     /// PEM file of the certificate chain of the public listener, hot-reloaded; required with
-    /// `GATEWAY_TLS_KEY_FILE`, and outside `APP_ENV` `dev` and `test` always.
+    /// `GATEWAY_TLS_KEY_FILE`, and outside `APP_ENV` `dev` and `test` unless `GATEWAY_PLAIN_HTTP`
+    /// is true.
     #[arg(
         long = "gateway-tls-cert-file",
         env = "GATEWAY_TLS_CERT_FILE",
@@ -477,13 +478,22 @@ pub struct GatewayArgs {
     )]
     pub tls_cert_file: Option<String>,
     /// PEM file of the private key of the public listener, hot-reloaded; required with
-    /// `GATEWAY_TLS_CERT_FILE`, and outside `APP_ENV` `dev` and `test` always.
+    /// `GATEWAY_TLS_CERT_FILE`, and outside `APP_ENV` `dev` and `test` unless `GATEWAY_PLAIN_HTTP`
+    /// is true.
     #[arg(
         long = "gateway-tls-key-file",
         env = "GATEWAY_TLS_KEY_FILE",
         hide_env_values = true
     )]
     pub tls_key_file: Option<String>,
+    /// Whether the proxy listeners serve plain HTTP in every `APP_ENV`, for a gateway behind an edge
+    /// that ends TLS (default `false`); refused together with a certificate pair.
+    #[arg(
+        long = "gateway-plain-http",
+        env = "GATEWAY_PLAIN_HTTP",
+        hide_env_values = true
+    )]
+    pub plain_http: Option<String>,
     /// Name of the pod, from the Kubernetes downward API.
     #[arg(long = "pod-name", env = "POD_NAME", hide_env_values = true)]
     pub pod_name: Option<String>,

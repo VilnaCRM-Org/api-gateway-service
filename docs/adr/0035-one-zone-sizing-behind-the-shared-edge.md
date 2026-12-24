@@ -19,6 +19,7 @@ ADR 0028 and ADR 0031 describe EKS: three zones, six to nine gateway pods, a net
 | Memory | request equal to limit, 2 GiB | request equal to limit, inside the 0.50 GB of the service |
 | Termination grace | 90 s | at least 120 s |
 | In front of the gateway | an NLB, Proxy Protocol v2 | Cloudflare tunnel, then the shared edge; Proxy Protocol stays off |
+| TLS | ends in the pod | ends at the edge; the pod serves plain HTTP on 8080 ([ADR 0040](0040-plain-http-behind-the-platform-edge.md)) |
 | Idle streams | `STREAM_IDLE_TIMEOUT` alone | heartbeats more often than the 100 s after which Cloudflare ends an idle response |
 | Kafka gates | `enforce` everywhere | `enforce` in prod, `single-broker` in test ([ADR 0037](0037-single-broker-kafka-gate-level.md)) |
 

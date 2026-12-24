@@ -16,7 +16,7 @@ tests:
           path: spec.ports
           value:
             [
-              { name: https, port: 443, targetPort: https, protocol: TCP },
+              { name: http, port: 8080, targetPort: http, protocol: TCP },
               { name: probe, port: 9092, targetPort: probe, protocol: TCP },
             ]
       - equal:
@@ -37,7 +37,7 @@ tests:
           path: spec.ports
           value:
             [
-              { name: https, port: 443, targetPort: https, protocol: TCP },
+              { name: http, port: 8080, targetPort: http, protocol: TCP },
               { name: probe, port: 9092, targetPort: probe, protocol: TCP },
             ]
       - equal:
@@ -126,7 +126,7 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].ports
           value:
-            - { name: https, containerPort: 8443, protocol: TCP }
+            - { name: http, containerPort: 8080, protocol: TCP }
             - { name: probe, containerPort: 9092, protocol: TCP }
             - { name: internal, containerPort: 9090, protocol: TCP }
             - { name: decision, containerPort: 9091, protocol: TCP }
@@ -177,7 +177,7 @@ tests:
             value: { sleep: { seconds: 10 } },
           }
 
-  - it: routes only api.vilnacrm.com in prod, over HTTPS to both versions
+  - it: routes only api.vilnacrm.com in prod, over plain HTTP on 8080 to both versions
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     documentSelector:
@@ -191,10 +191,10 @@ tests:
       - equal:
           path: spec.rules[0].backendRefs
           value:
-            - { group: '', kind: Service, name: iam-gateway, port: 443, weight: 100 }
-            - { group: '', kind: Service, name: iam-gateway-canary, port: 443, weight: 0 }
+            - { group: '', kind: Service, name: iam-gateway, port: 8080, weight: 100 }
+            - { group: '', kind: Service, name: iam-gateway-canary, port: 8080, weight: 0 }
 
-  - it: routes only api.vilnacrmtest.com in test, over HTTPS to both versions
+  - it: routes only api.vilnacrmtest.com in test, over plain HTTP on 8080 to both versions
     values: [../values-test.yaml]
     release: { name: api-gateway, namespace: api-gateway-test }
     documentSelector:
@@ -208,8 +208,8 @@ tests:
       - equal:
           path: spec.rules[0].backendRefs
           value:
-            - { group: '', kind: Service, name: iam-gateway, port: 443, weight: 100 }
-            - { group: '', kind: Service, name: iam-gateway-canary, port: 443, weight: 0 }
+            - { group: '', kind: Service, name: iam-gateway, port: 8080, weight: 100 }
+            - { group: '', kind: Service, name: iam-gateway-canary, port: 8080, weight: 0 }
 
   - it: measures the canary of the gateway before every promotion in prod
     values: [../values-prod.yaml]

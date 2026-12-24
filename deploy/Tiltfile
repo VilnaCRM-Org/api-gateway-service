@@ -26,5 +26,5 @@ k8s_yaml(helm(CHART, name='api-gateway', namespace=NAMESPACE, values=[CHART + '/
 # The chart renders Argo Rollouts, whose pod template Tilt must be told about.
 k8s_kind('Rollout', image_json_path='{.spec.template.spec.containers[*].image}', pod_readiness='wait')
 
-k8s_resource('iam-gateway', port_forwards=['8443:8443', '9091:9091', '9092:9092'], labels=['gateway'])
+k8s_resource('iam-gateway', port_forwards=['8080:8080', '9091:9091', '9092:9092'], labels=['gateway'])
 k8s_resource('iam-control', port_forwards=['8081:8081'], labels=['gateway'])

@@ -933,6 +933,22 @@ fn a_usable_tls_pair_is_accepted_in_prod() {
 }
 
 #[test]
+fn plain_http_that_is_chosen_is_accepted_in_prod() {
+    let scratch = Scratch::new();
+
+    let output = scratch.run(
+        &["check-config", "--mode", "gateway"],
+        &[
+            ("APP_ENV", "prod"),
+            ("LOKI_PUSH_URL", LOKI_PUSH_URL),
+            ("GATEWAY_PLAIN_HTTP", "true"),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
 fn a_missing_key_file_of_the_tokens_exits_2_naming_the_variable() {
     let scratch = Scratch::new();
 

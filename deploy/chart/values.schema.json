@@ -9,6 +9,7 @@
     "gateway",
     "tokenMemoCapacity",
     "kafka",
+    "valkey",
     "database",
     "accessLog",
     "clientAddress",
@@ -62,7 +63,7 @@
     "kafka": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bootstrapServers", "caSecret", "configGates", "topics", "users"],
+      "required": ["bootstrapServers", "caConfigMap", "configGates", "topics", "users"],
       "properties": {
         "bootstrapServers": {
           "type": "string",
@@ -72,7 +73,7 @@
           "description": "`relaxed` is for a laptop and is refused here.",
           "enum": ["enforce", "single-broker"]
         },
-        "caSecret": {
+        "caConfigMap": {
           "type": "string",
           "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
           "maxLength": 63
@@ -359,15 +360,27 @@
         }
       }
     },
+    "valkey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caConfigMap"],
+      "properties": {
+        "caConfigMap": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+          "maxLength": 63
+        }
+      }
+    },
     "database": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["caSecret", "host", "name", "owner", "port", "runtime"],
+      "required": ["caConfigMap", "host", "name", "owner", "port", "runtime"],
       "properties": {
         "host": {
           "description": "The read-write Service of the cluster only: no replica, no pooler.",
           "type": "string",
-          "pattern": "^pg-rw\\.databases(-test)?\\.svc$"
+          "const": "pg-rw.databases.svc"
         },
         "port": {
           "const": 5432
@@ -376,7 +389,7 @@
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]*$"
         },
-        "caSecret": {
+        "caConfigMap": {
           "type": "string",
           "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
           "maxLength": 63
@@ -774,9 +787,9 @@
         "ports": {
           "const": [
             {
-              "name": "https",
-              "port": 443,
-              "containerPort": 8443,
+              "name": "http",
+              "port": 8080,
+              "containerPort": 8080,
               "protocol": "TCP"
             },
             {
@@ -886,7 +899,7 @@
             "rules": {
               "const": [
                 {
-                  "port": "https"
+                  "port": "http"
                 }
               ]
             }
@@ -995,13 +1008,6 @@
               }
             }
           },
-          "database": {
-            "properties": {
-              "host": {
-                "const": "pg-rw.databases.svc"
-              }
-            }
-          },
           "vilna-service": {
             "properties": {
               "priorityClassName": {
@@ -1037,13 +1043,6 @@
             "properties": {
               "configGates": {
                 "const": "single-broker"
-              }
-            }
-          },
-          "database": {
-            "properties": {
-              "host": {
-                "const": "pg-rw.databases-test.svc"
               }
             }
           },

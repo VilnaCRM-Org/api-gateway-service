@@ -6,9 +6,9 @@ object exists, so they use the default ServiceAccount without a token, and liter
 {{- $values := .root.Values -}}
 {{- $docs := list -}}
 {{- if $values.migrate.enabled -}}
-{{- $database := list (list "database-ca" $values.database.caSecret "/etc/service/database-ca") -}}
+{{- $database := list (list "database-ca" "configMap" $values.database.caConfigMap "/etc/service/database-ca") -}}
 {{- $env := include "api-gateway.databaseEnv" (dict "root" .root "login" $values.database.owner) -}}
-{{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-migrate" "wave" "0" "args" (list "migrate") "config" (dict "APP_ENV" "prod") "env" $env "secrets" $database "egress" (list "databases"))) -}}
+{{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-migrate" "wave" "0" "args" (list "migrate") "config" (dict "APP_ENV" "prod") "env" $env "files" $database "egress" (list "databases"))) -}}
 {{- end -}}
 {{- if $values.bootstrap.enabled -}}
 {{- $args := list "iam-bootstrap" "--admin-user" $values.bootstrap.adminUserId "--iam-host" $values.bootstrap.iamHost -}}
@@ -26,7 +26,7 @@ the start and never dialled, so the Job has no egress to them. */ -}}
   (include "api-gateway.databaseEnv" (dict "root" .root "login" $values.database.runtime))
   (include "api-gateway.secretEnv" (list "KAFKA_SASL_PASSWORD" "iam-control" "password"))
   (include "api-gateway.secretEnv" (list "ACCESS_LOG_CURSOR_KEY" "iam-control-access-log" "cursor-key")) -}}
-{{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-bootstrap" "wave" "1" "args" $args "config" $config "env" $env "secrets" (include "api-gateway.controlSecrets" . | fromYamlArray) "egress" (list "databases"))) -}}
+{{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-bootstrap" "wave" "1" "args" $args "config" $config "env" $env "files" (include "api-gateway.controlFiles" . | fromYamlArray) "egress" (list "databases"))) -}}
 {{- end -}}
 {{- join "\n---\n" $docs -}}
 {{- end -}}
@@ -89,7 +89,7 @@ spec:
           securityContext:
             {{- include "vilna-service.containerSecurityContext" .ctx | nindent 12 }}
           volumeMounts:
-            {{- include "api-gateway.secretMounts" .secrets | nindent 12 }}
+            {{- include "api-gateway.fileMounts" .files | nindent 12 }}
       volumes:
-        {{- include "api-gateway.secretVolumes" .secrets | nindent 8 }}
+        {{- include "api-gateway.fileVolumes" .files | nindent 8 }}
 {{- end -}}

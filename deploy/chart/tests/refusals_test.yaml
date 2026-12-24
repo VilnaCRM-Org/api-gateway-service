@@ -103,7 +103,7 @@ tests:
     asserts:
       - failedTemplate: { errorPattern: '/database/host' }
 
-  - it: refuses the test database in prod
+  - it: refuses a database namespace with the name of an environment
     set:
       database.host: pg-rw.databases-test.svc
     asserts:

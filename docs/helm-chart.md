@@ -5,7 +5,7 @@
 - `iam-gateway`, the data plane (`service gateway`), which the edge reaches;
 - `iam-control`, the control plane (`service serve`), which only the cluster reaches.
 
-Most objects come from the library chart `vilna-service` of bootstrap-infrastructure. The library renders one component per release, so this chart calls its templates twice. The values under `vilna-service` describe `iam-gateway`; `api-gateway.controlValues` in `deploy/chart/templates/_helpers.tpl` replaces the keys in which `iam-control` differs. Local templates then patch what the library has no key for: arguments, variables from Secrets, more ports, Secret volumes and `minReadySeconds`.
+Most objects come from the library chart `vilna-service` of bootstrap-infrastructure. The library renders one component per release, so this chart calls its templates twice. The values under `vilna-service` describe `iam-gateway`; `api-gateway.controlValues` in `deploy/chart/templates/_helpers.tpl` replaces the keys in which `iam-control` differs. Local templates then patch what the library has no key for: arguments, variables from Secrets, more ports, Secret and ConfigMap volumes and `minReadySeconds`.
 
 | File | Holds |
 | --- | --- |
@@ -36,7 +36,11 @@ The tests under `deploy/chart/tests/` hold the retained invariants of ADR 0028 w
 - a CPU request without a limit, and a memory request equal to the limit;
 - `service drain` before the stop, and a grace period of at least 120 seconds that also covers the drain, the shutdown, 5 seconds of jitter and 30 seconds for the edge;
 - one container in each pod, not root, a read-only file system, no capability, the default seccomp profile, an image by digest;
-- Secrets mounted as directories, so that a renewed certificate reaches a running pod.
+- Secrets and ConfigMaps mounted as directories, so that a renewed file reaches a running pod.
+
+## Port and TLS
+
+The edge ends TLS and sends plain HTTP to port 8080, as to every service of the platform. So the chart sets `GATEWAY_LISTEN=0.0.0.0:8080` and `GATEWAY_PLAIN_HTTP=true`, and the pod holds no certificate and no private key ([ADR 0040](adr/0040-plain-http-behind-the-platform-edge.md)). Only the network policy of the platform decides who reaches the port: it must admit the edge and nothing else that is not allowed to see a bearer token.
 
 `APP_ENV` is `prod` in both environments, because every other value switches checks of the service off.
 
@@ -64,17 +68,24 @@ The chart names Secrets and never writes one. They must exist in the namespace b
 
 | Secret | Keys | Used by |
 | --- | --- | --- |
-| `iam-gateway-tls` | `tls.crt`, `tls.key` | gateway |
 | `iam-jwt-public-keys` | `jwt-public-keys.pem` | gateway, control, bootstrap |
-| `iam-kafka-ca` | `ca.crt` | gateway, control, bootstrap |
 | `iam-gateway`, `iam-gateway-bootstrap` | `password` | gateway |
 | `iam-valkey` | `url` | gateway |
 | `iam-control` | `password` | control, bootstrap |
 | `iam-control-probe` | `password` | control |
 | `iam-control-access-log` | `cursor-key` | control, bootstrap |
-| `iam-database-ca` | `ca.crt` | control, both Jobs |
 | `iam-control-database` | `password` | control, bootstrap |
 | `iam-migrate-database` | `password` | migration |
+
+`iam-valkey` holds the whole URL. The platform serves Valkey only over TLS, with a user, and lets this service use database 0 and the keys `rl:*`: `rediss://USER:PASSWORD@HOST:6379` for one node in test, `rediss+sentinel://USER:PASSWORD@HOST:26379/MASTER` for the Sentinel group in prod.
+
+The certificate authorities are public, so they are ConfigMaps with the key `ca.crt`:
+
+| ConfigMap | Value | Used by | Comes from |
+| --- | --- | --- | --- |
+| `kafka-ca` | `kafka.caConfigMap` | gateway, control, bootstrap | the platform, for every namespace with the egress class `kafka` |
+| `valkey-ca` | `valkey.caConfigMap` | gateway | the platform, for every namespace with the egress class `valkey` |
+| `iam-database-ca` | `database.caConfigMap` | control, both Jobs | nobody yet: the platform publishes no authority of the database cluster |
 
 The chart builds `DATABASE_URL` from the values and the password, so **a database password may hold only letters, digits, `-`, `_`, `.` and `~`**. Any other character would change the URL.
 
@@ -88,7 +99,7 @@ Each cluster has a log store of its own under the same Service name, so test and
 
 ## Database
 
-`database.host` accepts only `pg-rw` in the namespace of the environment. The outbox relay holds a session for its lease, which a replica or a pooler cannot give it. For the same reason `iam-control` cannot get a second container. The migration uses the login that owns the tables, everything else the runtime login ([database roles](operations.md#database-roles)).
+`database.host` accepts only `pg-rw.databases.svc`. Test and prod are two clusters, and the namespace of the databases has the same name on both. The outbox relay holds a session for its lease, which a replica or a pooler cannot give it. For the same reason `iam-control` cannot get a second container. The migration uses the login that owns the tables, everything else the runtime login ([database roles](operations.md#database-roles)).
 
 ## Kafka
 

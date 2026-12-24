@@ -20,7 +20,7 @@ The Tiltfile stops when the current context is not a k3d cluster, so it cannot d
 
 | Port on the laptop | Listener |
 | --- | --- |
-| 8443 | public listener of `iam-gateway` |
+| 8080 | public listener of `iam-gateway` |
 | 9091 | decision API |
 | 9092 | probes and metrics |
 | 8081 | management API of `iam-control` |

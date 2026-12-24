@@ -20,8 +20,8 @@ gateway:
   workerThreads: 2
 
 kafka:
-  # Certificate authority of the brokers, key `ca.crt`.
-  caSecret: iam-kafka-ca
+  # ConfigMap of the platform with the certificate authority of the brokers, key `ca.crt`.
+  caConfigMap: kafka-ca
   # Declared for the platform, which creates them (docs/helm-chart.md, "Kafka"). The replication
   # is in the values of the environment.
   topics:
@@ -66,11 +66,17 @@ kafka:
     iam-control-probe:
       acls: []
 
+# The shared rate counters. The URL with the password is in the Secret `iam-valkey`.
+valkey:
+  # ConfigMap of the platform with the certificate authority of the store, key `ca.crt`.
+  caConfigMap: valkey-ca
+
 database:
   port: 5432
   name: gateway
-  # Certificate authority of PostgreSQL, key `ca.crt`; the connection is `sslmode=verify-full`.
-  caSecret: iam-database-ca
+  # ConfigMap with the certificate authority of PostgreSQL, key `ca.crt`; the connection is
+  # `sslmode=verify-full`.
+  caConfigMap: iam-database-ca
   # The login of iam-control and of the bootstrap Job. It cannot change the schema.
   runtime:
     user: iam_runtime
@@ -122,9 +128,10 @@ vilna-service:
   image:
     # No digest here on purpose: a render without one fails, so an unreleased chart cannot run.
     repository: ghcr.io/vilnacrm-org/api-gateway-service
+  # The edge ends TLS and speaks plain HTTP to port 8080 of every service (ADR 0040).
   # Decision (9091) and internal (9090) are added by this chart: they have Services of their own.
   ports:
-    - { name: https, port: 443, containerPort: 8443, protocol: TCP }
+    - { name: http, port: 8080, containerPort: 8080, protocol: TCP }
     - { name: probe, port: 9092, containerPort: 9092, protocol: TCP }
   # The metrics are on the port `probe`, which the library cannot share with its own metrics port.
   metrics:
@@ -165,4 +172,4 @@ vilna-service:
       - name: edge
         namespace: edge
     rules:
-      - port: https
+      - port: http

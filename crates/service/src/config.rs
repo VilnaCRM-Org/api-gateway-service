@@ -374,8 +374,8 @@ pub struct GatewayConfig {
     /// `GATEWAY_MESH_LISTEN`: the east-west listener, which serves the calls between services
     /// through the pipeline of the public listener (FR-90).
     pub mesh_listen: SocketAddr,
-    /// The certificate and key of the public listener; `None` serves plain HTTP, which only
-    /// `APP_ENV` `dev` and `test` accept.
+    /// The certificate and key of the public listener; `None` serves plain HTTP, which `APP_ENV`
+    /// `dev` and `test` accept, and any other only with `GATEWAY_PLAIN_HTTP`.
     pub tls: Option<TlsFiles>,
     /// `POD_NAME`: the name of the pod, when the downward API provides it.
     pub pod_name: Option<String>,
@@ -1518,9 +1518,19 @@ fn listen_address(raw: Option<&str>, default_port: u16) -> Parsed<SocketAddr> {
     )
 }
 
+/// `GATEWAY_PLAIN_HTTP`: whether an operator chose plain HTTP on the proxy listeners (default
+/// `false`).
+fn plain_http(collector: &mut Collector, args: &GatewayArgs) -> Option<bool> {
+    collector.collect(
+        PLAIN_HTTP,
+        parsed(args.plain_http.as_deref(), false, "must be true or false"),
+    )
+}
+
 /// `GATEWAY_TLS_CERT_FILE` and `GATEWAY_TLS_KEY_FILE`: both or neither; neither only in `dev`
-/// and `test`; a pair must hold a usable certificate chain and its private key now, so that
-/// `check-config` refuses a pair the gateway could not start with.
+/// and `test` or with `GATEWAY_PLAIN_HTTP`, which excludes them; a pair must hold a usable
+/// certificate chain and its private key now, so that `check-config` refuses a pair the gateway
+/// could not start with.
 ///
 /// `None` when a problem was reported or the environment is unknown.
 fn tls_files(
@@ -1528,7 +1538,13 @@ fn tls_files(
     args: &GatewayArgs,
     app_env: Option<AppEnv>,
 ) -> Option<TlsChoice> {
+    let plain_http = plain_http(collector, args)?;
     match (args.tls_cert_file.as_deref(), args.tls_key_file.as_deref()) {
+        (None, None) if plain_http => Some(TlsChoice::Plain),
+        _ if plain_http => collector.reject(
+            PLAIN_HTTP,
+            "cannot be true with GATEWAY_TLS_CERT_FILE or GATEWAY_TLS_KEY_FILE",
+        ),
         (Some(cert), Some(key)) => tls_pair(collector, cert, key),
         (Some(_), None) => collector.reject(
             "GATEWAY_TLS_KEY_FILE",
@@ -1550,7 +1566,7 @@ fn tls_files(
 
 /// How the public listener of the gateway is served.
 enum TlsChoice {
-    /// Plain HTTP, accepted only in `dev` and `test`.
+    /// Plain HTTP, accepted in `dev` and `test`, and elsewhere only with `GATEWAY_PLAIN_HTTP`.
     Plain,
     /// TLS with this pair.
     Secured(TlsFiles),
@@ -1564,6 +1580,9 @@ impl TlsChoice {
         }
     }
 }
+
+/// The variable that chooses plain HTTP.
+const PLAIN_HTTP: &str = "GATEWAY_PLAIN_HTTP";
 
 /// The reason of a missing TLS file.
 const TLS_REQUIRED: &str = "is required outside APP_ENV dev and test";

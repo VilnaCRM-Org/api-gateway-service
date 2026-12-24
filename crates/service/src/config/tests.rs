@@ -1787,6 +1787,63 @@ fn dev_and_test_accept_plain_http_without_the_files(#[case] env: &str) {
     assert_eq!(GatewayConfig::from_args(&args).unwrap().tls, None);
 }
 
+/// The settings of a gateway in `prod` that are valid once its listener is settled.
+fn production_gateway() -> GatewayArgs {
+    let mut args = valid_gateway();
+    args.service.app_env = some("prod");
+    args.loki_push_url = some("http://loki:3100/loki/api/v1/push");
+    over_sasl_ssl(&mut args);
+    args
+}
+
+#[test]
+fn prod_serves_plain_http_only_when_it_is_chosen() {
+    let mut args = production_gateway();
+    args.plain_http = some("true");
+
+    assert_eq!(GatewayConfig::from_args(&args).unwrap().tls, None);
+
+    args.plain_http = some("false");
+
+    assert_eq!(
+        gateway_variables(&args),
+        vec!["GATEWAY_TLS_CERT_FILE", "GATEWAY_TLS_KEY_FILE"]
+    );
+}
+
+#[rstest]
+#[case::pair(some("cert.pem"), some("key.pem"))]
+#[case::certificate(some("cert.pem"), None)]
+#[case::key(None, some("key.pem"))]
+fn plain_http_with_a_tls_file_is_refused(
+    #[case] cert: Option<String>,
+    #[case] key: Option<String>,
+) {
+    let mut args = production_gateway();
+    args.plain_http = some("true");
+    args.tls_cert_file = cert;
+    args.tls_key_file = key;
+
+    assert_eq!(
+        gateway_problems(&args),
+        vec![(
+            "GATEWAY_PLAIN_HTTP",
+            "cannot be true with GATEWAY_TLS_CERT_FILE or GATEWAY_TLS_KEY_FILE".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_plain_http_that_is_no_boolean_names_the_variable_and_not_its_value() {
+    let mut args = production_gateway();
+    args.plain_http = some("sometimes");
+
+    assert_eq!(
+        gateway_problems(&args),
+        vec![("GATEWAY_PLAIN_HTTP", "must be true or false".to_owned())]
+    );
+}
+
 #[test]
 fn a_certificate_without_a_key_and_a_key_without_a_certificate_are_refused() {
     let mut cert_only = valid_gateway();

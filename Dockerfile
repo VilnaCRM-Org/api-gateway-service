@@ -74,9 +74,9 @@ ENV APP_ENV=prod \
     MIMALLOC_ARENA_EAGER_COMMIT=0 \
     MIMALLOC_PURGE_DELAY=0
 USER 65532:65532
-EXPOSE 8081
-# 8081: `service serve` (iam-control); 8443, 9090 and 9092: the public, internal and probe listeners of `service gateway`.
-EXPOSE 8081 8443 9090 9092
+# 8081: `service serve` (iam-control); 8443 (8080 for plain HTTP behind the platform edge), 9090 and 9092: the
+# public, internal and probe listeners of `service gateway`.
+EXPOSE 8080 8081 8443 9090 9092
 STOPSIGNAL SIGTERM
 # distroless has no shell, curl or wget: the binary probes itself (exec form is mandatory). This is the check of the
 # default mode; a container that runs `service gateway` replaces it with `["/app/service", "healthcheck", "--mode",

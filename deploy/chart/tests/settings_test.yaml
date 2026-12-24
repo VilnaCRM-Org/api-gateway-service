@@ -40,7 +40,7 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: DATABASE_URL
-            value: postgres://iam_runtime:$(DATABASE_PASSWORD)@pg-rw.databases-test.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
+            value: postgres://iam_runtime:$(DATABASE_PASSWORD)@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -127,6 +127,66 @@ tests:
       - notExists: { path: data.KAFKA_SASL_PASSWORD }
       - notExists: { path: data.DATABASE_URL }
       - notExists: { path: data.ACCESS_LOG_CURSOR_KEY }
+
+  - it: serves the edge over plain HTTP by choice and holds no certificate pair
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: data.GATEWAY_LISTEN, value: '0.0.0.0:8080' }
+      - equal: { path: data.GATEWAY_PLAIN_HTTP, value: 'true' }
+      - notExists: { path: data.GATEWAY_TLS_CERT_FILE }
+      - notExists: { path: data.GATEWAY_TLS_KEY_FILE }
+
+  - it: gives iam-gateway the certificate authorities of the platform as ConfigMaps
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: kafka-ca, configMap: { name: kafka-ca } }
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: valkey-ca, configMap: { name: valkey-ca } }
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: jwt-public-keys, secret: { secretName: iam-jwt-public-keys } }
+      - notContains: { path: spec.template.spec.volumes, content: { name: tls }, any: true }
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: kafka-ca, mountPath: /etc/service/kafka-ca, readOnly: true }
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: valkey-ca, mountPath: /etc/service/valkey-ca, readOnly: true }
+
+  - it: names the mounted certificate authorities in the settings of iam-gateway
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: data.KAFKA_CA_FILE, value: /etc/service/kafka-ca/ca.crt }
+      - equal: { path: data.RATE_LIMIT_STORE_CA_FILE, value: /etc/service/valkey-ca/ca.crt }
+
+  - it: gives iam-control the certificate authorities as ConfigMaps
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: kafka-ca, configMap: { name: kafka-ca } }
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: database-ca, configMap: { name: iam-database-ca } }
 
   - it: trusts no client-address header by default
     values: [../values-prod.yaml]

@@ -1,6 +1,6 @@
 {{/*
 A Rollout of the library with what it has no key for. Args: dict "ctx", "args", "env" (YAML list),
-"ports" (YAML list), "secrets" (list of name, secret, mountPath).
+"ports" (YAML list), "files" (the argument of api-gateway.fileVolumes).
 */}}
 {{- define "api-gateway.rollout" -}}
 {{- $rollout := include "vilna-service.rollout" .ctx | fromYaml -}}
@@ -11,9 +11,9 @@ A Rollout of the library with what it has no key for. Args: dict "ctx", "args", 
 {{- $_ := set $container "args" .args -}}
 {{- $_ := set $container "env" (.env | fromYamlArray) -}}
 {{- $_ := set $container "ports" (concat $container.ports (.ports | default "[]" | fromYamlArray)) -}}
-{{- $_ := set $container "volumeMounts" (concat $container.volumeMounts (include "api-gateway.secretMounts" .secrets | fromYamlArray)) -}}
+{{- $_ := set $container "volumeMounts" (concat $container.volumeMounts (include "api-gateway.fileMounts" .files | fromYamlArray)) -}}
 {{- $_ := set $pod "containers" (list $container) -}}
-{{- $_ := set $pod "volumes" (concat $pod.volumes (include "api-gateway.secretVolumes" .secrets | fromYamlArray)) -}}
+{{- $_ := set $pod "volumes" (concat $pod.volumes (include "api-gateway.fileVolumes" .files | fromYamlArray)) -}}
 {{- toYaml $rollout -}}
 {{- end -}}
 
@@ -33,20 +33,20 @@ A Rollout of the library with what it has no key for. Args: dict "ctx", "args", 
 {{- $ports := toYaml (list
   (dict "name" "internal" "containerPort" 9090 "protocol" "TCP")
   (dict "name" "decision" "containerPort" 9091 "protocol" "TCP")) -}}
-{{- $secrets := list
-  (list "tls" "iam-gateway-tls" "/etc/service/tls")
-  (list "jwt-public-keys" "iam-jwt-public-keys" "/etc/service/jwt")
-  (list "kafka-ca" $values.kafka.caSecret "/etc/service/kafka-ca") -}}
-{{- include "api-gateway.rollout" (dict "ctx" . "args" (list "gateway") "env" $env "ports" $ports "secrets" $secrets) -}}
+{{- $files := list
+  (list "jwt-public-keys" "secret" "iam-jwt-public-keys" "/etc/service/jwt")
+  (list "kafka-ca" "configMap" $values.kafka.caConfigMap "/etc/service/kafka-ca")
+  (list "valkey-ca" "configMap" $values.valkey.caConfigMap "/etc/service/valkey-ca") -}}
+{{- include "api-gateway.rollout" (dict "ctx" . "args" (list "gateway") "env" $env "ports" $ports "files" $files) -}}
 {{- end -}}
 
-{{/* The Secrets that iam-control and the bootstrap Job mount. */}}
-{{- define "api-gateway.controlSecrets" -}}
+{{/* The files that iam-control and the bootstrap Job mount. */}}
+{{- define "api-gateway.controlFiles" -}}
 {{- $values := .root.Values -}}
 {{- toYaml (list
-  (list "jwt-public-keys" "iam-jwt-public-keys" "/etc/service/jwt")
-  (list "kafka-ca" $values.kafka.caSecret "/etc/service/kafka-ca")
-  (list "database-ca" $values.database.caSecret "/etc/service/database-ca")) -}}
+  (list "jwt-public-keys" "secret" "iam-jwt-public-keys" "/etc/service/jwt")
+  (list "kafka-ca" "configMap" $values.kafka.caConfigMap "/etc/service/kafka-ca")
+  (list "database-ca" "configMap" $values.database.caConfigMap "/etc/service/database-ca")) -}}
 {{- end -}}
 
 {{/* DATABASE_LISTEN_URL stays unset: the service then uses DATABASE_URL, the same instance. */}}
@@ -58,7 +58,7 @@ A Rollout of the library with what it has no key for. Args: dict "ctx", "args", 
   (include "api-gateway.secretEnv" (list "KAFKA_SASL_PASSWORD" "iam-control" "password"))
   (include "api-gateway.secretEnv" (list "KAFKA_PROBE_SASL_PASSWORD" "iam-control-probe" "password"))
   (include "api-gateway.secretEnv" (list "ACCESS_LOG_CURSOR_KEY" "iam-control-access-log" "cursor-key")) -}}
-{{- include "api-gateway.rollout" (dict "ctx" . "args" (list "serve") "env" $env "secrets" (include "api-gateway.controlSecrets" . | fromYamlArray)) -}}
+{{- include "api-gateway.rollout" (dict "ctx" . "args" (list "serve") "env" $env "files" (include "api-gateway.controlFiles" . | fromYamlArray)) -}}
 {{- end -}}
 
 {{/*

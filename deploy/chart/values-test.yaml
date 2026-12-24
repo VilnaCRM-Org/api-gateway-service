@@ -10,8 +10,9 @@ kafka:
       replicas: 1
       config: { min.insync.replicas: '1' }
 
+# Test and prod are clusters of their own, and the databases have one namespace name on both.
 database:
-  host: pg-rw.databases-test.svc
+  host: pg-rw.databases.svc
 
 accessLog:
   store: victorialogs

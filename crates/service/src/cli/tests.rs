@@ -166,6 +166,8 @@ fn gateway_takes_every_gateway_setting_as_a_flag() {
         "cert.pem",
         "--gateway-tls-key-file",
         "key.pem",
+        "--gateway-plain-http",
+        "false",
         "--pod-name",
         "gateway-0",
         "--pod-namespace",
@@ -185,6 +187,7 @@ fn gateway_takes_every_gateway_setting_as_a_flag() {
     assert_eq!(args.mesh_listen.as_deref(), Some("0.0.0.0:5"));
     assert_eq!(args.tls_cert_file.as_deref(), Some("cert.pem"));
     assert_eq!(args.tls_key_file.as_deref(), Some("key.pem"));
+    assert_eq!(args.plain_http.as_deref(), Some("false"));
     assert_eq!(args.pod_name.as_deref(), Some("gateway-0"));
     assert_eq!(args.pod_namespace.as_deref(), Some("iam"));
     assert_eq!(args.service.app_env.as_deref(), Some("dev"));
@@ -203,6 +206,7 @@ fn the_gateway_settings_are_bound_to_their_variables_and_hide_their_values() {
         ("mesh_listen", "GATEWAY_MESH_LISTEN"),
         ("tls_cert_file", "GATEWAY_TLS_CERT_FILE"),
         ("tls_key_file", "GATEWAY_TLS_KEY_FILE"),
+        ("plain_http", "GATEWAY_PLAIN_HTTP"),
         ("pod_name", "POD_NAME"),
         ("pod_namespace", "POD_NAMESPACE"),
     ] {

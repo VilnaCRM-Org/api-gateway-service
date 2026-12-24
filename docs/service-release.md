@@ -36,14 +36,13 @@ Publishing is off until the repository variable `API_GATEWAY_PUBLISH_ENABLED` is
 
 To bootstrap-infrastructure:
 
-- **Name.** The release checks take the service from the repository, `api-gateway-service`. The tenancy and the Applications use the tenant name, `api-gateway`, for the repository, the chart and the image too. Until the platform tells the two apart, or the owner picks one name, nothing can be deployed.
-- **Tenant.** The catalog has no entry for `api-gateway`. It needs the ports 8443, 8081 and 9092, egress to Kafka, Valkey, databases and observability, and the rights under [platform grants](helm-chart.md#platform-grants).
+- **Name.** The tenant is `api-gateway`; the repository, the chart and the image are `api-gateway-service`. The draft pull request 910 of bootstrap-infrastructure tells the two apart. Until it is merged, nothing can be deployed.
+- **Tenant.** The same draft adds the tenant with port 8080 for the edge, port 8081 for other services, egress to Kafka, Valkey, databases and observability, and the quota `small`. Still missing: the ports 9092 of the gateway and 8081 of `iam-control` in `scrapePorts`, a published certificate authority of the database cluster, and the rights under [platform grants](helm-chart.md#platform-grants).
 - **Release origin.** The list `BASELINES` of bootstrap-infrastructure holds only the website. Until it has an entry for `api-gateway-service`, no release pull request can open.
 - **Build time.** The arm64 image is built under emulation with a limit of 60 minutes. That was never timed for this service. If it is too slow, the build needs a native arm64 runner.
-- **Edge.** There is no listener for `api.vilnacrm.com` and `api.vilnacrmtest.com`, the edge may reach only port 8080, and the synthetic load admits only the website.
-- **TLS to the pod.** The Service port is HTTPS, so the edge must be told which certificate to accept.
+- **Edge.** There is no listener for `api.vilnacrm.com` and `api.vilnacrmtest.com`, and the synthetic load admits only the website.
 - **Recording rules.** The canary analysis reads them, and they exist only for listed services.
-- **Version commit.** The release check accepts only a version commit that changes `CHANGELOG.md` and `package.json`. Ours changes the Cargo files, so every later release would be refused.
+- **Version commit.** The draft lets the release check accept a version commit that changes `Cargo.toml` and `Cargo.lock`, which ours does. On `main` every later release would be refused.
 - **Promotion.** It asks a host for its commit at `/version.json`. This service has no such address.
 
 To the maintainers of this repository:

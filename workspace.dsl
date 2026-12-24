@@ -22,7 +22,7 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
             edge = container "Edge" "Shared entry of the cluster: a Cloudflare tunnel ends the TLS of the client, Traefik routes the host to the gateway. It decides nothing about access." "Cloudflare tunnel, Traefik" {
                 tags "External"
             }
-            gateway = container "iam-gateway" "Data plane: terminates the TLS of the edge, verifies tokens offline, authorizes from the in-process policy snapshot, rate-limits, proxies REST, GraphQL and streams, and logs decisions. Runs as service gateway from the image that also runs the control plane; it opens no PostgreSQL pool." "Rust, hyper, tokio"
+            gateway = container "iam-gateway" "Data plane: serves plain HTTP behind the edge, verifies tokens offline, authorizes from the in-process policy snapshot, rate-limits, proxies REST, GraphQL and streams, and logs decisions. Runs as service gateway from the image that also runs the control plane; it opens no PostgreSQL pool." "Rust, hyper, tokio"
             federationRouter = container "federation-router" "Sidecar of each gateway pod (ADR 0034): Hive Router listening on the loopback of the pod, reachable only by its gateway; plans every federated GraphQL operation that the gateway has authorized into subgraph fetches and joins their answers, from the supergraph that its gateway applied and wrote to the shared volume." "Hive Router, Rust" {
                 tags "Sidecar"
             }
@@ -146,7 +146,7 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
             }
             customer -> edge "Uses VilnaCRM" "HTTPS"
             administrator -> edge "Administers IAM" "HTTPS"
-            edge -> gateway "Forwards the requests of the public listener" "HTTPS"
+            edge -> gateway "Forwards the requests of the public listener" "HTTP"
             gateway -> kafka "Reads iam.policy.state.v1" "Kafka, SASL SCRAM over TLS"
             control -> kafka "Produces iam.policy.state.v1 and iam.events.v1; consumes user.events.v1" "Kafka, SASL SCRAM over TLS"
             control -> database "Reads and writes iam_* tables" "SQL over TCP"
