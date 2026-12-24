@@ -68,7 +68,7 @@ The file [`requests.http`](requests.http) holds one ready-made request for every
 
 ## Native mode
 
-By default every target runs its tools directly on the host. The backing services (PostgreSQL, Kafka, Valkey and Loki) run in Docker; targets that need them start them through `ensure-deps` and `ensure-database` and never stop a service that already runs. To work without the containerised service:
+By default every target runs its tools directly on the host. The backing services (PostgreSQL, Kafka, Valkey and Loki) run in Docker; targets that need the database start it through `ensure-deps` and `ensure-database` and never stop a service that already runs. The integration tests need the others too: start them once with `make start-deps DEPS="database kafka kafka-topics valkey loki"`. To work without the containerised service:
 
 ```bash
 make start-deps

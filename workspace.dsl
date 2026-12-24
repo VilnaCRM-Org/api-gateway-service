@@ -15,11 +15,11 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
         upstreamServices = softwareSystem "Upstream services" "Core, Payment, Analytics, Webhook, Integration, IP telephony: receive authorized requests with principal headers." {
             tags "External"
         }
-        deliveryPlatform = softwareSystem "Cluster platform" "Argo CD deploys the chart of the gateway, cert-manager issues its certificates." {
+        deliveryPlatform = softwareSystem "Cluster platform" "Argo CD deploys the chart of the gateway." {
             tags "External"
         }
         system = softwareSystem "IAM API gateway" "VilnaCRM's API gateway and authorization service: authenticates, authorizes and proxies REST, GraphQL and streaming traffic; manages roles, permissions and routes; keeps security and access logs." {
-            edge = container "Edge" "Shared entry of the cluster: a Cloudflare tunnel ends the TLS of the client, Traefik routes the host to the gateway. It decides nothing about access." "Cloudflare tunnel, Traefik" {
+            edge = container "Edge" "Shared entry of the cluster: Cloudflare ends the TLS of the client and sends the request through a tunnel, Traefik routes the host to the gateway. It decides nothing about access." "Cloudflare tunnel, Traefik" {
                 tags "External"
             }
             gateway = container "iam-gateway" "Data plane: serves plain HTTP behind the edge, verifies tokens offline, authorizes from the in-process policy snapshot, rate-limits, proxies REST, GraphQL and streams, and logs decisions. Runs as service gateway from the image that also runs the control plane; it opens no PostgreSQL pool." "Rust, hyper, tokio"
@@ -160,7 +160,7 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
             gateway -> federationRouter "Forwards authorized federated GraphQL requests over loopback; writes the applied supergraph file that the router polls" "HTTP over loopback, shared volume"
             federationRouter -> control "Fetches fields of the IAM subgraph" "GraphQL over HTTP"
         }
-        deliveryPlatform -> system "Deploys it and issues its certificates" "Kubernetes API"
+        deliveryPlatform -> system "Deploys it" "Kubernetes API"
         userService -> system.kafka "Produces user.events.v1" "Kafka"
         system.kafka -> notificationService "iam.events.v1" "Kafka"
         system.gateway -> upstreamServices "Proxies authorized requests" "HTTP/1.1 or h2c"

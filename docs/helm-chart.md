@@ -25,7 +25,7 @@ The manifests under `deploy/kubernetes/` stay until a maintainer retires them wi
 | --- | --- |
 | NetworkPolicy, Certificate, Secret, ClusterRole | The platform owns them; the admission rules refuse them in a service chart |
 | The federation router sidecar | It needs a second published image. Without it the federated route has no router ([operations.md](operations.md#the-federated-route-and-its-router-sidecar)) |
-| The Service of the mesh listener | Nothing calls it. The gateway still opens port 8444, with the same checks as the public port, until the listener is removed with its protected tests; the network policy must not admit it |
+| The Service of the mesh listener | Nothing calls it. The gateway still opens port 8444, with the same checks as the public port, until the listener is removed with its protected tests. The network policy of the platform admits only pods of the same namespace to it |
 | The gateway dashboard | The library has no dashboard template yet, and the admission rules know no dashboard kind |
 
 ## Invariants
@@ -36,11 +36,11 @@ The tests under `deploy/chart/tests/` hold the retained invariants of ADR 0028 w
 - a CPU request without a limit, and a memory request equal to the limit;
 - `service drain` before the stop, and a grace period of at least 120 seconds that also covers the drain, the shutdown, 5 seconds of jitter and 30 seconds for the edge;
 - one container in each pod, not root, a read-only file system, no capability, the default seccomp profile, an image by digest;
-- Secrets and ConfigMaps mounted as directories, so that a renewed file reaches a running pod.
+- Secrets and ConfigMaps mounted as directories, so that a renewed file reaches a running pod. Restart the pods after a rotation of the Kafka or Valkey authority or of a password: the authorities are read when a client is built, the passwords when the pod starts.
 
 ## Port and TLS
 
-The edge ends TLS and sends plain HTTP to port 8080, as to every service of the platform. So the chart sets `GATEWAY_LISTEN=0.0.0.0:8080` and `GATEWAY_PLAIN_HTTP=true`, and the pod holds no certificate and no private key ([ADR 0040](adr/0040-plain-http-behind-the-platform-edge.md)). Only the network policy of the platform decides who reaches the port: it must admit the edge and nothing else that is not allowed to see a bearer token.
+Cloudflare ends TLS, and the edge behind its tunnel sends plain HTTP to port 8080, as to every service of the platform. So the chart sets `GATEWAY_LISTEN=0.0.0.0:8080` and `GATEWAY_PLAIN_HTTP=true`, and the pod holds no certificate and no private key ([ADR 0040](adr/0040-plain-http-behind-the-platform-edge.md)). Only the network policy of the platform decides who reaches the port: it must admit the edge and nothing else that is not allowed to see a bearer token.
 
 `APP_ENV` is `prod` in both environments, because every other value switches checks of the service off.
 
@@ -64,7 +64,7 @@ These rights are never part of the chart, because the admission rules refuse the
 
 ## Secrets
 
-The chart names Secrets and never writes one. They must exist in the namespace before the first sync:
+The chart names Secrets and never writes one. They must exist in the namespace before the first sync. The platform refuses Secrets there today; see the [open requests](service-release.md#open-requests):
 
 | Secret | Keys | Used by |
 | --- | --- | --- |
@@ -77,15 +77,22 @@ The chart names Secrets and never writes one. They must exist in the namespace b
 | `iam-control-database` | `password` | control, bootstrap |
 | `iam-migrate-database` | `password` | migration |
 
-`iam-valkey` holds the whole URL. The platform serves Valkey only over TLS, with a user, and lets this service use database 0 and the keys `rl:*`: `rediss://USER:PASSWORD@HOST:6379` for one node in test, `rediss+sentinel://USER:PASSWORD@HOST:26379/MASTER` for the Sentinel group in prod.
+`iam-valkey` holds the whole URL, `<scheme>://<user>:<password>@<host>:<port>`. The platform serves Valkey only over TLS, with the user `api-gateway-service`, and lets this service use database 0 and only keys that begin with `rl:`.
+
+| Environment | Scheme | Host | Port | Path |
+| --- | --- | --- | --- | --- |
+| test | `rediss` | `valkey-0.valkey-test.svc.cluster.local` | 6379 | none |
+| prod | `rediss+sentinel` | `valkey-sentinel.valkey.svc.cluster.local` | 26379 | `/valkey`, the Sentinel group |
 
 The certificate authorities are public, so they are ConfigMaps with the key `ca.crt`:
 
 | ConfigMap | Value | Used by | Comes from |
 | --- | --- | --- | --- |
-| `kafka-ca` | `kafka.caConfigMap` | gateway, control, bootstrap | the platform, for every namespace with the egress class `kafka` |
-| `valkey-ca` | `valkey.caConfigMap` | gateway | the platform, for every namespace with the egress class `valkey` |
+| `kafka-ca` | `kafka.caConfigMap` | gateway, control, bootstrap | the platform (draft pull request 902 of bootstrap-infrastructure), once its `authorities.kafka` holds the certificate |
+| `valkey-ca` | `valkey.caConfigMap` | gateway | the platform (the same draft), once its `authorities.valkey` holds the certificate |
 | `iam-database-ca` | `database.caConfigMap` | control, both Jobs | nobody yet: the platform publishes no authority of the database cluster |
+
+These volumes are not optional: a pod does not start before its ConfigMaps exist.
 
 The chart builds `DATABASE_URL` from the values and the password, so **a database password may hold only letters, digits, `-`, `_`, `.` and `~`**. Any other character would change the URL.
 
@@ -95,15 +102,15 @@ The bootstrap Job accepts only the administrator that holds the platform role. W
 
 ## Access log
 
-Each cluster has a log store of its own under the same Service name, so test and prod do not share decisions although both run with `APP_ENV=prod`. Give each environment its own `LOKI_TENANT_ID` before two of them ever share one store.
+Each cluster is to have a log store of its own under the same Service name (the platform [does not install it yet](service-release.md#open-requests)), so test and prod do not share decisions although both run with `APP_ENV=prod`. Give each environment its own `LOKI_TENANT_ID` before two of them ever share one store.
 
 ## Database
 
-`database.host` accepts only `pg-rw.databases.svc`. Test and prod are two clusters, and the namespace of the databases has the same name on both. The outbox relay holds a session for its lease, which a replica or a pooler cannot give it. For the same reason `iam-control` cannot get a second container. The migration uses the login that owns the tables, everything else the runtime login ([database roles](operations.md#database-roles)).
+`database.host` accepts only `pg-rw.databases.svc`. Test and prod are two clusters, and the namespace of the databases has the same name on both. The outbox relay holds a session for its lease, which a replica or a pooler cannot give it. For the same reason `iam-control` cannot get a second container. The migration uses the login that owns the tables, everything else the runtime login ([database roles](operations.md#database-roles)). The platform plans only one login so far; see the [open requests](service-release.md#open-requests).
 
 ## Kafka
 
-`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The settings equal those of `deploy/platform/strimzi/`, except for test, which has one broker.
+`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The platform will read them from a different place and in a different form; see the [open requests](service-release.md#open-requests). The settings equal those of `deploy/platform/strimzi/`, except for test, which has one broker.
 
 The schema ties the gate level to the replication. `enforce` needs three replicas with two in sync, and prod accepts nothing else. `single-broker` needs one of each and is for test. `relaxed` is refused.
 
@@ -111,7 +118,7 @@ The schema ties the gate level to the replication. `enforce` needs three replica
 
 The gateway sees the address of the edge pod as its peer. `clientAddress.header` names the header with the real address, and `clientAddress.trustedCidrs` the networks from which it is believed.
 
-**Both are empty.** The owner of the edge has not decided how the address is passed on, and no backend may trust `CF-Connecting-IP` before that. Until then every per-address limit counts all clients of one edge pod together. The schema refuses a header without networks and a network that covers every address.
+**Both are empty.** The owner of the edge has not decided how the address is passed on, and no backend may trust `CF-Connecting-IP` before that. Until then every per-address limit counts all clients of one edge pod together. Each gateway pod takes at most 64 connections from one edge pod, so a single client can use up that number on every pod and lock out all others. The host must not be published before the decision. The schema refuses a header without networks and a network that covers every address.
 
 ## Service accounts
 

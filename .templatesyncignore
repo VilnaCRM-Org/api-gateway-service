@@ -101,14 +101,12 @@ crates/service/tests/integration/service_account_routes.rs
 crates/service/src/bootstrap/gateway/access_log.rs
 crates/service/src/bootstrap/gateway.rs
 tests/e2e/steps.rs
-crates/shared/infrastructure/Cargo.toml
 crates/shared/infrastructure/src/lib.rs
 crates/shared/infrastructure/src/messaging.rs
 crates/shared/infrastructure/src/messaging/
 crates/shared/infrastructure/tests/integration/main.rs
 crates/shared/infrastructure/tests/integration/messaging.rs
 crates/shared/infrastructure/tests/integration/support.rs
-crates/internal/health-check/infrastructure/Cargo.toml
 crates/internal/health-check/infrastructure/src/lib.rs
 crates/internal/health-check/infrastructure/src/probe/sqs.rs
 crates/internal/health-check/infrastructure/src/probe/sqs/
@@ -122,3 +120,12 @@ tests/Load/user-data.sh
 tests/Load/s3-access-policy.json
 tests/Load/s3-bucket-policy.json
 tests/Load/trust-policy.json
+Makefile
+.claude/skills/load-testing/SKILL.md
+.claude/skills/testing-workflow/SKILL.md
+.devcontainer/devcontainer.json
+docs/README.md
+docs/getting-started.md
+docs/troubleshooting.md
+tests/Load/.gitignore
+docs/architecture.md

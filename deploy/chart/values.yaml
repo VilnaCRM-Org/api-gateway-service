@@ -128,7 +128,7 @@ vilna-service:
   image:
     # No digest here on purpose: a render without one fails, so an unreleased chart cannot run.
     repository: ghcr.io/vilnacrm-org/api-gateway-service
-  # The edge ends TLS and speaks plain HTTP to port 8080 of every service (ADR 0040).
+  # Cloudflare ends TLS, and the edge speaks plain HTTP to port 8080 of every service (ADR 0040).
   # Decision (9091) and internal (9090) are added by this chart: they have Services of their own.
   ports:
     - { name: http, port: 8080, containerPort: 8080, protocol: TCP }

@@ -134,6 +134,7 @@ All 68 targets of the PHP template are accounted for. "Kept" means the same name
 | `check-requirements`, `check-security` | kept | `service check-config`; `cargo deny --locked check` |
 | `commands` | dropped | `make help` and `service --help` list everything |
 | `cache-clear`, `cache-warmup` | dropped | no framework cache exists |
+| `aws-load-tests`, `aws-load-tests-cleanup` | dropped | the platform has no AWS account; the load tests run against the isolated environment |
 | `doctrine-migrations-migrate` | renamed `migrate` | plus `migrate-rollback` |
 | `doctrine-migrations-generate` | renamed `create-migration` | reversible pair through `sqlx migrate add -r` |
 | `setup-test-db`, `setup-load-test-db` | kept | the second acts only on the isolated environment |

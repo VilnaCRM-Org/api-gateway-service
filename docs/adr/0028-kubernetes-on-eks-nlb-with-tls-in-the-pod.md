@@ -2,7 +2,7 @@
 
 Status: accepted.
 
-Amendment proposed: [ADR 0035](0035-one-zone-sizing-behind-the-shared-edge.md) changes the entry point, the replicas, the spread, the resources and the grace period for the VilnaCRM clusters. [ADR 0040](0040-plain-http-behind-the-platform-edge.md) lets the edge of these clusters end TLS instead of the pod. This record stays in force until those are accepted.
+Amendment proposed: [ADR 0035](0035-one-zone-sizing-behind-the-shared-edge.md) changes the entry point, the replicas, the spread, the resources and the grace period for the VilnaCRM clusters. [ADR 0040](0040-plain-http-behind-the-platform-edge.md) lets Cloudflare end TLS for these clusters instead of the pod. This record stays in force until those are accepted.
 
 Planning decisions: sections 17.1 to 17.10 of `specs/8-iam-scaffolding-and-spikes/architecture.md` and requirements FR-88 and NFR-39 of its `prd.md`. Story 15.3 ships the manifests; this record is added with it.
 
