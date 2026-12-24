@@ -53,7 +53,7 @@ lane() {
   for need in $2; do
     if [[ "$need" == *[A-Z]* ]]; then
       [ -n "${!need:-}" ] || { record "$name" not_run "${need} is not set"; return 0; }
-      [[ "$need" != *_FILE || -r "${!need}" ]] || { record "$name" not_run "${need} names no readable file"; return 0; }
+      [[ "$need" != *_FILE || ( -f "${!need}" && -r "${!need}" ) ]] || { record "$name" not_run "${need} names no readable file"; return 0; }
     else
       command -v "$need" >/dev/null || { record "$name" not_run "${need} is not installed"; return 0; }
     fi
@@ -137,7 +137,7 @@ if [ "$red" -ne 0 ]; then report; exit 1; fi
 
 # The tools read the tokens from the environment or a configuration file, never from an argument that `ps` shows.
 # A file that is missing leaves the variable empty: the lanes that need it are then not run, and the report says so.
-token() { [ ! -r "$1" ] || cat "$1"; }
+token() { [[ ! -f "$1" || ! -r "$1" ]] || cat "$1"; }
 VERIFY_TOKEN="$(token "${VERIFY_TOKEN_FILE:-}")"
 VERIFY_STRANGER_TOKEN="$(token "${VERIFY_STRANGER_TOKEN_FILE:-}")"
 VERIFY_DECISION_TOKEN="$(token "$VERIFY_ADMIN_TOKEN_FILE")"

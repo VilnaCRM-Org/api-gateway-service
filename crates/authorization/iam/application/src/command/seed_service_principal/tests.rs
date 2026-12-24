@@ -213,7 +213,13 @@ async fn a_role_with_other_grants_is_set_back_to_the_declared_ones() {
             .map(|after| after.as_str().to_owned()),
         Some(format!("role={ROLE} version=3"))
     );
-    assert_eq!(types(&committed[0]), ["iam.role_permissions.changed"]);
+    assert_eq!(
+        types(&committed[0]),
+        [
+            "iam.role_permissions.changed",
+            "iam.privileged_role.assigned"
+        ]
+    );
 }
 
 #[rstest]
@@ -299,9 +305,23 @@ async fn an_assignment_with_an_expiry_becomes_permanent_in_place(
             .as_ref()
             .map(|after| after.as_str().to_owned()),
         Some(format!(
-            "subject=service:users role={ROLE} scope=global version=2"
+            "subject=service:users role={ROLE} roleVersion={} scope=global expiresAt=none version=2",
+            if declared_grants { 2 } else { 3 }
         ))
     );
+    let before = parts.audit.parts().before.as_ref().unwrap();
+    assert_eq!(
+        before.as_str(),
+        format!(
+            "expiresAt={} version=1",
+            humantime::format_rfc3339_micros(expiry)
+        )
+    );
+    let alerts = types(&committed[0])
+        .into_iter()
+        .filter(|name| *name == "iam.privileged_role.assigned")
+        .count();
+    assert_eq!(alerts, 1);
     assert!(
         types(&committed[0]).ends_with(&["iam.user_role.updated", "iam.privileged_role.assigned"]),
         "{:?}",

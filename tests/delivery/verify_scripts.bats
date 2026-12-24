@@ -232,10 +232,13 @@ EOF
 
 @test "a token file that cannot be read leaves its lanes out and the report is still written" {
   fake_tools none
-  VERIFY_STRANGER_TOKEN_FILE="${BATS_TEST_TMPDIR}/absent" run "$profile_script" verify
-  assert_failure 1
-  assert_equal "$(jq -c '[.lanes[] | select(.status == "not_run") | .lane]' "${VERIFY_REPORT_DIR}/summary.json")" \
-    '["verify-smoke","load-health"]'
+  local file
+  for file in "${BATS_TEST_TMPDIR}/absent" "$BATS_TEST_TMPDIR"; do
+    VERIFY_STRANGER_TOKEN_FILE="$file" run "$profile_script" verify
+    assert_failure 1
+    assert_equal "$(jq -c '[.lanes[] | select(.status == "not_run") | .lane]' "${VERIFY_REPORT_DIR}/summary.json")" \
+      '["verify-smoke","load-health"]'
+  done
 }
 
 @test "Schemathesis runs the checks of CI on reads only and no tool gets a token as an argument" {

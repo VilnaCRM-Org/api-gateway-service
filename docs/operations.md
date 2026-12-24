@@ -93,7 +93,7 @@ Exactly one of `--admin-user` and `--admin-service` is required, except with `--
 | Exit status | Meaning |
 | --- | --- |
 | 0 | The administrator was created, or an earlier run with the same options created it; the command prints `bootstrapped user:<uuid>` or `bootstrapped service:<name>` (`already bootstrapped …` in a repeated run), one such line per principal, then `seeded the IAM upstream and routes of <host>` or, without `--iam-host`, `no IAM routes seeded: --iam-host is absent`. With `--repair-routes` it prints `repaired the IAM upstream and routes of <host>`. |
-| 1 | Only other subjects hold an active global assignment of `iam-platform-admin` (nothing changed), `--role` names an unknown role, or the database is not reachable or not migrated (`error: <message>` on standard error). |
+| 1 | Another subject holds a permanent global assignment of `iam-platform-admin`, one without an expiry, and the named one does not (nothing changed), `--role` names an unknown role, or the database is not reachable or not migrated (`error: <message>` on standard error). |
 | 2 | Both or neither of the options, a value that is no UUID (`--admin-user`) or no service name (`--admin-service`), a value of `--iam-host` that is no lower-case host name, `--repair-routes` without `--iam-host` or together with a subject or principal option, a malformed or repeated `--principal` or `--role`, or an invalid configuration (one line `<VARIABLE>: <reason>` per problem). Nothing changes. |
 
 Of two runs that start together on an empty database for two different administrators exactly one exits 0 and the other exits 1.
@@ -118,18 +118,19 @@ service iam-bootstrap --admin-user <uuid> --principal drill=system:serviceaccoun
 
 `--principal` and `--role` may be repeated. A run with the same options changes nothing. A new `--role` for a known principal adds that role and keeps the old one, so revoke the old one through the API. The command never removes a principal: to take one away, delete it from the allow-list and revoke its role through the API.
 
-A Job of the service `users` that replaces the route set of one host. The file `routes.json` holds `{"routes": [...]}`; its upstream must exist. The image needs `curl` and `sed`:
+A Job of the service `users` that replaces the route set of one host. The file `routes.json` holds `{"routes": [...]}`; its upstream must exist. It matches the first principal above. The image needs `curl`, `sed` and `tr`:
 
 ```yaml
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: register-routes
+  namespace: users
 spec:
   backoffLimit: 3
   template:
     spec:
-      serviceAccountName: users
+      serviceAccountName: route-registrar
       automountServiceAccountToken: false
       restartPolicy: Never
       containers:
@@ -137,13 +138,15 @@ spec:
           image: registry.example/tools@sha256:<digest>
           env:
             - name: URL
-              value: http://iam-control/api/route-configurations/users.example
+              value: http://iam-control.<namespace of the gateway>.svc/api/route-configurations/users.example
           command: [sh, -euc]
           args:
             - |
               umask 077
               printf 'Authorization: Bearer %s' "$(cat /var/run/iam/token)" >/tmp/auth
-              etag="$(curl -fsS -H @/tmp/auth -D - -o /dev/null "$URL" | tr -d '\r' | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')"
+              curl -fsS -H @/tmp/auth -D /tmp/head -o /dev/null "$URL"
+              etag="$(tr -d '\r' </tmp/head | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')"
+              [ -n "$etag" ]
               curl -fsS -X PUT -H @/tmp/auth -H 'Content-Type: application/json' -H "If-Match: $etag" \
                 --data @/routes/routes.json "$URL"
           volumeMounts:
@@ -180,7 +183,7 @@ With the optional `--iam-host <host>`, the run that creates the first administra
 | Route `POST /api/graphql` | flagged `graphql`; body limit 6 MiB. |
 | Routes `POST /api/openapi-specs` and `POST /api/graphql-specs` | the specification uploads; body limit 6 MiB. |
 
-All routes forward to `iam-control` with a request timeout of 30 s and an idle timeout of 60 s and retry nothing. The seed only inserts what is absent and never changes an existing upstream or route, so a break-glass re-run (below) leaves the entries as they are. Without `--iam-host` the seed is skipped and the command says so. A run that finds another active administrator exits 1 before it writes anything, so it seeds nothing either: use the repair for that case. A repeat for the active administrator exits 0, restores any key the role lacks and seeds what is absent.
+All routes forward to `iam-control` with a request timeout of 30 s and an idle timeout of 60 s and retry nothing. The seed only inserts what is absent and never changes an existing upstream or route, so a break-glass re-run (below) leaves the entries as they are. Without `--iam-host` the seed is skipped and the command says so. A run that finds another permanent administrator exits 1 before it writes anything, so it seeds nothing either: use the repair for that case. A repeat for the permanent administrator exits 0, restores any key the role lacks and seeds what is absent.
 
 `service iam-bootstrap --repair-routes --iam-host <host>` restores the seeded upstream and routes to their seeded state, whether or not an administrator exists, under the same advisory lock: an absent entry is inserted again and an entry whose configuration differs is updated to the seeded one, each as a revocation-class change audited as `system:bootstrap`. Run it after a failed seed, after a route was deleted or changed directly in the database, and without `--iam-host` it exits 2.
 
@@ -190,9 +193,9 @@ The platform refuses every change that would leave it without an active global a
 
 When every administrator has lost access (all of them expired, or the identities are gone from the User service), the operator creates a new first administrator without any API call:
 
-1. Check that no active global assignment of `iam-platform-admin` exists, for example in the access log or with `SELECT * FROM iam_user_roles WHERE revoked_at IS NULL` joined to `iam_roles` on `name = 'iam-platform-admin'`; the command exits 1 while another subject is active.
-2. Run the `iam-bootstrap` Job with `--admin-user <uuid>` of a person who is entitled to administer the platform, in the production environment, with the ticket that authorizes it. The command reuses the existing role and restores any key it lacks.
-3. Read the audit log: the record with the actor `system:bootstrap` and the action `iam.bootstrap` is the evidence of the procedure; attach it to the ticket.
+1. Check that no permanent global assignment of `iam-platform-admin` exists, for example in the access log or with `SELECT * FROM iam_user_roles WHERE revoked_at IS NULL` joined to `iam_roles` on `name = 'iam-platform-admin'`; the command exits 1 while another subject holds one. An assignment with an expiry does not stop it, even before it expires.
+2. Run the `iam-bootstrap` Job with `--admin-user <uuid>` of a person who is entitled to administer the platform, in the production environment, with the ticket that authorizes it. The command reuses the existing role and restores any key it lacks. If the person has an assignment that expired or will expire, it becomes permanent.
+3. Read the audit log: the record with the actor `system:bootstrap` and the action `iam.bootstrap` is the evidence of the procedure; attach it to the ticket. It shows the expiry before and after when an assignment became permanent.
 4. The new administrator assigns the roles of the other administrators through the API. Do not edit the tables by hand.
 
 The Schemathesis credential target `make schemathesis-iam` bootstraps the service principal `schemathesis` with `--admin-service schemathesis` in the isolated load-test environment before it runs; against a service you started yourself (`SCHEMATHESIS_URL` set) run the command there first.
@@ -220,7 +223,7 @@ A route flagged `anonymous` is served without a token (FR-63), so that the publi
 
 Only a holder of `iam:route:anonymous` can make a route anonymous or change one that is (the route configuration refuses the whole set otherwise), and clearing `anonymous` is a revocation-class change.
 
-Only a holder of `iam:upstream:credentials` can create an upstream with `forwardCredentials` true or turn the flag on (403, recorded as a rejected attempt with the reason `forward_credentials_forbidden`); turning it off, or changing a tuning setting (timeouts, limits) of an upstream that already forwards, needs only the route key, while moving the destination (namespace, service name, port, protocol or catalogue service) of an upstream that forwards needs the credentials key too. A role that an earlier run of `iam-bootstrap` seeded does not hold the key: the break-glass re-run on a database without an active administrator replaces the grants of `iam-platform-admin` with the seeded ones.
+Only a holder of `iam:upstream:credentials` can create an upstream with `forwardCredentials` true or turn the flag on (403, recorded as a rejected attempt with the reason `forward_credentials_forbidden`); turning it off, or changing a tuning setting (timeouts, limits) of an upstream that already forwards, needs only the route key, while moving the destination (namespace, service name, port, protocol or catalogue service) of an upstream that forwards needs the credentials key too. A role that an earlier run of `iam-bootstrap` seeded does not hold the key: a re-run for the permanent administrator, or a break-glass run, replaces the grants of `iam-platform-admin` with the seeded ones. Every active holder gets the added keys, and each raises the privileged-role alert.
 
 The reference route configuration for User service is `deploy/kubernetes/routes/user-service.json`, in the request format of `PUT /api/route-configurations/{host}` (the body is `{"routes": [...]}`). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
 

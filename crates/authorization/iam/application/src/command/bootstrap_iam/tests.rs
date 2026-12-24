@@ -302,19 +302,44 @@ async fn a_repeat_for_the_administrator_gives_the_role_its_missing_keys_back() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
     let partial =
         PermissionGrantSet::new([PermissionGrant::parse("iam:audit:read").unwrap()]).unwrap();
+    let later = at().checked_add(Duration::from_hours(1)).unwrap();
+    let temporary = UserRoleParts {
+        subject: other_user(),
+        ..assignment(CHANGE, Some(later))
+    };
+    let expired = UserRoleParts {
+        subject: SubjectRef::user(Uuid::parse(ROLE).unwrap()),
+        ..assignment(ROLE, Some(at()))
+    };
     let handler = handler(
         FakeRoleRepository::holding(vec![stored_role(partial)]),
-        FakeUserRoleRepository::holding(vec![assignment(OTHER, None)]),
+        FakeUserRoleRepository::holding(vec![temporary, expired, assignment(OTHER, None)]),
         &unit_of_work,
     );
 
     handler.handle(command(user())).await.unwrap();
 
     let committed = unit_of_work.committed();
-    let [ChangeStatement::SaveRole(role)] = committed[0].parts().statements.as_slice() else {
-        panic!("{:?}", committed[0].parts().statements);
+    let parts = committed[0].parts();
+    let [ChangeStatement::SaveRole(role)] = parts.statements.as_slice() else {
+        panic!("{:?}", parts.statements);
     };
     assert_eq!(role.role().grants, all_grants());
+    let before = parts.audit.parts().before.as_ref().unwrap();
+    assert_eq!(before.as_str(), "version=2");
+    let alerts: Vec<String> = parts
+        .events
+        .iter()
+        .filter(|event| event.parts().event_type.as_str() == "iam.privileged_role.assigned")
+        .map(|event| format!("{:?}", event.parts().data))
+        .collect();
+    assert_eq!(alerts.len(), 2, "{alerts:?}");
+    assert!(alerts.iter().any(|alert| alert.contains(ADMIN)));
+    assert!(
+        alerts
+            .iter()
+            .all(|alert| !alert.contains("iam:audit:read") && alert.contains("iam:"))
+    );
 }
 
 #[tokio::test]

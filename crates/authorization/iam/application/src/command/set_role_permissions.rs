@@ -503,7 +503,7 @@ impl CommandHandler<SetRolePermissionsCommand> for SetRolePermissionsCommandHand
     }
 }
 
-mod privileged_alert;
+pub(crate) mod privileged_alert;
 
 #[cfg(test)]
 mod tests;
