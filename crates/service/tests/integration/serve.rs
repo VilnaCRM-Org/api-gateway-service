@@ -145,7 +145,13 @@ async fn the_start_up_entry_names_the_mode(pool: PgPool) {
 
         let finished = server.terminate();
 
-        assert_eq!(service_entries(&finished.lines)[0]["env"], mode);
+        // The Kafka client logs a refused connection outside every task, at times before this entry.
+        let start_up = finished
+            .lines
+            .iter()
+            .find(|line| line["message"] == "listening")
+            .unwrap();
+        assert_eq!(start_up["env"], mode);
         assert_eq!(finished.code, Some(0));
     }
 }

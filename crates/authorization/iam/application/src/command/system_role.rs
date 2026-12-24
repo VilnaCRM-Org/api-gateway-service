@@ -76,6 +76,12 @@ pub(crate) struct SystemRolePorts {
     pub(crate) uuid_generator: Arc<dyn UuidGenerator>,
 }
 
+/// The wildcards and reserved keys that the role grants.
+fn privileged_keys(role: &RoleParts) -> Vec<PermissionGrant> {
+    let privileged = role.grants.iter().filter(|grant| grant.is_privileged());
+    privileged.cloned().collect()
+}
+
 impl SystemRolePorts {
     /// The system role named `name`, when it exists.
     pub(crate) async fn find_role(&self, name: &str) -> Result<Option<Role>, IamError> {
@@ -101,9 +107,21 @@ impl SystemRolePorts {
         }
     }
 
+    /// Brings the stored `role` and its assignment to the subject to what `grant` declares: the
+    /// declared grants and one global assignment that never expires.
+    pub(crate) async fn declare(&self, role: Role, grant: SystemRoleGrant) -> Result<(), IamError> {
+        match self.held(role.parts().id, &grant.subject).await? {
+            None => self.assign(Some(role), grant).await,
+            Some(held) if held.parts().expires_at.is_some() => {
+                self.make_permanent(role, held, grant).await
+            }
+            Some(_held) => self.converge(role, grant).await,
+        }
+    }
+
     /// The global assignment of the role to `subject` that is not revoked, also when it has
     /// expired: the store holds at most one.
-    pub(crate) async fn held(
+    async fn held(
         &self,
         role_id: RoleId,
         subject: &SubjectRef,
@@ -177,8 +195,9 @@ impl SystemRolePorts {
     }
 
     /// Writes the role as `grant` declares it, when it differs from `role`, and removes the expiry
-    /// of `held`, its assignment to the subject, in one change.
-    pub(crate) async fn make_permanent(
+    /// of `held`, its assignment to the subject, in one change. The privileged grants raise the same
+    /// alert as a new assignment, because an expired one gives the subject its rights back.
+    async fn make_permanent(
         &self,
         role: Role,
         mut held: UserRole,
@@ -189,6 +208,11 @@ impl SystemRolePorts {
         let mut events = role.pull_envelopes()?;
         let expected = held.parts().version;
         held.change_expiry(Some(expected), None, self.user_role_stamp(now))?;
+        held.record_privileged_grants(
+            role.parts().name.clone(),
+            privileged_keys(role.parts()),
+            self.user_role_stamp(now),
+        );
         events.extend(held.pull_envelopes()?);
         let parts = held.parts();
         let record = Record {
@@ -214,11 +238,7 @@ impl SystemRolePorts {
 
     /// Writes the grants of `role` as `grant` declares them; a role that has them already is left
     /// as it is.
-    pub(crate) async fn converge(
-        &self,
-        role: Role,
-        grant: SystemRoleGrant,
-    ) -> Result<(), IamError> {
+    async fn converge(&self, role: Role, grant: SystemRoleGrant) -> Result<(), IamError> {
         let now = self.clock.now();
         let (mut role, Some(statement)) = self.role_of(Some(role), &grant, now)? else {
             return Ok(());
@@ -316,12 +336,7 @@ impl SystemRolePorts {
             expires_at: None,
             privileged: Some(PrivilegedGrants {
                 event_id: self.uuid_generator.generate(),
-                keys: role
-                    .grants
-                    .iter()
-                    .filter(|grant| grant.is_privileged())
-                    .cloned()
-                    .collect(),
+                keys: privileged_keys(role),
             }),
         };
         Ok(UserRole::assign(assignment, self.user_role_stamp(now))?)

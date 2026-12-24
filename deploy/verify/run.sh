@@ -136,9 +136,11 @@ lane seed "curl VERIFY_ADMIN_TOKEN_FILE"
 if [ "$red" -ne 0 ]; then report; exit 1; fi
 
 # The tools read the tokens from the environment or a configuration file, never from an argument that `ps` shows.
-VERIFY_TOKEN="$(cat "${VERIFY_TOKEN_FILE:-/dev/null}")"
-VERIFY_STRANGER_TOKEN="$(cat "${VERIFY_STRANGER_TOKEN_FILE:-/dev/null}")"
-VERIFY_DECISION_TOKEN="$(cat "$VERIFY_ADMIN_TOKEN_FILE")"
+# A file that is missing leaves the variable empty: the lanes that need it are then not run, and the report says so.
+token() { [ ! -r "$1" ] || cat "$1"; }
+VERIFY_TOKEN="$(token "${VERIFY_TOKEN_FILE:-}")"
+VERIFY_STRANGER_TOKEN="$(token "${VERIFY_STRANGER_TOKEN_FILE:-}")"
+VERIFY_DECISION_TOKEN="$(token "$VERIFY_ADMIN_TOKEN_FILE")"
 export VERIFY_TOKEN VERIFY_STRANGER_TOKEN VERIFY_DECISION_TOKEN
 
 tokens="k6 VERIFY_TOKEN_FILE VERIFY_STRANGER_TOKEN_FILE"

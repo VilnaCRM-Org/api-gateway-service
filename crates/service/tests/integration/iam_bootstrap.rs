@@ -225,6 +225,25 @@ async fn a_repeat_with_the_same_arguments_exits_0_and_changes_nothing(pool: PgPo
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn an_administrator_whose_assignment_expired_is_bootstrapped_again(pool: PgPool) {
+    let first = bootstrap(&pool, &["--admin-user", USER]).await;
+    sqlx::query("UPDATE iam_user_roles SET expires_at = now() - interval '1 hour'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let second = bootstrap(&pool, &["--admin-user", USER]).await;
+
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    let ends: Vec<bool> = sqlx::query_scalar("SELECT expires_at IS NOT NULL FROM iam_user_roles")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ends, [false]);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_repeat_makes_an_expired_assignment_of_a_principal_permanent_again(pool: PgPool) {
     let arguments = [
         "--admin-user",

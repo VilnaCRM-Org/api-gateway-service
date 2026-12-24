@@ -27,6 +27,7 @@ These invariants stay:
 - Every request is authenticated, authorised and rate limited in the gateway. The edge adds nothing to a decision and can take nothing away.
 - "No proxy on the hot path" now reads: no proxy decides on the hot path. Cloudflare and the edge carry the request and cost latency, which is measured below.
 - The gateway trusts a client address only from the edge. `GATEWAY_CLIENT_ADDRESS_HEADER` is off until the owner of the edge has decided how the address is passed on; then only a peer inside `GATEWAY_PROXY_TRUSTED_CIDRS` is believed.
+- The edge pools connections, so a limit per peer address would count all users as one. A peer inside `GATEWAY_PROXY_TRUSTED_CIDRS` may open 1024 connections instead of 64. In exchange one client address may have 128 requests in flight behind the edge, and one subject 64. These are fixed values of the program, not settings; the measurements below check them.
 - Readiness still depends on policy freshness, liveness still depends on no other system, and the drain still finishes before the pod is stopped.
 
 ## Measurement plan
@@ -49,6 +50,7 @@ The compose figures in `docs/operations.md` are no substitute: the release gatew
 
 - A prod gateway pod carries half of the traffic, so a rollout and a node loss are felt more than with six pods. The canary and the disruption budget limit both.
 - A zone failure is an outage. That is the accepted price of one location.
+- Traffic from a node, or from a pod with `hostNetwork`, comes from an address inside the pod network, and the network policy does not filter it. If that network is trusted, such a source can forge a client address. It needs root on the node, which also gives it the secrets of the pods there, so the risk is accepted and not handled in code.
 - If the measured memory exceeds the budget, an owner decides between a larger budget and a smaller documented policy size. No value is lowered to fit.
 - The manifests under `deploy/kubernetes/` and `deploy/platform/` keep describing EKS until they are deleted; the chart under `deploy/chart/` is what runs.
 

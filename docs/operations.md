@@ -118,6 +118,49 @@ service iam-bootstrap --admin-user <uuid> --principal drill=system:serviceaccoun
 
 `--principal` and `--role` may be repeated. A run with the same options changes nothing. A new `--role` for a known principal adds that role and keeps the old one, so revoke the old one through the API. The command never removes a principal: to take one away, delete it from the allow-list and revoke its role through the API.
 
+A Job of the service `users` that replaces the route set of one host. The file `routes.json` holds `{"routes": [...]}`; its upstream must exist. The image needs `curl` and `sed`:
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: register-routes
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      serviceAccountName: users
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: register
+          image: registry.example/tools@sha256:<digest>
+          env:
+            - name: URL
+              value: http://iam-control/api/route-configurations/users.example
+          command: [sh, -euc]
+          args:
+            - |
+              umask 077
+              printf 'Authorization: Bearer %s' "$(cat /var/run/iam/token)" >/tmp/auth
+              etag="$(curl -fsS -H @/tmp/auth -D - -o /dev/null "$URL" | tr -d '\r' | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')"
+              curl -fsS -X PUT -H @/tmp/auth -H 'Content-Type: application/json' -H "If-Match: $etag" \
+                --data @/routes/routes.json "$URL"
+          volumeMounts:
+            - { name: token, mountPath: /var/run/iam, readOnly: true }
+            - { name: routes, mountPath: /routes, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: iam-control, expirationSeconds: 600, path: token }
+        - name: routes
+          configMap: { name: users-routes }
+        - name: tmp
+          emptyDir: {}
+```
+
 When such a caller is refused:
 
 | Answer | Check |
@@ -137,7 +180,7 @@ With the optional `--iam-host <host>`, the run that creates the first administra
 | Route `POST /api/graphql` | flagged `graphql`; body limit 6 MiB. |
 | Routes `POST /api/openapi-specs` and `POST /api/graphql-specs` | the specification uploads; body limit 6 MiB. |
 
-All routes forward to `iam-control` with a request timeout of 30 s and an idle timeout of 60 s and retry nothing. The seed only inserts what is absent and never changes an existing upstream or route, so a break-glass re-run (below) leaves the entries as they are. Without `--iam-host` the seed is skipped and the command says so. A run that finds an active administrator exits 1 before it writes anything, so it seeds nothing either: use the repair for that case.
+All routes forward to `iam-control` with a request timeout of 30 s and an idle timeout of 60 s and retry nothing. The seed only inserts what is absent and never changes an existing upstream or route, so a break-glass re-run (below) leaves the entries as they are. Without `--iam-host` the seed is skipped and the command says so. A run that finds another active administrator exits 1 before it writes anything, so it seeds nothing either: use the repair for that case. A repeat for the active administrator exits 0, restores any key the role lacks and seeds what is absent.
 
 `service iam-bootstrap --repair-routes --iam-host <host>` restores the seeded upstream and routes to their seeded state, whether or not an administrator exists, under the same advisory lock: an absent entry is inserted again and an entry whose configuration differs is updated to the seeded one, each as a revocation-class change audited as `system:bootstrap`. Run it after a failed seed, after a route was deleted or changed directly in the database, and without `--iam-host` it exits 2.
 
@@ -215,7 +258,8 @@ Story 4.1 of issue #23 changes the management API contract in ways that break ex
 - With `APP_ENV=prod` and `GATEWAY_PROXY_PROTOCOL=true` the gateway starts only with `GATEWAY_PROXY_TRUSTED_CIDRS`, the networks of the load balancer.
 - An altered `after` cursor of the access decisions is refused with 400 and no longer with 422.
 - A credential that cannot be checked, because the revocation state cannot be read, is refused with 503 and no longer with 500.
-- The health check covers no message queue any more, and `AWS_REGION` is not read.
+- `service iam-bootstrap` for the subject that is the administrator already exits 0 and no longer 1. It restores missing keys of the role and, with `--iam-host`, seeds the absent routes. For another subject it still exits 1.
+- The health check covers no message queue any more, and the service does not read `AWS_REGION`. Keep the variable set for `docker-compose.prod.yml`, which still requires it.
 
 ## CORS preflights and cross-site cookie requests
 

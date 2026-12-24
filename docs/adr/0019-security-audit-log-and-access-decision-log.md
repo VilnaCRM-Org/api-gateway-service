@@ -2,6 +2,8 @@
 
 Status: accepted. Story 2.2 recorded the security audit log, Story 14.2 the access-log part (the two lanes, their guarantees and audit-or-deny) and Story 14.5 the chain verification, the threat model and the retention basis. The tamper-evidence of the chain against a database owner depends on the separate database roles of `docs/operations.md`, an operational prerequisite that is not part of the image.
 
+Amended by [ADR 0038](0038-victorialogs-as-the-access-log-store.md) (proposed): the VilnaCRM clusters read the access decisions from VictoriaLogs instead of Loki.
+
 Planning decisions: sections 12.4 and 13 of `specs/8-iam-scaffolding-and-spikes/architecture.md` (security audit log, data model), section 12 (access log) and requirements FR-49, FR-50, FR-52 and NFR-24 of its `prd.md`.
 
 ## Context

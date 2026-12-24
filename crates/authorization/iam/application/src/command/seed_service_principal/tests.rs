@@ -302,9 +302,10 @@ async fn an_assignment_with_an_expiry_becomes_permanent_in_place(
             "subject=service:users role={ROLE} scope=global version=2"
         ))
     );
-    assert_eq!(
-        types(&committed[0]).last().copied(),
-        Some("iam.user_role.updated")
+    assert!(
+        types(&committed[0]).ends_with(&["iam.user_role.updated", "iam.privileged_role.assigned"]),
+        "{:?}",
+        types(&committed[0])
     );
 }
 

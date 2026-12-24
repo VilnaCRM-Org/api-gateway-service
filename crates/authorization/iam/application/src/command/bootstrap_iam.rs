@@ -76,21 +76,6 @@ impl BootstrapIamCommandHandler {
     }
 
     async fn bootstrap(&self, command: BootstrapIamCommand) -> Result<(), IamError> {
-        let existing = self
-            .ports
-            .find_role(PlatformAdministrator::ROLE_NAME)
-            .await?;
-        if let Some(role) = &existing {
-            let administrators = self
-                .administrators(role.parts().id, command.user_role_id)
-                .await?;
-            if administrators.contains(&command.subject) {
-                return Ok(());
-            }
-            if !administrators.is_empty() {
-                return Err(IamError::Conflict);
-            }
-        }
         let grant = SystemRoleGrant {
             change_id: command.change_id,
             role_id: command.role_id,
@@ -101,7 +86,16 @@ impl BootstrapIamCommandHandler {
             subject: command.subject,
             action: AUDIT_ACTION,
         };
-        self.ports.assign(existing, grant).await
+        let Some(role) = self.ports.find_role(&grant.role_name).await? else {
+            return self.ports.assign(None, grant).await;
+        };
+        let administrators = self
+            .administrators(role.parts().id, grant.user_role_id)
+            .await?;
+        if !administrators.is_empty() && !administrators.contains(&grant.subject) {
+            return Err(IamError::Conflict);
+        }
+        self.ports.declare(role, grant).await
     }
 
     /// The subjects of the assignments of the role other than `fresh` that are active at global

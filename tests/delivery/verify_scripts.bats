@@ -40,6 +40,7 @@ guard_refuses() {
   guard_refuses "${test[@]}" VERIFY_IAM_URL=http://user@iam-control.api-gateway-test.svc
   guard_refuses "${test[@]}" VERIFY_IAM_URL=http://127.0.0.1:8081
   guard_refuses "${test[@]}" VERIFY_IAM_URL=http://iam-control.api-gateway-test.svc VERIFY_BASE_URL=https://api.vilnacrm.com
+  guard_refuses "${test[@]}" VERIFY_IAM_URL=http://iam-control.api-gateway-test.svc VERIFY_BASE_URL=http://verify.vilnacrmtest.com
   guard_refuses "${test[@]}" VERIFY_IAM_URL=http://iam-control.api-gateway-test.svc VERIFY_DECISION_URL=http://iam-gateway.api-gateway.svc
 }
 
@@ -227,6 +228,14 @@ EOF
       "${VERIFY_REPORT_DIR}/summary.json"
     assert_success
   done
+}
+
+@test "a token file that cannot be read leaves its lanes out and the report is still written" {
+  fake_tools none
+  VERIFY_STRANGER_TOKEN_FILE="${BATS_TEST_TMPDIR}/absent" run "$profile_script" verify
+  assert_failure 1
+  assert_equal "$(jq -c '[.lanes[] | select(.status == "not_run") | .lane]' "${VERIFY_REPORT_DIR}/summary.json")" \
+    '["verify-smoke","load-health"]'
 }
 
 @test "Schemathesis runs the checks of CI on reads only and no tool gets a token as an argument" {

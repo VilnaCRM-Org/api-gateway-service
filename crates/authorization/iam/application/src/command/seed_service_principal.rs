@@ -88,13 +88,7 @@ impl SeedServicePrincipalCommandHandler {
         let Some(role) = self.ports.find_role(&grant.role_name).await? else {
             return self.ports.assign(None, grant).await;
         };
-        match self.ports.held(role.parts().id, &grant.subject).await? {
-            None => self.ports.assign(Some(role), grant).await,
-            Some(held) if held.parts().expires_at.is_some() => {
-                self.ports.make_permanent(role, held, grant).await
-            }
-            Some(_held) => self.ports.converge(role, grant).await,
-        }
+        self.ports.declare(role, grant).await
     }
 }
 

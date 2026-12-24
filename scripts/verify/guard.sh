@@ -44,6 +44,8 @@ done
 if [ -n "${VERIFY_BASE_URL:-}" ]; then
   target="$(host_of VERIFY_BASE_URL "$VERIFY_BASE_URL")"
   [ "$target" = "$host" ] || in_test_environment "$target" || refuse "VERIFY_BASE_URL names ${target}, which is not in the test environment"
+  # A public address gets the tokens of the verification, so never in clear text.
+  [[ "$target" != "$host" || "$domain" = localhost || "$VERIFY_BASE_URL" == https://* ]] || refuse "VERIFY_BASE_URL must use https for ${host}"
 fi
 
 for file in "$@"; do
