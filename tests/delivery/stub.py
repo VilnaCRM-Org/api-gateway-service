@@ -35,7 +35,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = answer
 
     def log_message(self, *_args):
-        pass
+        """Write nothing: the tests read the file `requests`, and a log on stderr would mix with the output of Bats."""
 
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
