@@ -480,6 +480,11 @@ fn behind_a_proxy(limits: EdgeLimits, networks: &str) -> Edge {
     })
 }
 
+/// A response whose body never ends.
+async fn endless() -> axum::body::Body {
+    axum::body::Body::from_stream(futures_util::stream::pending::<io::Result<Bytes>>())
+}
+
 /// What a request of the pool saw: its client, whether the record names it, whether the address
 /// is over its limit and whether the header that named it is still there.
 async fn seen_of(
@@ -504,7 +509,9 @@ async fn start_behind(edge: Edge) -> (SocketAddr, watch::Sender<bool>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopping) = watch::channel(false);
-    let router = Router::new().route("/", get(seen_of));
+    let router = Router::new()
+        .route("/", get(seen_of))
+        .route("/endless", get(endless));
     drop(tokio::spawn(serve_with_edge(
         listener,
         router,
@@ -553,6 +560,37 @@ async fn every_request_of_the_pool_has_the_client_that_its_header_names() {
     tokio::time::sleep(Duration::from_millis(1_200)).await;
 
     assert!(!ended.is_finished());
+}
+
+#[tokio::test]
+async fn a_request_of_the_pool_counts_until_its_response_ended() {
+    let limits = EdgeLimits {
+        in_flight_per_ip: 1,
+        ..EdgeLimits::default()
+    };
+    let (address, _stop) = start_behind(behind_a_proxy(limits, "127.0.0.0/8")).await;
+    let (mut slow, _slow_ended) = h1(address).await;
+    let (mut next, _next_ended) = h1(address).await;
+    let mut endless = request();
+    *endless.uri_mut() = "/endless".parse().unwrap();
+    endless
+        .headers_mut()
+        .insert("x-edge-client-ip", "203.0.113.7".parse().unwrap());
+
+    let unread = slow.send_request(endless).await.unwrap();
+
+    let refused = text_of(send_for(&mut next, "203.0.113.7").await).await;
+    assert_eq!(
+        refused,
+        "203.0.113.7 recorded=true refused=true header=false"
+    );
+    drop((unread, slow));
+    let accepted = timeout(LIMIT, async {
+        while text_of(send_for(&mut next, "203.0.113.7").await).await == refused {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    assert!(accepted.await.is_ok(), "the ended response still counts");
 }
 
 #[tokio::test]

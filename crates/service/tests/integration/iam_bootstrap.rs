@@ -327,7 +327,7 @@ async fn a_custom_role_with_the_name_of_a_seeded_one_stops_the_run_and_names_the
     );
 }
 
-/// A principal that the allow-list of the service lacks is refused before any connection.
+/// The pod of the bootstrap Job mounts no service account token.
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_listed_principal_is_seeded_in_a_pod_without_a_service_account_token(pool: PgPool) {
     let url = database_url(&pool).await;
@@ -357,6 +357,7 @@ async fn a_listed_principal_is_seeded_in_a_pod_without_a_service_account_token(p
     assert_eq!(seeded, 1);
 }
 
+/// A principal that the allow-list of the service lacks is refused before any connection.
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_principal_outside_the_allow_list_exits_2_and_changes_nothing(pool: PgPool) {
     let url = database_url(&pool).await;
@@ -397,7 +398,9 @@ async fn a_second_run_for_another_administrator_exits_1_and_changes_nothing(pool
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert_eq!(second.status.code(), Some(1), "{}", stderr(&second));
     assert!(
-        stderr(&second).starts_with("error: an active assignment of iam-platform-admin exists"),
+        stderr(&second).starts_with(
+            "error: another subject holds a permanent assignment of iam-platform-admin"
+        ),
         "{}",
         stderr(&second)
     );

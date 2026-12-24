@@ -116,7 +116,7 @@ service iam-bootstrap --admin-user <uuid> --principal drill=system:serviceaccoun
 | `route-registrar` (the default) | Read and replace the route set of a host, list, read, create and change upstreams, and list rate policies. Writes are limited to the service that has the name of the principal. |
 | `policy-drill` | Start a policy resync, read a bulk operation and read the policy status. |
 
-`--principal` and `--role` may be repeated. A run with the same options changes nothing. A new `--role` for a known principal adds that role and keeps the old one, so revoke the old one through the API. The command never removes a principal: to take one away, delete it from the allow-list and revoke its role through the API.
+`--principal` and `--role` may be repeated. A run with the same options restores what it declares and changes nothing else: grants that the role lacks come back, and an assignment that expires or has expired becomes permanent, for a principal as for the administrator. A new `--role` for a known principal adds that role and keeps the old one, so revoke the old one through the API. The command never removes a principal: to take one away, delete it from the allow-list and from the options of the bootstrap Job first, then revoke its role through the API; an expiry alone does not last, because the next run removes it.
 
 A Job of the service `users` that replaces the route set of one host. The file `routes.json` holds `{"routes": [...]}`; its upstream must exist. It matches the first principal above. The image needs `curl`, `sed` and `tr`:
 

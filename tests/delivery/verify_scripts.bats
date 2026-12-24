@@ -234,6 +234,7 @@ EOF
   fake_tools none
   local file
   for file in "${BATS_TEST_TMPDIR}/absent" "$BATS_TEST_TMPDIR"; do
+    rm -rf "$VERIFY_REPORT_DIR"
     VERIFY_STRANGER_TOKEN_FILE="$file" run "$profile_script" verify
     assert_failure 1
     assert_equal "$(jq -c '[.lanes[] | select(.status == "not_run") | .lane]' "${VERIFY_REPORT_DIR}/summary.json")" \

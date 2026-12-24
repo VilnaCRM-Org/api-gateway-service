@@ -24,8 +24,8 @@ pub enum AdministratorError {
     /// IAM's own specifications could not be registered.
     #[error("IAM's own specifications could not be registered: {0}")]
     Registration(#[source] BootstrapError),
-    /// Another subject holds an active administrator assignment already.
-    #[error("an active assignment of iam-platform-admin exists already")]
+    /// Another subject holds a permanent administrator assignment already.
+    #[error("another subject holds a permanent assignment of iam-platform-admin")]
     AlreadyBootstrapped,
     /// The role or its assignment could not be created.
     #[error("the administrator could not be created: {0}")]

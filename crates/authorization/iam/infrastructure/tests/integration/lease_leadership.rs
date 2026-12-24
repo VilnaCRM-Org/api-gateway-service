@@ -15,6 +15,7 @@ use test_support::log::LogRecorder;
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
 use tracing::Level;
 
 const TASK: SingletonTask = SingletonTask::new("test-sticky", 7_201);
@@ -368,12 +369,10 @@ async fn production_without_the_pod_address_never_leads_and_opens_no_connection(
     );
 }
 
-/// A proxy between a pool and the server.
-#[derive(Clone)]
+/// A proxy between a pool and the server. Dropping it closes every connection.
 struct Proxy {
-    server: (String, u16),
-    cut: watch::Sender<()>,
-    closed: Arc<Semaphore>,
+    relay: Relay,
+    _accepting: JoinSet<()>,
 }
 
 impl Proxy {
@@ -383,31 +382,63 @@ impl Proxy {
     )]
     async fn before(pool: &PgPool) -> (PgPool, Self) {
         let options = pool.connect_options().as_ref().clone();
-        let proxy = Self {
+        let relay = Relay {
             server: (options.get_host().to_owned(), options.get_port()),
             cut: watch::Sender::new(()),
             closed: Arc::new(Semaphore::new(0)),
         };
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let accepting = proxy.clone();
-        tokio::spawn(async move {
-            while let Ok((client, _peer)) = listener.accept().await {
-                tokio::spawn(accepting.clone().relay(client));
-            }
-        });
+        let mut accepting = JoinSet::new();
+        accepting.spawn(relay.clone().accept(listener));
         let options = options.host("127.0.0.1").port(port);
         let proxied = PgPoolOptions::new().connect_with(options).await.unwrap();
+        let proxy = Self {
+            relay,
+            _accepting: accepting,
+        };
         (proxied, proxy)
     }
 
+    /// Closes the `open` connections on the side of the pool only: the server keeps their sessions
+    /// and locks until the proxy is dropped. Later connections pass.
+    async fn cut(&self, open: u32) {
+        self.relay.cut.send(()).unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            self.relay.closed.acquire_many(open),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    }
+}
+
+/// What the proxy does with its connections.
+#[derive(Clone)]
+struct Relay {
+    server: (String, u16),
+    cut: watch::Sender<()>,
+    closed: Arc<Semaphore>,
+}
+
+impl Relay {
+    /// Serves every connection; the end of this future ends them all.
+    async fn accept(self, listener: TcpListener) {
+        let mut connections = JoinSet::new();
+        while let Ok((client, _peer)) = listener.accept().await {
+            connections.spawn(self.clone().copy(client));
+        }
+    }
+
     /// Copies between the pool and the server until the pool leaves or the first cut; then it
-    /// closes the side of the pool, and the side of the server at the second cut.
+    /// closes the side of the pool and keeps the side of the server open.
     #[expect(
         clippy::disallowed_methods,
         reason = "the test owns the proxy that breaks its connections"
     )]
-    async fn relay(self, mut client: TcpStream) {
+    async fn copy(self, mut client: TcpStream) {
         let mut cut = self.cut.subscribe();
         let mut backend = TcpStream::connect(&self.server).await.unwrap();
         tokio::select! {
@@ -415,18 +446,7 @@ impl Proxy {
             _cut = cut.changed() => drop(client),
         }
         self.closed.add_permits(1);
-        cut.changed().await.unwrap();
-    }
-
-    /// Closes the `open` connections on the side of the pool only: the server keeps their sessions
-    /// and locks until the next cut. Later connections pass.
-    async fn cut(&self, open: u32) {
-        self.cut.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), self.closed.acquire_many(open))
-            .await
-            .unwrap()
-            .unwrap()
-            .forget();
+        std::future::pending::<()>().await;
     }
 }
 
@@ -452,7 +472,7 @@ async fn a_broken_lease_connection_ends_the_leadership_while_the_server_still_ho
     // The backend of the broken connection still has the lock, so nobody leads yet.
     let other = lease_over(pool.clone());
     assert!(follows(&other).await);
-    proxy.cut(1).await;
+    drop(proxy);
     lease_freed(&pool).await;
     led(&other).await.commit().await.unwrap();
 }
