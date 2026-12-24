@@ -79,10 +79,10 @@ The chart names Secrets and never writes one. They must exist in the namespace b
 
 `iam-valkey` holds the whole URL, `<scheme>://<user>:<password>@<host>:<port>`. The platform serves Valkey only over TLS, with the user `api-gateway-service`, and lets this service use database 0 and only keys that begin with `rl:`.
 
-| Environment | Scheme | Host | Port | Path |
+| Environment | Scheme | Host | Port | Sentinel group, as the path |
 | --- | --- | --- | --- | --- |
 | test | `rediss` | `valkey-0.valkey-test.svc.cluster.local` | 6379 | none |
-| prod | `rediss+sentinel` | `valkey-sentinel.valkey.svc.cluster.local` | 26379 | `/valkey`, the Sentinel group |
+| prod | `rediss+sentinel` | `valkey-sentinel.valkey.svc.cluster.local` | 26379 | `valkey` |
 
 The certificate authorities are public, so they are ConfigMaps with the key `ca.crt`:
 
