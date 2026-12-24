@@ -24,8 +24,11 @@ pub enum AdministratorError {
     /// IAM's own specifications could not be registered.
     #[error("IAM's own specifications could not be registered: {0}")]
     Registration(#[source] BootstrapError),
-    /// Another subject holds a permanent administrator assignment already.
-    #[error("another subject holds a permanent assignment of iam-platform-admin")]
+    /// Another subject holds a permanent administrator assignment already, or the role or its
+    /// assignment changed while the command ran: both are an [`IamError::Conflict`].
+    #[error(
+        "another subject holds a permanent assignment of iam-platform-admin, or the role or its assignment changed during the run; in the second case run the command again"
+    )]
     AlreadyBootstrapped,
     /// The role or its assignment could not be created.
     #[error("the administrator could not be created: {0}")]
@@ -76,8 +79,9 @@ pub struct PrincipalSeed {
 ///
 /// [`AdministratorError::Lock`] when the lock cannot be taken,
 /// [`AdministratorError::Registration`] when the specifications cannot be registered,
-/// [`AdministratorError::AlreadyBootstrapped`] when other subjects only hold an active global
-/// assignment of the role and [`AdministratorError::Creation`] for any other failure of the change.
+/// [`AdministratorError::AlreadyBootstrapped`] when only other subjects hold a permanent global
+/// assignment of the role, or when the role or its assignment changed during the run, and
+/// [`AdministratorError::Creation`] for any other failure of the change.
 pub async fn bootstrap_administrator(
     adapters: &Adapters,
     subject: SubjectRef,

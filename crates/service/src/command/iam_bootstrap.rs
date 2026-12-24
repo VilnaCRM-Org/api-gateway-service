@@ -33,7 +33,7 @@ use crate::config::Config;
 /// seeded; with `--repair-routes` it restores the seeded upstream and routes and prints
 /// `repaired the IAM upstream and routes of <host>`.
 ///
-/// Returns 0 on success, 1 when only other subjects are administrators, `--role` names an unknown
+/// Returns 0 on success, 1 when only other subjects are permanent administrators, `--role` names an unknown
 /// role or the database or a migration is not ready (the error is printed as `error: <message>`),
 /// and 2 for an invalid subject, principal or host option, a principal that
 /// `SERVICE_ACCOUNT_ALLOWLIST` maps to another account, a `--repair-routes` without `--iam-host` or with a subject option, an

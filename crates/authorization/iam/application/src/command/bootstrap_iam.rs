@@ -42,8 +42,8 @@ impl Command for BootstrapIamCommand {
 
 /// Handles [`BootstrapIamCommand`].
 ///
-/// It refuses with [`IamError::Conflict`] when the administrator role is assigned at global scope
-/// to others only, and commits nothing when the subject of the command holds such an assignment
+/// It refuses with [`IamError::Conflict`] when only others hold a permanent global assignment of
+/// the administrator role, and commits nothing when the subject of the command holds such an assignment
 /// already. Otherwise it commits, in one transaction, the insert of the role with
 /// its grants (or the replacement of the grants of a role that exists with others), the insert of
 /// the assignment, their events, including the alert of the privileged assignment, and one

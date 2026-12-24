@@ -399,7 +399,7 @@ async fn a_second_run_for_another_administrator_exits_1_and_changes_nothing(pool
     assert_eq!(second.status.code(), Some(1), "{}", stderr(&second));
     assert!(
         stderr(&second).starts_with(
-            "error: another subject holds a permanent assignment of iam-platform-admin"
+            "error: another subject holds a permanent assignment of iam-platform-admin, or the role or its assignment changed during the run; in the second case run the command again"
         ),
         "{}",
         stderr(&second)
