@@ -209,12 +209,6 @@ impl SubjectClaims {
         matches!(self.address, AddressSlot::Refused)
     }
 
-    /// Whether these are the claims of one request, not those of a connection.
-    #[must_use]
-    pub const fn counts_requests(&self) -> bool {
-        !matches!(self.address, AddressSlot::Uncounted)
-    }
-
     /// Claims a slot of `subject` for this connection; a subject the connection already holds
     /// costs nothing more. Returns `false` when the subject is at its limit.
     #[must_use]

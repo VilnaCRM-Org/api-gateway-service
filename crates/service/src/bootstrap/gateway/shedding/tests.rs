@@ -19,8 +19,8 @@ use tokio::time::timeout;
 use test_support::log::LogRecorder;
 
 use super::{
-    BoxError, ClientAddress, ConnectionSignals, Edge, EdgeLimits, RequestCount, layered, log_ended,
-    serve, serve_with_edge,
+    BoxError, ClientAddress, ConnectionSignals, Edge, EdgeLimits, InFlight, RequestCount, layered,
+    log_ended, serve, serve_with_edge,
 };
 use crate::bootstrap::gateway::edge::{SubjectClaims, proxy};
 use crate::config::{ClientAddressSettings, TrustedPeers};
@@ -588,7 +588,9 @@ async fn a_request_is_in_flight_until_its_response_is_dropped() {
     let client = std::net::IpAddr::from([203, 0, 113, 7]);
     let router = layered(Router::new().route("/", get(ok)));
     let mut request = Request::get("/").body(axum::body::Body::empty()).unwrap();
-    request.extensions_mut().insert(edge.request_claims(client));
+    request.extensions_mut().insert(InFlight {
+        _claims: edge.request_claims(client),
+    });
 
     let response = tower::ServiceExt::oneshot(router, request).await.unwrap();
 
@@ -603,4 +605,19 @@ async fn a_request_is_in_flight_until_its_response_is_dropped() {
         "ok"
     );
     assert!(!edge.request_claims(client).address_refused());
+}
+
+#[tokio::test]
+async fn a_held_response_without_a_body_ends_with_its_head() {
+    let edge = Edge::new(EdgeLimits::default(), false, None);
+    let client = std::net::IpAddr::from([203, 0, 113, 7]);
+    let router = layered(Router::new().route("/", get(async || StatusCode::NO_CONTENT)));
+    let mut request = Request::get("/").body(axum::body::Body::empty()).unwrap();
+    request.extensions_mut().insert(InFlight {
+        _claims: edge.request_claims(client),
+    });
+
+    let response = tower::ServiceExt::oneshot(router, request).await.unwrap();
+
+    assert!(hyper::body::Body::is_end_stream(response.body()));
 }

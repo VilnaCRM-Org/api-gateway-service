@@ -221,7 +221,7 @@ fn the_claims_of_a_request_count_the_requests_in_flight_of_its_address_and_subje
     let first = edge.request_claims(ip(1));
     let second = edge.request_claims(ip(1));
 
-    assert!(first.counts_requests() && !first.address_refused());
+    assert!(!first.address_refused());
     assert!(!second.address_refused());
     assert!(edge.request_claims(ip(1)).address_refused());
     assert!(!edge.request_claims(ip(2)).address_refused());
@@ -230,7 +230,7 @@ fn the_claims_of_a_request_count_the_requests_in_flight_of_its_address_and_subje
     drop(first);
     assert!(second.claim("subject"));
     assert!(!edge.request_claims(ip(1)).address_refused());
-    assert!(!edge.claims().counts_requests() && !edge.claims().address_refused());
+    assert!(!edge.claims().address_refused());
 }
 
 /// The client behind a connection of `peer` that starts with `header`, for an edge that trusts

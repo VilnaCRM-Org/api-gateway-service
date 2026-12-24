@@ -2,7 +2,8 @@
 //! loses the lease, a second replica stays a follower meanwhile, and a lease that ends with its
 //! connection passes to the other replica at its next batch.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use iam_domain::{LeaderBatch, Leadership, SingletonLeadership, SingletonTask};
@@ -11,6 +12,9 @@ use shared_infrastructure::persistence::MIGRATOR;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use test_support::log::LogRecorder;
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, watch};
 use tracing::Level;
 
 const TASK: SingletonTask = SingletonTask::new("test-sticky", 7_201);
@@ -362,4 +366,93 @@ async fn production_without_the_pod_address_never_leads_and_opens_no_connection(
             .unwrap()
             .starts_with("POD_IP is not set")
     );
+}
+
+/// A proxy between a pool and the server.
+#[derive(Clone)]
+struct Proxy {
+    server: (String, u16),
+    cut: watch::Sender<()>,
+    closed: Arc<Semaphore>,
+}
+
+impl Proxy {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test owns the proxy that breaks its connections"
+    )]
+    async fn before(pool: &PgPool) -> (PgPool, Self) {
+        let options = pool.connect_options().as_ref().clone();
+        let proxy = Self {
+            server: (options.get_host().to_owned(), options.get_port()),
+            cut: watch::Sender::new(()),
+            closed: Arc::new(Semaphore::new(0)),
+        };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepting = proxy.clone();
+        tokio::spawn(async move {
+            while let Ok((client, _peer)) = listener.accept().await {
+                tokio::spawn(accepting.clone().relay(client));
+            }
+        });
+        let options = options.host("127.0.0.1").port(port);
+        let proxied = PgPoolOptions::new().connect_with(options).await.unwrap();
+        (proxied, proxy)
+    }
+
+    /// Copies between the pool and the server until the pool leaves or the first cut; then it
+    /// closes the side of the pool, and the side of the server at the second cut.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test owns the proxy that breaks its connections"
+    )]
+    async fn relay(self, mut client: TcpStream) {
+        let mut cut = self.cut.subscribe();
+        let mut backend = TcpStream::connect(&self.server).await.unwrap();
+        tokio::select! {
+            _copied = copy_bidirectional(&mut client, &mut backend) => return,
+            _cut = cut.changed() => drop(client),
+        }
+        self.closed.add_permits(1);
+        cut.changed().await.unwrap();
+    }
+
+    /// Closes the `open` connections on the side of the pool only: the server keeps their sessions
+    /// and locks until the next cut. Later connections pass.
+    async fn cut(&self, open: u32) {
+        self.cut.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), self.closed.acquire_many(open))
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_broken_lease_connection_ends_the_leadership_while_the_server_still_holds_the_lock(
+    pool: PgPool,
+) {
+    let (proxied, proxy) = Proxy::before(&pool).await;
+    let replica = lease_over(proxied);
+    led(&replica).await.commit().await.unwrap();
+    let (recorder, _guard) = LogRecorder::install();
+
+    // The connection of the lease and the one of the batch.
+    proxy.cut(2).await;
+
+    assert!(follows(&replica).await);
+    assert!(
+        recorder
+            .lines()
+            .iter()
+            .any(|line| line.message == "this replica lost the singleton lease")
+    );
+    // The backend of the broken connection still has the lock, so nobody leads yet.
+    let other = lease_over(pool.clone());
+    assert!(follows(&other).await);
+    proxy.cut(1).await;
+    lease_freed(&pool).await;
+    led(&other).await.commit().await.unwrap();
 }

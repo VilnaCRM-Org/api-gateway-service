@@ -329,6 +329,35 @@ async fn a_custom_role_with_the_name_of_a_seeded_one_stops_the_run_and_names_the
 
 /// A principal that the allow-list of the service lacks is refused before any connection.
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_listed_principal_is_seeded_in_a_pod_without_a_service_account_token(pool: PgPool) {
+    let url = database_url(&pool).await;
+    let owned = variables(&url);
+    let mut variables = pairs(&owned);
+    let principal = "users=system:serviceaccount:users:route-registrar";
+    variables.push(("SERVICE_ACCOUNT_AUDIENCE", "iam-control"));
+    variables.push(("SERVICE_ACCOUNT_ALLOWLIST", principal));
+
+    let output = Scratch::new().run(
+        &[
+            "iam-bootstrap",
+            "--admin-user",
+            USER,
+            "--principal",
+            principal,
+        ],
+        &variables,
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let seeded = number(
+        &pool,
+        "SELECT count(*) FROM iam_user_roles WHERE subject_kind = 'service'",
+    )
+    .await;
+    assert_eq!(seeded, 1);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_principal_outside_the_allow_list_exits_2_and_changes_nothing(pool: PgPool) {
     let url = database_url(&pool).await;
     let owned = variables(&url);

@@ -150,10 +150,22 @@ fn client_of(rule: &PeerRule, headers: &mut HeaderMap) -> ClientAddress {
     }
 }
 
+/// The claims that a request of the edge proxy's pool keeps until its response ended. A request on
+/// a connection of its client has none, because its claims last as long as the connection.
+#[derive(Debug, Clone)]
+struct InFlight {
+    _claims: Arc<SubjectClaims>,
+}
+
 impl ConnectionContext {
     fn attach<B>(&self, mut request: axum::http::Request<B>) -> axum::http::Request<B> {
         let (client, claims) = self.clients.of(request.headers_mut());
         let extensions = request.extensions_mut();
+        if let Clients::Many { .. } = &self.clients {
+            extensions.insert(InFlight {
+                _claims: Arc::clone(&claims),
+            });
+        }
         extensions.insert(self.shed.clone());
         extensions.insert(self.requests.clone());
         extensions.insert(client);
@@ -183,7 +195,7 @@ async fn close_on_shed(request: Request, next: Next) -> Response {
 /// A response body that holds the claims of its request until it is dropped.
 struct HeldBody {
     body: Body,
-    _claims: Arc<SubjectClaims>,
+    _claims: InFlight,
 }
 
 impl HttpBody for HeldBody {
@@ -209,16 +221,16 @@ impl HttpBody for HeldBody {
 /// Keeps the claims of a request until its response ended, so that a request is in flight for as
 /// long as its body is.
 async fn hold_claims(request: Request, next: Next) -> Response {
-    let claims = request.extensions().get::<Arc<SubjectClaims>>().cloned();
+    let claims = request.extensions().get::<InFlight>().cloned();
     let response = next.run(request).await;
     match claims {
-        Some(claims) if claims.counts_requests() => response.map(|body| {
+        Some(claims) => response.map(|body| {
             Body::new(HeldBody {
                 body,
                 _claims: claims,
             })
         }),
-        _ => response,
+        None => response,
     }
 }
 
