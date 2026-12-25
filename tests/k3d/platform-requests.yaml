@@ -1,0 +1,84 @@
+# What the gateway needs and the platform does not grant yet (docs/platform-requests.md). The k3d test applies
+# exactly this on top of the platform's own charts, so an entry that is missing here fails the test.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-kube-apiserver
+  namespace: api-gateway-test
+spec:
+  # EndpointSlices of the upstreams and of the fleet, and TokenReview. The Jobs are not selected.
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/name, operator: In, values: [iam-gateway, iam-control] }
+  policyTypes: [Egress]
+  egress:
+    - to: # the addresses of the API server; here the ranges of a Docker network
+        - ipBlock: { cidr: 172.16.0.0/12 }
+        - ipBlock: { cidr: 192.168.0.0/16 }
+      ports: [{ protocol: TCP, port: 6443 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-services
+  namespace: api-gateway-test
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: iam-gateway }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { vilna.io/tier: service, vilna.io/env: test }
+      ports: [{ protocol: TCP, port: 8080 }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: api-gateway-token-review
+rules:
+  - { apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: api-gateway-token-review
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: api-gateway-token-review }
+subjects:
+  - { kind: ServiceAccount, name: iam-control, namespace: api-gateway-test }
+---
+# iam-control lists the pods of the fleet for the policy status and for a revocation that waits for every pod.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: api-gateway-fleet
+  namespace: api-gateway-test
+rules:
+  - { apiGroups: [''], resources: [pods], verbs: [get, list] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: api-gateway-fleet
+  namespace: api-gateway-test
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: api-gateway-fleet }
+subjects:
+  - { kind: ServiceAccount, name: iam-control, namespace: api-gateway-test }
+---
+# One pair in the namespace of every service that the gateway proxies to.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: api-gateway-upstream
+  namespace: stub-test
+rules:
+  - { apiGroups: [discovery.k8s.io], resources: [endpointslices], verbs: [get, list, watch] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: api-gateway-upstream
+  namespace: stub-test
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: api-gateway-upstream }
+subjects:
+  - { kind: ServiceAccount, name: iam-gateway, namespace: api-gateway-test }

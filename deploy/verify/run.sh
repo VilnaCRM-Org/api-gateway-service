@@ -81,7 +81,10 @@ stream() {
 schemathesis_lane() {
   local examples="$1" phases=examples,coverage
   [ -z "$examples" ] || phases="${phases},fuzzing" # only this phase counts the examples
-  (umask 077; jq -nr --rawfile token "$VERIFY_ADMIN_TOKEN_FILE" '"[warnings]\nfail-on = [\"missing_auth\"]\n\n[headers]\nAuthorization = "
+  # 422 is the documented answer to a value that the schema cannot exclude (a cursor of another list, a version that is
+  # not published yet), so it is no rejected valid request. Its body is still checked against the document.
+  (umask 077; jq -nr --rawfile token "$VERIFY_ADMIN_TOKEN_FILE" '"[warnings]\nfail-on = [\"missing_auth\"]\n
+[checks]\npositive_data_acceptance.expected-statuses = [\"2xx\", \"3xx\", 401, 403, 404, 409, 422, 429, \"5xx\"]\n\n[headers]\nAuthorization = "
     + ("Bearer " + ($token | rtrimstr("\n")) | tojson)' >"$workdir/schemathesis.toml")
   schemathesis --config-file "$workdir/schemathesis.toml" run "$root/.github/openapi-spec/spec.yaml" \
     --url "$VERIFY_IAM_URL" --include-method GET --checks all --phases="$phases" ${examples:+--max-examples "$examples"}
