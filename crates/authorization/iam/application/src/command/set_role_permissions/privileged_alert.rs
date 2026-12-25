@@ -14,13 +14,13 @@ use crate::command::role_deletion::{PAGE_LIMIT, page_query};
 use crate::error::IamError;
 
 /// Who edits the role and when, for the events of the alert.
-pub(super) struct AlertStamp<'actor> {
-    pub(super) actor: &'actor ActorRef,
-    pub(super) occurred_at: SystemTime,
+pub(crate) struct AlertStamp<'actor> {
+    pub(crate) actor: &'actor ActorRef,
+    pub(crate) occurred_at: SystemTime,
 }
 
 /// The wildcards and reserved keys that the replacement adds to the role, in order.
-pub(super) fn added_privileged(
+pub(crate) fn added_privileged(
     before: &RoleParts,
     after: &PermissionGrantSet,
 ) -> Vec<PermissionGrant> {
@@ -65,7 +65,7 @@ pub(super) async fn active_assignments(
 /// # Errors
 ///
 /// [`IamError`] when an event cannot be enveloped.
-pub(super) fn alerts(
+pub(crate) fn alerts(
     ids: &dyn UuidGenerator,
     assignments: Vec<UserRole>,
     role: &RoleParts,

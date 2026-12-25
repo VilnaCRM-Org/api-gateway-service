@@ -152,8 +152,9 @@ fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
         .any(|protocol| protocol.trim().eq_ignore_ascii_case("websocket"))
 }
 
-/// The origin of the request itself: its scheme, `https` on the TLS listeners, and the authority
-/// it was sent to.
+/// The origin of the request itself: its scheme, `https` on the TLS listeners and for a request that
+/// names none, such as every HTTP/1.1 request of an edge that ends TLS, and the authority it was
+/// sent to.
 fn own_origin(parts: &Parts) -> String {
     let scheme = parts.uri.scheme_str().unwrap_or("https");
     let authority = parts

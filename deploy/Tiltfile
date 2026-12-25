@@ -1,0 +1,30 @@
+# Tilt fragment of the gateway for the local k3d cluster (Story 16.13, docs/local-kubernetes.md).
+# The root Tiltfile of the organisation includes it; alone it runs with: tilt up -f deploy/Tiltfile
+# Paths are relative to this file, as Tilt resolves them.
+
+# Tilt deploys to whatever context is current, so anything but a local k3d cluster stops here.
+if not k8s_context().startswith('k3d-'):
+    fail('the gateway deploys from Tilt to a local k3d cluster only, not to the context ' + k8s_context())
+
+NAMESPACE = 'api-gateway-local'
+VALUES = 'chart/values-local.yaml'
+CHART = '../target/tilt/chart'
+
+if not os.path.exists(VALUES):
+    fail('deploy/' + VALUES + ' is missing; docs/local-kubernetes.md lists what it must set')
+
+# The library chart is resolved in a copy, because deploy/chart must not hold it (scripts/ci/test-chart.sh).
+local('rm -rf ' + CHART + ' && mkdir -p ../target/tilt && cp -R chart ' + CHART + ' && helm dependency build ' + CHART, quiet=True)
+for path in ['chart/values.yaml', VALUES, 'chart/Chart.yaml', 'chart/templates']:
+    watch_file(path)
+
+# .dockerignore keeps the context to what the build reads.
+docker_build('ghcr.io/vilnacrm-org/api-gateway-service', '..', dockerfile='../Dockerfile', target='prod')
+
+k8s_yaml(helm(CHART, name='api-gateway', namespace=NAMESPACE, values=[CHART + '/values.yaml', VALUES]))
+
+# The chart renders Argo Rollouts, whose pod template Tilt must be told about.
+k8s_kind('Rollout', image_json_path='{.spec.template.spec.containers[*].image}', pod_readiness='wait')
+
+k8s_resource('iam-gateway', port_forwards=['8080:8080', '9091:9091', '9092:9092'], labels=['gateway'])
+k8s_resource('iam-control', port_forwards=['8081:8081'], labels=['gateway'])

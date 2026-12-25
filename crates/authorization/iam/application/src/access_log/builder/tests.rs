@@ -170,6 +170,10 @@ fn the_record_carries_the_facts_of_the_decision() {
     );
     assert_eq!(record.policy_version, Some(42));
     assert_eq!(record.credential_digest_prefix.as_deref(), Some("0a1b2c3d"));
+    assert_eq!(
+        record.client_address,
+        Some(std::net::IpAddr::from([203, 0, 113, 7]))
+    );
 }
 
 #[test]

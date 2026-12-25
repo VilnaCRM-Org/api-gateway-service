@@ -28,6 +28,17 @@ pub(super) struct Labels {
 
 /// The `LogQL` of a search: the stream selector and the structured-metadata filters of `filter`.
 pub(super) fn search_query(labels: &Labels, filter: &AccessLogFilter) -> String {
+    let mut query = selector(labels, filter);
+    for (name, value) in field_filters(filter) {
+        query.push_str(" | ");
+        query.push_str(&label(name, &value));
+    }
+    query
+}
+
+/// The selector of the streams that can hold what `filter` asks for; `LogsQL` writes it the same
+/// way.
+pub(super) fn selector(labels: &Labels, filter: &AccessLogFilter) -> String {
     let mut selector = vec![
         label("app", &labels.app),
         label("env", &labels.env),
@@ -40,8 +51,14 @@ pub(super) fn search_query(labels: &Labels, filter: &AccessLogFilter) -> String 
     if let Some(upstream) = &filter.upstream {
         selector.push(label("upstream", upstream));
     }
-    let mut query = format!("{{{}}}", selector.join(","));
-    let filters = [
+    format!("{{{}}}", selector.join(","))
+}
+
+/// The structured metadata that `filter` names, each with the value it must have.
+pub(super) fn field_filters(
+    filter: &AccessLogFilter,
+) -> impl Iterator<Item = (&'static str, String)> + use<> {
+    [
         filter
             .subject_id
             .as_deref()
@@ -54,12 +71,9 @@ pub(super) fn search_query(labels: &Labels, filter: &AccessLogFilter) -> String 
             .map(|reason| ("reason", reason.as_str().to_owned())),
         filter.route_id.map(|route| ("route_id", route.to_string())),
         filter.status.map(|status| ("status", status.to_string())),
-    ];
-    for (name, value) in filters.into_iter().flatten() {
-        query.push_str(" | ");
-        query.push_str(&label(name, &value));
-    }
-    query
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// The `LogQL` of the lookup of one decision: the selector of every decision and a filter on its
@@ -71,9 +85,13 @@ pub(super) fn find_query(labels: &Labels, id: Uuid) -> String {
 
 /// `name="value"` with the value written as a `LogQL` string.
 fn label(name: &str, value: &str) -> String {
-    let mut text = String::with_capacity(value.len().saturating_add(name.len()).saturating_add(3));
-    text.push_str(name);
-    text.push_str("=\"");
+    format!("{name}={}", quoted(value))
+}
+
+/// `value` as a string literal of `LogQL` and `LogsQL`, so no part of it is read as syntax.
+pub(super) fn quoted(value: &str) -> String {
+    let mut text = String::with_capacity(value.len().saturating_add(2));
+    text.push('"');
     for character in value.chars() {
         match character {
             '\\' => text.push_str("\\\\"),
@@ -106,7 +124,7 @@ pub(super) fn ready_url(base: &str) -> String {
 }
 
 /// `text` with every byte outside the unreserved characters of RFC 3986 written as `%XX`.
-fn percent_encode(text: &str) -> String {
+pub(super) fn percent_encode(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {

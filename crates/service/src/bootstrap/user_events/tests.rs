@@ -11,7 +11,6 @@ use crate::config::Config;
 fn config(user_events: UserEventsArgs) -> Config {
     let mut args = ServeArgs {
         app_env: Some("test".to_owned()),
-        aws_region: Some("us-east-1".to_owned()),
         user_events,
         ..ServeArgs::default()
     };

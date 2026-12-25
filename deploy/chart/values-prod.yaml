@@ -1,0 +1,53 @@
+kafka:
+  bootstrapServers: kafka.kafka.svc:9093
+  configGates: enforce
+  topics:
+    iam.policy.state.v1:
+      replicas: 3
+      config: { min.insync.replicas: '2' }
+    iam.events.v1:
+      replicas: 3
+      config: { min.insync.replicas: '2' }
+
+database:
+  host: pg-rw.databases.svc
+
+accessLog:
+  store: victorialogs
+  pushUrl: http://vlsingle-logs.observability.svc:9428/insert/loki/api/v1/push
+  queryUrl: http://vlsingle-logs.observability.svc:9428
+  # The store keeps three days in prod.
+  queryMaxRange: 72h
+
+tokenMemoCapacity: 50000
+
+control:
+  replicas: 2
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+    limits: { memory: 96Mi }
+
+# The requests that the namespace admits (docs/helm-chart.md, "Capacity").
+capacity:
+  memoryRequestsMi: 1024
+  cpuRequestsMilli: 1000
+
+vilna-service:
+  replicas: 2
+  priorityClassName: vilna-prod
+  resources:
+    requests: { cpu: 150m, memory: 160Mi }
+    limits: { memory: 160Mi }
+  canary:
+    # The first step sends little traffic to the new version, the second its half.
+    steps:
+      - setWeight: 25
+      - analysis: &measured
+          templates:
+            - templateName: error-rate
+            - templateName: latency-p95
+            - templateName: restarts
+      - setWeight: 50
+      - analysis: *measured
+  httpRoute:
+    hostnames: [api.vilnacrm.com]

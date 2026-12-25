@@ -1,6 +1,6 @@
 //! The settings of the access decision queries (Story 14.3, FR-51, FR-54, NFR-44):
-//! `LOKI_QUERY_URL`, `LOKI_TENANT_ID`, `ACCESS_LOG_QUERY_MAX_RANGE`, `ACCESS_LOG_QUERY_TIMEOUT` and
-//! `ACCESS_LOG_CURSOR_KEY`.
+//! `LOKI_QUERY_URL`, `LOKI_TENANT_ID`, `ACCESS_LOG_STORE`, `ACCESS_LOG_QUERY_MAX_RANGE`,
+//! `ACCESS_LOG_QUERY_TIMEOUT` and `ACCESS_LOG_CURSOR_KEY`.
 
 use std::time::Duration;
 
@@ -8,6 +8,7 @@ use axum::http::Uri;
 
 use super::audit_lane::{bounded_duration, tenant_id};
 use super::{AppEnv, Collector, Parsed, ServeArgs};
+use crate::cli::AccessLogQueryArgs;
 
 /// The query URL of a `dev` or `test` configuration that does not set `LOKI_QUERY_URL`: the Loki
 /// of the compose stack.
@@ -49,12 +50,65 @@ impl std::fmt::Debug for CursorKey {
     }
 }
 
+/// The kind of the store that keeps the audit lane (`ACCESS_LOG_STORE`, ADR 0038).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessLogStore {
+    /// Loki.
+    Loki,
+    /// `VictoriaLogs`, which takes the pushes of Loki and answers `LogsQL`.
+    VictoriaLogs,
+}
+
+/// `ACCESS_LOG_STORE`: `loki`, also when it is unset, or `victorialogs`.
+fn store(raw: Option<&str>) -> Parsed<AccessLogStore> {
+    match raw {
+        None | Some("loki") => Ok(AccessLogStore::Loki),
+        Some("victorialogs") => Ok(AccessLogStore::VictoriaLogs),
+        Some(_) => Err("must be loki or victorialogs".to_owned()),
+    }
+}
+
+/// `ACCESS_LOG_STORE` with the `LOKI_TENANT_ID` that the store accepts, for the queries of the
+/// control plane and the pushes of the gateway.
+pub(super) fn store_and_tenant(
+    collector: &mut Collector,
+    raw: &AccessLogQueryArgs,
+) -> Option<(AccessLogStore, String)> {
+    let store = collector.collect("ACCESS_LOG_STORE", store(raw.store.as_deref()));
+    let tenant = raw.loki_tenant_id.as_deref();
+    let parsed = match store {
+        Some(AccessLogStore::VictoriaLogs) => account_id(tenant),
+        Some(AccessLogStore::Loki) | None => tenant_id(tenant),
+    };
+    let tenant = collector.collect("LOKI_TENANT_ID", parsed);
+    Some((store?, tenant?))
+}
+
+/// The tenant of a `VictoriaLogs`, `0` by default: it reads the tenant header as an account number
+/// with an optional project number, and answers any other value with 400.
+fn account_id(raw: Option<&str>) -> Parsed<String> {
+    let value = raw.unwrap_or("0");
+    let (account, project) = value.split_once(':').unwrap_or((value, "0"));
+    if is_account_number(account) && is_account_number(project) {
+        Ok(value.to_owned())
+    } else {
+        Err("must be a number such as 0, or two such as 0:0, for victorialogs".to_owned())
+    }
+}
+
+/// Whether `number` is decimal digits without a sign that fit into 32 bits.
+fn is_account_number(number: &str) -> bool {
+    number.bytes().all(|byte| byte.is_ascii_digit()) && number.parse::<u32>().is_ok()
+}
+
 /// How the control plane reaches Loki to read access decisions and what bounds a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessLogQuerySettings {
+    /// `ACCESS_LOG_STORE`: the kind of the store at `query_url`.
+    pub store: AccessLogStore,
     /// `LOKI_QUERY_URL`: the base URL of Loki, a plain `http://` URL.
     pub query_url: Uri,
-    /// `LOKI_TENANT_ID`: the value of the `X-Scope-OrgID` header of a query.
+    /// `LOKI_TENANT_ID`: the tenant of a query.
     pub tenant_id: String,
     /// `ACCESS_LOG_QUERY_MAX_RANGE`: the longest time range of one query.
     pub max_range: Duration,
@@ -65,7 +119,8 @@ pub struct AccessLogQuerySettings {
     pub cursor_key: Option<CursorKey>,
 }
 
-/// `LOKI_QUERY_URL` (required outside `dev` and `test`), `LOKI_TENANT_ID` (default `iam`),
+/// `LOKI_QUERY_URL` (required outside `dev` and `test`), `ACCESS_LOG_STORE` (default `loki`),
+/// `LOKI_TENANT_ID` (default `iam`, or `0` for `victorialogs`),
 /// `ACCESS_LOG_QUERY_MAX_RANGE` (default `24h`, at most 7 days), `ACCESS_LOG_QUERY_TIMEOUT`
 /// (default `5s`, at most 2 minutes) and `ACCESS_LOG_CURSOR_KEY` (optional, 32 to 256 characters).
 ///
@@ -77,7 +132,7 @@ pub(super) fn access_log_query_settings(
 ) -> Option<AccessLogQuerySettings> {
     let raw = &args.access_log_query;
     let query_url = query_url(collector, raw.loki_query_url.as_deref(), app_env);
-    let tenant = collector.collect("LOKI_TENANT_ID", tenant_id(raw.loki_tenant_id.as_deref()));
+    let store_and_tenant = store_and_tenant(collector, raw);
     let max_range = collector.collect(
         "ACCESS_LOG_QUERY_MAX_RANGE",
         bounded_duration(raw.max_range.as_deref(), DEFAULT_MAX_RANGE, MAX_MAX_RANGE),
@@ -90,9 +145,11 @@ pub(super) fn access_log_query_settings(
         "ACCESS_LOG_CURSOR_KEY",
         cursor_key(raw.cursor_key.as_deref()),
     );
+    let (store, tenant_id) = store_and_tenant?;
     Some(AccessLogQuerySettings {
+        store,
         query_url: query_url?,
-        tenant_id: tenant?,
+        tenant_id,
         max_range: max_range?,
         timeout: timeout?,
         cursor_key: cursor_key?,

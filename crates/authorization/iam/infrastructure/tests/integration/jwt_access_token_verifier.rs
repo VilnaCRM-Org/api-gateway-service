@@ -140,7 +140,7 @@ fn a_token_of_the_oldest_of_three_keys_is_accepted() {
 }
 
 #[test]
-fn a_replaced_key_file_is_reloaded_and_a_broken_one_keeps_the_last_valid_set() {
+fn a_replaced_key_file_is_reloaded_by_the_watch() {
     let old = TestKey::generate();
     let new = TestKey::generate();
     let (verifier, path) = verifier_over("hot-reload", &[&old]);
@@ -157,12 +157,21 @@ fn a_replaced_key_file_is_reloaded_and_a_broken_one_keeps_the_last_valid_set() {
         std::thread::sleep(Duration::from_millis(10));
         verify(&verifier, &token).is_ok()
     });
-    assert!(accepted);
 
-    // The recorder is installed before the broken file exists: the watch thread may then reach
-    // the error callsite first, and a callsite registered while a dispatcher is being installed
-    // can keep a stale "never" interest, which would hide the reload failure of this thread.
+    assert!(accepted);
+    assert!(verify(&verifier, &old.sign(&user_claims())).is_err());
+    drop(verifier);
+    watch.join().unwrap();
+}
+
+/// No watch runs beside the recorder: `tracing` asks the thread that reaches a callsite first
+/// whether anybody listens, so a watch without the recorder would silence the error for all.
+#[test]
+fn a_broken_key_file_keeps_the_last_valid_set_and_is_logged() {
+    let key = TestKey::generate();
+    let (verifier, path) = verifier_over("broken-reload", &[&key]);
     let (recorder, guard) = LogRecorder::install();
+
     replace(
         &path,
         "-----BEGIN PUBLIC KEY-----\nbroken\n-----END PUBLIC KEY-----\n",
@@ -170,11 +179,8 @@ fn a_replaced_key_file_is_reloaded_and_a_broken_one_keeps_the_last_valid_set() {
     assert!(verifier.reload().is_err());
     drop(guard);
 
-    assert!(verify(&verifier, &token).is_ok());
-    assert!(verify(&verifier, &old.sign(&user_claims())).is_err());
+    assert!(verify(&verifier, &key.sign(&user_claims())).is_ok());
     let lines = recorder.lines();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].level, tracing::Level::ERROR);
-    drop(verifier);
-    watch.join().unwrap();
 }

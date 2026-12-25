@@ -14,7 +14,8 @@ use test_support::role::FakeRoleRepository;
 use test_support::unit_of_work::FakeIamUnitOfWork;
 use test_support::user_role::FakeUserRoleRepository;
 
-use super::{BootstrapIamCommand, BootstrapIamCommandHandler, PAGE, grants_of};
+use super::{BootstrapIamCommand, BootstrapIamCommandHandler, grants_of};
+use crate::command::system_role::PAGE;
 use crate::error::IamError;
 
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -40,6 +41,10 @@ fn command(subject: SubjectRef) -> BootstrapIamCommand {
 
 fn user() -> SubjectRef {
     SubjectRef::user(Uuid::parse(ADMIN).unwrap())
+}
+
+fn other_user() -> SubjectRef {
+    SubjectRef::user(Uuid::parse(OTHER).unwrap())
 }
 
 fn all_grants() -> PermissionGrantSet {
@@ -214,19 +219,37 @@ async fn an_active_global_assignment_refuses_the_bootstrap_and_changes_nothing()
         &unit_of_work,
     );
 
-    let error = handler.handle(command(user())).await.unwrap_err();
+    let error = handler.handle(command(other_user())).await.unwrap_err();
 
     assert!(matches!(error, IamError::Conflict), "{error:?}");
     assert_eq!(unit_of_work.committed().len(), 0);
 }
 
 #[tokio::test]
-async fn an_existing_complete_role_without_an_active_assignment_is_only_assigned() {
+async fn a_repeat_for_an_administrator_that_exists_succeeds_and_changes_nothing() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
-    let expired = assignment(OTHER, Some(at()));
+    let other = UserRoleParts {
+        subject: other_user(),
+        ..assignment(CHANGE, None)
+    };
     let handler = handler(
         FakeRoleRepository::holding(vec![stored_role(all_grants())]),
-        FakeUserRoleRepository::holding(vec![expired]),
+        FakeUserRoleRepository::holding(vec![other, assignment(OTHER, None)]),
+        &unit_of_work,
+    );
+
+    handler.handle(command(user())).await.unwrap();
+    handler.handle(command(other_user())).await.unwrap();
+
+    assert_eq!(unit_of_work.committed().len(), 0);
+}
+
+#[tokio::test]
+async fn an_existing_complete_role_without_an_active_assignment_is_only_assigned() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let handler = handler(
+        FakeRoleRepository::holding(vec![stored_role(all_grants())]),
+        FakeUserRoleRepository::new(),
         &unit_of_work,
     );
 
@@ -241,6 +264,81 @@ async fn an_existing_complete_role_without_an_active_assignment_is_only_assigned
     assert_eq!(
         types(&committed[0]),
         ["iam.user_role.assigned", "iam.privileged_role.assigned"]
+    );
+}
+
+#[rstest::rstest]
+#[case::expired(0)]
+#[case::expiring_later(1)]
+#[tokio::test]
+async fn an_assignment_of_the_subject_with_an_expiry_becomes_permanent_in_place(
+    #[case] hours_left: u64,
+) {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let expiry = at().checked_add(Duration::from_hours(hours_left)).unwrap();
+    let handler = handler(
+        FakeRoleRepository::holding(vec![stored_role(all_grants())]),
+        FakeUserRoleRepository::holding(vec![assignment(OTHER, Some(expiry))]),
+        &unit_of_work,
+    );
+
+    handler.handle(command(user())).await.unwrap();
+
+    let committed = unit_of_work.committed();
+    let [ChangeStatement::SaveUserRole(saved)] = committed[0].parts().statements.as_slice() else {
+        panic!("{:?}", committed[0].parts().statements);
+    };
+    assert_eq!(saved.expected(), Some(EntityVersion::INITIAL));
+    assert_eq!(saved.user_role().id, UserRoleId::parse(OTHER).unwrap());
+    assert_eq!(saved.user_role().expires_at, None);
+    let alert = committed[0].parts().events.last().unwrap().parts();
+    assert_eq!(alert.event_type.as_str(), "iam.privileged_role.assigned");
+    let payload = format!("{:?}", alert.data);
+    assert!(payload.contains("iam:audit:read"), "{payload}");
+}
+
+#[tokio::test]
+async fn a_repeat_for_the_administrator_gives_the_role_its_missing_keys_back() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let partial =
+        PermissionGrantSet::new([PermissionGrant::parse("iam:audit:read").unwrap()]).unwrap();
+    let later = at().checked_add(Duration::from_hours(1)).unwrap();
+    let temporary = UserRoleParts {
+        subject: other_user(),
+        ..assignment(CHANGE, Some(later))
+    };
+    let expired = UserRoleParts {
+        subject: SubjectRef::user(Uuid::parse(ROLE).unwrap()),
+        ..assignment(ROLE, Some(at()))
+    };
+    let handler = handler(
+        FakeRoleRepository::holding(vec![stored_role(partial)]),
+        FakeUserRoleRepository::holding(vec![temporary, expired, assignment(OTHER, None)]),
+        &unit_of_work,
+    );
+
+    handler.handle(command(user())).await.unwrap();
+
+    let committed = unit_of_work.committed();
+    let parts = committed[0].parts();
+    let [ChangeStatement::SaveRole(role)] = parts.statements.as_slice() else {
+        panic!("{:?}", parts.statements);
+    };
+    assert_eq!(role.role().grants, all_grants());
+    let before = parts.audit.parts().before.as_ref().unwrap();
+    assert_eq!(before.as_str(), "version=2");
+    let alerts: Vec<String> = parts
+        .events
+        .iter()
+        .filter(|event| event.parts().event_type.as_str() == "iam.privileged_role.assigned")
+        .map(|event| format!("{:?}", event.parts().data))
+        .collect();
+    assert_eq!(alerts.len(), 2, "{alerts:?}");
+    assert!(alerts.iter().any(|alert| alert.contains(ADMIN)));
+    assert!(
+        alerts
+            .iter()
+            .all(|alert| !alert.contains("iam:audit:read") && alert.contains("iam:"))
     );
 }
 
@@ -353,7 +451,7 @@ async fn an_active_global_assignment_after_a_full_page_refuses_the_bootstrap() {
         &unit_of_work,
     );
 
-    let error = handler.handle(command(user())).await.unwrap_err();
+    let error = handler.handle(command(other_user())).await.unwrap_err();
 
     assert!(matches!(error, IamError::Conflict), "{error:?}");
     assert_eq!(unit_of_work.committed().len(), 0);

@@ -11,10 +11,9 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use axum::http::Uri;
-use axum::http::uri::{Authority, PathAndQuery};
+use axum::http::uri::PathAndQuery;
 use iam_application::{AntiEntropySettings, MaintenanceSettings, ParseBudgetSettings};
-use iam_domain::{BulkChunker, BulkPacing};
+use iam_domain::{BulkChunker, BulkPacing, ServiceAccountTrust};
 use iam_domain::{
     CallerTokenRule, ClassBudgets, ConfigGates, DEFAULT_CHANNEL_CAPACITY, InvalidAccessLogSetting,
     RouteHost, SampleRate, TokenLifetimeRule, Zone, parse_channel_capacity,
@@ -23,7 +22,6 @@ use iam_infrastructure::{
     JwtKeySet, JwtSettings, KafkaSecret, KafkaSecurity, KafkaSettings, ProbeCredentials,
     SaslMechanism, StaticEndpointWatch, TokenMemoSettings, ValkeyCaCertificates, ValkeyEndpoint,
 };
-use shared_infrastructure::messaging::SqsSettings;
 use shared_infrastructure::persistence::{
     MAX_STATEMENT_TIMEOUT, MIN_STATEMENT_TIMEOUT, POOL_MAX_LIFETIME, PostgresSettings,
 };
@@ -32,6 +30,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::bootstrap::gateway::listener;
 use crate::bootstrap::gateway::upstream::RouterTransport;
+use crate::cli::ServiceAccountArgs;
 use crate::cli::{
     AntiEntropyArgs, BulkArgs, DatabaseArgs, GatewayArgs, KafkaArgs, MaintenanceArgs, MigrateArgs,
     RelayArgs, ServeArgs, TokenArgs,
@@ -39,32 +38,37 @@ use crate::cli::{
 
 mod access_log_query;
 mod audit_lane;
+mod client_address;
 mod compression;
 mod federated_plan_cache;
 mod router_ready_path;
 mod router_transport;
 mod router_url;
+mod service_accounts;
 mod sync_fence;
 mod user_events;
 
 use self::access_log_query::access_log_query_settings;
 use self::audit_lane::lane_bounds;
+use self::client_address::client_address;
 use self::compression::compression_min_bytes;
 use self::federated_plan_cache::federated_plan_cache_capacity;
 use self::router_ready_path::router_ready_path;
 use self::router_transport::{router_pool_idle, router_protocol};
 use self::router_url::router_url;
+use self::service_accounts::service_account_trust;
 use self::sync_fence::sync_fence_settings;
 use self::user_events::user_events_settings;
 
 pub use access_log_query::{
-    AccessLogQuerySettings, CursorKey, DEFAULT_LOKI_QUERY_URL, DEFAULT_MAX_RANGE, DEFAULT_TIMEOUT,
-    MIN_CURSOR_KEY_BYTES,
+    AccessLogQuerySettings, AccessLogStore, CursorKey, DEFAULT_LOKI_QUERY_URL, DEFAULT_MAX_RANGE,
+    DEFAULT_TIMEOUT, MIN_CURSOR_KEY_BYTES,
 };
 pub use audit_lane::{
     AuditLaneSettings, DEFAULT_LOKI_PUSH_URL, DEFAULT_LOKI_TENANT_ID, DEFAULT_MAX_PENDING,
     env_label,
 };
+pub use client_address::{ClientAddressSettings, TrustedPeers};
 pub use sync_fence::{
     DEFAULT_GATEWAY_FLEET_LABEL, DEFAULT_GATEWAY_NAMESPACE, DEFAULT_SYNC_FENCE_MARGIN,
     PodDiscovery, SyncFenceSettings,
@@ -134,8 +138,6 @@ pub struct Config {
     pub log_level: String,
     /// PostgreSQL pool settings.
     pub database: PostgresSettings,
-    /// SQS client settings.
-    pub sqs: SqsSettings,
     /// Timeout of one health probe.
     pub health_probe_timeout: Duration,
     /// Budget of one HTTP request.
@@ -146,6 +148,9 @@ pub struct Config {
     pub shutdown_grace_period: Duration,
     /// Offline validation of User service access tokens.
     pub tokens: TokenSettings,
+    /// `SERVICE_ACCOUNT_AUDIENCE` and `SERVICE_ACCOUNT_ALLOWLIST`: the `ServiceAccount` tokens the
+    /// management API accepts; none accepts no such token (Story 16.7).
+    pub service_accounts: Option<ServiceAccountTrust>,
     /// The control-plane Kafka connection and the topics it works on.
     pub kafka: KafkaSettings,
     /// How often the maintenance task runs and how long orphaned grants are kept.
@@ -195,6 +200,9 @@ pub struct RelaySettings {
     /// `PUBLISH_WAIT_TIMEOUT`: how long a write waits for the Kafka acknowledgement of its policy
     /// version, 100ms to 30s.
     pub publish_wait_timeout: Duration,
+    /// `POD_IP`: the address of the pod, when the downward API provides it; the relay leads only on
+    /// a database session that comes from it (Story 16.8).
+    pub pod_ip: Option<IpAddr>,
 }
 
 /// The settings of the offline validation of User service access tokens.
@@ -225,26 +233,26 @@ impl Config {
         let mut collector = Collector::default();
         let server = server(&mut collector, &args);
         let database = database(&mut collector, &args.database);
-        let sqs = sqs(&mut collector, &args);
         let limits = limits(&mut collector, &args);
         let iam_namespace = iam_namespace(&mut collector, &args);
         let tokens = tokens(&mut collector, &args.tokens);
+        let service_accounts = service_account_trust(&mut collector, &args.service_accounts);
         let app_env = server.as_ref().map(|server| server.app_env);
         let kafka = kafka(&mut collector, &args.kafka, app_env);
         let user_events = user_events_settings(&mut collector, &args, kafka.as_ref());
         let access_log_query = access_log_query_settings(&mut collector, &args, app_env);
-        collector.cross_field_rules(database.as_ref(), sqs.as_ref(), limits.as_ref());
+        collector.cross_field_rules(database.as_ref(), limits.as_ref());
         let tasks = task_settings(
             &mut collector,
             &args,
             database.as_ref().map(|settings| settings.url.as_str()),
         );
         match (
-            (server, database, sqs, limits),
+            (server, database, limits),
             (tokens, kafka, tasks, access_log_query, user_events),
         ) {
             (
-                (Some(server), Some(database), Some(sqs), Some(limits)),
+                (Some(server), Some(database), Some(limits)),
                 (Some(tokens), Some(kafka), Some(tasks), Some(access_log_query), Some(user_events)),
             ) if collector.problems.is_empty() => Ok(Self {
                 app_env: server.app_env,
@@ -252,12 +260,12 @@ impl Config {
                 port: server.port,
                 log_level: server.log_level,
                 database,
-                sqs,
                 health_probe_timeout: limits.health_probe_timeout,
                 request_timeout: limits.request_timeout,
                 max_body_bytes: limits.max_body_bytes,
                 shutdown_grace_period: limits.shutdown_grace_period,
                 tokens,
+                service_accounts,
                 kafka,
                 maintenance: tasks.0,
                 relay: tasks.1,
@@ -366,8 +374,8 @@ pub struct GatewayConfig {
     /// `GATEWAY_MESH_LISTEN`: the east-west listener, which serves the calls between services
     /// through the pipeline of the public listener (FR-90).
     pub mesh_listen: SocketAddr,
-    /// The certificate and key of the public listener; `None` serves plain HTTP, which only
-    /// `APP_ENV` `dev` and `test` accept.
+    /// The certificate and key of the public listener; `None` serves plain HTTP, which `APP_ENV`
+    /// `dev` and `test` accept, and any other only with `GATEWAY_PLAIN_HTTP`.
     pub tls: Option<TlsFiles>,
     /// `POD_NAME`: the name of the pod, when the downward API provides it.
     pub pod_name: Option<String>,
@@ -426,6 +434,9 @@ pub struct GatewayConfig {
     /// `GATEWAY_PROXY_PROTOCOL`: every connection of the public listener starts with a Proxy
     /// Protocol v2 header (Story 10.9).
     pub proxy_protocol: bool,
+    /// `GATEWAY_CLIENT_ADDRESS_HEADER` and `GATEWAY_PROXY_TRUSTED_CIDRS`: which peers may name the
+    /// client address of a request, and in which header (Story 16.5).
+    pub client_address: ClientAddressSettings,
     /// `GATEWAY_DOCS_HOSTS`: the hosts on which the public listener serves the merged `OpenAPI`
     /// document itself, in the order given and without repeats (ADR 0033).
     pub docs_hosts: Vec<RouteHost>,
@@ -498,8 +509,7 @@ impl GatewayConfig {
         let (bindings, (pod_name, pod_namespace)) = bindings(&mut collector, args, basics.0);
         let tail = tail_settings(&mut collector, args);
         let (access_log, rate_limit, audit_lane) = lane_bounds(&mut collector, args, basics.0);
-        let lanes = (tail, rate_limit, audit_lane);
-        match (basics, bindings, lanes) {
+        match (basics, bindings, (tail, rate_limit, audit_lane)) {
             (
                 (Some(app_env), Some(log_level), Some(shutdown_grace_period), Some(tokens)),
                 (Some(listeners), Some(tls), Some(endpoints), Some(kafka)),
@@ -534,6 +544,7 @@ impl GatewayConfig {
                 graphql_ws_init_timeout: tail.waits.graphql_ws_init_timeout,
                 applied_poll_max_concurrent: tail.waits.applied_poll_max_concurrent,
                 proxy_protocol: listeners.proxy_protocol,
+                client_address: listeners.client_address,
                 docs_hosts: listeners.docs_hosts,
                 federated: listeners.federated,
                 supergraph_file: supergraph_file(args.gateway_supergraph_file.as_deref()),
@@ -561,7 +572,7 @@ fn bindings(
     args: &GatewayArgs,
     app_env: Option<AppEnv>,
 ) -> (Bindings, (Option<String>, Option<String>)) {
-    let listeners = listeners(collector, args);
+    let listeners = listeners(collector, args, app_env);
     let tls = tls_files(collector, args, app_env);
     let endpoints = endpoint_settings(collector, args);
     let kafka = gateway_kafka(collector, args, app_env);
@@ -1282,14 +1293,19 @@ struct Listeners {
     decision: SocketAddr,
     mesh: SocketAddr,
     proxy_protocol: bool,
+    client_address: ClientAddressSettings,
     docs_hosts: Vec<RouteHost>,
     federated: FederatedRouteSettings,
 }
 
 /// `GATEWAY_LISTEN`, `GATEWAY_INTERNAL_LISTEN`, `GATEWAY_PROBE_LISTEN`, `GATEWAY_DECISION_LISTEN`
 /// and `GATEWAY_MESH_LISTEN`: five addresses that differ from one another (port 0, which selects
-/// any free port, never clashes), and `GATEWAY_PROXY_PROTOCOL`.
-fn listeners(collector: &mut Collector, args: &GatewayArgs) -> Option<Listeners> {
+/// any free port, never clashes), and the options of the public listener.
+fn listeners(
+    collector: &mut Collector,
+    args: &GatewayArgs,
+    app_env: Option<AppEnv>,
+) -> Option<Listeners> {
     let public = collector.collect(
         "GATEWAY_LISTEN",
         listen_address(args.listen.as_deref(), 8443),
@@ -1311,6 +1327,29 @@ fn listeners(collector: &mut Collector, args: &GatewayArgs) -> Option<Listeners>
         ("GATEWAY_PROBE_LISTEN", probe),
         ("GATEWAY_INTERNAL_LISTEN", internal),
     );
+    let decision = decision_listener(collector, args, [public, internal, probe]);
+    let mesh = mesh_listener(collector, args, [public, internal, probe, decision]);
+    let ((proxy_protocol, client_address), docs_hosts, federated) =
+        public_options(collector, args, app_env);
+    Some(Listeners {
+        public: public?,
+        internal: internal?,
+        probe: probe?,
+        decision: decision?,
+        mesh: mesh?,
+        proxy_protocol: proxy_protocol?,
+        client_address: client_address?,
+        docs_hosts: docs_hosts?,
+        federated: federated?,
+    })
+}
+
+/// `GATEWAY_DECISION_LISTEN`, an address that differs from the three `others`.
+fn decision_listener(
+    collector: &mut Collector,
+    args: &GatewayArgs,
+    [public, internal, probe]: [Option<SocketAddr>; 3],
+) -> Option<SocketAddr> {
     let decision = collector.collect(
         "GATEWAY_DECISION_LISTEN",
         listen_address(args.decision_listen.as_deref(), 9091),
@@ -1327,30 +1366,24 @@ fn listeners(collector: &mut Collector, args: &GatewayArgs) -> Option<Listeners>
         ("GATEWAY_DECISION_LISTEN", decision),
         ("GATEWAY_PROBE_LISTEN", probe),
     );
-    let mesh = mesh_listener(collector, args, [public, internal, probe, decision]);
-    let (proxy_protocol, docs_hosts, federated) = public_options(collector, args);
-    Some(Listeners {
-        public: public?,
-        internal: internal?,
-        probe: probe?,
-        decision: decision?,
-        mesh: mesh?,
-        proxy_protocol: proxy_protocol?,
-        docs_hosts: docs_hosts?,
-        federated: federated?,
-    })
+    decision
 }
 
-/// `GATEWAY_PROXY_PROTOCOL`, `GATEWAY_DOCS_HOSTS` and the settings of the federated routes: the
-/// options of the public listener.
-fn public_options(collector: &mut Collector, args: &GatewayArgs) -> PublicOptions {
+/// `GATEWAY_PROXY_PROTOCOL` with the client address, `GATEWAY_DOCS_HOSTS` and the settings of the
+/// federated routes: the options of the public listener.
+fn public_options(
+    collector: &mut Collector,
+    args: &GatewayArgs,
+    app_env: Option<AppEnv>,
+) -> PublicOptions {
     let proxy_protocol = proxy_protocol(collector, args);
+    let client_address = client_address(collector, args, app_env, proxy_protocol);
     let docs_hosts = collector.collect(
         "GATEWAY_DOCS_HOSTS",
         docs_hosts(args.gateway_docs_hosts.as_deref()),
     );
     (
-        proxy_protocol,
+        (proxy_protocol, client_address),
         docs_hosts,
         federated_routes(collector, args),
     )
@@ -1412,7 +1445,7 @@ fn federated_routes(
 
 /// The options of the public listener, each `None` when a problem was reported for it.
 type PublicOptions = (
-    Option<bool>,
+    (Option<bool>, Option<ClientAddressSettings>),
     Option<Vec<RouteHost>>,
     Option<FederatedRouteSettings>,
 );
@@ -1485,9 +1518,19 @@ fn listen_address(raw: Option<&str>, default_port: u16) -> Parsed<SocketAddr> {
     )
 }
 
+/// `GATEWAY_PLAIN_HTTP`: whether an operator chose plain HTTP on the proxy listeners (default
+/// `false`).
+fn plain_http(collector: &mut Collector, args: &GatewayArgs) -> Option<bool> {
+    collector.collect(
+        PLAIN_HTTP,
+        parsed(args.plain_http.as_deref(), false, "must be true or false"),
+    )
+}
+
 /// `GATEWAY_TLS_CERT_FILE` and `GATEWAY_TLS_KEY_FILE`: both or neither; neither only in `dev`
-/// and `test`; a pair must hold a usable certificate chain and its private key now, so that
-/// `check-config` refuses a pair the gateway could not start with.
+/// and `test` or with `GATEWAY_PLAIN_HTTP`, which excludes them; a pair must hold a usable
+/// certificate chain and its private key now, so that `check-config` refuses a pair the gateway
+/// could not start with.
 ///
 /// `None` when a problem was reported or the environment is unknown.
 fn tls_files(
@@ -1495,7 +1538,13 @@ fn tls_files(
     args: &GatewayArgs,
     app_env: Option<AppEnv>,
 ) -> Option<TlsChoice> {
+    let plain_http = plain_http(collector, args)?;
     match (args.tls_cert_file.as_deref(), args.tls_key_file.as_deref()) {
+        (None, None) if plain_http => Some(TlsChoice::Plain),
+        _ if plain_http => collector.reject(
+            PLAIN_HTTP,
+            "cannot be true with GATEWAY_TLS_CERT_FILE or GATEWAY_TLS_KEY_FILE",
+        ),
         (Some(cert), Some(key)) => tls_pair(collector, cert, key),
         (Some(_), None) => collector.reject(
             "GATEWAY_TLS_KEY_FILE",
@@ -1517,7 +1566,7 @@ fn tls_files(
 
 /// How the public listener of the gateway is served.
 enum TlsChoice {
-    /// Plain HTTP, accepted only in `dev` and `test`.
+    /// Plain HTTP, accepted in `dev` and `test`, and elsewhere only with `GATEWAY_PLAIN_HTTP`.
     Plain,
     /// TLS with this pair.
     Secured(TlsFiles),
@@ -1531,6 +1580,9 @@ impl TlsChoice {
         }
     }
 }
+
+/// The variable that chooses plain HTTP.
+const PLAIN_HTTP: &str = "GATEWAY_PLAIN_HTTP";
 
 /// The reason of a missing TLS file.
 const TLS_REQUIRED: &str = "is required outside APP_ENV dev and test";
@@ -1604,20 +1656,6 @@ impl Collector {
         }
     }
 
-    fn credentials(&mut self, key_id: Option<&str>, secret: Option<&str>) {
-        let problem = match (key_id.is_some(), secret.is_some()) {
-            (true, false) => Some(("AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID")),
-            (false, true) => Some(("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")),
-            (true, true) | (false, false) => None,
-        };
-        if let Some((missing, present)) = problem {
-            self.problems.push(ConfigProblem {
-                variable: missing,
-                reason: format!("is required when {present} is set"),
-            });
-        }
-    }
-
     /// `KAFKA_PROBE_SASL_USERNAME` and `KAFKA_PROBE_SASL_PASSWORD`: both or neither. `None` when
     /// neither is set, and when a problem was reported (the configuration is refused then).
     fn probe_credentials(
@@ -1664,19 +1702,13 @@ impl Collector {
         if gates == Some(ConfigGates::Relaxed) {
             self.problems.push(ConfigProblem {
                 variable: "KAFKA_CONFIG_GATES",
-                reason: "must be enforce unless APP_ENV is dev or test".to_owned(),
+                reason: "must be enforce or single-broker unless APP_ENV is dev or test".to_owned(),
             });
         }
     }
 
-    fn cross_field_rules(
-        &mut self,
-        database: Option<&PostgresSettings>,
-        sqs: Option<&SqsSettings>,
-        limits: Option<&Limits>,
-    ) {
+    fn cross_field_rules(&mut self, database: Option<&PostgresSettings>, limits: Option<&Limits>) {
         let acquire = database.map(|settings| settings.acquire_timeout);
-        let operation = sqs.map(|settings| settings.operation_timeout);
         let probe = limits.map(|limits| limits.health_probe_timeout);
         let request = limits.map(|limits| limits.request_timeout);
         self.at_least(
@@ -1684,12 +1716,6 @@ impl Collector {
             probe,
             "DATABASE_ACQUIRE_TIMEOUT",
             acquire,
-        );
-        self.at_least(
-            "HEALTH_PROBE_TIMEOUT",
-            probe,
-            "SQS_OPERATION_TIMEOUT",
-            operation,
         );
         self.longer_than(
             "HTTP_REQUEST_TIMEOUT",
@@ -1784,43 +1810,6 @@ fn database(collector: &mut Collector, args: &DatabaseArgs) -> Option<PostgresSe
         acquire_timeout: acquire?,
         statement_timeout: statement?,
         max_lifetime: POOL_MAX_LIFETIME,
-    })
-}
-
-fn sqs(collector: &mut Collector, args: &ServeArgs) -> Option<SqsSettings> {
-    let region = collector.collect("AWS_REGION", required(args.aws_region.as_deref()));
-    let endpoint = collector.collect(
-        "AWS_ENDPOINT_URL_SQS",
-        endpoint(args.aws_endpoint_url_sqs.as_deref()),
-    );
-    collector.credentials(
-        args.aws_access_key_id.as_deref(),
-        args.aws_secret_access_key.as_deref(),
-    );
-    let connect = collector.collect(
-        "SQS_CONNECT_TIMEOUT",
-        duration(
-            args.sqs_connect_timeout.as_deref(),
-            Duration::from_millis(500),
-        ),
-    );
-    let operation = collector.collect(
-        "SQS_OPERATION_TIMEOUT",
-        duration(
-            args.sqs_operation_timeout.as_deref(),
-            Duration::from_secs(2),
-        ),
-    );
-    let attempts = collector.collect(
-        "SQS_MAX_ATTEMPTS",
-        bounded(args.sqs_max_attempts.as_deref(), 1, 1..=5),
-    );
-    Some(SqsSettings {
-        region: region?,
-        endpoint_url: endpoint?,
-        connect_timeout: connect?,
-        operation_timeout: operation?,
-        max_attempts: attempts?,
     })
 }
 
@@ -2250,8 +2239,8 @@ fn bulk_pacing(args: &BulkArgs) -> Parsed<BulkPacing> {
     BulkPacing::new(value).map_err(|_error| reason.to_owned())
 }
 
-/// `DATABASE_LISTEN_URL` (`DATABASE_URL` when it is not set), `KAFKA_TRANSACTION_TIMEOUT` and
-/// `PUBLISH_WAIT_TIMEOUT`.
+/// `DATABASE_LISTEN_URL` (`DATABASE_URL` when it is not set), `KAFKA_TRANSACTION_TIMEOUT`,
+/// `PUBLISH_WAIT_TIMEOUT` and `POD_IP`.
 fn relay_settings(
     collector: &mut Collector,
     args: &RelayArgs,
@@ -2269,11 +2258,22 @@ fn relay_settings(
         "PUBLISH_WAIT_TIMEOUT",
         publish_wait_timeout(args.publish_wait_timeout.as_deref()),
     );
+    let pod_ip = collector.collect("POD_IP", pod_ip(args.pod_ip.as_deref()));
     Some(RelaySettings {
+        pod_ip: pod_ip?,
         listen_url: listen_url?,
         transaction_timeout: transaction_timeout?,
         publish_wait_timeout: publish_wait_timeout?,
     })
+}
+
+/// `POD_IP`: an IP address, `None` when it is empty or unset.
+fn pod_ip(raw: Option<&str>) -> Parsed<Option<IpAddr>> {
+    raw.map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::parse)
+        .transpose()
+        .map_err(|_error| "must be an IP address".to_owned())
 }
 
 /// The shortest accepted `PUBLISH_WAIT_TIMEOUT`.
@@ -2349,8 +2349,9 @@ fn sasl_mechanism(raw: Option<&str>) -> Parsed<SaslMechanism> {
 fn config_gates(raw: Option<&str>) -> Parsed<ConfigGates> {
     match raw {
         None | Some("enforce") => Ok(ConfigGates::Enforce),
+        Some("single-broker") => Ok(ConfigGates::SingleBroker),
         Some("relaxed") => Ok(ConfigGates::Relaxed),
-        Some(_) => Err("must be one of enforce, relaxed".to_owned()),
+        Some(_) => Err("must be one of enforce, single-broker, relaxed".to_owned()),
     }
 }
 
@@ -2443,39 +2444,6 @@ fn database_url(raw: Option<&str>) -> Parsed<String> {
     }
 }
 
-fn endpoint(raw: Option<&str>) -> Parsed<Option<String>> {
-    let Some(url) = raw else {
-        return Ok(None);
-    };
-    let is_http_url = Uri::from_str(url).is_ok_and(|uri| {
-        matches!(uri.scheme_str(), Some("http" | "https"))
-            && uri.authority().is_some_and(has_host_and_valid_port)
-    });
-    if is_http_url {
-        Ok(Some(url.to_owned()))
-    } else {
-        Err("must be an http:// or https:// URL".to_owned())
-    }
-}
-
-/// `http::Uri` checks the port only when it is read, so the authority (after the optional user
-/// information) must be the host alone, or the host followed by `:` and a port from 0 to 65535.
-fn has_host_and_valid_port(authority: &Authority) -> bool {
-    let text = authority.as_str();
-    let address = text.rsplit_once('@').map_or(text, |(_, after)| after);
-    let host = authority.host();
-    !host.is_empty() && address.strip_prefix(host).is_some_and(is_empty_or_port)
-}
-
-/// The text after the host: nothing, or `:` followed by ASCII digits only (no sign) that fit a
-/// `u16`.
-fn is_empty_or_port(rest: &str) -> bool {
-    rest.is_empty()
-        || rest.strip_prefix(':').is_some_and(|digits| {
-            digits.bytes().all(|byte| byte.is_ascii_digit()) && digits.parse::<u16>().is_ok()
-        })
-}
-
 fn required(raw: Option<&str>) -> Parsed<String> {
     match raw {
         None => Err("is required".to_owned()),
@@ -2536,4 +2504,4 @@ where
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

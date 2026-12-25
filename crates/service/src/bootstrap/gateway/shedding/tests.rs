@@ -1,5 +1,6 @@
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -18,9 +19,11 @@ use tokio::time::timeout;
 use test_support::log::LogRecorder;
 
 use super::{
-    BoxError, ClientAddress, ConnectionSignals, Edge, EdgeLimits, RequestCount, layered, log_ended,
-    proxy, serve, serve_with_edge,
+    BoxError, ClientAddress, ConnectionSignals, Edge, EdgeLimits, InFlight, RequestCount, layered,
+    log_ended, serve, serve_with_edge,
 };
+use crate::bootstrap::gateway::edge::{SubjectClaims, proxy};
+use crate::config::{ClientAddressSettings, TrustedPeers};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -466,4 +469,193 @@ async fn a_request_without_the_context_of_a_connection_is_served_without_it() {
 
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response.headers().get("connection").is_none());
+}
+
+/// An edge with `limits` that reads the client address from `x-edge-client-ip` of the peers in
+/// `networks`.
+fn behind_a_proxy(limits: EdgeLimits, networks: &str) -> Edge {
+    Edge::new(limits, false, None).with_client_address(ClientAddressSettings {
+        header: Some("x-edge-client-ip".parse().unwrap()),
+        trusted: TrustedPeers::parse(networks).unwrap(),
+    })
+}
+
+/// A response whose body never ends.
+async fn endless() -> axum::body::Body {
+    axum::body::Body::from_stream(futures_util::stream::pending::<io::Result<Bytes>>())
+}
+
+/// What a request of the pool saw: its client, whether the record names it, whether the address
+/// is over its limit and whether the header that named it is still there.
+async fn seen_of(
+    Extension(client): Extension<ClientAddress>,
+    Extension(claims): Extension<Arc<SubjectClaims>>,
+    headers: axum::http::HeaderMap,
+) -> String {
+    format!(
+        "{} recorded={} refused={} header={}",
+        client.ip(),
+        client.for_record().is_some(),
+        claims.address_refused(),
+        headers.contains_key("x-edge-client-ip")
+    )
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test serves the gateway on a free loopback port"
+)]
+async fn start_behind(edge: Edge) -> (SocketAddr, watch::Sender<bool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopping) = watch::channel(false);
+    let router = Router::new()
+        .route("/", get(seen_of))
+        .route("/endless", get(endless));
+    drop(tokio::spawn(serve_with_edge(
+        listener,
+        router,
+        ConnectionSignals::new(stopping, None),
+        edge,
+    )));
+    (address, stop)
+}
+
+/// The response to a request that names `client`.
+async fn send_for(
+    sender: &mut http1::SendRequest<Empty<Bytes>>,
+    client: &str,
+) -> hyper::Response<hyper::body::Incoming> {
+    sender.ready().await.unwrap();
+    let mut request = request();
+    request
+        .headers_mut()
+        .insert("x-edge-client-ip", client.parse().unwrap());
+    sender.send_request(request).await.unwrap()
+}
+
+async fn text_of(response: hyper::Response<hyper::body::Incoming>) -> String {
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn every_request_of_the_pool_has_the_client_that_its_header_names() {
+    let limits = EdgeLimits {
+        connections_per_ip: 0,
+        early_requests: 1,
+        ..EdgeLimits::default()
+    };
+    let (address, _stop) = start_behind(behind_a_proxy(limits, "127.0.0.0/8")).await;
+    let (mut sender, ended) = h1(address).await;
+
+    for client in ["203.0.113.7", "2001:db8::7"] {
+        let response = send_for(&mut sender, client).await;
+        assert!(response.headers().contains_key("content-length"));
+        assert_eq!(
+            text_of(response).await,
+            format!("{client} recorded=true refused=false header=false")
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+
+    assert!(!ended.is_finished());
+}
+
+#[tokio::test]
+async fn a_request_of_the_pool_counts_until_its_response_ended() {
+    let limits = EdgeLimits {
+        in_flight_per_ip: 1,
+        ..EdgeLimits::default()
+    };
+    let (address, _stop) = start_behind(behind_a_proxy(limits, "127.0.0.0/8")).await;
+    let (mut slow, _slow_ended) = h1(address).await;
+    let (mut next, _next_ended) = h1(address).await;
+    let mut endless = request();
+    *endless.uri_mut() = "/endless".parse().unwrap();
+    endless
+        .headers_mut()
+        .insert("x-edge-client-ip", "203.0.113.7".parse().unwrap());
+
+    let unread = slow.send_request(endless).await.unwrap();
+
+    let refused = text_of(send_for(&mut next, "203.0.113.7").await).await;
+    assert_eq!(
+        refused,
+        "203.0.113.7 recorded=true refused=true header=false"
+    );
+    drop((unread, slow));
+    let accepted = timeout(LIMIT, async {
+        while text_of(send_for(&mut next, "203.0.113.7").await).await == refused {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    assert!(accepted.await.is_ok(), "the ended response still counts");
+}
+
+#[tokio::test]
+async fn a_peer_outside_the_networks_keeps_its_address_and_the_limits_of_its_connections() {
+    let limits = EdgeLimits {
+        connections_per_ip: 1,
+        connections_per_edge: 0,
+        in_flight_per_ip: 0,
+        ..EdgeLimits::default()
+    };
+    let (address, _stop) = start_behind(behind_a_proxy(limits, "10.42.0.0/16")).await;
+    let (mut sender, _ended) = h1(address).await;
+
+    let response = send_for(&mut sender, "203.0.113.7").await;
+
+    assert_eq!(
+        text_of(response).await,
+        "127.0.0.1 recorded=true refused=false header=false"
+    );
+    assert_eq!(answer_after(b"", address).await, "");
+}
+
+#[tokio::test]
+async fn a_request_is_in_flight_until_its_response_is_dropped() {
+    let edge = Edge::new(
+        EdgeLimits {
+            in_flight_per_ip: 1,
+            ..EdgeLimits::default()
+        },
+        false,
+        None,
+    );
+    let client = std::net::IpAddr::from([203, 0, 113, 7]);
+    let router = layered(Router::new().route("/", get(ok)));
+    let mut request = Request::get("/").body(axum::body::Body::empty()).unwrap();
+    request.extensions_mut().insert(InFlight {
+        _claims: edge.request_claims(client),
+    });
+
+    let response = tower::ServiceExt::oneshot(router, request).await.unwrap();
+
+    assert!(edge.request_claims(client).address_refused());
+    assert_eq!(
+        hyper::body::Body::size_hint(response.body()).exact(),
+        Some(2)
+    );
+    assert!(!hyper::body::Body::is_end_stream(response.body()));
+    assert_eq!(
+        response.into_body().collect().await.unwrap().to_bytes(),
+        "ok"
+    );
+    assert!(!edge.request_claims(client).address_refused());
+}
+
+#[tokio::test]
+async fn a_held_response_without_a_body_ends_with_its_head() {
+    let edge = Edge::new(EdgeLimits::default(), false, None);
+    let client = std::net::IpAddr::from([203, 0, 113, 7]);
+    let router = layered(Router::new().route("/", get(async || StatusCode::NO_CONTENT)));
+    let mut request = Request::get("/").body(axum::body::Body::empty()).unwrap();
+    request.extensions_mut().insert(InFlight {
+        _claims: edge.request_claims(client),
+    });
+
+    let response = tower::ServiceExt::oneshot(router, request).await.unwrap();
+
+    assert!(hyper::body::Body::is_end_stream(response.body()));
 }

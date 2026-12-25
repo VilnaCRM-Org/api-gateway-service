@@ -7,6 +7,7 @@ Index of the documents in this directory. The PHP-to-Rust mappings are part of t
 | Document | Content |
 | --- | --- |
 | [Getting started](getting-started.md) | prerequisites, `make doctor`, `make bootstrap`, the first request, native mode, container mode, the development container, stopping and cleaning |
+| [The gateway in a local cluster](local-kubernetes.md) | the Tilt fragment, its ports and what the local chart values must set |
 | [Creating a service](new-service.md) | package identity, the example context, `make new-context`, wiring, service-owned Make targets, secrets, variables and labels, the choice of a sync flavour |
 | [Troubleshooting](troubleshooting.md) | doctor findings, Docker versions, slow first start, port clashes, stale query metadata, an interrupted Bats run, rate-limited tool installation, builds behind a TLS-intercepting proxy |
 
@@ -28,7 +29,7 @@ Index of the documents in this directory. The PHP-to-Rust mappings are part of t
 | Document | Content |
 | --- | --- |
 | [Operations](operations.md) | migrations and rollback, the health-probe runbook, log schema, shutdown sequence, toolchain and tool-version updates, first measurements, scan exceptions |
-| [Load testing](load-testing.md) | profiles, budgets, adding a scenario, the isolated environment, the AWS runner and its costs |
+| [Load testing](load-testing.md) | profiles, budgets, adding a scenario, the isolated environment |
 | [Repository settings](repository-settings.md) | required status checks, merge settings, secrets, variables and labels, code scanning, follow-ups |
 | [Repository settings of this service](repository-settings-service.md) | the jobs that this service adds to the template's workflows: the gateway end-to-end and smoke load jobs |
 

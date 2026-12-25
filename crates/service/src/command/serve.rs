@@ -134,7 +134,7 @@ async fn drain(
 /// it never leads a singleton task such as the outbox relay.
 async fn serve(config: &Config) -> Result<Shutdown, BoxError> {
     let signals = Signals::install()?;
-    let adapters = Adapters::connect(config).await?;
+    let adapters = Adapters::connect(config)?;
     bootstrap::register_iam_specs(&adapters).await?;
     let listener = bind(config).await?;
     let addr = listener.local_addr()?;

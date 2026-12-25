@@ -21,13 +21,12 @@ mod router_transport;
 mod router_url;
 mod supergraph_file;
 
-fn valid() -> ServeArgs {
+pub(crate) fn valid() -> ServeArgs {
     ServeArgs {
         database: DatabaseArgs {
             url: Some("postgres://app:secret@localhost:5432/app".to_owned()),
             ..DatabaseArgs::default()
         },
-        aws_region: Some("us-east-1".to_owned()),
         tokens: TokenArgs {
             public_keys_file: Some(DEVELOPMENT_PUBLIC_KEYS_FILE.to_owned()),
             ..TokenArgs::default()
@@ -39,6 +38,7 @@ fn valid() -> ServeArgs {
             ..KafkaArgs::default()
         },
         access_log_query: AccessLogQueryArgs {
+            store: None,
             loki_query_url: Some("http://loki:3100".to_owned()),
             ..AccessLogQueryArgs::default()
         },
@@ -100,11 +100,6 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(config.database.acquire_timeout, Duration::from_secs(2));
     assert_eq!(config.database.statement_timeout, Duration::from_secs(5));
     assert_eq!(config.database.max_lifetime, Duration::from_mins(30));
-    assert_eq!(config.sqs.region, "us-east-1");
-    assert_eq!(config.sqs.endpoint_url, None);
-    assert_eq!(config.sqs.connect_timeout, Duration::from_millis(500));
-    assert_eq!(config.sqs.operation_timeout, Duration::from_secs(2));
-    assert_eq!(config.sqs.max_attempts, 1);
     assert_eq!(config.health_probe_timeout, Duration::from_secs(3));
     assert_eq!(config.request_timeout, Duration::from_secs(10));
     assert_eq!(config.max_body_bytes, 65_536);
@@ -438,18 +433,12 @@ fn every_variable_accepts_a_valid_value() {
             acquire_timeout: some("1s"),
             statement_timeout: some("750ms"),
         },
-        aws_region: some("eu-west-1"),
-        aws_endpoint_url_sqs: some("http://localhost:4566"),
-        aws_access_key_id: some("key"),
-        aws_secret_access_key: some("secret"),
-        sqs_connect_timeout: some("300ms"),
-        sqs_operation_timeout: some("1s"),
-        sqs_max_attempts: some("3"),
         health_probe_timeout: some("4s"),
         http_request_timeout: some("1m"),
         http_max_body_bytes: some("2048"),
         shutdown_grace_period: some("15s"),
         tokens: valid().tokens,
+        service_accounts: ServiceAccountArgs::default(),
         kafka: valid().kafka,
         maintenance: valid().maintenance,
         relay: valid().relay,
@@ -467,6 +456,7 @@ fn every_variable_accepts_a_valid_value() {
         route_configuration: valid().route_configuration,
         iam_namespace: some("iam"),
         access_log_query: AccessLogQueryArgs {
+            store: None,
             loki_query_url: some("http://loki:3100"),
             loki_tenant_id: some("tenant-7"),
             max_range: some("2h"),
@@ -488,14 +478,6 @@ fn every_variable_accepts_a_valid_value() {
         config.database.statement_timeout,
         Duration::from_millis(750)
     );
-    assert_eq!(config.sqs.region, "eu-west-1");
-    assert_eq!(
-        config.sqs.endpoint_url.as_deref(),
-        Some("http://localhost:4566")
-    );
-    assert_eq!(config.sqs.connect_timeout, Duration::from_millis(300));
-    assert_eq!(config.sqs.operation_timeout, Duration::from_secs(1));
-    assert_eq!(config.sqs.max_attempts, 3);
     assert_eq!(config.health_probe_timeout, Duration::from_secs(4));
     assert_eq!(config.request_timeout, Duration::from_secs(60));
     assert_eq!(config.max_body_bytes, 2048);
@@ -635,13 +617,16 @@ fn the_database_url_is_required() {
 #[test]
 fn a_blank_required_variable_is_reported_as_empty() {
     let args = ServeArgs {
-        aws_region: some("  "),
+        tokens: TokenArgs {
+            public_keys_file: some("  "),
+            ..valid().tokens
+        },
         ..valid()
     };
 
     assert_eq!(
         problems(args),
-        [("AWS_REGION", "must not be empty".to_owned())]
+        [("JWT_PUBLIC_KEYS_FILE", "must not be empty".to_owned())]
     );
 }
 
@@ -711,14 +696,12 @@ fn database_max_connections_rejects_values_outside_the_range(#[case] raw: &str) 
 fn an_unparsable_duration_names_its_variable() {
     let args = ServeArgs {
         database: DatabaseArgs {
-            acquire_timeout: some("soon"),
+            acquire_timeout: some(""),
             statement_timeout: some("5"),
             ..valid().database
         },
-        sqs_connect_timeout: some(""),
-        sqs_operation_timeout: some("-2s"),
         health_probe_timeout: some("fast"),
-        http_request_timeout: some("1 fortnight"),
+        http_request_timeout: some("-2s"),
         shutdown_grace_period: some("later"),
         ..valid()
     };
@@ -733,8 +716,6 @@ fn an_unparsable_duration_names_its_variable() {
         [
             "DATABASE_ACQUIRE_TIMEOUT",
             "DATABASE_STATEMENT_TIMEOUT",
-            "SQS_CONNECT_TIMEOUT",
-            "SQS_OPERATION_TIMEOUT",
             "HEALTH_PROBE_TIMEOUT",
             "HTTP_REQUEST_TIMEOUT",
             "SHUTDOWN_GRACE_PERIOD",
@@ -744,61 +725,6 @@ fn an_unparsable_duration_names_its_variable() {
         found
             .iter()
             .all(|(_, reason)| reason == "must be a duration such as 500ms, 2s or 1m")
-    );
-}
-
-#[rstest]
-#[case("http://localhost:4566")]
-#[case("https://sqs.eu-west-1.amazonaws.com")]
-#[case("http://localstack:4566/")]
-#[case("http://[::1]:4566")]
-#[case("http://[::1]")]
-#[case("http://user:secret@localstack:4566")]
-#[case("http://localhost:0")]
-#[case("http://localhost:65535")]
-fn the_sqs_endpoint_accepts_http_and_https_urls(#[case] raw: &str) {
-    let args = ServeArgs {
-        aws_endpoint_url_sqs: some(raw),
-        ..valid()
-    };
-
-    assert_eq!(
-        Config::from_args(args).unwrap().sqs.endpoint_url.as_deref(),
-        Some(raw)
-    );
-}
-
-#[rstest]
-#[case("ftp://localhost")]
-#[case("localhost:4566")]
-#[case("http://")]
-#[case("https://")]
-#[case("")]
-#[case("http:// ")]
-#[case("http://exa mple:4566")]
-#[case("http://:4566")]
-#[case("http://localhost:abc")]
-#[case("http://localhost:99999")]
-#[case("http://127.0.0.1:4566x")]
-#[case("http://abc:abc")]
-#[case("http://localhost:")]
-#[case("http://user@localhost:4566x")]
-#[case("http://[::1]x:80")]
-#[case("http://[::1]x")]
-#[case("http://localhost:+80")]
-#[case("http://localhost:-1")]
-fn the_sqs_endpoint_rejects_everything_else(#[case] raw: &str) {
-    let args = ServeArgs {
-        aws_endpoint_url_sqs: some(raw),
-        ..valid()
-    };
-
-    assert_eq!(
-        problems(args),
-        [(
-            "AWS_ENDPOINT_URL_SQS",
-            "must be an http:// or https:// URL".to_owned()
-        )]
     );
 }
 
@@ -816,47 +742,6 @@ fn the_migrate_wait_timeout_defaults_to_thirty_seconds() {
     assert_eq!(
         settings.database.url,
         "postgres://app:secret@localhost:5432/app"
-    );
-}
-
-#[test]
-fn aws_region_is_required() {
-    let args = ServeArgs {
-        aws_region: None,
-        ..valid()
-    };
-
-    assert_eq!(problems(args), [("AWS_REGION", "is required".to_owned())]);
-}
-
-#[rstest]
-#[case("1", 1)]
-#[case("5", 5)]
-fn sqs_max_attempts_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
-    let args = ServeArgs {
-        sqs_max_attempts: some(raw),
-        ..valid()
-    };
-
-    assert_eq!(Config::from_args(args).unwrap().sqs.max_attempts, expected);
-}
-
-#[rstest]
-#[case("0")]
-#[case("6")]
-#[case("x")]
-fn sqs_max_attempts_rejects_values_outside_the_range(#[case] raw: &str) {
-    let args = ServeArgs {
-        sqs_max_attempts: some(raw),
-        ..valid()
-    };
-
-    assert_eq!(
-        problems(args),
-        [(
-            "SQS_MAX_ATTEMPTS",
-            "must be an integer from 1 to 5".to_owned()
-        )]
     );
 }
 
@@ -891,57 +776,12 @@ fn http_max_body_bytes_rejects_values_outside_the_range(#[case] raw: &str) {
     );
 }
 
-#[test]
-fn credentials_set_together_or_not_at_all_are_valid() {
-    let both = ServeArgs {
-        aws_access_key_id: some("key"),
-        aws_secret_access_key: some("secret"),
-        ..valid()
-    };
-
-    assert!(Config::from_args(both).is_ok());
-    assert!(Config::from_args(valid()).is_ok());
-}
-
-#[test]
-fn a_key_id_without_a_secret_names_the_missing_secret() {
-    let args = ServeArgs {
-        aws_access_key_id: some("key"),
-        ..valid()
-    };
-
-    assert_eq!(
-        problems(args),
-        [(
-            "AWS_SECRET_ACCESS_KEY",
-            "is required when AWS_ACCESS_KEY_ID is set".to_owned()
-        )]
-    );
-}
-
-#[test]
-fn a_secret_without_a_key_id_names_the_missing_key_id() {
-    let args = ServeArgs {
-        aws_secret_access_key: some("secret"),
-        ..valid()
-    };
-
-    assert_eq!(
-        problems(args),
-        [(
-            "AWS_ACCESS_KEY_ID",
-            "is required when AWS_SECRET_ACCESS_KEY is set".to_owned()
-        )]
-    );
-}
-
-fn timeouts(acquire: &str, operation: &str, probe: &str, request: &str) -> ServeArgs {
+fn timeouts(acquire: &str, probe: &str, request: &str) -> ServeArgs {
     ServeArgs {
         database: DatabaseArgs {
             acquire_timeout: some(acquire),
             ..valid().database
         },
-        sqs_operation_timeout: some(operation),
         health_probe_timeout: some(probe),
         http_request_timeout: some(request),
         ..valid()
@@ -949,14 +789,14 @@ fn timeouts(acquire: &str, operation: &str, probe: &str, request: &str) -> Serve
 }
 
 #[test]
-fn the_probe_timeout_may_equal_the_acquire_and_operation_timeouts() {
-    assert!(Config::from_args(timeouts("3s", "3s", "3s", "4s")).is_ok());
+fn the_probe_timeout_may_equal_the_acquire_timeout() {
+    assert!(Config::from_args(timeouts("3s", "3s", "4s")).is_ok());
 }
 
 #[test]
 fn the_probe_timeout_below_the_acquire_timeout_is_reported() {
     assert_eq!(
-        problems(timeouts("4s", "2s", "3s", "10s")),
+        problems(timeouts("4s", "3s", "10s")),
         [(
             "HEALTH_PROBE_TIMEOUT",
             "must not be shorter than DATABASE_ACQUIRE_TIMEOUT".to_owned()
@@ -965,26 +805,15 @@ fn the_probe_timeout_below_the_acquire_timeout_is_reported() {
 }
 
 #[test]
-fn the_probe_timeout_below_the_operation_timeout_is_reported() {
-    assert_eq!(
-        problems(timeouts("2s", "4s", "3s", "10s")),
-        [(
-            "HEALTH_PROBE_TIMEOUT",
-            "must not be shorter than SQS_OPERATION_TIMEOUT".to_owned()
-        )]
-    );
-}
-
-#[test]
 fn the_request_timeout_must_exceed_the_probe_timeout() {
     assert_eq!(
-        problems(timeouts("2s", "2s", "3s", "3s")),
+        problems(timeouts("2s", "3s", "3s")),
         [(
             "HTTP_REQUEST_TIMEOUT",
             "must be longer than HEALTH_PROBE_TIMEOUT".to_owned()
         )]
     );
-    assert!(Config::from_args(timeouts("2s", "2s", "3s", "3001ms")).is_ok());
+    assert!(Config::from_args(timeouts("2s", "3s", "3001ms")).is_ok());
 }
 
 #[rstest]
@@ -1040,7 +869,6 @@ fn a_timeout_above_its_prd_ceiling_is_accepted() {
             statement_timeout: some("10m"),
             ..valid().database
         },
-        sqs_operation_timeout: some("1m"),
         health_probe_timeout: some("2m"),
         http_request_timeout: some("5m"),
         shutdown_grace_period: some("10m"),
@@ -1075,8 +903,6 @@ fn every_problem_is_reported_in_one_run_in_the_order_of_the_table() {
             url: some("mysql://user:hunter2@h/db"),
             ..DatabaseArgs::default()
         },
-        aws_region: None,
-        aws_access_key_id: some("key"),
         tokens: valid().tokens,
         kafka: valid().kafka,
         ..ServeArgs::default()
@@ -1090,17 +916,11 @@ fn every_problem_is_reported_in_one_run_in_the_order_of_the_table() {
             .iter()
             .map(|problem| problem.variable)
             .collect::<Vec<_>>(),
-        [
-            "APP_ENV",
-            "APP_PORT",
-            "DATABASE_URL",
-            "AWS_REGION",
-            "AWS_SECRET_ACCESS_KEY"
-        ]
+        ["APP_ENV", "APP_PORT", "DATABASE_URL",]
     );
     assert_eq!(
         errors.to_string(),
-        "the configuration is invalid (5 problem(s))"
+        "the configuration is invalid (3 problem(s))"
     );
     assert!(
         errors
@@ -1114,7 +934,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 68] = [
+const FIELDS: [(&str, Mutator, &str); 65] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -1134,37 +954,6 @@ const FIELDS: [(&str, Mutator, &str); 68] = [
         "DATABASE_STATEMENT_TIMEOUT",
         |a| a.database.statement_timeout = some("x"),
         "DATABASE_STATEMENT_TIMEOUT",
-    ),
-    ("AWS_REGION", |a| a.aws_region = None, "AWS_REGION"),
-    (
-        "AWS_ENDPOINT_URL_SQS",
-        |a| a.aws_endpoint_url_sqs = some("x"),
-        "AWS_ENDPOINT_URL_SQS",
-    ),
-    (
-        "AWS_ACCESS_KEY_ID",
-        |a| a.aws_access_key_id = some("x"),
-        "AWS_SECRET_ACCESS_KEY",
-    ),
-    (
-        "AWS_SECRET_ACCESS_KEY",
-        |a| a.aws_secret_access_key = some("x"),
-        "AWS_ACCESS_KEY_ID",
-    ),
-    (
-        "SQS_CONNECT_TIMEOUT",
-        |a| a.sqs_connect_timeout = some("x"),
-        "SQS_CONNECT_TIMEOUT",
-    ),
-    (
-        "SQS_OPERATION_TIMEOUT",
-        |a| a.sqs_operation_timeout = some("x"),
-        "SQS_OPERATION_TIMEOUT",
-    ),
-    (
-        "SQS_MAX_ATTEMPTS",
-        |a| a.sqs_max_attempts = some("x"),
-        "SQS_MAX_ATTEMPTS",
     ),
     (
         "HEALTH_PROBE_TIMEOUT",
@@ -1361,6 +1150,22 @@ const FIELDS: [(&str, Mutator, &str); 68] = [
         "LOKI_QUERY_URL",
         |a| a.access_log_query.loki_query_url = some("x"),
         "LOKI_QUERY_URL",
+    ),
+    (
+        "ACCESS_LOG_STORE",
+        |a| a.access_log_query.store = some("x"),
+        "ACCESS_LOG_STORE",
+    ),
+    ("POD_IP", |a| a.relay.pod_ip = some("x"), "POD_IP"),
+    (
+        "SERVICE_ACCOUNT_AUDIENCE",
+        |a| a.service_accounts.audience = some("iam-control"),
+        "SERVICE_ACCOUNT_ALLOWLIST",
+    ),
+    (
+        "SERVICE_ACCOUNT_ALLOWLIST",
+        |a| a.service_accounts.allowlist = some("a=system:serviceaccount:a:a"),
+        "SERVICE_ACCOUNT_AUDIENCE",
     ),
     (
         "LOKI_TENANT_ID",
@@ -1564,6 +1369,34 @@ fn the_probe_credentials_are_both_set_or_both_unset() {
     assert_eq!(variables(password_only), ["KAFKA_PROBE_SASL_USERNAME"]);
 }
 
+#[rstest]
+#[case::production(Some("prod"))]
+#[case::unset(None)]
+#[case::test(Some("test"))]
+fn single_broker_gates_are_accepted_in_every_environment(#[case] app_env: Option<&str>) {
+    let mut args = valid();
+    args.app_env = app_env.map(str::to_owned);
+    args.kafka.config_gates = some("single-broker");
+
+    let kafka = Config::from_args(args).unwrap().kafka;
+
+    assert_eq!(kafka.gates, ConfigGates::SingleBroker);
+}
+
+#[test]
+fn an_unknown_gate_names_every_accepted_value() {
+    let mut args = valid();
+    args.kafka.config_gates = some("Single-Broker");
+
+    assert_eq!(
+        problems(args),
+        [(
+            "KAFKA_CONFIG_GATES",
+            "must be one of enforce, single-broker, relaxed".to_owned()
+        )]
+    );
+}
+
 #[test]
 fn plaintext_and_relaxed_gates_are_refused_in_prod_and_without_an_environment() {
     for environment in [None, some("prod")] {
@@ -1581,7 +1414,7 @@ fn plaintext_and_relaxed_gates_are_refused_in_prod_and_without_an_environment() 
                 ),
                 (
                     "KAFKA_CONFIG_GATES",
-                    "must be enforce unless APP_ENV is dev or test".to_owned()
+                    "must be enforce or single-broker unless APP_ENV is dev or test".to_owned()
                 ),
             ]
         );
@@ -1687,7 +1520,7 @@ fn a_kafka_problem_never_contains_the_password() {
     );
 }
 
-fn valid_gateway() -> GatewayArgs {
+pub(crate) fn valid_gateway() -> GatewayArgs {
     let mut args = GatewayArgs::default();
     args.service.app_env = some("test");
     args.service.tokens.public_keys_file = some(DEVELOPMENT_PUBLIC_KEYS_FILE);
@@ -1770,7 +1603,6 @@ fn the_gateway_defaults_are_the_documented_ones() {
 fn the_gateway_needs_no_database_or_queue_setting() {
     let mut args = valid_gateway();
     args.service.database.url = some("not-a-url");
-    args.service.aws_region = None;
 
     assert!(GatewayConfig::from_args(&args).is_ok());
 }
@@ -1955,6 +1787,63 @@ fn dev_and_test_accept_plain_http_without_the_files(#[case] env: &str) {
     assert_eq!(GatewayConfig::from_args(&args).unwrap().tls, None);
 }
 
+/// The settings of a gateway in `prod` that are valid once its listener is settled.
+fn production_gateway() -> GatewayArgs {
+    let mut args = valid_gateway();
+    args.service.app_env = some("prod");
+    args.loki_push_url = some("http://loki:3100/loki/api/v1/push");
+    over_sasl_ssl(&mut args);
+    args
+}
+
+#[test]
+fn prod_serves_plain_http_only_when_it_is_chosen() {
+    let mut args = production_gateway();
+    args.plain_http = some("true");
+
+    assert_eq!(GatewayConfig::from_args(&args).unwrap().tls, None);
+
+    args.plain_http = some("false");
+
+    assert_eq!(
+        gateway_variables(&args),
+        vec!["GATEWAY_TLS_CERT_FILE", "GATEWAY_TLS_KEY_FILE"]
+    );
+}
+
+#[rstest]
+#[case::pair(some("cert.pem"), some("key.pem"))]
+#[case::certificate(some("cert.pem"), None)]
+#[case::key(None, some("key.pem"))]
+fn plain_http_with_a_tls_file_is_refused(
+    #[case] cert: Option<String>,
+    #[case] key: Option<String>,
+) {
+    let mut args = production_gateway();
+    args.plain_http = some("true");
+    args.tls_cert_file = cert;
+    args.tls_key_file = key;
+
+    assert_eq!(
+        gateway_problems(&args),
+        vec![(
+            "GATEWAY_PLAIN_HTTP",
+            "cannot be true with GATEWAY_TLS_CERT_FILE or GATEWAY_TLS_KEY_FILE".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_plain_http_that_is_no_boolean_names_the_variable_and_not_its_value() {
+    let mut args = production_gateway();
+    args.plain_http = some("sometimes");
+
+    assert_eq!(
+        gateway_problems(&args),
+        vec![("GATEWAY_PLAIN_HTTP", "must be true or false".to_owned())]
+    );
+}
+
 #[test]
 fn a_certificate_without_a_key_and_a_key_without_a_certificate_are_refused() {
     let mut cert_only = valid_gateway();
@@ -2108,6 +1997,7 @@ fn the_relay_listens_on_the_database_url_by_default_with_a_ten_second_transactio
             listen_url: "postgres://app:secret@localhost:5432/app".to_owned(),
             transaction_timeout: Duration::from_secs(10),
             publish_wait_timeout: Duration::from_secs(5),
+            pod_ip: None,
         }
     );
 }
@@ -2119,6 +2009,7 @@ fn the_relay_variables_accept_a_direct_url_and_a_timeout_from_one_to_ten_seconds
             listen_url: some("postgresql://app:secret@db-direct:5432/app"),
             transaction_timeout: some("1s"),
             publish_wait_timeout: some("250ms"),
+            pod_ip: some(" 10.42.0.5 "),
         },
         ..valid()
     };
@@ -2130,6 +2021,7 @@ fn the_relay_variables_accept_a_direct_url_and_a_timeout_from_one_to_ten_seconds
         "postgresql://app:secret@db-direct:5432/app"
     );
     assert_eq!(config.relay.transaction_timeout, Duration::from_secs(1));
+    assert_eq!(config.relay.pod_ip, Some("10.42.0.5".parse().unwrap()));
     assert_eq!(
         config.relay.publish_wait_timeout,
         Duration::from_millis(250)
@@ -2978,5 +2870,31 @@ fn a_user_events_topic_that_is_a_topic_of_iam_names_the_variable() {
             "USER_EVENTS_TOPIC",
             "must differ from POLICY_TOPIC and EVENTS_TOPIC".to_owned()
         )]
+    );
+}
+
+#[rstest]
+#[case("", None)]
+#[case("fd00::5", Some("fd00::5"))]
+fn the_pod_ip_is_an_address_or_absent(#[case] raw: &str, #[case] expected: Option<&str>) {
+    assert_eq!(
+        pod_ip(Some(raw)).unwrap(),
+        expected.map(|text| text.parse().unwrap())
+    );
+}
+
+#[test]
+fn a_pod_ip_that_is_no_address_is_a_problem() {
+    let args = ServeArgs {
+        relay: RelayArgs {
+            pod_ip: some("iam-control-0"),
+            ..RelayArgs::default()
+        },
+        ..valid()
+    };
+
+    assert_eq!(
+        problems(args),
+        [("POD_IP", "must be an IP address".to_owned())]
     );
 }

@@ -29,6 +29,7 @@ fn facts(decision: Decision, reason: DecisionReason, status: u16) -> AccessFacts
             request_id: None,
             bytes_in: 0,
             credential_digest_prefix: None,
+            client_address: None,
         },
         route: None,
         verdict: VerdictFacts {

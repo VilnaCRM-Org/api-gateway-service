@@ -101,19 +101,13 @@ impl GetAccessDecisionsQueryHandler {
     }
 
     /// The cursor that the token of a query names: a token this handler's seal did not issue, or
-    /// one that claims more returned entries than a cursor may, is a 422 on `after`.
+    /// one that claims more returned entries than a cursor may, is refused.
     fn cursor_of(&self, token: Option<&str>) -> Result<Option<AccessLogCursor>, IamError> {
         token
             .map(|token| {
                 AccessLogCursor::opened(token, &*self.seal)
                     .filter(|cursor| cursor.returned <= MAX_CURSOR_RETURNED)
-                    .ok_or_else(|| {
-                        IamError::invalid_property(
-                            "after",
-                            "This value is not a valid cursor.",
-                            "format",
-                        )
-                    })
+                    .ok_or(IamError::InvalidCursor)
             })
             .transpose()
     }

@@ -1,0 +1,240 @@
+suite: refused values
+values:
+  - ../values-prod.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+release: { name: api-gateway, namespace: api-gateway }
+templates:
+  - templates/all.yaml
+tests:
+  - it: refuses an unreleased chart, which has no image digest
+    set:
+      vilna-service.image.digest: null
+    asserts:
+      - failedTemplate: { errorPattern: 'digest' }
+
+  - it: refuses another image
+    set:
+      vilna-service.image.repository: ghcr.io/vilnacrm-org/website
+    asserts:
+      - failedTemplate: { errorPattern: 'repository' }
+
+  - it: refuses one gateway replica in prod
+    set:
+      vilna-service.replicas: 1
+    asserts:
+      - failedTemplate: { errorPattern: 'replicas' }
+
+  - it: refuses a hard spread, which would leave a pod pending after a node loss
+    set:
+      vilna-service.topologySpread.whenUnsatisfiable: DoNotSchedule
+    asserts:
+      - failedTemplate: { errorPattern: 'whenUnsatisfiable' }
+
+  - it: refuses a minimum of domains
+    set:
+      vilna-service.topologySpread.minDomains: 3
+    asserts:
+      - failedTemplate: { errorPattern: 'minDomains' }
+
+  - it: refuses a CPU limit for the gateway
+    set:
+      vilna-service.resources.limits.cpu: '1'
+    asserts:
+      - failedTemplate: { errorPattern: 'cpu' }
+
+  - it: refuses a CPU limit for iam-control
+    set:
+      control.resources.limits.cpu: '1'
+    asserts:
+      - failedTemplate: { errorPattern: 'cpu' }
+
+  - it: refuses a memory request below the limit of the gateway
+    set:
+      vilna-service.resources.requests.memory: 64Mi
+    asserts:
+      - failedTemplate: { errorPattern: 'of iam-gateway must be equal' }
+
+  - it: refuses a memory request below the limit of iam-control
+    set:
+      control.resources.requests.memory: 64Mi
+    asserts:
+      - failedTemplate: { errorPattern: 'of iam-control must be equal' }
+
+  - it: refuses a grace period below 120 seconds
+    set:
+      vilna-service.terminationGracePeriodSeconds: 110
+    asserts:
+      - failedTemplate: { errorPattern: 'terminationGracePeriodSeconds' }
+
+  - it: refuses a grace period that is shorter than the drain
+    set:
+      vilna-service.lifecycle.preStop.seconds: 90
+    asserts:
+      - failedTemplate: { errorPattern: 'must be at least 145' }
+
+  - it: refuses a stop without the drain command
+    set:
+      vilna-service.lifecycle.preStop.exec: null
+    asserts:
+      - failedTemplate: { errorPattern: 'exec' }
+
+  - it: refuses a file mount, which would not follow a renewed Secret
+    set:
+      vilna-service.configFiles: [{ key: TLS, mountPath: /etc/service/tls/tls.crt }]
+    asserts:
+      - failedTemplate: { errorPattern: 'configFiles' }
+
+  - it: refuses the database host pg-ro.databases.svc
+    set:
+      database.host: pg-ro.databases.svc
+    asserts:
+      - failedTemplate: { errorPattern: '/database/host' }
+
+  - it: refuses the database host pg-r.databases.svc
+    set:
+      database.host: pg-r.databases.svc
+    asserts:
+      - failedTemplate: { errorPattern: '/database/host' }
+
+  - it: refuses the database host pg-pooler-rw.databases.svc
+    set:
+      database.host: pg-pooler-rw.databases.svc
+    asserts:
+      - failedTemplate: { errorPattern: '/database/host' }
+
+  - it: refuses a database namespace with the name of an environment
+    set:
+      database.host: pg-rw.databases-test.svc
+    asserts:
+      - failedTemplate: { errorPattern: '/database/host' }
+
+  - it: refuses an extra container next to the relay
+    set:
+      control.extraContainers: [{ name: pooler }]
+    asserts:
+      - failedTemplate: { errorPattern: 'extraContainers' }
+
+  - it: refuses the single-broker gate in prod
+    set:
+      kafka.configGates: single-broker
+    asserts:
+      - failedTemplate: { errorPattern: 'configGates' }
+
+  - it: refuses the relaxed gate in test
+    values: [../values-test.yaml]
+    set:
+      kafka.configGates: relaxed
+    asserts:
+      - failedTemplate: { errorPattern: 'configGates' }
+
+  - it: refuses one replica of a topic in prod
+    set:
+      kafka.topics: { iam.policy.state.v1: { replicas: 1 } }
+    asserts:
+      - failedTemplate: { errorPattern: 'replicas' }
+
+  - it: refuses one in-sync replica in prod
+    set:
+      kafka.topics: { iam.policy.state.v1: { config: { min.insync.replicas: '1' } } }
+    asserts:
+      - failedTemplate: { errorPattern: 'insync' }
+
+  - it: refuses a right for the user that must have none
+    set:
+      kafka.users.iam-control-probe.acls: [{ type: topic, name: iam.events.v1, operations: [Read] }]
+    asserts:
+      - failedTemplate: { errorPattern: 'iam-control-probe' }
+
+  - it: refuses a client-address header that any peer could send
+    set:
+      clientAddress.header: CF-Connecting-IP
+    asserts:
+      - failedTemplate: { errorPattern: 'trustedCidrs' }
+
+  - it: refuses trusted networks without a header
+    set:
+      clientAddress.trustedCidrs: [10.42.0.0/16]
+    asserts:
+      - failedTemplate: { errorPattern: 'trustedCidrs' }
+
+  - it: refuses the whole Internet as a trusted network
+    set:
+      clientAddress: { header: CF-Connecting-IP, trustedCidrs: [0.0.0.0/0] }
+    asserts:
+      - failedTemplate: { errorPattern: 'trustedCidrs' }
+
+  - it: refuses service accounts without an audience
+    set:
+      serviceAccounts:
+        {
+          enabled: true,
+          principals: [{ name: a, namespace: a, serviceAccount: a, role: policy-drill }],
+        }
+    asserts:
+      - failedTemplate: { errorPattern: 'audience' }
+
+  - it: refuses a role that the service does not know
+    set:
+      serviceAccounts:
+        {
+          enabled: true,
+          audience: a,
+          principals: [{ name: a, namespace: a, serviceAccount: a, role: admin }],
+        }
+    asserts:
+      - failedTemplate: { errorPattern: 'role' }
+
+  - it: refuses a bootstrap without an administrator
+    set:
+      bootstrap.enabled: true
+    asserts:
+      - failedTemplate: { errorPattern: 'adminUserId' }
+
+  - it: refuses fewer pods at most than at least
+    set:
+      vilna-service.autoscaling:
+        { enabled: true, maxReplicas: 1, targetCPUUtilizationPercentage: 70 }
+    asserts:
+      - failedTemplate: { errorPattern: 'maxReplicas' }
+
+  - it: refuses more pods than the memory of the namespace
+    set:
+      vilna-service.autoscaling:
+        { enabled: true, maxReplicas: 4, targetCPUUtilizationPercentage: 70 }
+    asserts:
+      - failedTemplate: { errorPattern: 'above capacity.memoryRequestsMi' }
+
+  - it: counts a canary that grows to the size of the running version
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set:
+      vilna-service.resources: { requests: { cpu: 150m, memory: 192Mi }, limits: { memory: 192Mi } }
+    asserts:
+      - failedTemplate: { errorPattern: 'up to 1120 Mi of memory, above capacity.memoryRequestsMi' }
+
+  - it: refuses more CPU than the namespace admits
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set:
+      vilna-service.resources.requests.cpu: 250m
+    asserts:
+      - failedTemplate: { errorPattern: 'of CPU, above capacity.cpuRequestsMilli' }
+
+  - it: refuses hosts of two environments in one release
+    set:
+      vilna-service.httpRoute.hostnames: [api.vilnacrm.com, api.vilnacrmtest.com]
+    asserts:
+      - failedTemplate: { errorPattern: 'hostnames' }
+
+  - it: refuses a second source of settings
+    set:
+      vilna-service.config: { KAFKA_CONFIG_GATES: relaxed }
+    asserts:
+      - failedTemplate: { errorPattern: 'config' }
+
+  - it: refuses log queries beyond what the store keeps
+    set:
+      accessLog.queryMaxRange: 168h
+    asserts:
+      - failedTemplate: { errorPattern: 'queryMaxRange' }

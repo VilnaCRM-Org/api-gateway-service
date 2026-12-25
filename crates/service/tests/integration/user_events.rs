@@ -115,8 +115,8 @@ async fn create_topics(topics: &Topics) {
 /// at a time. Tests run in parallel, so with that id the relays of two tests fenced each other:
 /// each new producer session of one test fenced the session of the other, whose next publication
 /// failed and was sent again after a takeover, a few hundred milliseconds later (#23).
-async fn wired(config: &Config) -> Adapters {
-    let mut adapters = Adapters::connect(config).await.unwrap();
+fn wired(config: &Config) -> Adapters {
+    let mut adapters = Adapters::connect(config).unwrap();
     if let Some(relay) = adapters.outbox_relay.as_mut() {
         relay.anti_entropy = None;
         relay.ports.inspector = Arc::new(FakeTopicInspector::passing());
@@ -188,7 +188,7 @@ impl Rig {
         create_topics(&topics).await;
         let mut config = config(pool, &topics, true).await;
         adjust(&mut config);
-        let adapters = wired(&config).await;
+        let adapters = wired(&config);
         let (stop, stopping) = watch::channel(false);
         let tasks = tasks_of(&adapters, consumer, stopping);
         register_iam_specs(&adapters).await.unwrap();
@@ -523,8 +523,8 @@ async fn a_deleted_user_loses_every_assignment_with_the_user_service_as_the_acto
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn no_consumer_is_started_without_the_topic(pool: PgPool) {
     let topics = Topics::unique();
-    let with_topic = wired(&config(&pool, &topics, true).await).await;
-    let without_topic = wired(&config(&pool, &topics, false).await).await;
+    let with_topic = wired(&config(&pool, &topics, true).await);
+    let without_topic = wired(&config(&pool, &topics, false).await);
     let (stop, stopping) = watch::channel(false);
 
     let with = start_tasks(&with_topic, TaskMode::Serve, stopping.clone());

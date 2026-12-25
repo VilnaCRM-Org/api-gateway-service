@@ -34,6 +34,7 @@ fn record(n: u128) -> AccessRecord {
         project_id: None,
         policy_version: Some(7),
         credential_digest_prefix: Some("deadbeef".to_owned()),
+        client_address: None,
     }
 }
 
@@ -71,6 +72,16 @@ fn a_line_of_the_audit_sink_is_read_back_into_the_record_it_was_written_from() {
 
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].timestamp_nanos, 1_700_000_000_123_456_789);
+    assert_eq!(entries[0].record, written);
+}
+
+#[test]
+fn the_client_address_of_a_line_is_read_back() {
+    let mut written = record(1);
+    written.client_address = Some(std::net::IpAddr::from([203, 0, 113, 7]));
+
+    let entries = entries_of(&answer(&[vec![(1, line_of(&written))]])).unwrap();
+
     assert_eq!(entries[0].record, written);
 }
 

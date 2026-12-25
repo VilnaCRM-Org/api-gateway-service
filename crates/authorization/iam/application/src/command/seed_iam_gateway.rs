@@ -57,6 +57,9 @@ pub enum SeedMode {
 pub struct SeedIamGatewayCommand {
     /// The host of IAM's management routes.
     pub host: RouteHost,
+    /// The Kubernetes namespace IAM runs in, where the upstream points; none means
+    /// [`IamGatewaySeed::NAMESPACE`].
+    pub namespace: Option<String>,
     /// What happens to an entry that exists already.
     pub mode: SeedMode,
 }
@@ -146,18 +149,18 @@ impl SeedIamGatewayCommandHandler {
     }
 
     async fn seed(&self, command: SeedIamGatewayCommand) -> Result<(), IamError> {
-        let seed = IamGatewaySeed::new(command.host);
+        let seed = IamGatewaySeed::new(command.host, command.namespace);
         if command.mode == SeedMode::Seed {
             self.refuse_occupants(&seed).await?;
         }
-        let upstream_id = self.ensure_upstream(command.mode).await?;
+        let upstream_id = self.ensure_upstream(&seed, command.mode).await?;
         self.ensure_routes(&seed, upstream_id, command.mode).await
     }
 
     /// Refuses the seed when an entry that is not a system entry occupies the place of the seeded
     /// upstream or of a seeded route, naming every such entry; nothing is written.
     async fn refuse_occupants(&self, seed: &IamGatewaySeed) -> Result<(), IamError> {
-        let draft = IamGatewaySeed::upstream_draft();
+        let draft = seed.upstream_draft();
         let fields = UpstreamFields::new(IamGatewaySeed::UPSTREAM_NAME, &draft)?;
         let stored = self.upstreams.find_by_name(fields.name()).await?;
         let mut occupants: Vec<String> = stored
@@ -283,8 +286,12 @@ impl SeedIamGatewayCommandHandler {
 
     /// The identifier of the seeded upstream, after it was inserted when absent and restored when
     /// `mode` asks for it and its settings differ.
-    async fn ensure_upstream(&self, mode: SeedMode) -> Result<UpstreamId, IamError> {
-        let draft = IamGatewaySeed::upstream_draft();
+    async fn ensure_upstream(
+        &self,
+        seed: &IamGatewaySeed,
+        mode: SeedMode,
+    ) -> Result<UpstreamId, IamError> {
+        let draft = seed.upstream_draft();
         let fields = UpstreamFields::new(IamGatewaySeed::UPSTREAM_NAME, &draft)?;
         match self.upstreams.find_by_name(fields.name()).await? {
             None => self.insert_upstream(fields, mode).await,

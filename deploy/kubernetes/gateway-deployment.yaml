@@ -117,6 +117,9 @@ spec:
               value: 0.0.0.0:9092
             - name: GATEWAY_PROXY_PROTOCOL
               value: 'true'
+            # The public subnets of the load balancer, as in networkpolicies.yaml.
+            - name: GATEWAY_PROXY_TRUSTED_CIDRS
+              value: 10.0.0.0/24,10.0.1.0/24,10.0.2.0/24
             - name: GATEWAY_TLS_CERT_FILE
               value: /etc/service/tls/tls.crt
             - name: GATEWAY_TLS_KEY_FILE

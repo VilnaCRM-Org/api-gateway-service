@@ -7,10 +7,11 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::routing::get;
 use iam_domain::AccessLogQueryError;
 use iam_infrastructure::LokiQueryTransport as _;
+use rstest::rstest;
 use tokio::net::TcpListener;
 
 use super::{HyperLokiQueryTransport, access_log_query};
-use crate::config::{AccessLogQuerySettings, AppEnv};
+use crate::config::{AccessLogQuerySettings, AccessLogStore, AppEnv};
 
 type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
@@ -22,11 +23,11 @@ struct Stub {
 }
 
 async fn answer(State(stub): State<Stub>, headers: HeaderMap, uri: Uri) -> (StatusCode, String) {
-    let tenant = headers
-        .get("x-scope-orgid")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
+    let tenant = ["x-scope-orgid", "accountid", "projectid"]
+        .iter()
+        .filter_map(|name| headers.get(*name)?.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(":");
     stub.seen
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -50,6 +51,7 @@ async fn serve(status: StatusCode, delay: Duration) -> (String, Seen) {
     let address = listener.local_addr().unwrap();
     let app = Router::new()
         .route("/ready", get(answer))
+        .route("/health", get(answer))
         .route("/loki/api/v1/query_range", get(answer))
         .with_state(Stub {
             status,
@@ -131,6 +133,8 @@ async fn a_url_that_is_not_a_uri_is_unavailable() {
 #[test]
 fn a_tenant_that_cannot_be_a_header_value_is_refused() {
     assert!(HyperLokiQueryTransport::new("bad\ntenant", TIMEOUT).is_err());
+    assert!(HyperLokiQueryTransport::for_account("bad\n:0", TIMEOUT).is_err());
+    assert!(HyperLokiQueryTransport::for_account("0:bad\n", TIMEOUT).is_err());
 }
 
 #[test]
@@ -140,12 +144,22 @@ fn the_debug_form_does_not_show_the_tenant() {
     assert!(!format!("{transport:?}").contains("tenant-7"));
 }
 
+#[rstest]
+#[case::loki(AccessLogStore::Loki, "tenant-7", "tenant-7", "/ready")]
+#[case::victoria_logs(AccessLogStore::VictoriaLogs, "7:3", "7:3", "/health")]
+#[case::victoria_logs_account(AccessLogStore::VictoriaLogs, "7", "7:0", "/health")]
 #[tokio::test]
-async fn the_adapter_is_ready_when_the_ready_endpoint_answers() {
+async fn the_adapter_of_a_store_is_ready_when_its_ready_endpoint_answers(
+    #[case] store: AccessLogStore,
+    #[case] tenant: &str,
+    #[case] sent: &str,
+    #[case] endpoint: &str,
+) {
     let (base, seen) = serve(StatusCode::OK, Duration::ZERO).await;
     let settings = AccessLogQuerySettings {
+        store,
         query_url: base.parse().unwrap(),
-        tenant_id: "tenant-7".to_owned(),
+        tenant_id: tenant.to_owned(),
         max_range: Duration::from_hours(24),
         timeout: TIMEOUT,
         cursor_key: None,
@@ -155,7 +169,7 @@ async fn the_adapter_is_ready_when_the_ready_endpoint_answers() {
 
     assert_eq!(store.ready().await, Ok(()));
     assert_eq!(
-        seen.lock().unwrap_or_else(PoisonError::into_inner)[0].1,
-        "/ready"
+        seen.lock().unwrap_or_else(PoisonError::into_inner)[0],
+        (sent.to_owned(), endpoint.to_owned())
     );
 }

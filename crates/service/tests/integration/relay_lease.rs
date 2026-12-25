@@ -17,6 +17,7 @@ use iam_domain::{
 };
 use iam_infrastructure::{
     KrafkaPolicyLogProducer, KrafkaPolicyLogTail, PgLeaseLeadership, PgOutboxStore, RelayMode,
+    SessionGuard,
 };
 use shared_domain::{Clock as _, Uuid, UuidGenerator as _};
 use shared_infrastructure::clock::SystemClock;
@@ -49,7 +50,11 @@ impl Replica {
             KrafkaPolicyLogProducer::new(&settings(topic), TRANSACTIONAL)
                 .with_transactional_id(id.to_owned()),
         );
-        let lease = Arc::new(PgLeaseLeadership::new(pool.clone(), OutboxRelay::LEASE_KEY));
+        let lease = Arc::new(PgLeaseLeadership::new(
+            pool.clone(),
+            OutboxRelay::LEASE_KEY,
+            SessionGuard::lenient(None),
+        ));
         let clock = Arc::new(ManualClock::at(SystemClock.now()));
         let (sender, leading) = watch::channel(false);
         let relay = OutboxRelay::new(
@@ -291,4 +296,53 @@ async fn a_replica_that_leads_again_after_the_other_one_bumps_the_epoch_once_mor
     assert_eq!(relay_epoch(&pool).await, 3);
     let marked = marks(&pool).await;
     assert!(marked.values().all(|epoch| *epoch == Some(3)), "{marked:?}");
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_failover_of_the_database_costs_the_leader_a_batch_and_loses_and_repeats_no_row(
+    pool: PgPool,
+) {
+    let topic = unique_topic();
+    create_topic(&topic).await;
+    let id = format!("iam-it-relay-{}", UuidV7Generator.generate());
+    let replica = Replica::new(&pool, &topic, &id);
+    let published = state_row(&pool, &topic, "role/alpha", 1).await;
+    assert_eq!(replica.batch().await, BatchOutcome::Committed);
+    let waiting = state_row(&pool, &topic, "role/alpha", 2).await;
+
+    // A primary that goes away ends every session at once.
+    sqlx::query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The batch that meets the dead session writes nothing.
+    assert_ne!(replica.batch().await, BatchOutcome::Committed);
+    let mut outcome = BatchOutcome::Skipped;
+    for _attempt in 0..100 {
+        outcome = replica.batch().await;
+        if outcome == BatchOutcome::Committed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(outcome, BatchOutcome::Committed);
+    assert_eq!(replica.batch().await, BatchOutcome::Committed);
+
+    assert!(replica.leads());
+    drop(replica);
+    let marked = marks(&pool).await;
+    assert!(marked[&published].is_some());
+    assert!(marked[&waiting].is_some());
+    let counts = appended(&records(&topic, 2).await);
+    for version in [1, 2] {
+        let copies: usize = counts
+            .iter()
+            .filter(|((_key, appended, _epoch), _count)| *appended == version)
+            .map(|(_record, count)| *count)
+            .sum();
+        assert_eq!(copies, 1, "{counts:?}");
+    }
 }

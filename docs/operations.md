@@ -6,6 +6,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 
 - [Migrations and rollback](#migrations-and-rollback)
 - [Migration notes for issue #23](#migration-notes-for-issue-23)
+- [Migration notes for issue #29](#migration-notes-for-issue-29)
 - [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)
 - [Health-probe runbook](#health-probe-runbook)
 - [Anti-entropy alerts](#anti-entropy-alerts)
@@ -14,6 +15,10 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [User service events](#user-service-events)
 - [Inspect policy propagation](#inspect-policy-propagation)
 - [IAM runbooks](#iam-runbooks)
+- [Service principals for automation](#service-principals-for-automation)
+- [Verify a deployed release](#verify-a-deployed-release)
+- [The state drill](#the-state-drill)
+- [Measure the capacity of a cluster](#measure-the-capacity-of-a-cluster)
 - [Database roles](#database-roles)
 - [Rebuildability of a gateway pod](#rebuildability-of-a-gateway-pod)
 - [Results of the benchmark and fault runs](#results-of-the-benchmark-and-fault-runs)
@@ -58,6 +63,7 @@ Rules:
 2. Every migration belongs to one bounded context and touches only that context's tables.
 3. Write the `.down.sql` file so that it undoes the `.up.sql` file, and run `make migrate-rollback` followed by `make migrate` once before you commit the pair.
 4. Commit `.sqlx/` together with the migration when a query changed, or the offline build fails.
+5. A migration only adds. It runs before the new release starts, while the old one still serves, so the old release must work with the new schema. `make check-additive-migrations` refuses a new migration that drops, renames, truncates or retypes something. Remove a column in two releases: the first stops using it, the second drops it with the line `-- additive-ok: <reason>` in the file.
 
 Rollback of a deployment:
 
@@ -70,6 +76,8 @@ A `.down.sql` file that drops a column or table destroys data. Take a backup bef
 
 ## The first IAM administrator
 
+The seeded upstream points at the namespace in `IAM_NAMESPACE`, or at `iam` when it is unset. After a move to another namespace, run `--repair-routes`.
+
 IAM has no API operation that creates its first administrator, so a new environment is bootstrapped with a command of the `service` binary, run in production as the `iam-bootstrap` Job (the same image and environment as `serve`; the command needs `DATABASE_URL` and the other variables of `docs/environment.md`, and a database pool of at least two connections, because the command holds one connection for its lock while it works on another):
 
 ```bash
@@ -77,17 +85,92 @@ service iam-bootstrap --admin-user <uuid>
 service iam-bootstrap --admin-service <service-name>
 service iam-bootstrap --admin-user <uuid> --iam-host <host>
 service iam-bootstrap --repair-routes --iam-host <host>
+service iam-bootstrap --admin-user <uuid> --principal <name>=system:serviceaccount:<namespace>:<account>
 ```
 
 Exactly one of `--admin-user` and `--admin-service` is required, except with `--repair-routes`, which takes neither. The tables must exist, so run `service migrate` first. Under a PostgreSQL transaction-level advisory lock it registers IAM's own specifications (as `serve` does), creates the system role `iam-platform-admin` with `rest:iam:*`, `gql:iam:*` and every reserved key (`iam:validate:*`, `iam:grant:*`, `iam:grant:sensitive`, `iam:grant:wildcard`, `iam:spec:*`, `iam:audit:read`, `iam:revoke:sessions`, `iam:revoke:global`, `iam:policy:resync`, `iam:route:anonymous`, `iam:route:*`, `iam:upstream:credentials`, `iam:trusted-document:read`, `iam:trusted-document:write`, `iam:subgraph:read` and `iam:subgraph:write`), assigns it at global scope to the user or the service principal and commits one audit record with the actor `system:bootstrap`. A system role cannot be renamed, changed or deleted through the API.
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | The administrator was created; the command prints `bootstrapped user:<uuid>` or `bootstrapped service:<name>`, then `seeded the IAM upstream and routes of <host>` or, without `--iam-host`, `no IAM routes seeded: --iam-host is absent`. With `--repair-routes` it prints `repaired the IAM upstream and routes of <host>`. |
-| 1 | An active global assignment of `iam-platform-admin` exists already (nothing changed), or the database is not reachable or not migrated (`error: <message>` on standard error). |
-| 2 | Both or neither of the options, a value that is no UUID (`--admin-user`) or no service name (`--admin-service`), a value of `--iam-host` that is no lower-case host name, `--repair-routes` without `--iam-host` or together with a subject option, or an invalid configuration (one line `<VARIABLE>: <reason>` per problem). Nothing changes. |
+| 0 | The administrator was created, or an earlier run with the same options created it; the command prints `bootstrapped user:<uuid>` or `bootstrapped service:<name>` (`already bootstrapped …` in a repeated run), one such line per principal, then `seeded the IAM upstream and routes of <host>` or, without `--iam-host`, `no IAM routes seeded: --iam-host is absent`. With `--repair-routes` it prints `repaired the IAM upstream and routes of <host>`. |
+| 1 | Another subject holds a permanent global assignment of `iam-platform-admin`, one without an expiry, and the named one does not (nothing changed), the role or its assignment changed during the run (run the command again), `--role` names an unknown role, or the database is not reachable or not migrated (`error: <message>` on standard error). |
+| 2 | Both or neither of the options, a value that is no UUID (`--admin-user`) or no service name (`--admin-service`), a value of `--iam-host` that is no lower-case host name, `--repair-routes` without `--iam-host` or together with a subject or principal option, a malformed or repeated `--principal` or `--role`, or an invalid configuration (one line `<VARIABLE>: <reason>` per problem). Nothing changes. |
 
-Of two runs that start together on an empty database exactly one exits 0 and the other exits 1.
+Of two runs that start together on an empty database for two different administrators exactly one exits 0 and the other exits 1.
+
+### Service principals for automation
+
+A Job that registers routes, or the state drill, calls the management API with the token of its own Kubernetes service account ([ADR 0036](adr/0036-kubernetes-service-account-tokens-for-automated-callers.md)). This is off by default and needs three things:
+
+1. The platform allows `iam-control` to create a `tokenreviews.authentication.k8s.io` object and to reach the API server. The admission rules refuse both in the chart of a service.
+2. `iam-control` runs with `SERVICE_ACCOUNT_AUDIENCE=iam-control` and the accounts in `SERVICE_ACCOUNT_ALLOWLIST`.
+3. The bootstrap Job gives each principal its role. The chart fills the list and these options from one value.
+
+```bash
+service iam-bootstrap --admin-user <uuid> --principal users=system:serviceaccount:users:route-registrar
+service iam-bootstrap --admin-user <uuid> --principal drill=system:serviceaccount:api-gateway-test:state-drill --role drill=policy-drill
+```
+
+| Role | What it may do |
+| --- | --- |
+| `route-registrar` (the default) | Read and replace the route set of a host, list, read, create and change upstreams, and list rate policies. Writes are limited to the service that has the name of the principal. |
+| `policy-drill` | Start a policy resync, read a bulk operation and read the policy status. |
+
+`--principal` and `--role` may be repeated. A run with the same options restores what it declares and changes nothing else: grants that the role lacks come back, and an assignment that expires or has expired becomes permanent. For the administrator this holds only while no other subject has a permanent assignment of `iam-platform-admin`; otherwise the run exits with 1 and changes no role, assignment or route. A new `--role` for a known principal adds that role and keeps the old one, so revoke the old one through the API. The command never removes a principal: to take one away, delete it from the allow-list and from the options of the bootstrap Job first, then revoke its role through the API; an expiry alone does not last, because the next run removes it.
+
+A Job of the service `users` that replaces the route set of one host. The file `routes.json` holds `{"routes": [...]}`; its upstream must exist. It matches the first principal above. The image needs `curl`, `sed` and `tr`:
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: register-routes
+  namespace: users
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      serviceAccountName: route-registrar
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: register
+          image: registry.example/tools@sha256:<digest>
+          env:
+            - name: URL
+              value: http://iam-control.<namespace of the gateway>.svc/api/route-configurations/users.example
+          command: [sh, -euc]
+          args:
+            - |
+              umask 077
+              printf 'Authorization: Bearer %s' "$(cat /var/run/iam/token)" >/tmp/auth
+              curl -fsS -H @/tmp/auth -D /tmp/head -o /dev/null "$URL"
+              etag="$(tr -d '\r' </tmp/head | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')"
+              [ -n "$etag" ]
+              curl -fsS -X PUT -H @/tmp/auth -H 'Content-Type: application/json' -H "If-Match: $etag" \
+                --data @/routes/routes.json "$URL"
+          volumeMounts:
+            - { name: token, mountPath: /var/run/iam, readOnly: true }
+            - { name: routes, mountPath: /routes, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: iam-control, expirationSeconds: 600, path: token }
+        - name: routes
+          configMap: { name: users-routes }
+        - name: tmp
+          emptyDir: {}
+```
+
+When such a caller is refused:
+
+| Answer | Check |
+| --- | --- |
+| 401 | The projected token has the audience `iam-control`, it belongs to a running pod, and the account is on the allow-list with the right namespace. |
+| 403 | The bootstrap Job ran after the account was added. A route registrar may write routes of its own service only. |
+| 503 | `iam-control` cannot reach the API server or may not create a token review. Nobody is admitted in the meantime. Traffic through the gateway is not affected. |
 
 ### The seeded IAM upstream and routes
 
@@ -100,7 +183,7 @@ With the optional `--iam-host <host>`, the run that creates the first administra
 | Route `POST /api/graphql` | flagged `graphql`; body limit 6 MiB. |
 | Routes `POST /api/openapi-specs` and `POST /api/graphql-specs` | the specification uploads; body limit 6 MiB. |
 
-All routes forward to `iam-control` with a request timeout of 30 s and an idle timeout of 60 s and retry nothing. The seed only inserts what is absent and never changes an existing upstream or route, so a break-glass re-run (below) leaves the entries as they are. Without `--iam-host` the seed is skipped and the command says so. A run that finds an active administrator exits 1 before it writes anything, so it seeds nothing either: use the repair for that case.
+All routes forward to `iam-control` with a request timeout of 30 s and an idle timeout of 60 s and retry nothing. The seed only inserts what is absent and never changes an existing upstream or route, so a break-glass re-run (below) leaves the entries as they are. Without `--iam-host` the seed is skipped and the command says so. A run that finds another permanent administrator exits 1 before it writes anything, so it seeds nothing either: use the repair for that case. A repeat for the permanent administrator exits 0, restores any key the role lacks and seeds what is absent.
 
 `service iam-bootstrap --repair-routes --iam-host <host>` restores the seeded upstream and routes to their seeded state, whether or not an administrator exists, under the same advisory lock: an absent entry is inserted again and an entry whose configuration differs is updated to the seeded one, each as a revocation-class change audited as `system:bootstrap`. Run it after a failed seed, after a route was deleted or changed directly in the database, and without `--iam-host` it exits 2.
 
@@ -110,9 +193,9 @@ The platform refuses every change that would leave it without an active global a
 
 When every administrator has lost access (all of them expired, or the identities are gone from the User service), the operator creates a new first administrator without any API call:
 
-1. Check that no active global assignment of `iam-platform-admin` exists, for example in the access log or with `SELECT * FROM iam_user_roles WHERE revoked_at IS NULL` joined to `iam_roles` on `name = 'iam-platform-admin'`; the command exits 1 while one is active.
-2. Run the `iam-bootstrap` Job with `--admin-user <uuid>` of a person who is entitled to administer the platform, in the production environment, with the ticket that authorizes it. The command reuses the existing role and restores any key it lacks.
-3. Read the audit log: the record with the actor `system:bootstrap` and the action `iam.bootstrap` is the evidence of the procedure; attach it to the ticket.
+1. Check that no permanent global assignment of `iam-platform-admin` exists, for example in the access log or with `SELECT * FROM iam_user_roles WHERE revoked_at IS NULL` joined to `iam_roles` on `name = 'iam-platform-admin'`; the command exits 1 while another subject holds one. An assignment with an expiry does not stop it, even before it expires.
+2. Run the `iam-bootstrap` Job with `--admin-user <uuid>` of a person who is entitled to administer the platform, in the production environment, with the ticket that authorizes it. The command reuses the existing role and restores any key it lacks. If the person has an assignment that expired or will expire, it becomes permanent.
+3. Read the audit log: the record with the actor `system:bootstrap` and the action `iam.bootstrap` is the evidence of the procedure; attach it to the ticket. It shows the expiry before and after when an assignment became permanent.
 4. The new administrator assigns the roles of the other administrators through the API. Do not edit the tables by hand.
 
 The Schemathesis credential target `make schemathesis-iam` bootstraps the service principal `schemathesis` with `--admin-service schemathesis` in the isolated load-test environment before it runs; against a service you started yourself (`SCHEMATHESIS_URL` set) run the command there first.
@@ -140,7 +223,7 @@ A route flagged `anonymous` is served without a token (FR-63), so that the publi
 
 Only a holder of `iam:route:anonymous` can make a route anonymous or change one that is (the route configuration refuses the whole set otherwise), and clearing `anonymous` is a revocation-class change.
 
-Only a holder of `iam:upstream:credentials` can create an upstream with `forwardCredentials` true or turn the flag on (403, recorded as a rejected attempt with the reason `forward_credentials_forbidden`); turning it off, or changing a tuning setting (timeouts, limits) of an upstream that already forwards, needs only the route key, while moving the destination (namespace, service name, port, protocol or catalogue service) of an upstream that forwards needs the credentials key too. A role that an earlier run of `iam-bootstrap` seeded does not hold the key: the break-glass re-run on a database without an active administrator replaces the grants of `iam-platform-admin` with the seeded ones.
+Only a holder of `iam:upstream:credentials` can create an upstream with `forwardCredentials` true or turn the flag on (403, recorded as a rejected attempt with the reason `forward_credentials_forbidden`); turning it off, or changing a tuning setting (timeouts, limits) of an upstream that already forwards, needs only the route key, while moving the destination (namespace, service name, port, protocol or catalogue service) of an upstream that forwards needs the credentials key too. A role that an earlier run of `iam-bootstrap` seeded does not hold the key: a re-run for the permanent administrator, or a break-glass run, replaces the grants of `iam-platform-admin` with the seeded ones. Every active holder gets the added keys, and each raises the privileged-role alert.
 
 The reference route configuration for User service is `deploy/kubernetes/routes/user-service.json`, in the request format of `PUT /api/route-configurations/{host}` (the body is `{"routes": [...]}`). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
 
@@ -172,6 +255,17 @@ Story 4.1 of issue #23 changes the management API contract in ways that break ex
 | A new or changed CORS origin of a route | exact `http://` or `https://` origin | exact `https://` origin only; a plain `http://` origin is 422 naming `cors.origins` (`routes[<index>].cors.origins` in a route configuration) | Move every `http://` origin to `https://` before you change the route's `cors` policy. A stored `http://` origin is kept while the policy stays unchanged: a `PATCH` without `cors`, and a route configuration that re-declares the stored policy for the same methods and path pattern, are accepted ([CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)). |
 | `bodyLimitBytes` of a GraphQL route that omits it (REST, GraphQL and route configurations) | 1,048,576 (1 MiB) | 65,536 (64 KiB); the `OpenAPI` schema no longer states `default: 1048576`, because the default depends on the route kind (1,048,576 for any other route) | Before re-applying a route configuration, or creating or updating a GraphQL route, set `bodyLimitBytes` explicitly on every GraphQL route that needs more than 64 KiB. `GET /api/route-configurations/{host}` returns the stored limit of every route, so a configuration read back and re-applied keeps it. |
 
+## Migration notes for issue #29
+
+- With `APP_ENV=prod` the outbox relay leads only when `POD_IP` names the address that PostgreSQL sees. The chart and `deploy/kubernetes/` set it. A compose deployment gives the container a fixed address and sets `POD_IP` in its environment file. Without it no policy change reaches a gateway.
+- With `APP_ENV=prod` the gateway still refuses to start without a certificate pair. `GATEWAY_PLAIN_HTTP=true` is the one exception, for a gateway behind an edge that ends TLS; the chart sets it and listens on 8080.
+- With `APP_ENV=prod` and `GATEWAY_PROXY_PROTOCOL=true` the gateway starts only with `GATEWAY_PROXY_TRUSTED_CIDRS`, the networks of the load balancer.
+- An altered `after` cursor of the access decisions is refused with 400 and no longer with 422.
+- A credential that cannot be checked, because the revocation state cannot be read, is refused with 503 and no longer with 500.
+- `service iam-bootstrap` for the subject that is the administrator already exits 0 and no longer 1. It restores missing keys of the role and, with `--iam-host`, seeds the absent routes. For another subject it still exits 1.
+- The health check covers no message queue any more. The service, the compose files and the tests read no `AWS_*` variable; remove `AWS_REGION` and the AWS credentials from the environment file of a deployment.
+- The `Makefile`, some files of `crates/shared/infrastructure/` and of the infrastructure crate of the health check, two skills, the dev container and a few documents of the template are in `.templatesyncignore` now, because a sync would bring LocalStack and the AWS load runner back. Take the entries out once rust-service-template has dropped both; until then bring its other changes to these files over by hand. Protected files that PC-1 and PC-6 change (`tests/CLI/bats/`, `make/tool-versions.mk`, `.claude/settings.json`, `scripts/check-invariants.sh`) are still synchronised: refuse the hunks of a sync that undo those two changes. The manifests of the two infrastructure crates are synchronised too, because a test wants the sync to own them: refuse the hunks that bring the AWS crates back.
+
 ## CORS preflights and cross-site cookie requests
 
 The gateway is the only edge for the CRM single-page application (FR-89), so it answers CORS preflights and refuses cross-site requests that ride on the session cookie. Both rules read the `cors` policy of the matched route (exact `https` origins, methods, headers, `allowCredentials`, `maxAgeSeconds`); IAM refuses a new or changed plain `http` origin with 422 naming `cors.origins` (`routes[<index>].cors.origins` in a route configuration) on every create, update and route configuration apply. A route stored, or a `route/<id>` state record logged, with an exact `http` origin before that rule still loads and is still enforced as stored. An update that leaves the route's `cors` policy unchanged (a `PATCH` without `cors`, or one that repeats the stored policy) and a route configuration that declares the stored policy unchanged for the same methods and path pattern keep the `http` origin; a write that adds an origin or changes the policy must list only `https` origins.
@@ -190,7 +284,7 @@ The reference route configuration of User service lists the CRM origin (`https:/
 
 `GET /ping` is the liveness check. It touches no dependency, so a dependency outage never restarts a healthy process. Use `/ping` for container and process liveness and `/api/health` for readiness behind a load balancer.
 
-All probes run concurrently and each has a deadline of `HEALTH_PROBE_TIMEOUT` (default 3 seconds). A probe that hangs counts as failed, and its `cause` is `timed out after 3s`. The adapters have shorter limits of their own (database pool acquisition 2 seconds, SQS operation 2 seconds), so a refused connection reports its real cause and the outer deadline only catches a dependency that hangs.
+All probes run concurrently and each has a deadline of `HEALTH_PROBE_TIMEOUT` (default 3 seconds). A probe that hangs counts as failed, and its `cause` is `timed out after 3s`. The adapters have shorter limits of their own (database pool acquisition 2 seconds, Kafka connection and request timeouts), so a refused connection reports its real cause and the outer deadline only catches a dependency that hangs.
 
 To see the cause, filter the log for the probe line:
 
@@ -234,27 +328,9 @@ Checks:
 
 No response of the service depends on cache content, so this failure reports a degraded dependency but loses no data.
 
-### `Message broker is not available`
-
-Wire identifier: `dependency` is `message_broker`. The probe calls `ListQueues` with a result limit of one on the SQS endpoint. The call reads account state and creates nothing; it needs only the permission `sqs:ListQueues`.
-
-Likely causes:
-
-- `AWS_ENDPOINT_URL_SQS` points to an endpoint that is down (in development: the `localstack` container is still starting or stopped) or is blank where the regional endpoint is meant;
-- `AWS_REGION` is wrong;
-- the credentials are missing, expired or lack `sqs:ListQueues` (in AWS the default credential chain supplies role credentials; locally `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` come from the environment, both set or both unset);
-- the network blocks the endpoint, or the call exceeds `SQS_OPERATION_TIMEOUT` (default 2 seconds) or `SQS_CONNECT_TIMEOUT` (default 500 milliseconds).
-
-Checks:
-
-1. Read the `cause` of the `health probe failed` line with `dependency` equal to `message_broker`; it holds the SDK error chain.
-2. In development run `docker compose ps` and check that `localstack` is healthy; LocalStack needs 3 to 6 seconds after a cold start.
-3. From the service's network run the AWS CLI against the same endpoint, for example `aws sqs list-queues --max-items 1 --endpoint-url "$AWS_ENDPOINT_URL_SQS"`.
-4. In AWS check the role policy for `sqs:ListQueues`.
-
 ### `Kafka is not available`
 
-Wire identifier: `dependency` is `kafka`. The probe asks the cluster once: it reads the settings of the state topic `POLICY_TOPIC` (`DescribeConfigs`), its partitions and replicas (`DescribeTopics`) and, under `KAFKA_CONFIG_GATES=enforce`, the ACLs of the topic (`DescribeAcls`) and `allow.everyone.if.no.acl.found`. It is healthy when the cluster answers and the verdict passes: `cleanup.policy` is `compact`, `unclean.leader.election.enable` is `false`, `min.insync.replicas` is 2, the replication factor is 3, the topic has exactly one partition, `message.timestamp.type` is `LogAppendTime`, only `User:iam-control` may write the topic and the cluster does not allow everyone when no ACL is found. `allow.everyone.if.no.acl.found` is read from every broker (`DescribeConfigs` per broker id) and the verdict fails when any broker reports a value other than `false`. When a broker does not return it (the usual case, see ADR 0026), the negative probe decides: an authenticated principal without an ACL on the topic (`KAFKA_PROBE_SASL_USERNAME` and `KAFKA_PROBE_SASL_PASSWORD` under `SASL_SSL`) must be refused with `TOPIC_AUTHORIZATION_FAILED` or `CLUSTER_AUTHORIZATION_FAILED`; the verdict then names the fallback as the source of the check. A network error, a failed login or any other failure is never a refusal, and without probe credentials under `SASL_SSL` the probe is not checked and the gate fails closed ("not checked") unless every broker reported `false`. `KAFKA_CONFIG_GATES=relaxed` (`dev` and `test` only) accepts any replication factor and any `min.insync.replicas` of at least 1, skips the ACL checks and logs a warning that names the relaxed gate on every check.
+Wire identifier: `dependency` is `kafka`. The probe asks the cluster once: it reads the settings of the state topic `POLICY_TOPIC` (`DescribeConfigs`), its partitions and replicas (`DescribeTopics`) and, under `KAFKA_CONFIG_GATES=enforce` and `single-broker`, the ACLs of the topic (`DescribeAcls`) and `allow.everyone.if.no.acl.found`. It is healthy when the cluster answers and the verdict passes: `cleanup.policy` is `compact`, `unclean.leader.election.enable` is `false`, `min.insync.replicas` is 2, the replication factor is 3, the topic has exactly one partition, `message.timestamp.type` is `LogAppendTime`, only `User:iam-control` may write the topic and the cluster does not allow everyone when no ACL is found. `allow.everyone.if.no.acl.found` is read from every broker (`DescribeConfigs` per broker id) and the verdict fails when any broker reports a value other than `false`. When a broker does not return it (the usual case, see ADR 0026), the negative probe decides: an authenticated principal without an ACL on the topic (`KAFKA_PROBE_SASL_USERNAME` and `KAFKA_PROBE_SASL_PASSWORD` under `SASL_SSL`) must be refused with `TOPIC_AUTHORIZATION_FAILED` or `CLUSTER_AUTHORIZATION_FAILED`; the verdict then names the fallback as the source of the check. A network error, a failed login or any other failure is never a refusal, and without probe credentials under `SASL_SSL` the probe is not checked and the gate fails closed ("not checked") unless every broker reported `false`. `KAFKA_CONFIG_GATES=single-broker` is the level of a platform that runs one Kafka broker (the test cluster): it requires replication factor 1 and `min.insync.replicas` 1 and keeps every other rule and every ACL check above ([ADR 0037](adr/0037-single-broker-kafka-gate-level.md)); a production platform with three brokers keeps `enforce`. `KAFKA_CONFIG_GATES=relaxed` (`dev` and `test` only) accepts any replication factor and any `min.insync.replicas` of at least 1, skips the ACL checks and logs a warning that names the relaxed gate on every check.
 
 Likely causes:
 
@@ -270,11 +346,11 @@ Checks:
 
 ### Several failures at once
 
-When more than one probe fails, `detail` lists all messages in registration order (database, cache, message broker, Kafka) and `failures` holds one entry for each. Work through each section above independently. A body that contains the message of a healthy dependency is a defect; report it.
+When more than one probe fails, `detail` lists all messages in registration order (database, cache, Kafka, access log store) and `failures` holds one entry for each. Work through each section above independently. A body that contains the message of a healthy dependency is a defect; report it.
 
 ### Starting without dependencies
 
-`serve` does not wait for the SQS endpoint. With it down, `/ping` answers at once and `/api/health` answers with the problem document within about 2 seconds, naming the message broker. This is the intended behaviour, not a failure of the service.
+`serve` does not wait for Kafka or for the access log store. With one of them down, `/ping` answers at once and `/api/health` answers with the problem document within `HEALTH_PROBE_TIMEOUT`, naming the dependency. This is the intended behaviour, not a failure of the service.
 
 The database is different: before it listens, `serve` registers IAM's own specifications in the catalogue (the operations of its OpenAPI document tagged `iam` and its own GraphQL operations, as actor `system:startup`) under a PostgreSQL advisory lock, so of several instances that start together one registers and the others find the active version. A second start of the same build changes nothing; a new IAM contract is activated beside the older active versions, so no grant is orphaned. With the database unreachable or not migrated, `serve` writes one `serve failed` entry and exits with status 1 without listening: restart it after `make migrate` or when the database is back. After the start the pool is lazy again, and a later database outage is reported by `/api/health` as before.
 
@@ -393,6 +469,8 @@ Every write that removes a right runs in `propagated` mode unless the request na
 
 Story 15.5 (NFR-14, NFR-28, NFR-30). The runbooks below cover the failures that the design of the IAM planes can meet. Each one names its symptom, the metric or alert that shows it ([Metrics](#metrics) lists every metric), the steps and the check that confirms recovery. The shell commands assume the Kubernetes manifests of `deploy/kubernetes/` in the namespace `iam`; on the compose world replace `kubectl` with `docker compose`. Every figure in this section is a target or an estimate: the first measurement runs belong to Stories 16.7 and 16.8 and have not happened, so no figure here is a measured value. [Availability, recovery and alert targets](#availability-recovery-and-alert-targets) lists each figure with its label and how it is measured.
 
+The commands below name the namespace `iam` of the reference manifests. In the VilnaCRM clusters the namespace is `api-gateway`, or `api-gateway-test` in test, and `iam-gateway` is an Argo Rollout: restart it with `kubectl argo rollouts -n api-gateway restart iam-gateway`.
+
 - [A state topic ahead of PostgreSQL](#a-state-topic-ahead-of-postgresql)
 - [Rebootstrap of a fleet or of one pod](#rebootstrap-of-a-fleet-or-of-one-pod)
 - [Valkey degraded](#valkey-degraded)
@@ -472,7 +550,7 @@ Metric or alert: `rate_limit_store_degraded` grows for 5 minutes (warn); `rate_l
 Steps:
 
 1. Confirm the symptom is Valkey and not the gateway: `rate_limit_store_latency_seconds` by `outcome` and the state of the Valkey primary and its Sentinels.
-2. Check that `RATE_LIMIT_STORE_URL` names the Sentinel group and that the `url` key of the Secret `iam-valkey` carries the current Valkey password in the form `redis+sentinel://:<password>@host:26379,host:26379/iam` (the Sentinels and the servers share the password, so the gateway authenticates to both with it). A failover of the primary loses recent counters (replication is asynchronous), so a short over-admission after a failover is expected and not an incident.
+2. Check that `RATE_LIMIT_STORE_URL` names the Sentinel group and that the `url` key of the Secret `iam-valkey` carries the current Valkey password in the form `redis+sentinel://:<password>@host:26379,host:26379/iam`, or on the VilnaCRM clusters the TLS form of [helm-chart.md](helm-chart.md#secrets) (the Sentinels and the servers share the password, so the gateway authenticates to both with it). A failover of the primary loses recent counters (replication is asynchronous), so a short over-admission after a failover is expected and not an incident.
 3. Restore the primary: wait for the Sentinel failover, or restart the failed Valkey pod. Do not restart gateway pods: the breaker closes by itself after `RATE_LIMIT_BREAKER_OPEN_DURATION` once a probe call succeeds.
 4. Where a stricter limit hurts a sticky client for long, switch the policy to `fallback = full` through the management API of rate policies, and switch it back afterwards.
 
@@ -599,6 +677,86 @@ The alerts below are the thresholds of this guide; each threshold is a target th
 | `user_events_dead_letters_total` | any growth | page | [User service consumer lag](#user-service-consumer-lag) |
 | `revocation_propagation_seconds` | p99 above 1 second | warn | [Emergency global cut-off](#emergency-global-cut-off) |
 | `sync_fence_outcomes_total` | share of statuses other than complete above 1% for 15 minutes | warn | [Inspect policy propagation](#inspect-policy-propagation) |
+
+## Verify a deployed release
+
+`make ci` proves an image on a stack that is thrown away. The suite in `deploy/verify/` checks the release where it runs ([ADR 0039](adr/0039-verification-of-a-deployed-release.md)). It is meant for the shared verification workflow of the organisation, which does not exist yet, so no release is blocked by it today.
+
+`deploy/verify/run.sh <profile>` runs the lanes and writes `reports/summary.json`:
+
+| Profile | Where | Lanes |
+| --- | --- | --- |
+| `verify` | test | guard, seed, functional smoke, event stream, contract test, smoke load of `health` |
+| `nightly` | test, off peak | the same with 200 random examples per operation, then the average load of `health` |
+| `smoke` | test and prod | read-only requests, and the certificate of the origin when `VERIFY_TLS_*` is set |
+
+Exit status 0 means that every lane passed. A lane that could not run, because a setting or a tool is missing, is red.
+
+| Setting | Meaning |
+| --- | --- |
+| `VERIFY_DOMAIN`, `VERIFY_HOST` | `vilnacrmtest.com` and `verify.vilnacrmtest.com`, or `localhost` and `verify.localhost` |
+| `VERIFY_BASE_URL` | the gateway, without a path |
+| `VERIFY_REPORT_DIR` | the directory of the report and the lane logs, `reports` by default and `/tmp/reports` in the image |
+| `VERIFY_IAM_URL`, `VERIFY_DECISION_URL` | the management API and, where it is reachable, the decision API |
+| `VERIFY_ADMIN_TOKEN_FILE`, `VERIFY_TOKEN_FILE`, `VERIFY_STRANGER_TOKEN_FILE` | tokens of an administrator, of `verify-reader` and of `verify-stranger`, which has no role |
+| `VERIFY_PROBES_FILE` | for `smoke`: a JSON list of `method`, `path`, `status` and `marker` |
+
+Two scripts keep the suite away from prod. `scripts/verify/guard.sh` runs before every write and refuses any host but the verify host of the test domain. `scripts/verify/readonly.sh` sends `GET` and `HEAD` only and refuses the paths of the management API.
+
+The contract test covers read operations only. With the token of an administrator, a generated `POST /api/global-token-cutoffs` would end every session of the environment.
+
+The test environment must provide the stub upstream `verify-stub` (`scripts/ci/gateway-load-stub.py`, which the image contains), the verify host on the route of the edge and the three tokens.
+
+### A rolling restart under load
+
+`tests/Load/verify/rolling-restart.js` sends a steady load to the verify route while someone replaces the pods. It restarts nothing itself.
+
+1. Without a restart, run it once and note the rate of `failed_requests`. Pass that number to the next runs as `VERIFY_BASELINE_ERROR_RATIO`.
+2. Run it again, and start the restart from Argo CD once the load is steady. The run keeps its connections, as the edge does.
+3. Run it a third time with `VERIFY_FRESH_CONNECTIONS=true`, which opens a connection for every request.
+
+A run is red when a request that reached the gateway got no answer, when more requests fail than the larger of 0.5 % and twice the baseline, or when k6 could not keep the rate. With two replicas all three have to be green. Test has one replica, so a short outage there is expected and is recorded, not repaired.
+
+After the restart, compare the connections per pod on the metrics of the edge: a long difference means that the edge keeps its old connections. The gateway ends each one after about 10 minutes.
+
+An operator with access to the restart runs this. It was never run against a cluster yet.
+
+## The state drill
+
+`scripts/drill/kafka-restore-check.sh` checks that the policy state in Kafka equals the policy in PostgreSQL. Without an option it only reads the policy status, so it is safe everywhere, for example after a restore:
+
+```bash
+DRILL_IAM_URL=http://127.0.0.1:8081 DRILL_TOKEN_FILE=/run/secrets/token scripts/drill/kafka-restore-check.sh
+```
+
+With `--scheduled` it rehearses the repair, in `api-gateway-test` only. It starts one resync, waits for it, compares the version in Kafka with the committed one, checks every gateway pod and waits for a fresh audit anchor. It refuses prod: `DRILL_ENVIRONMENT` must be `test` or `local`, and the host must belong to that environment.
+
+The schedule is weekly, Sunday at 03:17 UTC, from the stage `drill` of the verify image. The organisation's plan says quarterly; until an owner decides, the more frequent one is documented. The CronJob belongs to the chart and is not there yet, because the platform must first allow that kind for a service.
+
+The report is one JSON line on standard output:
+
+| `result` | Meaning | Next step |
+| --- | --- | --- |
+| `passed` | Kafka, PostgreSQL and every pod agree | none |
+| `resync_refused`, `resync_without_location` | the resync was not accepted | the status is on standard error; 403 means that the principal lacks the role `policy-drill` |
+| `resync_failed`, `resync_not_completed` | the bulk operation failed or took too long | read it at `GET /api/bulk-operations/{id}` |
+| `version_gap` | Kafka is behind PostgreSQL | [Anti-entropy alerts](#anti-entropy-alerts) |
+| `no_pods`, `pods_behind` | no gateway pod, or one that does not follow | [Rebootstrap of a fleet or of one pod](#rebootstrap-of-a-fleet-or-of-one-pod) |
+| `anchor_stale` | no audit anchor arrived in time | check the maintenance task of `iam-control` |
+| `status_unavailable` | the policy status could not be read | the readiness of `iam-control` |
+
+`windowSeconds` is the length of the drill. Copy it and the versions to the availability record of the organisation. A fresh anchor says that anchors are being published, not that one was verified: compare them through `GET /api/security-audit-events/chain-verification`.
+
+The drill that deletes the topic and compares anchors kept outside the database stays a human one. No script here does it.
+
+## Measure the capacity of a cluster
+
+The sizes in the chart are provisional. [ADR 0035](adr/0035-one-zone-sizing-behind-the-shared-edge.md#measurement-plan) holds the plan: what to measure and which value each figure sets. Nothing has been measured in a cluster yet.
+
+1. Run off peak. Test and prod may share nodes, and a load test takes CPU from both.
+2. Measure memory first. In the compose stack a gateway pod with 1,000,000 users held 1.18 GiB, and the budget of the whole service is 0.50 GB.
+3. Write down the node type, the date, the image digest, the command and the result, in [Results of the benchmark and fault runs](#results-of-the-benchmark-and-fault-runs).
+4. Change the values of the chart in one pull request together with the record, and set the ADR to accepted.
 
 ## Database roles
 
@@ -761,7 +919,7 @@ A 10-minute run at 800 rps, with a sample every 30 s, shows no growth that is no
 | `message` | always | fixed text from the list below |
 | `target` | always | Rust module path, or `audit` for audit entries |
 | event fields | per message | flattened into the top level |
-| `span` | inside a request | the innermost open span: `{"name":"http.request","http.request.method":…,"http.route":…,"url.path":…,"request_id":…}`, or a span opened inside the request (an SQS call opens its own) |
+| `span` | inside a request | the innermost open span: `{"name":"http.request","http.request.method":…,"http.route":…,"url.path":…,"request_id":…}`, or a span opened inside the request |
 | `spans` | inside a request | every open span, outermost first; the first element is always the `http.request` span with the `request_id` |
 
 Fixed messages:
@@ -781,7 +939,7 @@ Fixed messages:
 | `stopped` | INFO | none | `serve` then exits with status 0 |
 | `serve failed` | ERROR | `error` | bind or runtime failure; `serve` then exits with status 1 |
 
-Lines written outside a request (start-up, shutdown) carry no request span; the AWS SDK writes a few start-up entries at `debug` level inside spans of its own. Each batch of a singleton task (such as the maintenance task) runs inside a `singleton.batch` span whose field `task` names the task, so its `debug` entries, the SQL statements among them, are told apart from those of a request.
+Lines written outside a request (start-up, shutdown) carry no request span. Each batch of a singleton task (such as the maintenance task) runs inside a `singleton.batch` span whose field `task` names the task, so its `debug` entries, the SQL statements among them, are told apart from those of a request.
 
 The level filter is `LOG_LEVEL`. It takes `tracing_subscriber::EnvFilter` directives: a level such as `debug`, or per-target levels such as `info,sqlx=warn,audit=info`. An invalid directive is a configuration error. Request and response bodies, request headers other than the request id, and `DATABASE_URL` are never logged.
 
@@ -837,6 +995,8 @@ A label value is a word of 1 to 64 ASCII letters, digits, `_` or `-` that is not
 | `iam_gateway_federated_type_graph_lookups_total` | counter | `outcome` | Lookups of the cache of federated type graphs, one per federated request, per precompute run and per supergraph read: `hit` when the graph of the supergraph hash was built, `miss` when the lookup built it or waited for the build. The graph is parsed once per supergraph hash on a blocking thread, normally by the background task when the snapshot is applied, and the cache keeps the latest two hashes so that requests that still hold the previous snapshot never evict the new graph (NFR-18, NFR-19 of issue #27). | a steady `miss` share on federated requests: the supergraph hash flips between more than two values, or the unreadable supergraph below is being asked for |
 | `iam_gateway_federated_type_graph_builds_total` | counter | `outcome` | Parses of a supergraph into a federated type graph, by outcome: `built`, or `unreadable` (the supergraph does not parse; one error log entry names its hash and federated requests are refused until another supergraph is applied). It grows by one per supergraph hash, not per request (NFR-18 of issue #27). | page when `unreadable` grows; builds above one per applied supergraph hash |
 | `iam_gateway_federated_requests_total` | counter | `path` | Forwarded requests of federated routes by the path they took (Story 8.6 of issue #27): `router` for the router sidecar, `bypass` for an operation that one subgraph answers alone and that went straight to the upstream its registration binds it to (`GATEWAY_FEDERATION_BYPASS`, default `true`). Only requests that were authorized and handed to the forwarder count; a JSON array (even of one operation), an operation that the router's validation might refuse (an argument its field does not define or of the wrong type, a missing required argument, an unused or undeclared variable, a variable of a list, input object, enum or custom scalar type, an unused fragment, a directive, or one response name for two fields; the gateway decides this once per operation and supergraph hash, with the cached plan), a request whose variable values the router would not coerce to their declared types or whose `variables` are `null` or hold a member the operation does not declare (checked per request against the types the plan keeps), a request with the bypass off and a binding whose upstream the snapshot lacks or serves another catalogue service (logged once per subgraph and policy version as a warning `the binding of a bypassed subgraph cannot be followed ...` with a `reason`) count as `router`. | a `bypass` share that drops to zero while it was steady: look for the warning (a binding to an unknown upstream or to one of another catalogue service) or a changed `GATEWAY_FEDERATION_BYPASS`; errors on `bypass` only point at the bound upstream, not at the router |
+| `proxy_header_refused_total` | counter | none | Client addresses that a peer named, in `GATEWAY_CLIENT_ADDRESS_HEADER` or in a Proxy Protocol header, and that the gateway did not take (Story 16.5). | warn when it grows for 5 minutes |
+| `tls_reload_failures_total` | counter | none | New certificate files that the gateway could not use; it keeps the last valid pair (Story 16.6). Each broken state counts once. | warn on any growth |
 | `outbox_oldest_unpublished_seconds` | gauge | none | Age of the oldest outbox row that the relay has not published, sampled by the leading relay once per second; 0 when nothing waits. | warn above 5 seconds, page above 30 seconds |
 | `relay_published_offset` | gauge | none | The highest offset of the last batch that the relay published. | no advance for 60 seconds while `outbox_oldest_unpublished_seconds` is above zero |
 | `user_events_consumer_lag_seconds` | histogram | none | How long ago the User service says an applied event happened. | above 2 seconds, page above 10 seconds (NFR-19) |
@@ -847,7 +1007,7 @@ A label value is a word of 1 to 64 ASCII letters, digits, `_` or `-` that is not
 | `sync_fence_outcomes_total` | counter | `status` | Outcomes of the synchronous propagation fence. | warn when the share of statuses other than the complete one is above 1% for 15 minutes |
 | `access_log_query_seconds` | histogram | `kind`, `outcome` | Duration of the queries of the access log store. | p99 above 2 seconds for 10 minutes |
 
-Duration histograms share the buckets 0.5 ms, 1 ms, 2.5 ms, 5 ms, 10 ms, 25 ms, 50 ms, 0.1 s, 0.25 s, 0.5 s, 1 s, 2.5 s, 5 s, 10 s, 30 s, 60 s and 300 s. The gateway metrics are in the first 24 rows and the control plane metrics in the last 9. To read them locally: `curl -s http://localhost:8081/metrics` on the control plane, and the same path on the probe port of a gateway.
+Duration histograms share the buckets 0.5 ms, 1 ms, 2.5 ms, 5 ms, 10 ms, 25 ms, 50 ms, 0.1 s, 0.25 s, 0.5 s, 1 s, 2.5 s, 5 s, 10 s, 30 s, 60 s and 300 s. The gateway metrics are in the first 31 rows and the control plane metrics in the last 9. To read them locally: `curl -s http://localhost:8081/metrics` on the control plane, and the same path on the probe port of a gateway.
 
 ## Shutdown sequence
 
@@ -859,7 +1019,7 @@ An exit status 1 after a deployment therefore means that at least one request wa
 
 Set the orchestrator's termination timeout to at least 15 seconds, so that SIGKILL does not arrive before the grace period ends. The container healthcheck runs `["/app/service", "healthcheck"]` (the image has no shell) every 10 seconds with a timeout of 3 seconds and 3 retries; it probes `/ping` on the address in `APP_HOST` (the loopback address when `APP_HOST` is `0.0.0.0` or `::`, as in the image), so a service bound to one specific address is probed on that address.
 
-The gateway runs from the same image as `service gateway` ([ADR 0015](adr/0015-iam-is-the-api-gateway-split-planes-one-image-two-run-modes.md)): the public listener on `GATEWAY_LISTEN` (TLS 1.3 and 1.2, ALPN `h2` and `http/1.1`), the east-west listener on `GATEWAY_MESH_LISTEN` (the same TLS certificate and pipeline, reached through the Service `iam-gateway-mesh`), the internal listener on `GATEWAY_INTERNAL_LISTEN`, the decision listener on `GATEWAY_DECISION_LISTEN` (the network policy admits only the namespaces of decision-API callers) and the probe listener on `GATEWAY_PROBE_LISTEN`. It needs no database and starts with `DATABASE_URL` unset. Its container health check is `["/app/service", "healthcheck", "--mode", "gateway"]`, which requests `/ping` on the probe listener (the loopback address when the listener's host is `0.0.0.0` or `::`); with `--probe ready` it requests `/internal/ready` instead, which the compose service `iam-gateway` uses so that its check follows readiness and its router sidecar ([Gateway unready because of its router sidecar](#gateway-unready-because-of-its-router-sidecar)); validate its variables with `service check-config --mode gateway`. A new certificate pair is picked up within a second of the files changing, and an unparsable pair is logged as `gateway certificate reload failed` while the last valid pair stays in force. On SIGTERM or SIGINT it stops accepting, drains for at most `SHUTDOWN_GRACE_PERIOD` and exits with the same codes as `serve`. The public listener serves its requests through the pipeline of Story 10.2: a pod without a published snapshot or without a proof of freshness answers 503 `iam_stale` with `Retry-After: 1`, a request without a route 404, a path that breaks the path rule 400, a missing, invalid, expired or revoked token 401 with `WWW-Authenticate: Bearer`, a caller without the key of the operation 403, and an authorized request is proxied to the upstream of its route. The tokens are verified with `JWT_PUBLIC_KEYS_FILE` and the memo of `TOKEN_MEMO_CAPACITY` and `TOKEN_MEMO_MAX_TTL`, and revocations are read from the snapshot. The public listener bounds every connection (Story 10.9): a header block of at most 16 KiB (431 above it), 10 seconds to send the headers, HTTP/2 `max_concurrent_streams` 128 and `max_header_list_size` 16 KiB, flow-control windows of 256 KiB, at most 64 connections per client address, a connection age of 10 minutes plus or minus 20% (drawn through the `Rng` port) that ends with GOAWAY while in-flight streams finish, and an earlier GOAWAY for a connection above 2,000 requests per second after 2 minutes or above 100,000 requests. A request with both `Content-Length` and `Transfer-Encoding`, with two different `Content-Length` values, or with a path that is not an absolute path of printable characters is answered 400. With `GATEWAY_PROXY_PROTOCOL=true` every connection must start with a Proxy Protocol v2 header, whose client address is the one the limits and `X-Forwarded-For` use; a connection without one is closed. A route flagged `streaming` relays WebSocket upgrades and SSE responses (Story 11.1): the opening request is authorized like any other (403 or 401 before any upgrade), the gateway splices the upgraded connections without parsing frames and relays the event stream unbuffered, without compression and without a response timeout, and every open stream is held in the stream registry under its subject and session with its token expiry, the earliest expiry of the assignments that authorized it and the snapshot version. A stream closes at its token expiry (WebSocket 1008, SSE ended), after `STREAM_IDLE_TIMEOUT` without traffic in either direction (1001), at the earliest assignment expiry when the current snapshot no longer allows it (1008, an assignment expiry produces no policy version), and, because `GOAWAY` never reaches an upgraded connection, when the pod fences or its proof is older than `FRESHNESS_HARD_BOUND` (1013). A subject also holds at most 32 streams, which the per-subject connection cap bounds (429 `connection_limit_exceeded`), and the log event `streams_open` reports the number of open streams. A route flagged both `graphql` and `streaming` carries GraphQL subscriptions over WebSocket (Story 11.3, [ADR 0030](adr/0030-streams-through-the-gateway-websocket-sse-and-graphql-subscriptions.md)): the gateway answers the upgrade itself for the subprotocols `graphql-transport-ws` and `graphql-ws` only (any other is 400 before the upgrade), reads `connection_init` within `GRAPHQL_WS_INIT_TIMEOUT` (silence closes with 4408), takes the token from the upgrade request or else from the `authorization` member of the `connection_init` payload (missing or invalid closes with 4401), authorizes the route on the authenticated principal (denied closes with 4403) and only then opens the upstream WebSocket, forwarding a `connection_init` without `authorization` unless the upstream has `forwardCredentials = true`. Every `subscribe` or `start` message, and every query or mutation sent over the socket, is authorized on every coordinate it selects, the `Subscription` root field included, before it is forwarded; a denial answers its id with an `error` carrying `extensions.code = FORBIDDEN` and the socket stays open. The route decision of the connection and the decision of every operation, allowed or denied, each write one access record like an HTTP request (status 101 for the route, 200 for an operation, the status of the matching HTTP refusal otherwise), and the per-subject rate limits of the route apply once the connection is authenticated and at every operation start, a subject over them being closed with 4429. A batch sent to a route flagged `graphql` and `streaming` is refused 400, since a stream is only served with the one operation that authorized it. A `connection_init` payload member named `authorization` in any letter case is never forwarded as the client sent it: only the gateway's own credential reaches an upstream with `forwardCredentials = true`. Messages are at most 64 KiB and a frame that does not decode closes the socket with 4400. Every open operation is held in the stream registry and decided again like a stream: when a policy version or an assignment expiry denies it the upstream receives `complete` and the client an `error`, and a revoked session or cut-off closes the socket with 4403. The log event `graphql_subscriptions_open` reports the number of open operations. GraphQL over SSE (Story 11.4) is the `graphql-sse` protocol in distinct-connections mode only: a `POST` on a route flagged `graphql` and `streaming` is authorized like any GraphQL request (403 and no stream when a selected field is not held), registered and decided again like a stream, and ends when its subject loses the key; the single-connection mode's `PUT` reservation is answered 405 with `Allow: POST` and reserves nothing. Every stream closes at `min(token expiry, STREAM_MAX_LIFETIME)` (default 1 hour) and a GraphQL socket holds at most `GRAPHQL_WS_MAX_SUBSCRIPTIONS` operations (default 100), the next one being answered with an `error` for its id while the socket stays open. Shutdown is two steps (Story 15.2, FR-86). The preStop hook is an `exec` of `["/app/service", "drain"]`, which calls `GET /internal/drain` on the probe listener over loopback (the image has no shell, and a `sleep` hook could not signal the process): the gateway answers only the peers `127.0.0.1` and `::1` (403 for any other, readiness unchanged), makes `/internal/ready` answer 503 at once, sends `GOAWAY` and `Connection: close` on existing connections, keeps serving connections that still arrive and answers after `DRAIN_PROPAGATION_DELAY` (default 45 seconds, an estimate of the endpoint removal and NLB deregistration), so set `terminationGracePeriodSeconds` above `DRAIN_PROPAGATION_DELAY` plus `SHUTDOWN_GRACE_PERIOD`. `service drain` exits 0 on 200, 2 for an invalid `DRAIN_PROPAGATION_DELAY` and 1 otherwise. On SIGTERM the gateway then stops accepting, sends `GOAWAY` again, lets in-flight requests finish within `SHUTDOWN_GRACE_PERIOD` (default 20 seconds), closes WebSockets with 1001, ends SSE streams and completes GraphQL subscriptions, each at a moment drawn through the `Rng` port within 5 seconds (within half the grace period when that is shorter), stops the Kafka tail (there are no offsets to commit), flushes both log lanes, waits for the Loki acknowledgement of the audit lane and exits 0, or 1 when a request outlived the grace period. Start it locally with `docker compose --profile gateway up iam-gateway`.
+The gateway runs from the same image as `service gateway` ([ADR 0015](adr/0015-iam-is-the-api-gateway-split-planes-one-image-two-run-modes.md)): the public listener on `GATEWAY_LISTEN` (TLS 1.3 and 1.2, ALPN `h2` and `http/1.1`, or plain HTTP with `GATEWAY_PLAIN_HTTP=true`), the east-west listener on `GATEWAY_MESH_LISTEN` (the same TLS certificate and pipeline, reached through the Service `iam-gateway-mesh`), the internal listener on `GATEWAY_INTERNAL_LISTEN`, the decision listener on `GATEWAY_DECISION_LISTEN` (the network policy admits only the namespaces of decision-API callers) and the probe listener on `GATEWAY_PROBE_LISTEN`. It needs no database and starts with `DATABASE_URL` unset. Its container health check is `["/app/service", "healthcheck", "--mode", "gateway"]`, which requests `/ping` on the probe listener (the loopback address when the listener's host is `0.0.0.0` or `::`); with `--probe ready` it requests `/internal/ready` instead, which the compose service `iam-gateway` uses so that its check follows readiness and its router sidecar ([Gateway unready because of its router sidecar](#gateway-unready-because-of-its-router-sidecar)); validate its variables with `service check-config --mode gateway`. A new certificate pair is picked up within a second of the files changing, and an unparsable pair is logged as `gateway certificate reload failed` while the last valid pair stays in force. On SIGTERM or SIGINT it stops accepting, drains for at most `SHUTDOWN_GRACE_PERIOD` and exits with the same codes as `serve`. The public listener serves its requests through the pipeline of Story 10.2: a pod without a published snapshot or without a proof of freshness answers 503 `iam_stale` with `Retry-After: 1`, a request without a route 404, a path that breaks the path rule 400, a missing, invalid, expired or revoked token 401 with `WWW-Authenticate: Bearer`, a caller without the key of the operation 403, and an authorized request is proxied to the upstream of its route. The tokens are verified with `JWT_PUBLIC_KEYS_FILE` and the memo of `TOKEN_MEMO_CAPACITY` and `TOKEN_MEMO_MAX_TTL`, and revocations are read from the snapshot. The public listener bounds every connection (Story 10.9): a header block of at most 16 KiB (431 above it), 10 seconds to send the headers, HTTP/2 `max_concurrent_streams` 128 and `max_header_list_size` 16 KiB, flow-control windows of 256 KiB, at most 64 connections per client address, a connection age of 10 minutes plus or minus 20% (drawn through the `Rng` port) that ends with GOAWAY while in-flight streams finish, and an earlier GOAWAY for a connection above 2,000 requests per second after 2 minutes or above 100,000 requests. A request with both `Content-Length` and `Transfer-Encoding`, with two different `Content-Length` values, or with a path that is not an absolute path of printable characters is answered 400. With `GATEWAY_PROXY_PROTOCOL=true` every connection must start with a Proxy Protocol v2 header, whose client address is the one the limits and `X-Forwarded-For` use; a connection without one is closed. A route flagged `streaming` relays WebSocket upgrades and SSE responses (Story 11.1): the opening request is authorized like any other (403 or 401 before any upgrade), the gateway splices the upgraded connections without parsing frames and relays the event stream unbuffered, without compression and without a response timeout, and every open stream is held in the stream registry under its subject and session with its token expiry, the earliest expiry of the assignments that authorized it and the snapshot version. A stream closes at its token expiry (WebSocket 1008, SSE ended), after `STREAM_IDLE_TIMEOUT` without traffic in either direction (1001), at the earliest assignment expiry when the current snapshot no longer allows it (1008, an assignment expiry produces no policy version), and, because `GOAWAY` never reaches an upgraded connection, when the pod fences or its proof is older than `FRESHNESS_HARD_BOUND` (1013). A subject also holds at most 32 streams, which the per-subject connection cap bounds (429 `connection_limit_exceeded`), and the log event `streams_open` reports the number of open streams. A route flagged both `graphql` and `streaming` carries GraphQL subscriptions over WebSocket (Story 11.3, [ADR 0030](adr/0030-streams-through-the-gateway-websocket-sse-and-graphql-subscriptions.md)): the gateway answers the upgrade itself for the subprotocols `graphql-transport-ws` and `graphql-ws` only (any other is 400 before the upgrade), reads `connection_init` within `GRAPHQL_WS_INIT_TIMEOUT` (silence closes with 4408), takes the token from the upgrade request or else from the `authorization` member of the `connection_init` payload (missing or invalid closes with 4401), authorizes the route on the authenticated principal (denied closes with 4403) and only then opens the upstream WebSocket, forwarding a `connection_init` without `authorization` unless the upstream has `forwardCredentials = true`. Every `subscribe` or `start` message, and every query or mutation sent over the socket, is authorized on every coordinate it selects, the `Subscription` root field included, before it is forwarded; a denial answers its id with an `error` carrying `extensions.code = FORBIDDEN` and the socket stays open. The route decision of the connection and the decision of every operation, allowed or denied, each write one access record like an HTTP request (status 101 for the route, 200 for an operation, the status of the matching HTTP refusal otherwise), and the per-subject rate limits of the route apply once the connection is authenticated and at every operation start, a subject over them being closed with 4429. A batch sent to a route flagged `graphql` and `streaming` is refused 400, since a stream is only served with the one operation that authorized it. A `connection_init` payload member named `authorization` in any letter case is never forwarded as the client sent it: only the gateway's own credential reaches an upstream with `forwardCredentials = true`. Messages are at most 64 KiB and a frame that does not decode closes the socket with 4400. Every open operation is held in the stream registry and decided again like a stream: when a policy version or an assignment expiry denies it the upstream receives `complete` and the client an `error`, and a revoked session or cut-off closes the socket with 4403. The log event `graphql_subscriptions_open` reports the number of open operations. GraphQL over SSE (Story 11.4) is the `graphql-sse` protocol in distinct-connections mode only: a `POST` on a route flagged `graphql` and `streaming` is authorized like any GraphQL request (403 and no stream when a selected field is not held), registered and decided again like a stream, and ends when its subject loses the key; the single-connection mode's `PUT` reservation is answered 405 with `Allow: POST` and reserves nothing. Every stream closes at `min(token expiry, STREAM_MAX_LIFETIME)` (default 1 hour) and a GraphQL socket holds at most `GRAPHQL_WS_MAX_SUBSCRIPTIONS` operations (default 100), the next one being answered with an `error` for its id while the socket stays open. Shutdown is two steps (Story 15.2, FR-86). The preStop hook is an `exec` of `["/app/service", "drain"]`, which calls `GET /internal/drain` on the probe listener over loopback (the image has no shell, and a `sleep` hook could not signal the process): the gateway answers only the peers `127.0.0.1` and `::1` (403 for any other, readiness unchanged), makes `/internal/ready` answer 503 at once, sends `GOAWAY` and `Connection: close` on existing connections, keeps serving connections that still arrive and answers after `DRAIN_PROPAGATION_DELAY` (default 45 seconds, an estimate of the endpoint removal and NLB deregistration), so set `terminationGracePeriodSeconds` above `DRAIN_PROPAGATION_DELAY` plus `SHUTDOWN_GRACE_PERIOD`. `service drain` exits 0 on 200, 2 for an invalid `DRAIN_PROPAGATION_DELAY` and 1 otherwise. On SIGTERM the gateway then stops accepting, sends `GOAWAY` again, lets in-flight requests finish within `SHUTDOWN_GRACE_PERIOD` (default 20 seconds), closes WebSockets with 1001, ends SSE streams and completes GraphQL subscriptions, each at a moment drawn through the `Rng` port within 5 seconds (within half the grace period when that is shorter), stops the Kafka tail (there are no offsets to commit), flushes both log lanes, waits for the Loki acknowledgement of the audit lane and exits 0, or 1 when a request outlived the grace period. Start it locally with `docker compose --profile gateway up iam-gateway`.
 
 A route flagged `graphql` (Story 10.8) accepts `POST` with `Content-Type: application/json` only: any other method is answered 405 with `Allow: POST`, any other content type 415, and a body above the limit of the route (64 KiB by default, 6 MiB on the seeded IAM GraphQL route) 413. The envelope may hold only `query`, `operationName`, `variables` and `extensions`; a repeated member, an empty `query`, `extensions.persistedQuery` (except on a federated route, see below), `documentId`, `queryId` or `id` is answered 400 `/problems/malformed_graphql_request`, and a JSON array is a batch of at most 10 operations. On a route flagged `federated` (Story 7.5 of issue #27) an envelope may name a trusted document with `{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"<sha256>"}}}` in place of `query`: the gateway resolves the hash from its snapshot, authorizes the registered document and forwards a body whose `query` is that document, without the extension; an unknown hash is answered 400 `/problems/persisted_query_not_found`, a `query` that differs from the registered document 400 `/problems/malformed_graphql_request`, and an inline document on a route flagged `trustedDocumentsOnly` 403 `/problems/trusted_document_required`, each before anything is forwarded. The gateway authorizes every coordinate that the documents select (introspection needs `gql:{service}:__introspection`), all or nothing, and forwards the original bytes, or the rewritten body once a persisted query was resolved. On a federated route that body goes to the router sidecar, unless the request holds one operation that one subgraph answers alone and the snapshot binds that subgraph to a gateway upstream: then, while `GATEWAY_FEDERATION_BYPASS` is `true` (the default), it goes to that upstream at the bound path with the router's header propagation, and `iam_gateway_federated_requests_total{path}` tells the two paths apart (Story 8.6 of issue #27). A GraphQL route forwards no query string to the upstream at all, whatever it holds (`query=` with a leading space, `query[]=`, `QUERY=` and every other spelling that an upstream framework may normalise into an operation parameter): operations travel in the body only, and a REST route keeps forwarding its query string unchanged. A subject may cause `GRAPHQL_PARSE_MISSES_PER_SECOND` cache misses and have `GRAPHQL_PARSE_BYTES_PER_SECOND` bytes parsed per second, otherwise it is answered 429; documents above 8 KB are parsed on the blocking pool (`max_blocking_threads` 16). The hit ratio of the document cache is the metric event `graphql_document_cache_hit_ratio`.
 
@@ -1059,7 +1219,7 @@ Story 9.5 of issue #27 (FR-33, NFR-15, NFR-16), from the measurements of [Router
 The resources that the gateway relies on outside its own Deployments are plain, already-rendered YAML under `deploy/platform/` ([ADR 0029](adr/0029-kafka-on-strimzi-and-the-configuration-gates.md)): `strimzi/` (the KRaft `Kafka` with its node pools, the two `KafkaTopic` resources and the four `KafkaUser` resources), `valkey/` (one primary and two replicas with Sentinel), `loki/` (retention per lane) and `alloy/` (the log pipeline). The `Kafka` resource is Kafka 4.0.0 (`metadataVersion` 4.0-IV3) and requires the Strimzi operator 0.47.0 or a later release that lists Kafka 4.0.x; the KIP-848 consumer group protocol is generally available there and needs no broker setting. Review them like code and apply them with the platform team's own tooling; the configuration gates of FR-72 fail a pod's readiness when a gated Kafka setting drifts, and no Bats file checks the other settings yet (a file under the protected directory `tests/CLI/bats/` needs an approved configuration change). The Strimzi operator, the Valkey chart or operator and the Loki chart are assumptions of that team.
 
 - Valkey TLS (ADR 0029, finding SX-09). The gateway client reads `rediss://` and `rediss+sentinel://` URLs and trusts the CA of `RATE_LIMIT_STORE_CA_FILE`. On the platform, `statefulset.yaml` mounts the Secret `valkey-tls` (`tls.crt`, `tls.key`, `ca.crt`; created outside this repository, for example by cert-manager, with the names `*.iam-valkey.valkey.svc` and `iam-valkey-sentinel.valkey.svc`) at `/etc/valkey-tls` in both containers and exposes the TLS ports 6380 and 26380, and `services.yaml` publishes them. The ConfigMap `valkey-config` must then carry, in `valkey.conf`, `port 0`, `tls-port 6380`, `tls-cert-file /etc/valkey-tls/tls.crt`, `tls-key-file /etc/valkey-tls/tls.key`, `tls-ca-cert-file /etc/valkey-tls/ca.crt`, `tls-auth-clients no` and `tls-replication yes`; in `sentinel.conf`, `port 0`, `tls-port 26380`, the same three file settings, `tls-auth-clients no` and `tls-replication yes`, with `sentinel monitor iam ... 6380 2`; and the `valkey-cli` calls of the start scripts need `--tls --cacert /etc/valkey-tls/ca.crt -p 26380`. The NetworkPolicy of namespace `valkey` admits 6380 and 26380 from the gateway pods, and `RATE_LIMIT_STORE_URL` becomes `rediss+sentinel://:<password>@iam-valkey-0.iam-valkey.valkey.svc:26380,.../iam` with `RATE_LIMIT_STORE_CA_FILE` pointing at the mounted `ca.crt`. The `tls` volume of `statefulset.yaml` is `optional: true`, so the pods start before the Secret exists and the servers stay in plaintext; drop `optional` in the change that adds the ConfigMap directives, because from then on a missing Secret must stop the rollout. Until the ConfigMap, the NetworkPolicy and the gateway URL carry these settings, the servers still answer in plaintext on 6379 and 26379 and the gateway still connects with `redis://`.
-- The startup gates of FR-72 only detect drift. A gateway pod that reports `Kafka is not available` because the topic configuration differs is fixed by correcting the `KafkaTopic` resource, never by relaxing `KAFKA_CONFIG_GATES` outside `dev` and `test`.
+- The startup gates of FR-72 only detect drift. A gateway pod that reports `Kafka is not available` because the topic configuration differs is fixed by correcting the `KafkaTopic` resource, never by relaxing `KAFKA_CONFIG_GATES` outside `dev` and `test`, and never by choosing `single-broker` on a platform that has three brokers.
 - Loki keeps the `access` lane for 90 days and the `audit` lane for 400 days. The pipeline of Alloy sets only the labels `app`, `env`, `lane`, `decision` and `upstream`; ids stay in the log line.
 - Alloy reads the gateway's stdout, so the kubelet rotates the log file under it. Raise `containerLogMaxSize` on the gateway node pool (for example to 200Mi, an estimate) in the kubelet configuration of that pool, so a burst of access records is read before the file rotates; the default of 10Mi can rotate a busy pod's file between two reads and lose lines. The audit lane is not affected, because the gateway pushes it to Loki itself.
 
@@ -1228,7 +1388,7 @@ Since that run the job `devcontainer-build` also starts the container and checks
 1. `npx --yes @devcontainers/cli@0.90.0 up --workspace-folder .` starts the container with the docker-in-docker entry point and runs its `postCreateCommand`, `make install-hooks && make doctor`; the doctor requires `docker info` to answer.
 2. `npx --yes @devcontainers/cli@0.90.0 exec --workspace-folder . docker info` reaches the inner container engine.
 3. `npx --yes @devcontainers/cli@0.90.0 exec --workspace-folder . make format-check` runs a toolchain target with the pinned toolchain.
-4. `npx --yes @devcontainers/cli@0.90.0 exec --workspace-folder . make start-deps` starts PostgreSQL and LocalStack through compose on the inner engine.
+4. `npx --yes @devcontainers/cli@0.90.0 exec --workspace-folder . make start-deps` starts the backing services through compose on the inner engine.
 
 The CLI version of every step equals `DEVCONTAINER_CLI_VERSION` of `make/tool-versions.mk` (G31 rule (b)). Run 43119953189 had only the build step. Run 43151995703 (dispatch on commit `da5ea9c`, 2026-11-12, runner label `ubuntu-24.04`), job `Development container build` (job 130963101979), passed every step:
 
@@ -1393,6 +1553,12 @@ Changes that need a protected file, each with its decision. A request is applied
 | Raise the mutation matrix cap to 60 shards of 30 mutants: `max_shards=60` in `scripts/ci/mutation-plan.sh` (not protected itself), with the assertion of `tests/CLI/bats/ci_scripts.bats` updated in the same change (1300 mutants give 44 shards, 2000 give 60) | `tests/CLI/bats/ci_scripts.bats` | 2026-12-07 (issue #27, pull request 32) | approved by the owner (`approved-config-change` on pull request 32), applied by issue #27; the 1693 mutants of the diff overflow 20 shards of 45 minutes, and the shard size and timeout stay unchanged | this section and [Mutation runtime budget](#mutation-runtime-budget) |
 | Resize the mutation matrix to 120 shards of 15 mutants: `per_shard=15` and `max_shards=120` in `scripts/ci/mutation-plan.sh` (not protected itself), with the assertion of `tests/CLI/bats/ci_scripts.bats` updated in the same change (15 mutants give 1 shard, 16 give 2, 1300 give 87, 2000 give 120) | `tests/CLI/bats/ci_scripts.bats` | 2026-12-07 (issue #27, pull request 32) | approved by the owner (`approved-config-change` on pull request 32), applied by issue #27; at 30 mutants of `service` (about 90 s each) two shards still ran into the 45-minute timeout, which stays unchanged | this section and [Mutation runtime budget](#mutation-runtime-budget) |
 | Run the latency tests of the User service events (`user_events::latency::` of the `integration` binary of `service`) with no other test beside them: an override with `test-group = 'user-events-latency'` (a test group with `max-threads = 1`) and `threads-required = 'num-test-threads'` in the profiles `default`, `ci` and `mutants`; no other setting and no timeout changed | `.config/nextest.toml` | 2026-12-03 (issue #23, pull request 25) | approved by the owner on 2026-12-03 (`approved-config-change`), applied by issue #23 | this section and [Latency budget of a revocation event (NFR-19)](#latency-budget-of-a-revocation-event-nfr-19) |
+| PC-1: remove the entries that exist only for the AWS SDK, refuse the AWS SDK crates, and drop LocalStack and the AWS load runner from the Makefile tests, the tool versions and the permission policy | `deny.toml`, `architecture.toml`, `make/tool-versions.mk`, `.claude/settings.json`, `tests/CLI/bats/` | 2026-12-24 (Kubernetes story 16.1) | open; the adapter, LocalStack and the runner are deleted, so the Bats groups that start them fail until this is applied | issue #44, pull request 71 |
+| PC-6: accept a job without `timeout-minutes` when the job calls a reusable workflow, where GitHub refuses that key; every job of the called workflow sets it | `scripts/check-invariants.sh`, `tests/CLI/bats/` | 2026-12-24 (Kubernetes story 16.7) | open; until then `validate-invariants` fails for `publish.yml` and `service-ci.yml` | pull request 71 |
+| PC-2: pin Helm, helm-unittest and Tilt with the other tools | `make/tool-versions.mk` | 2026-12-23 (Kubernetes stories 16.3 and 16.13) | open | [helm-chart.md](helm-chart.md#run-the-checks) |
+| PC-3: leave the chart templates, which are no valid YAML before they are rendered, out of the formatters | `.prettierignore`, `.yamllint.yml` | 2026-12-23 (Kubernetes story 16.3) | open; needed only if a gate reads a template | this section |
+| PC-4: run `check-additive-migrations`, `test-delivery-scripts` and `test-chart` as gates | `make/gates.mk`, `scripts/check-invariants.sh` | 2026-12-23 (Kubernetes stories 16.3, 16.8 and 16.14) | open; until then `chart-testing.yml` runs the first and the last on every pull request without being required, and `test-delivery-scripts` runs by hand | [make-targets-service.md](make-targets-service.md) |
+| PC-5: remove the checks of the EKS manifests together with `deploy/kubernetes/` and `deploy/platform/`, once the chart serves prod | `tests/CLI/bats/deploy-manifests.bats`, `tests/CLI/bats/deploy-platform.bats` | 2026-12-23 (Kubernetes story 16.3) | open; must not happen before prod runs from the chart | [ADR 0035](adr/0035-one-zone-sizing-behind-the-shared-edge.md) |
 
 ## Accepted findings: `.trivyignore` and `.gitleaksignore`
 

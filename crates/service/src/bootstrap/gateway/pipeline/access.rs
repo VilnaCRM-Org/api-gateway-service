@@ -24,6 +24,7 @@ use iam_infrastructure::credential_digest_prefix;
 use shared_domain::{Clock, UuidGenerator};
 use tokio::time::Instant;
 
+use super::rate_limit::ClientAddress;
 use crate::http::authentication::credential;
 use crate::http::request_id::REQUEST_ID_HEADER;
 
@@ -194,6 +195,10 @@ impl PipelineAccessLog {
                 request_id: header_text(&parts.headers, REQUEST_ID_HEADER.as_str()),
                 bytes_in: announced_length(&parts.headers),
                 credential_digest_prefix: credential_digest_prefix(&credential(&parts.headers)),
+                client_address: parts
+                    .extensions
+                    .get::<ClientAddress>()
+                    .and_then(|client| client.for_record()),
             },
         }
     }

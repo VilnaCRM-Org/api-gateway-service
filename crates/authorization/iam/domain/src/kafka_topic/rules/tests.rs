@@ -139,6 +139,73 @@ fn the_fallback_probe_decides_when_the_broker_does_not_return_the_setting() {
     );
 }
 
+fn single_broker() -> TopicObservation {
+    TopicObservation {
+        min_insync_replicas: Some("1".to_owned()),
+        replication_factor: 1,
+        ..compliant()
+    }
+}
+
+#[test]
+fn a_single_broker_topic_passes_under_single_broker_with_its_acls_checked() {
+    let verdict = ConfigurationRules::new(ConfigGates::SingleBroker).evaluate(&single_broker());
+
+    assert!(verdict.passed(), "{}", verdict.describe());
+    assert_eq!(verdict.gates(), ConfigGates::SingleBroker);
+    assert_eq!(verdict.allow_everyone_source(), Some(CheckSource::Broker));
+}
+
+#[rstest]
+#[case::replication_factor_three(
+    TopicObservation { replication_factor: 3, ..single_broker() },
+    Violation::new("replication.factor", "1", "3")
+)]
+#[case::no_replica(
+    TopicObservation { replication_factor: 0, ..single_broker() },
+    Violation::new("replication.factor", "1", "0")
+)]
+#[case::min_insync_two(
+    TopicObservation { min_insync_replicas: Some("2".to_owned()), ..single_broker() },
+    Violation::new("min.insync.replicas", "1", "2")
+)]
+#[case::min_insync_zero(
+    TopicObservation { min_insync_replicas: Some("0".to_owned()), ..single_broker() },
+    Violation::new("min.insync.replicas", "1", "0")
+)]
+#[case::cleanup_policy_delete(
+    TopicObservation { cleanup_policy: Some("delete".to_owned()), ..single_broker() },
+    Violation::new("cleanup.policy", "compact", "delete")
+)]
+#[case::unclean_election_on(
+    TopicObservation { unclean_leader_election: Some("true".to_owned()), ..single_broker() },
+    Violation::new("unclean.leader.election.enable", "false", "true")
+)]
+#[case::create_time(
+    TopicObservation { message_timestamp_type: Some("CreateTime".to_owned()), ..single_broker() },
+    Violation::new("message.timestamp.type", "LogAppendTime", "CreateTime")
+)]
+#[case::two_partitions(
+    TopicObservation { partition_count: 2, ..single_broker() },
+    Violation::new("partitions", "1", "2")
+)]
+#[case::another_writer(
+    TopicObservation { writers: vec!["User:other".to_owned()], ..single_broker() },
+    Violation::new("acl.write", "only User:iam-control may write", "User:other")
+)]
+#[case::allow_everyone_not_checked(
+    TopicObservation { allow_everyone: None, ..single_broker() },
+    Violation::new("allow.everyone.if.no.acl.found", "false", "not checked")
+)]
+fn single_broker_gates_keep_every_other_rule(
+    #[case] observation: TopicObservation,
+    #[case] violation: Violation,
+) {
+    let verdict = ConfigurationRules::new(ConfigGates::SingleBroker).evaluate(&observation);
+
+    assert_eq!(verdict.violations(), [violation]);
+}
+
 #[test]
 fn relaxed_gates_accept_a_single_node_topic_and_skip_the_acl_rules() {
     let single_node = TopicObservation {

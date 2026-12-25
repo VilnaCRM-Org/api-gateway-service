@@ -1400,6 +1400,7 @@ fn confirmation_code(problem_type: &str) -> Option<&'static str> {
 /// shared conversion handles.
 const fn client_code(status: u16) -> Option<&'static str> {
     match status {
+        400 => Some("VALIDATION_FAILED"),
         401 => Some("UNAUTHENTICATED"),
         403 => Some("FORBIDDEN"),
         404 => Some("NOT_FOUND"),

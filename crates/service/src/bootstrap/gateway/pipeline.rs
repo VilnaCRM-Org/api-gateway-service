@@ -617,6 +617,7 @@ impl Pipeline {
         seen.route(&snapshot, route);
         Span::current().record("route_id", display(route.id.as_uuid()));
         cors::simple(parts, route, cors);
+        connection_limit::address(parts)?;
         rate_limit::before_authentication(self.rate_limits.as_ref(), parts, &snapshot, route)
             .await?;
         if socket {
@@ -653,7 +654,8 @@ impl Pipeline {
         let target = DocsPath::of(path)?;
         let host = host_of(parts).filter(|host| docs.serves(host))?;
         Some(
-            rate_limit::guard(self.rate_limits.as_ref(), parts)
+            connection_limit::address(parts)
+                .and_then(|()| rate_limit::guard(self.rate_limits.as_ref(), parts))
                 .map(|()| docs.respond(snapshot.as_ref(), &host, &target, parts)),
         )
     }

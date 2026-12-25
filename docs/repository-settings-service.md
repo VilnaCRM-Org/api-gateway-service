@@ -16,3 +16,16 @@ None of these jobs is a required check yet: the required checks are protected co
 | Job | Check name | Gate | Required |
 | --- | --- | --- | --- |
 | `gateway-smoke-load-tests` | Gateway smoke load tests | G22 (`make smoke-load-tests` with the data plane running and the gateway credentials set) | no |
+
+## `chart-testing.yml` (Chart testing)
+
+| Job | Check name | Gate | Required |
+| --- | --- | --- | --- |
+| `chart` | Service chart | none (`scripts/ci/test-chart.sh`, the script of `make test-chart`) | no |
+| `migrations` | Additive migrations | none (`scripts/ci/check-additive-migrations.sh`, the script of `make check-additive-migrations`) | no |
+
+## `service-ci.yml` (Service CI)
+
+| Job | Check name | Gate | Required |
+| --- | --- | --- | --- |
+| `release` | release / Release shape | none (the workflow of bootstrap-infrastructure that judges a change of the release record) | no |

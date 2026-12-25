@@ -13,7 +13,7 @@ description: Use when writing, running or debugging tests at any level.
 ## Commands
 
 - `make unit-tests` runs unit and documentation tests; no backing service is needed.
-- `make integration-tests` runs the integration binaries against PostgreSQL and LocalStack.
+- `make integration-tests` runs the integration binaries against PostgreSQL.
 - `make e2e-tests` runs the Gherkin scenarios under `features/`.
 - `make setup-test-db` drops, creates and migrates the test database.
 - `make tests-with-coverage` runs the unit and integration suites once under instrumentation and enforces the coverage floor.
@@ -29,7 +29,7 @@ description: Use when writing, running or debugging tests at any level.
 - Reproduce a failure with the seeds: set `TEST_SEED` and `PROPTEST_RNG_SEED` to the values a failed run printed; the values recorded in `.cargo/config.toml` are the default.
 - A test that draws seeded data binds its generator as the first statement of the test function (`let mut rng = TestRng::from_env();`) and keeps it until the test ends; helpers take `&mut TestRng` and never create one. The generator prints `TEST_SEED=<seed>` only when it is dropped while the test panics, so a generator that a helper creates and drops before the assertions run prints nothing.
 - Integration tests create one database per test, end-to-end scenarios one per scenario; do not share state between tests.
-- Debug one test at a time with `scripts/with-env.sh .env .env.test -- cargo nextest run -p <crate> <name>` after `make setup-test-db`. The wrapper sets the test environment that the Make targets set (`DATABASE_URL`, `AWS_REGION`, `AWS_ENDPOINT_URL_SQS`); without it an integration or end-to-end test stops with `DATABASE_URL is not set`.
+- Debug one test at a time with `scripts/with-env.sh .env .env.test -- cargo nextest run -p <crate> <name>` after `make setup-test-db`. The wrapper sets the test environment that the Make targets set (`DATABASE_URL` and the addresses of the other services); without it an integration or end-to-end test stops with `DATABASE_URL is not set`.
 - Done means: the new behaviour has tests at the lowest level that can observe it, and the commands above for the touched levels pass.
 
 ## Verification

@@ -139,7 +139,7 @@ pub const BUCKETS: [f64; 17] = [
 /// Those of NFR-27, the counters and the size of the prebuilt merged `OpenAPI` documents (FR-27 of
 /// issue #27), the supergraph file of the router sidecar, the federated plan cache and the type
 /// graph cache (Stories 3.9 and 8.1 of issue #27, NFR-18).
-pub static CATALOGUE: [Spec; 38] = [
+pub static CATALOGUE: [Spec; 40] = [
     histogram(
         "gateway_residence_seconds",
         "Time a request spends in the gateway itself: accept to upstream write, plus upstream first byte to last client byte.",
@@ -274,6 +274,20 @@ pub static CATALOGUE: [Spec; 38] = [
     counter(
         "gateway_docs_unavailable_total",
         "Builds of a merged OpenAPI document that left it not served because it is above the size cap; the log line names the host.",
+        Plane::Gateway,
+        None,
+        &[],
+    ),
+    counter(
+        "proxy_header_refused_total",
+        "Client addresses named by a peer of the public listener, in the client-address header or in a Proxy Protocol header, that the gateway refused.",
+        Plane::Gateway,
+        None,
+        &[],
+    ),
+    counter(
+        "tls_reload_failures_total",
+        "Certificate pairs of the public listener that could not be read or did not match, so that the previous pair stays in use.",
         Plane::Gateway,
         None,
         &[],

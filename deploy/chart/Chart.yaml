@@ -1,0 +1,10 @@
+apiVersion: v2
+name: api-gateway-service
+description: The API gateway and its control plane (iam-gateway and iam-control)
+type: application
+version: 0.1.0
+appVersion: '0.1.0'
+dependencies:
+  - name: vilna-service
+    version: 0.8.0
+    repository: oci://ghcr.io/vilnacrm-org/charts

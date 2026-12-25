@@ -80,6 +80,7 @@ impl DecisionAccessLog {
                 request_id: None,
                 bytes_in: 0,
                 credential_digest_prefix: self.digest_prefix(call.credential),
+                client_address: None,
             },
             route: Some(RouteFacts {
                 id: None,

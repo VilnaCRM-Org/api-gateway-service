@@ -14,19 +14,21 @@ use clap::Parser as _;
 use health_check_domain::Dependency;
 use http_body_util::BodyExt as _;
 use iam_domain::{
-    ActorRef, GlobalTokenCutoff, PolicyEpoch, RejectedAttemptLog, RevocationSource, RouteHost,
-    SessionId, SessionRevocation, SessionRevocationId, SubjectRef, SystemComponent,
-    UserTokenCutoff,
+    ActorRef, AutomationRole, GlobalTokenCutoff, PolicyEpoch, RejectedAttemptLog, RevocationSource,
+    RouteHost, ServiceAccountBinding, ServiceAccountTrust, ServiceName, SessionId,
+    SessionRevocation, SessionRevocationId, SubjectRef, SystemComponent, UserTokenCutoff,
 };
+use iam_infrastructure::{KrafkaPolicyLogProducer, PgRevocationView, RelayMode};
 use serde_json::Value;
 use service::bootstrap::{
-    Adapters, TaskMode, TaskSupervisor, bootstrap_administrator, bootstrap_with_routes,
-    register_iam_specs, router, singleton_set, start_tasks,
+    Adapters, PrincipalSeed, ServiceAccountAdapters, TaskMode, TaskSupervisor,
+    bootstrap_administrator, bootstrap_with_routes, register_iam_specs, router, seed_principals,
+    singleton_set, start_tasks,
 };
 use service::cli::{Cli, Command};
 use service::config::Config;
 use shared_domain::Uuid;
-use shared_infrastructure::persistence::MIGRATOR;
+use shared_infrastructure::persistence::{MIGRATOR, connect_lazy};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, ConnectOptions as _, Connection as _, PgConnection};
 use test_support::probe::StubProbe;
@@ -39,6 +41,7 @@ use crate::gateway_federated::FederatedGateway;
 use crate::gateway_proxy::{GatewayHarness, GatewayPlan};
 use crate::gateway_state::StateGateway;
 use crate::gateway_streams::{StreamsHarness, StreamsPlan};
+use crate::service_accounts::{AUDIENCE, ScenarioCluster, token_of};
 use crate::tokens::{ADMINISTRATOR_ID, SigningKey, USER_ID, instant_after};
 
 /// Counter that makes the database names of the scenarios of one process unique.
@@ -134,6 +137,8 @@ pub(crate) struct AppWorld {
     /// application instance of the scenario offers its refusals to it, as one `service serve`
     /// process does.
     rejected_attempts: Option<Arc<dyn RejectedAttemptLog>>,
+    /// The workloads of the cluster that the management API of the scenario accepts.
+    service_accounts: Option<ServiceAccountAdapters>,
     /// The plan of the in-process gateway of a proxy scenario, until its first request.
     pub(crate) gateway_plan: Option<GatewayPlan>,
     /// The in-process gateway with its fake upstream, built at the first request.
@@ -165,10 +170,8 @@ fn base_config() -> Config {
     let mut config = Config::from_args(args).expect("valid configuration");
     // The production defaults are a few seconds. A scenario must succeed however long the machine
     // needs to open the first connection, so the budgets are long and keep the order the
-    // configuration requires (request > probe >= acquire and operation).
+    // configuration requires (request > probe >= acquire).
     config.database.acquire_timeout = Duration::from_secs(30);
-    config.sqs.connect_timeout = Duration::from_secs(10);
-    config.sqs.operation_timeout = Duration::from_secs(30);
     config.health_probe_timeout = Duration::from_secs(40);
     config.request_timeout = Duration::from_secs(60);
     // Two gateway pods that acknowledge at once: a write in `propagated` mode returns `complete`
@@ -219,7 +222,7 @@ async fn drop_named(connection: &mut PgConnection, name: &str) {
 }
 
 impl AppWorld {
-    /// Marks a dependency as failing: its probe is replaced before the next request.
+    /// Marks a dependency as failing: a failing probe takes its place before the next request.
     pub(crate) fn fail(&mut self, dependency: Dependency) {
         self.failing.push(dependency);
     }
@@ -738,7 +741,7 @@ impl AppWorld {
     /// When the bootstrap fails or leaves no assignment.
     pub(crate) async fn bootstrap_administrator(&mut self, user_id: &str) {
         let config = self.config().await;
-        let adapters = Adapters::connect(&config).await.expect("production wiring");
+        let adapters = Adapters::connect(&config).expect("production wiring");
         let subject = SubjectRef::user(Uuid::parse(user_id).expect("a valid user id"));
         bootstrap_administrator(&adapters, subject)
             .await
@@ -759,7 +762,7 @@ impl AppWorld {
         iam_host: &str,
     ) {
         let config = self.config().await;
-        let adapters = Adapters::connect(&config).await.expect("production wiring");
+        let adapters = Adapters::connect(&config).expect("production wiring");
         let subject = SubjectRef::user(Uuid::parse(user_id).expect("a valid user id"));
         let host = RouteHost::new(iam_host).expect("a valid IAM host");
         bootstrap_with_routes(&adapters, subject, Some(host))
@@ -1005,6 +1008,39 @@ impl AppWorld {
         self.caller_token = Some(self.signing_key().service_token(service));
     }
 
+    /// Makes the following requests carry the projected token of the `ServiceAccount` `account`.
+    pub(crate) fn authenticate_as_service_account(&mut self, account: &str) {
+        self.caller_token = Some(token_of(account));
+    }
+
+    /// Lists `account` as the route registrar of `service` and seeds its principal, as the
+    /// configuration of `service serve` and `service iam-bootstrap --principal` do.
+    ///
+    /// # Panics
+    ///
+    /// When the account cannot be listed or the principal cannot be seeded.
+    pub(crate) async fn trust_route_registrar(&mut self, service: &str, account: &str) {
+        let config = self.config().await;
+        let adapters = Adapters::connect(&config).expect("production wiring");
+        let seed = PrincipalSeed {
+            principal: ServiceName::new(service).expect("a valid service name"),
+            role: AutomationRole::RouteRegistrar,
+        };
+        seed_principals(&adapters, &[seed])
+            .await
+            .expect("seed the route registrar");
+        let binding = ServiceAccountBinding::parse(&format!("{service}={account}"))
+            .expect("a valid allow-list entry");
+        self.service_accounts = Some(ServiceAccountAdapters {
+            trust: ServiceAccountTrust::new(AUDIENCE.to_owned(), vec![binding])
+                .expect("a valid allow-list"),
+            review: Arc::new(ScenarioCluster),
+            revocations: Arc::new(PgRevocationView::new(
+                connect_lazy(&config.database).expect("a valid database URL"),
+            )),
+        });
+    }
+
     /// Makes the following requests carry a bearer token that no key file of the application
     /// holds the key of.
     pub(crate) fn authenticate_with_unknown_key(&mut self) {
@@ -1020,7 +1056,7 @@ impl AppWorld {
     /// repository of the scenario database stores it.
     pub(crate) async fn revoke_session(&mut self, session: &str) {
         let config = self.config().await;
-        let adapters = Adapters::connect(&config).await.expect("production wiring");
+        let adapters = Adapters::connect(&config).expect("production wiring");
         let now = instant_after(Duration::ZERO);
         let revocation = SessionRevocation {
             id: SessionRevocationId::from_uuid(adapters.uuid_generator.generate()),
@@ -1050,7 +1086,7 @@ impl AppWorld {
         minutes_ago: u64,
     ) {
         let config = self.config().await;
-        let adapters = Adapters::connect(&config).await.expect("production wiring");
+        let adapters = Adapters::connect(&config).expect("production wiring");
         let revoked_at = minutes_before_now(minutes_ago);
         let revoked_by = match source {
             RevocationSource::Operator => {
@@ -1078,7 +1114,7 @@ impl AppWorld {
     /// wiring.
     pub(crate) async fn seed_user_cutoff(&mut self, source: RevocationSource) {
         let config = self.config().await;
-        let adapters = Adapters::connect(&config).await.expect("production wiring");
+        let adapters = Adapters::connect(&config).expect("production wiring");
         let cutoff = UserTokenCutoff {
             user: Uuid::parse(USER_ID).expect("a valid user id"),
             tokens_valid_after: minutes_before_now(1),
@@ -1097,7 +1133,7 @@ impl AppWorld {
     /// wiring.
     pub(crate) async fn seed_global_cutoff(&mut self) {
         let config = self.config().await;
-        let adapters = Adapters::connect(&config).await.expect("production wiring");
+        let adapters = Adapters::connect(&config).expect("production wiring");
         let cutoff = GlobalTokenCutoff {
             tokens_valid_after: minutes_before_now(1),
             set_by: ActorRef::parse(&format!("user:{ADMINISTRATOR_ID}")).expect("a valid actor"),
@@ -1142,11 +1178,20 @@ impl AppWorld {
         let mut config = base_config();
         config.database.url = url_with_database(database);
         config.kafka.events_topic = self.events_topic_name();
-        let mut adapters = Adapters::connect(&config).await.expect("production wiring");
+        let mut adapters = Adapters::connect(&config).expect("production wiring");
         // The anti-entropy task does not run for a scenario, so the relay is not gated on its
         // checks: a relay with a hold publishes only after a completed check (FR-77).
         if let Some(relay) = adapters.outbox_relay.as_mut() {
             relay.anti_entropy = None;
+            // Kafka fences every other producer of a transactional id, and scenarios run
+            // concurrently, so the relay of each scenario has an id of its own.
+            let mode = RelayMode::Transactional {
+                transaction_timeout: config.relay.transaction_timeout,
+            };
+            relay.ports.producer = Arc::new(
+                KrafkaPolicyLogProducer::new(&config.kafka, mode)
+                    .with_transactional_id(format!("iam-relay-{database}")),
+            );
         }
         register_iam_specs(&adapters)
             .await
@@ -1181,7 +1226,7 @@ impl AppWorld {
             return;
         }
         let config = self.config().await;
-        let adapters = Adapters::connect(&config).await.expect("production wiring");
+        let adapters = Adapters::connect(&config).expect("production wiring");
         let verification = adapters
             .security_audit_log
             .verify_chain(&[])
@@ -1240,7 +1285,7 @@ impl AppWorld {
     /// Reads the IAM policy epoch of the scenario database through the production wiring.
     pub(crate) async fn policy_epoch(&mut self) -> PolicyEpoch {
         let config = self.config().await;
-        let adapters = Adapters::connect(&config).await.expect("production wiring");
+        let adapters = Adapters::connect(&config).expect("production wiring");
         adapters
             .policy_epochs
             .current()
@@ -1257,15 +1302,21 @@ impl AppWorld {
         body: &str,
     ) {
         let config = Box::pin(self.config()).await;
-        let mut adapters = Adapters::connect(&config).await.expect("production wiring");
+        let mut adapters = Adapters::connect(&config).expect("production wiring");
         if let Some(buffer) = &self.rejected_attempts {
             adapters.rejected_attempts = Arc::clone(buffer);
         }
         adapters.policy_reads = Arc::new(AdministratorCallerPolicy::wrapping(Arc::clone(
             &adapters.policy_reads,
         )));
+        adapters.service_accounts.clone_from(&self.service_accounts);
         for dependency in &self.failing {
-            adapters = adapters.with_probe(Arc::new(StubProbe::failing(*dependency)));
+            adapters
+                .probes
+                .retain(|probe| probe.dependency() != *dependency);
+            adapters
+                .probes
+                .push(Arc::new(StubProbe::failing(*dependency)));
         }
         let mut request = Request::builder().method(method).uri(self.substitute(path));
         if let Some(content_type) = content_type {

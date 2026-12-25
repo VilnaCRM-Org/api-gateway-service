@@ -44,16 +44,6 @@ fn serve_takes_every_setting_as_a_flag() {
         "1s",
         "--database-statement-timeout",
         "2s",
-        "--aws-region",
-        "eu-west-1",
-        "--aws-endpoint-url-sqs",
-        "http://localhost:4566",
-        "--sqs-connect-timeout",
-        "300ms",
-        "--sqs-operation-timeout",
-        "3s",
-        "--sqs-max-attempts",
-        "2",
         "--health-probe-timeout",
         "4s",
         "--http-request-timeout",
@@ -76,36 +66,10 @@ fn serve_takes_every_setting_as_a_flag() {
     assert_eq!(args.database.max_connections.as_deref(), Some("7"));
     assert_eq!(args.database.acquire_timeout.as_deref(), Some("1s"));
     assert_eq!(args.database.statement_timeout.as_deref(), Some("2s"));
-    assert_eq!(args.aws_region.as_deref(), Some("eu-west-1"));
-    assert_eq!(
-        args.aws_endpoint_url_sqs.as_deref(),
-        Some("http://localhost:4566")
-    );
-    assert_eq!(args.sqs_connect_timeout.as_deref(), Some("300ms"));
-    assert_eq!(args.sqs_operation_timeout.as_deref(), Some("3s"));
-    assert_eq!(args.sqs_max_attempts.as_deref(), Some("2"));
     assert_eq!(args.health_probe_timeout.as_deref(), Some("4s"));
     assert_eq!(args.http_request_timeout.as_deref(), Some("5s"));
     assert_eq!(args.http_max_body_bytes.as_deref(), Some("2048"));
     assert_eq!(args.shutdown_grace_period.as_deref(), Some("6s"));
-}
-
-#[test]
-fn the_credentials_are_accepted_as_hidden_flags() {
-    let cli = parse(&[
-        "serve",
-        "--aws-access-key-id",
-        "key",
-        "--aws-secret-access-key",
-        "secret",
-    ])
-    .unwrap();
-
-    let Command::Serve(args) = cli.command else {
-        panic!("expected serve");
-    };
-    assert_eq!(args.aws_access_key_id.as_deref(), Some("key"));
-    assert_eq!(args.aws_secret_access_key.as_deref(), Some("secret"));
 }
 
 #[test]
@@ -202,6 +166,8 @@ fn gateway_takes_every_gateway_setting_as_a_flag() {
         "cert.pem",
         "--gateway-tls-key-file",
         "key.pem",
+        "--gateway-plain-http",
+        "false",
         "--pod-name",
         "gateway-0",
         "--pod-namespace",
@@ -221,6 +187,7 @@ fn gateway_takes_every_gateway_setting_as_a_flag() {
     assert_eq!(args.mesh_listen.as_deref(), Some("0.0.0.0:5"));
     assert_eq!(args.tls_cert_file.as_deref(), Some("cert.pem"));
     assert_eq!(args.tls_key_file.as_deref(), Some("key.pem"));
+    assert_eq!(args.plain_http.as_deref(), Some("false"));
     assert_eq!(args.pod_name.as_deref(), Some("gateway-0"));
     assert_eq!(args.pod_namespace.as_deref(), Some("iam"));
     assert_eq!(args.service.app_env.as_deref(), Some("dev"));
@@ -239,6 +206,7 @@ fn the_gateway_settings_are_bound_to_their_variables_and_hide_their_values() {
         ("mesh_listen", "GATEWAY_MESH_LISTEN"),
         ("tls_cert_file", "GATEWAY_TLS_CERT_FILE"),
         ("tls_key_file", "GATEWAY_TLS_KEY_FILE"),
+        ("plain_http", "GATEWAY_PLAIN_HTTP"),
         ("pod_name", "POD_NAME"),
         ("pod_namespace", "POD_NAMESPACE"),
     ] {
@@ -404,10 +372,6 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "APP_ENV",
         "APP_HOST",
         "APP_PORT",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_ENDPOINT_URL_SQS",
-        "AWS_REGION",
-        "AWS_SECRET_ACCESS_KEY",
         "BULK_CHUNK_ENTITIES",
         "BULK_MAX_RECORDS_PER_SECOND",
         "DATABASE_ACQUIRE_TIMEOUT",
@@ -446,7 +410,11 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "ANTI_ENTROPY_HEAD_INTERVAL",
         "ANTI_ENTROPY_FULL_INTERVAL",
         "LOKI_QUERY_URL",
+        "ACCESS_LOG_STORE",
         "LOKI_TENANT_ID",
+        "POD_IP",
+        "SERVICE_ACCOUNT_ALLOWLIST",
+        "SERVICE_ACCOUNT_AUDIENCE",
         "ACCESS_LOG_QUERY_MAX_RANGE",
         "ACCESS_LOG_QUERY_TIMEOUT",
         "ACCESS_LOG_CURSOR_KEY",
@@ -462,9 +430,6 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "ORPHANED_GRANT_RETENTION",
         "ROUTE_CONFIGURATION_MAX_ROUTES",
         "SHUTDOWN_GRACE_PERIOD",
-        "SQS_CONNECT_TIMEOUT",
-        "SQS_MAX_ATTEMPTS",
-        "SQS_OPERATION_TIMEOUT",
         "TOKEN_MEMO_CAPACITY",
         "TOKEN_MEMO_MAX_TTL",
         "USER_EVENTS_CONSUMER_GROUP",
@@ -475,29 +440,17 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
 }
 
 #[test]
-fn only_the_two_credentials_are_hidden_from_the_help() {
-    let mut hidden: Vec<String> = serve_arguments()
-        .iter()
-        .filter(|argument| argument.is_hide_set())
-        .map(|argument| argument.get_id().to_string())
-        .collect();
-    hidden.sort();
-
-    assert_eq!(hidden, ["aws_access_key_id", "aws_secret_access_key"]);
-}
-
-#[test]
-fn the_serve_help_lists_every_variable_but_the_credentials() {
+fn the_serve_help_lists_every_variable_and_none_of_aws() {
     let help = subcommand_help("serve");
 
-    for argument in serve_arguments().iter().filter(|a| !a.is_hide_set()) {
+    for argument in &serve_arguments() {
         let flag = format!("--{}", argument.get_long().unwrap());
         assert!(help.contains(&flag), "{flag} is missing");
         let variable = argument.get_env().unwrap().to_string_lossy();
         assert!(help.contains(&format!("[env: {variable}]")));
     }
-    assert!(!help.contains("AWS_ACCESS_KEY_ID"));
-    assert!(!help.contains("AWS_SECRET_ACCESS_KEY"));
+    assert!(!help.contains("AWS_"));
+    assert!(!help.contains("SQS_"));
 }
 
 #[test]

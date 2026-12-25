@@ -112,10 +112,10 @@ async fn a_blank_credential_is_unresolved_as_missing() {
 }
 
 #[tokio::test]
-async fn an_unreadable_revocation_state_is_a_storage_failure() {
+async fn an_unreadable_revocation_state_leaves_the_credential_unchecked() {
     let tokens = FakeTokenRepository::new().rejecting("token", TokenRejection::Unavailable);
 
     let error = handler(tokens).handle(query("token")).await.unwrap_err();
 
-    assert!(matches!(error, IamError::Storage(_)));
+    assert!(matches!(error, IamError::CredentialUnchecked));
 }

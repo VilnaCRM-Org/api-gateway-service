@@ -9,7 +9,7 @@ use iam_application::Principal;
 use iam_domain::{AccessToken, AccessTokenParts, SessionId, SubjectId, TokenId, TokenIdentity};
 use shared_domain::Uuid;
 
-use super::{TYPE_CONNECTION_LIMIT, claim, refused};
+use super::{TYPE_CONNECTION_LIMIT, address, claim, refused};
 use crate::bootstrap::gateway::edge::{Edge, EdgeLimits, SubjectClaims};
 use crate::bootstrap::gateway::pipeline::Refusal;
 
@@ -80,4 +80,27 @@ async fn the_refusal_is_429_with_a_problem_and_retry_after() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(text.contains(TYPE_CONNECTION_LIMIT));
+}
+
+#[test]
+fn a_client_address_over_its_requests_in_flight_is_refused_and_any_other_is_not() {
+    let edge = Edge::new(
+        EdgeLimits {
+            in_flight_per_ip: 1,
+            ..EdgeLimits::default()
+        },
+        false,
+        None,
+    );
+    let client = std::net::IpAddr::from([203, 0, 113, 7]);
+    let admitted = edge.request_claims(client);
+    let refused = edge.request_claims(client);
+
+    assert_eq!(address(&parts(Some(admitted))), Ok(()));
+    assert_eq!(
+        address(&parts(Some(refused))),
+        Err(Refusal::ConnectionLimit)
+    );
+    assert_eq!(address(&parts(Some(edge.claims()))), Ok(()));
+    assert_eq!(address(&parts(None)), Ok(()));
 }

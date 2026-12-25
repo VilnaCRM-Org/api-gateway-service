@@ -54,7 +54,7 @@ curl http://localhost:8081/ping
 curl -i http://localhost:8081/api/health
 ```
 
-`/ping` answers `pong` (liveness). `/api/health` answers 204 when the database, the cache and the message broker respond, and a 500 problem document that lists every failing dependency otherwise.
+`/ping` answers `pong` (liveness). `/api/health` answers 204 when the database, the cache, Kafka and the access log store respond, and a 500 problem document that lists every failing dependency otherwise.
 
 | URL | Content |
 | --- | --- |
@@ -68,7 +68,7 @@ The file [`requests.http`](requests.http) holds one ready-made request for every
 
 ## Native mode
 
-By default every target runs its tools directly on the host. The backing services (PostgreSQL and LocalStack) run in Docker; targets that need them start them through `ensure-deps` and `ensure-database` and never stop a service that already runs. To work without the containerised service:
+By default every target runs its tools directly on the host. The backing services (PostgreSQL, Kafka, Valkey and Loki) run in Docker; targets that need the database start it through `ensure-deps` and `ensure-database` and never stop a service that already runs. The integration tests need the others too: start them once with `make start-deps DEPS="database kafka kafka-topics valkey loki"`. To work without the containerised service:
 
 ```bash
 make start-deps
@@ -114,5 +114,6 @@ Two things carry the name.
 ## Next steps
 
 - Run every quality gate with `make ci`. The ordered list of gates is in the verification section of [`AGENTS.md`](../AGENTS.md#verification).
+- Run the gateway from its chart in a local cluster: [`local-kubernetes.md`](local-kubernetes.md).
 - Create your own service from the template: [`new-service.md`](new-service.md).
 - Look up a variable or a target: [`environment.md`](environment.md), [`make-targets.md`](make-targets.md).

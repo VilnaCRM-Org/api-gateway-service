@@ -4,6 +4,9 @@
 //! serve loop hands each connection an `Arc<SubjectClaims>` as a request extension, and the first
 //! request that proves a subject claims one of the subject's slots for the connection. A subject
 //! that already holds the most connections it may is refused with 429 `connection_limit_exceeded`.
+//!
+//! Behind the edge proxy the claims are those of one request, so the same step counts the requests
+//! in flight of a subject, and [`address`] refuses those of a client address over its limit.
 //! A request without the extension (the mesh listener in process, a unit test) is never limited.
 
 use std::sync::Arc;
@@ -33,12 +36,26 @@ pub(super) fn claim(parts: &Parts, principal: &Principal) -> Result<(), Refusal>
     }
 }
 
+/// Refuses the request of a client address behind the edge proxy that has too many requests in
+/// flight.
+pub(super) fn address(parts: &Parts) -> Result<(), Refusal> {
+    let refused = parts
+        .extensions
+        .get::<Arc<SubjectClaims>>()
+        .is_some_and(|claims| claims.address_refused());
+    if refused {
+        Err(Refusal::ConnectionLimit)
+    } else {
+        Ok(())
+    }
+}
+
 /// The 429 problem `connection_limit_exceeded` with `Retry-After: 1`.
 pub(super) fn refused() -> Response {
     let problem = Problem {
         r#type: TYPE_CONNECTION_LIMIT,
         ..Problem::new(StatusCode::TOO_MANY_REQUESTS)
-            .with_detail("The subject holds the most connections it may.")
+            .with_detail("The caller holds the most connections or open requests it may.")
     };
     let mut response = problem.into_response();
     response

@@ -137,34 +137,274 @@ async fn a_service_principal_becomes_the_administrator_with_admin_service(pool: 
     );
 }
 
+/// What a run may change: the assignments, the roles, the audit records, the outbox and the policy
+/// version.
+async fn state(pool: &PgPool) -> [i64; 5] {
+    [
+        number(pool, "SELECT count(*) FROM iam_user_roles").await,
+        number(pool, "SELECT count(*) FROM iam_roles").await,
+        number(pool, "SELECT count(*) FROM iam_security_audit_events").await,
+        number(pool, "SELECT count(*) FROM iam_outbox").await,
+        number(pool, "SELECT version FROM iam_policy_epoch").await,
+    ]
+}
+
+/// The keys of the role in key order.
+async fn keys_of(pool: &PgPool, role: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT p.permission_key FROM iam_role_permissions p JOIN iam_roles r ON r.id = p.role_id \
+         WHERE r.name = $1 AND r.kind = 'system' ORDER BY p.permission_key COLLATE \"C\"",
+    )
+    .bind(role)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
-async fn a_second_run_exits_1_and_changes_nothing(pool: PgPool) {
-    let first = bootstrap(&pool, &["--admin-user", USER]).await;
-    let before = (
-        number(&pool, "SELECT count(*) FROM iam_user_roles").await,
-        number(&pool, "SELECT count(*) FROM iam_roles").await,
-        number(&pool, "SELECT count(*) FROM iam_security_audit_events").await,
-        number(&pool, "SELECT count(*) FROM iam_outbox").await,
-        number(&pool, "SELECT version FROM iam_policy_epoch").await,
+async fn a_repeat_with_the_same_arguments_exits_0_and_changes_nothing(pool: PgPool) {
+    let arguments = [
+        "--admin-user",
+        USER,
+        "--iam-host",
+        IAM_HOST,
+        "--principal",
+        "users=system:serviceaccount:users:route-register",
+        "--principal",
+        "drill=system:serviceaccount:iam:policy-drill",
+        "--role",
+        "drill=policy-drill",
+    ];
+    let first = bootstrap(&pool, &arguments).await;
+    let before = state(&pool).await;
+
+    let second = bootstrap(&pool, &arguments).await;
+
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(
+        stdout(&first),
+        format!(
+            "bootstrapped user:{USER}\n\
+             bootstrapped service:users as route-registrar\n\
+             bootstrapped service:drill as policy-drill\n\
+             seeded the IAM upstream and routes of {IAM_HOST}\n"
+        )
     );
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert_eq!(
+        stdout(&second),
+        format!(
+            "already bootstrapped user:{USER}\n\
+             already bootstrapped service:users as route-registrar\n\
+             already bootstrapped service:drill as policy-drill\n\
+             seeded the IAM upstream and routes of {IAM_HOST}\n"
+        )
+    );
+    assert_eq!(state(&pool).await, before);
+    assert_eq!(
+        keys_of(&pool, "route-registrar-users").await,
+        [
+            "iam:route:users",
+            "rest:iam:GET /api/rate-policies",
+            "rest:iam:GET /api/route-configurations/{}",
+            "rest:iam:GET /api/upstreams",
+            "rest:iam:GET /api/upstreams/{}",
+            "rest:iam:PATCH /api/upstreams/{}",
+            "rest:iam:POST /api/upstreams",
+            "rest:iam:PUT /api/route-configurations/{}",
+        ]
+    );
+    assert_eq!(
+        keys_of(&pool, "policy-drill").await,
+        [
+            "iam:policy:resync",
+            "rest:iam:GET /api/bulk-operations/{}",
+            "rest:iam:GET /api/policy-status",
+        ]
+    );
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn an_administrator_whose_assignment_expired_is_bootstrapped_again(pool: PgPool) {
+    let first = bootstrap(&pool, &["--admin-user", USER]).await;
+    sqlx::query("UPDATE iam_user_roles SET expires_at = now() - interval '1 hour'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let second = bootstrap(&pool, &["--admin-user", USER]).await;
+
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    let ends: Vec<bool> = sqlx::query_scalar("SELECT expires_at IS NOT NULL FROM iam_user_roles")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ends, [false]);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_repeat_makes_an_expired_assignment_of_a_principal_permanent_again(pool: PgPool) {
+    let arguments = [
+        "--admin-user",
+        USER,
+        "--principal",
+        "drill=system:serviceaccount:iam:policy-drill",
+        "--role",
+        "drill=policy-drill",
+    ];
+    let first = bootstrap(&pool, &arguments).await;
+    sqlx::query(
+        "UPDATE iam_user_roles SET expires_at = now() - interval '1 hour' \
+         WHERE subject_kind = 'service'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let second = bootstrap(&pool, &arguments).await;
+
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    let ends: Vec<bool> = sqlx::query_scalar(
+        "SELECT expires_at IS NOT NULL FROM iam_user_roles WHERE subject_kind = 'service'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ends, [false]);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn an_unknown_role_exits_1_and_changes_nothing(pool: PgPool) {
+    let output = bootstrap(
+        &pool,
+        &[
+            "--admin-user",
+            USER,
+            "--principal",
+            "users=system:serviceaccount:users:route-register",
+            "--role",
+            "users=iam-platform-admin",
+        ],
+    )
+    .await;
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(state(&pool).await, [0, 0, 0, 0, 0]);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_custom_role_with_the_name_of_a_seeded_one_stops_the_run_and_names_the_principal(
+    pool: PgPool,
+) {
+    sqlx::query(
+        "INSERT INTO iam_roles (id, name, kind, grant_count, version, created_at, updated_at) \
+         VALUES (gen_random_uuid(), 'policy-drill', 'custom', 0, 1, now(), now())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let output = bootstrap(
+        &pool,
+        &[
+            "--admin-user",
+            USER,
+            "--principal",
+            "drill=system:serviceaccount:iam:policy-drill",
+            "--role",
+            "drill=policy-drill",
+        ],
+    )
+    .await;
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("the service principal drill could not be seeded"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// The pod of the bootstrap Job mounts no service account token.
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_listed_principal_is_seeded_in_a_pod_without_a_service_account_token(pool: PgPool) {
+    let url = database_url(&pool).await;
+    let owned = variables(&url);
+    let mut variables = pairs(&owned);
+    let principal = "users=system:serviceaccount:users:route-registrar";
+    variables.push(("SERVICE_ACCOUNT_AUDIENCE", "iam-control"));
+    variables.push(("SERVICE_ACCOUNT_ALLOWLIST", principal));
+
+    let output = Scratch::new().run(
+        &[
+            "iam-bootstrap",
+            "--admin-user",
+            USER,
+            "--principal",
+            principal,
+        ],
+        &variables,
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let seeded = number(
+        &pool,
+        "SELECT count(*) FROM iam_user_roles WHERE subject_kind = 'service'",
+    )
+    .await;
+    assert_eq!(seeded, 1);
+}
+
+/// A principal that the allow-list of the service lacks is refused before any connection.
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_principal_outside_the_allow_list_exits_2_and_changes_nothing(pool: PgPool) {
+    let url = database_url(&pool).await;
+    let owned = variables(&url);
+    let mut variables = pairs(&owned);
+    variables.push(("SERVICE_ACCOUNT_AUDIENCE", "iam-control"));
+    variables.push((
+        "SERVICE_ACCOUNT_ALLOWLIST",
+        "drill=system:serviceaccount:iam:policy-drill",
+    ));
+    let output = Scratch::new().run(
+        &[
+            "iam-bootstrap",
+            "--admin-user",
+            USER,
+            "--principal",
+            "users=system:serviceaccount:users:route-register",
+        ],
+        &variables,
+    );
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).starts_with("--principal: SERVICE_ACCOUNT_ALLOWLIST does not hold users="),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(state(&pool).await, [0, 0, 0, 0, 0]);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_second_run_for_another_administrator_exits_1_and_changes_nothing(pool: PgPool) {
+    let first = bootstrap(&pool, &["--admin-user", USER]).await;
+    let before = state(&pool).await;
 
     let second = bootstrap(&pool, &["--admin-user", OTHER_USER]).await;
 
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert_eq!(second.status.code(), Some(1), "{}", stderr(&second));
     assert!(
-        stderr(&second).starts_with("error: an active assignment of iam-platform-admin exists"),
+        stderr(&second).starts_with(
+            "error: another subject holds a permanent assignment of iam-platform-admin, or the role or its assignment changed during the run; in the second case run the command again"
+        ),
         "{}",
         stderr(&second)
     );
-    let after = (
-        number(&pool, "SELECT count(*) FROM iam_user_roles").await,
-        number(&pool, "SELECT count(*) FROM iam_roles").await,
-        number(&pool, "SELECT count(*) FROM iam_security_audit_events").await,
-        number(&pool, "SELECT count(*) FROM iam_outbox").await,
-        number(&pool, "SELECT version FROM iam_policy_epoch").await,
-    );
-    assert_eq!(after, before);
+    assert_eq!(state(&pool).await, before);
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]

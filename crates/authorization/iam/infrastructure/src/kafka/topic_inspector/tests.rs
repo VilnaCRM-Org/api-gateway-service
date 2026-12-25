@@ -278,6 +278,33 @@ async fn relaxed_gates_pass_a_single_node_topic_and_warn_on_every_check() {
 }
 
 #[tokio::test]
+async fn single_broker_gates_read_the_acls_and_log_no_relaxed_warning() {
+    let (recorder, _guard) = LogRecorder::install();
+    let mut cluster = Cluster::compliant();
+    cluster.layout.replication_factor = 1;
+    cluster.settings.min_insync_replicas = Some("1".to_owned());
+    let passing = inspector(cluster.clone(), ConfigGates::SingleBroker);
+
+    let verdict = passing.inspect().await.unwrap();
+
+    assert!(verdict.passed(), "{}", verdict.describe());
+    assert_eq!(recorder.lines(), Vec::new());
+
+    cluster.writers.push("User:other".to_owned());
+    let failing = inspector(cluster, ConfigGates::SingleBroker);
+    let verdict = failing.inspect().await.unwrap();
+
+    assert_eq!(
+        verdict
+            .violations()
+            .iter()
+            .map(|violation| violation.setting.as_str())
+            .collect::<Vec<_>>(),
+        ["acl.write"]
+    );
+}
+
+#[tokio::test]
 async fn an_unreachable_cluster_is_unavailable_and_the_cause_is_logged() {
     let (recorder, _guard) = LogRecorder::install();
 

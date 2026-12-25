@@ -15,6 +15,7 @@ use tokio::sync::watch;
 use tower::ServiceExt as _;
 
 use super::*;
+use crate::bootstrap::gateway::edge::proxy;
 
 static SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
@@ -368,6 +369,90 @@ async fn a_look_at_the_files_that_did_not_finish_is_logged_and_keeps_the_pair() 
     let lines = recorder.lines();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].message, "gateway certificate reload task failed");
+    assert_eq!(lines[0].field("metric"), Some("tls_reload_failures_total"));
+}
+
+/// How many failures the lines of `recorder` count.
+fn failures(recorder: &LogRecorder) -> usize {
+    recorder
+        .lines()
+        .iter()
+        .filter(|line| line.field("metric") == Some("tls_reload_failures_total"))
+        .count()
+}
+
+/// Looks at the files once and applies what the look found.
+fn look(resolver: &ReloadableCertificate, files: &TlsFiles, current: Arc<PemPair>) -> Arc<PemPair> {
+    let checked = check(files, &current);
+    apply(resolver, current, checked)
+}
+
+#[test]
+fn a_pair_that_is_written_one_file_after_the_other_fails_once_and_is_then_taken() {
+    let directory = Directory::new();
+    let files = files_of(&self_signed(directory.path(), "live", "first"));
+    let next = files_of(&self_signed(directory.path(), "next", "second"));
+    let (key, loaded) = load_with_source(&files).unwrap();
+    let original = first_certificate(&key);
+    let resolver = ReloadableCertificate::new(key);
+    let (recorder, _guard) = LogRecorder::install();
+
+    std::fs::copy(&next.cert, &files.cert).unwrap();
+    let half = look(&resolver, &files, Arc::new(loaded));
+    let still_half = look(&resolver, &files, half);
+    assert_eq!(first_certificate(&resolver.current()), original);
+    assert_eq!(failures(&recorder), 1);
+
+    std::fs::copy(&next.key, &files.key).unwrap();
+    look(&resolver, &files, still_half);
+
+    let replacement = first_certificate(&load_certified_key(&next).unwrap());
+    assert_eq!(first_certificate(&resolver.current()), replacement);
+    assert_eq!(failures(&recorder), 1);
+}
+
+#[test]
+fn a_key_and_a_certificate_that_were_swapped_leave_the_pair_in_force() {
+    let directory = Directory::new();
+    let files = files_of(&self_signed(directory.path(), "live", "first"));
+    let next = files_of(&self_signed(directory.path(), "next", "second"));
+    let (key, loaded) = load_with_source(&files).unwrap();
+    let original = first_certificate(&key);
+    let resolver = ReloadableCertificate::new(key);
+    let (recorder, _guard) = LogRecorder::install();
+
+    std::fs::copy(&next.key, &files.cert).unwrap();
+    std::fs::copy(&next.cert, &files.key).unwrap();
+    look(&resolver, &files, Arc::new(loaded));
+
+    assert_eq!(first_certificate(&resolver.current()), original);
+    assert_eq!(failures(&recorder), 1);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_counted_once_until_it_can_be_read_again() {
+    let directory = Directory::new();
+    let files = files_of(&self_signed(directory.path(), "live", "first"));
+    let (key, loaded) = load_with_source(&files).unwrap();
+    let original = first_certificate(&key);
+    let resolver = ReloadableCertificate::new(key);
+    let (recorder, _guard) = LogRecorder::install();
+
+    let key = std::fs::read(&files.key).unwrap();
+    std::fs::remove_file(&files.key).unwrap();
+    let mut seen = Arc::new(loaded);
+    for _look in 0..3 {
+        seen = look(&resolver, &files, seen);
+    }
+    assert_eq!(first_certificate(&resolver.current()), original);
+    assert_eq!(failures(&recorder), 1);
+
+    std::fs::write(&files.key, key).unwrap();
+    look(&resolver, &files, seen);
+    assert_eq!(
+        recorder.lines().last().unwrap().message,
+        "gateway certificate reloaded"
+    );
 }
 
 /// An acceptor over a fresh self-signed pair; the directory holds the files.
@@ -648,7 +733,7 @@ async fn a_connection_without_a_proxy_header_is_closed_and_logged() {
     assert_eq!(lines.len(), 1);
     assert_eq!(
         lines[0].message,
-        "connection without a valid Proxy Protocol header closed"
+        "a client address named by a peer was refused"
     );
 }
 
@@ -681,7 +766,7 @@ async fn a_connection_without_a_proxy_header_never_reaches_the_tls_handshake() {
     assert_eq!(lines.len(), 1);
     assert_eq!(
         lines[0].message,
-        "connection without a valid Proxy Protocol header closed"
+        "a client address named by a peer was refused"
     );
     assert!(completed.try_recv().is_err());
 }

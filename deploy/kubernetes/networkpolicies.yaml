@@ -175,7 +175,7 @@ spec:
           port: 443
 ---
 # iam-control egress: DNS, PostgreSQL, Kafka, the Loki query frontend, gateway pods on 9090 (Sync-Fence) and
-# HTTPS for the Kubernetes API and the message broker.
+# HTTPS for the Kubernetes API.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

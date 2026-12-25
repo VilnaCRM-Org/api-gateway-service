@@ -84,7 +84,9 @@ mode = "comment"
 [[plugin]]
 name = "eslint"
 package_file = "tests/Load/package.json"
-package_filters = ["eslint", "prettier"]
+# tests/Load/eslint.config.js imports the package globals too: without it ESLint stops on every change
+# of a JavaScript file and the whole Qlty build ends with "Build errored".
+package_filters = ["eslint", "prettier", "globals"]
 
 [[plugin]]
 name = "gitleaks"

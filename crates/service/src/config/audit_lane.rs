@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use axum::http::Uri;
 
+use super::access_log_query::store_and_tenant;
 use super::{
     AccessLogSettings, AppEnv, Collector, GatewayArgs, Parsed, RateLimitSettings,
     access_log_settings, positive_duration, rate_limit_settings,
@@ -82,10 +83,7 @@ pub(super) fn audit_lane_settings(
     app_env: Option<AppEnv>,
 ) -> Option<AuditLaneSettings> {
     let push_url = push_url(collector, args.loki_push_url.as_deref(), app_env);
-    let tenant = collector.collect(
-        "LOKI_TENANT_ID",
-        tenant_id(args.service.access_log_query.loki_tenant_id.as_deref()),
-    );
+    let tenant = store_and_tenant(collector, &args.service.access_log_query);
     let flush = collector.collect(
         "ACCESS_LOG_AUDIT_FLUSH_INTERVAL",
         bounded_duration(
@@ -111,7 +109,7 @@ pub(super) fn audit_lane_settings(
     }
     Some(AuditLaneSettings {
         push_url: push_url?,
-        tenant_id: tenant?,
+        tenant_id: tenant?.1,
         flush_interval,
         max_pending,
     })

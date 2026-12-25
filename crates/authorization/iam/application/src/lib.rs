@@ -190,6 +190,9 @@ pub use command::run_maintenance::{RunMaintenanceCommand, RunMaintenanceCommandH
 pub use command::seed_iam_gateway::{
     SeedIamGatewayCommand, SeedIamGatewayCommandHandler, SeedMode,
 };
+pub use command::seed_service_principal::{
+    SeedServicePrincipalCommand, SeedServicePrincipalCommandHandler,
+};
 pub use command::set_global_token_cutoff::{
     SetGlobalTokenCutoffCommand, SetGlobalTokenCutoffCommandHandler,
 };

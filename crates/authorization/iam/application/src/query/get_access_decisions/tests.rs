@@ -355,10 +355,7 @@ async fn a_cursor_that_claims_more_returned_entries_than_a_page_is_refused_befor
 
     let error = handler_over(&store, &log).handle(forged).await.unwrap_err();
 
-    let IamError::Invalid(violations) = error else {
-        panic!("expected a violation");
-    };
-    assert_eq!(violations[0].property_path, "after");
+    assert!(matches!(error, IamError::InvalidCursor));
     assert_eq!(store.searches().len(), 0);
     assert_eq!(log.recorded().len(), 0);
 }
@@ -377,7 +374,7 @@ fn genuine_cursor() -> AccessLogCursor {
 #[case::not_a_cursor_at_all("garbage".to_owned())]
 #[case::empty(String::new())]
 #[tokio::test]
-async fn a_forged_cursor_is_refused_with_422_before_the_store_is_asked(#[case] forged: String) {
+async fn a_forged_cursor_is_refused_before_the_store_is_asked(#[case] forged: String) {
     let store = Arc::new(FakeAccessLogQuery::holding(entries(3)));
     let log = Arc::new(FakeSecurityAuditLog::new());
     let forged = GetAccessDecisionsQuery {
@@ -387,10 +384,7 @@ async fn a_forged_cursor_is_refused_with_422_before_the_store_is_asked(#[case] f
 
     let error = handler_over(&store, &log).handle(forged).await.unwrap_err();
 
-    let IamError::Invalid(violations) = error else {
-        panic!("expected a violation");
-    };
-    assert_eq!(violations[0].property_path, "after");
+    assert!(matches!(error, IamError::InvalidCursor));
     assert_eq!(store.searches().len(), 0);
     assert_eq!(log.recorded().len(), 0);
 }

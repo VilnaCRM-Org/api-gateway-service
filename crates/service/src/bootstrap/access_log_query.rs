@@ -9,29 +9,38 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::header::InvalidHeaderValue;
-use axum::http::{HeaderName, HeaderValue, Method, Request, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri};
 use http_body_util::{BodyExt as _, Empty, Limited};
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use iam_domain::{AccessLogQuery, AccessLogQueryError};
-use iam_infrastructure::{LokiAccessLogQuery, LokiQueryTransport, LokiResponse};
+use iam_infrastructure::{
+    LokiAccessLogQuery, LokiQueryTransport, LokiResponse, VictoriaLogsAccessLogQuery,
+};
 
 use super::gateway::access_log::LOKI_APP_LABEL;
-use crate::config::{AccessLogQuerySettings, AppEnv, env_label};
+use crate::config::{AccessLogQuerySettings, AccessLogStore, AppEnv, env_label};
 
-/// The header that names the tenant of a query.
+/// The header that names the tenant of a query of Loki.
 const TENANT_HEADER: HeaderName = HeaderName::from_static("x-scope-orgid");
+
+/// The headers that name the tenant of a query of `VictoriaLogs`, which reads [`TENANT_HEADER`] only
+/// from a push and answers a query without these two from the tenant `0:0`.
+const ACCOUNT_HEADERS: [HeaderName; 2] = [
+    HeaderName::from_static("accountid"),
+    HeaderName::from_static("projectid"),
+];
 
 /// The longest answer that is read: a page of 500 decisions with the entries that a cursor skips
 /// stays far below it.
 const MAX_ANSWER: usize = 32 * 1_024 * 1_024;
 
-/// Gets URLs from one Loki for one tenant.
+/// Gets URLs from one Loki or `VictoriaLogs` for one tenant.
 pub struct HyperLokiQueryTransport {
     client: Client<HttpConnector, Empty<Bytes>>,
-    tenant: HeaderValue,
+    tenant: HeaderMap,
     timeout: Duration,
 }
 
@@ -51,14 +60,38 @@ impl HyperLokiQueryTransport {
     ///
     /// [`InvalidHeaderValue`] when `tenant` cannot be a header value.
     pub fn new(tenant: &str, timeout: Duration) -> Result<Self, InvalidHeaderValue> {
+        let tenant = HeaderValue::from_str(tenant)?;
+        Ok(Self::with_headers([(TENANT_HEADER, tenant)], timeout))
+    }
+
+    /// A transport for the `VictoriaLogs` tenant `tenant`, an account number with an optional
+    /// project number such as `7:3`, whose calls take at most `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidHeaderValue`] when a part of `tenant` cannot be a header value.
+    pub fn for_account(tenant: &str, timeout: Duration) -> Result<Self, InvalidHeaderValue> {
+        let (account, project) = tenant.split_once(':').unwrap_or((tenant, "0"));
+        let [account_header, project_header] = ACCOUNT_HEADERS;
+        let headers = [
+            (account_header, HeaderValue::from_str(account)?),
+            (project_header, HeaderValue::from_str(project)?),
+        ];
+        Ok(Self::with_headers(headers, timeout))
+    }
+
+    fn with_headers<const N: usize>(
+        tenant: [(HeaderName, HeaderValue); N],
+        timeout: Duration,
+    ) -> Self {
         let mut connector = HttpConnector::new();
         connector.set_connect_timeout(Some(timeout));
         connector.set_nodelay(true);
-        Ok(Self {
+        Self {
             client: Client::builder(TokioExecutor::new()).build(connector),
-            tenant: HeaderValue::from_str(tenant)?,
+            tenant: HeaderMap::from_iter(tenant),
             timeout,
-        })
+        }
     }
 
     /// One GET of `url` and the read of its answer, without the time bound.
@@ -69,9 +102,7 @@ impl HyperLokiQueryTransport {
         let mut request = Request::new(Empty::<Bytes>::new());
         *request.method_mut() = Method::GET;
         *request.uri_mut() = uri;
-        request
-            .headers_mut()
-            .insert(TENANT_HEADER, self.tenant.clone());
+        *request.headers_mut() = self.tenant.clone();
         let response = self
             .client
             .request(request)
@@ -99,7 +130,7 @@ impl LokiQueryTransport for HyperLokiQueryTransport {
     }
 }
 
-/// The adapter that reads access decisions from the Loki of `settings`, for the entries that the
+/// The adapter that reads access decisions from the store of `settings`, for the entries that the
 /// gateways of `app_env` labelled.
 ///
 /// Nothing here touches the network; the first connection is made by the first query.
@@ -111,13 +142,30 @@ pub fn access_log_query(
     settings: &AccessLogQuerySettings,
     app_env: AppEnv,
 ) -> Result<Arc<dyn AccessLogQuery>, InvalidHeaderValue> {
-    let transport = HyperLokiQueryTransport::new(&settings.tenant_id, settings.timeout)?;
-    Ok(Arc::new(LokiAccessLogQuery::new(
-        Arc::new(transport),
-        &settings.query_url.to_string(),
-        LOKI_APP_LABEL,
-        env_label(app_env),
-    )))
+    let tenant = settings.tenant_id.as_str();
+    let transport = match settings.store {
+        AccessLogStore::Loki => HyperLokiQueryTransport::new(tenant, settings.timeout)?,
+        AccessLogStore::VictoriaLogs => {
+            HyperLokiQueryTransport::for_account(tenant, settings.timeout)?
+        }
+    };
+    let transport: Arc<dyn LokiQueryTransport> = Arc::new(transport);
+    let base = settings.query_url.to_string();
+    let env = env_label(app_env);
+    Ok(match settings.store {
+        AccessLogStore::Loki => Arc::new(LokiAccessLogQuery::new(
+            transport,
+            &base,
+            LOKI_APP_LABEL,
+            env,
+        )),
+        AccessLogStore::VictoriaLogs => Arc::new(VictoriaLogsAccessLogQuery::new(
+            transport,
+            &base,
+            LOKI_APP_LABEL,
+            env,
+        )),
+    })
 }
 
 #[cfg(test)]

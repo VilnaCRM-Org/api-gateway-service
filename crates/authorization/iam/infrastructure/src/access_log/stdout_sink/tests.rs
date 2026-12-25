@@ -83,6 +83,7 @@ fn record() -> AccessRecord {
         project_id: None,
         policy_version: Some(42),
         credential_digest_prefix: Some("0a1b2c3d".to_owned()),
+        client_address: None,
     }
 }
 
@@ -119,6 +120,17 @@ fn a_record_is_one_json_line_with_the_fields_of_the_access_record() {
     assert_eq!(json["project_id"], Value::Null);
     assert_eq!(json["policy_version"], 42);
     assert_eq!(json["credential_digest_prefix"], "0a1b2c3d");
+    assert!(json.get("client_address").is_none());
+}
+
+#[test]
+fn a_client_address_is_written_when_the_record_has_one() {
+    let mut named = record();
+    named.client_address = Some(std::net::IpAddr::from([203, 0, 113, 7]));
+
+    let line = render_entry(AccessLane::Audit, &AccessEntry::Record(Box::new(named)));
+
+    assert_eq!(parsed(&line)["client_address"], "203.0.113.7");
 }
 
 #[test]

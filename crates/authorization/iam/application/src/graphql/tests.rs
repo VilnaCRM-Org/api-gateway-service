@@ -84,6 +84,12 @@ fn the_roots_are_default_and_debug_like_every_root_the_schema_merges() {
     "VALIDATION_FAILED",
     "The idempotency key was already used for a different request."
 )]
+#[case::invalid_cursor(
+    IamError::InvalidCursor,
+    400,
+    "VALIDATION_FAILED",
+    "The cursor was not issued by this service."
+)]
 #[case::precondition_required(
     IamError::PreconditionRequired,
     428,

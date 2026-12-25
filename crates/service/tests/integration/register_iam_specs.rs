@@ -38,9 +38,7 @@ fn config(database_url: String) -> Config {
 
 /// A new instance on the database of `pool`: its own pool and its own lock connection.
 async fn instance(pool: &PgPool) -> Adapters {
-    Adapters::connect(&config(database_url(pool).await))
-        .await
-        .unwrap()
+    Adapters::connect(&config(database_url(pool).await)).unwrap()
 }
 
 /// The contract of a build that no longer has the operation at [`REMOVED_PATH`].

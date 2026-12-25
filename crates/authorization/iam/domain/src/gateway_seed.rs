@@ -76,14 +76,15 @@ const ROUTES: [SeededRoute; 4] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IamGatewaySeed {
     host: RouteHost,
+    namespace: String,
 }
 
 impl IamGatewaySeed {
     /// The name of the seeded upstream.
     pub const UPSTREAM_NAME: &'static str = "iam-control";
 
-    /// The Kubernetes namespace IAM itself runs in: the seeded upstream lives there, and the API
-    /// never lets an upstream target it, whatever the configuration says.
+    /// The Kubernetes namespace the seeded upstream lives in when no other one is configured. The
+    /// API never lets an upstream target it, whatever the configuration says.
     pub const NAMESPACE: &'static str = "iam";
 
     /// Whether `name` is the upstream name that the API reserves for the seeded system upstream:
@@ -93,10 +94,14 @@ impl IamGatewaySeed {
         name == Self::UPSTREAM_NAME
     }
 
-    /// The seed for the routes of `host`.
+    /// The seed for the routes of `host`, with IAM running in `namespace`
+    /// ([`Self::NAMESPACE`] when it is absent).
     #[must_use]
-    pub const fn new(host: RouteHost) -> Self {
-        Self { host }
+    pub fn new(host: RouteHost, namespace: Option<String>) -> Self {
+        Self {
+            host,
+            namespace: namespace.unwrap_or_else(|| Self::NAMESPACE.to_owned()),
+        }
     }
 
     /// The host of the seeded routes.
@@ -106,11 +111,11 @@ impl IamGatewaySeed {
     }
 
     /// The settings of the upstream `iam-control`: the Kubernetes Service `iam-control` of the
-    /// namespace `iam` on port 80 over HTTP/1.1, which receives the caller's credentials.
+    /// namespace IAM runs in, on port 80 over HTTP/1.1, which receives the caller's credentials.
     #[must_use]
-    pub fn upstream_draft() -> UpstreamSettingsDraft {
+    pub fn upstream_draft(&self) -> UpstreamSettingsDraft {
         UpstreamSettingsDraft {
-            namespace: Self::NAMESPACE.to_owned(),
+            namespace: self.namespace.clone(),
             service_name: Self::UPSTREAM_NAME.to_owned(),
             catalog_service: "iam".to_owned(),
             port: 80,

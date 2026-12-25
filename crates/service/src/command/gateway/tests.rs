@@ -135,7 +135,8 @@ async fn the_plain_public_server_answers_503_and_ends_on_the_stop_flag() {
     let router = listener::stale_router();
     let signals = ConnectionSignals::new(stopping, None);
     let config = tls_config(None, &mut tasks).unwrap();
-    let server = start_proxy(socket, config, router, signals).unwrap();
+    let edge = Edge::new(EdgeLimits::default(), false, None);
+    let server = start_edge_proxy(socket, config, router, signals, edge).unwrap();
     let answer = raw_get(address).await;
     stop.send_replace(true);
 
@@ -143,6 +144,22 @@ async fn the_plain_public_server_answers_503_and_ends_on_the_stop_flag() {
     assert!(answer.to_lowercase().contains("retry-after: 1"), "{answer}");
     assert!(server.await.unwrap().is_ok());
     assert!(tasks.is_empty());
+}
+
+#[test]
+fn the_mesh_edge_removes_the_client_address_header_and_believes_nobody() {
+    let mut config = config_on(loopback());
+    config.client_address = ClientAddressSettings {
+        header: Some("x-edge-client-ip".parse().unwrap()),
+        trusted: TrustedPeers::parse("127.0.0.0/8").unwrap(),
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-edge-client-ip", "203.0.113.9".parse().unwrap());
+
+    let client = mesh_edge(&config).rule_of(loopback()).take(&mut headers);
+
+    assert_eq!(client, loopback().ip());
+    assert!(headers.is_empty());
 }
 
 /// An access log step over a writer that is stopped at once: the tests below read no record.

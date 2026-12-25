@@ -242,7 +242,7 @@ fn production_pipeline(
 /// the gateway answers the docs paths itself and forwards nothing.
 pub(crate) async fn docs_reply(config: &Config, host: &str, path: &str) -> GatewayReply {
     let view = snapshot_of(&config.database.url).await;
-    let adapters = Adapters::connect(config).await.expect("production wiring");
+    let adapters = Adapters::connect(config).expect("production wiring");
     let catalog = Arc::new(DocsCatalog::new(vec![
         RouteHost::new(host).expect("a valid docs host"),
     ]));
@@ -289,8 +289,8 @@ impl StateGateway {
     /// the production `iam-control` of that database behind its seeded upstream.
     pub(crate) async fn start(config: &Config, host: &str) -> Self {
         let view = snapshot_of(&config.database.url).await;
-        let adapters = Adapters::connect(config).await.expect("production wiring");
-        let gateway_adapters = Adapters::connect(config).await.expect("production wiring");
+        let adapters = Adapters::connect(config).expect("production wiring");
+        let gateway_adapters = Adapters::connect(config).expect("production wiring");
         let app = iam_router(adapters, config).expect("assembled router");
         let address = serve(app).await;
         let directory = directory_of(address);

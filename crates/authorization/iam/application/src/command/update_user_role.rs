@@ -166,7 +166,7 @@ impl UpdateUserRoleCommandHandler {
 }
 
 /// The state of an assignment that its audit record keeps: the expiry and the version.
-fn summary_of(user_role: &UserRoleParts) -> String {
+pub(crate) fn summary_of(user_role: &UserRoleParts) -> String {
     let expiry = user_role.expires_at.map_or_else(
         || "none".to_owned(),
         |expiry| humantime::format_rfc3339_micros(expiry.at()).to_string(),

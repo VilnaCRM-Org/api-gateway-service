@@ -1,0 +1,163 @@
+suite: Hook Jobs
+templates:
+  - templates/all.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+tests:
+  - it: migrates before the sync, as the owner of the tables
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set:
+      migrate.enabled: true
+      bootstrap:
+        {
+          enabled: true,
+          adminUserId: 11111111-1111-4111-8111-111111111111,
+          iamHost: api.vilnacrm.com,
+        }
+    documentSelector:
+      path: '$[?(@.kind == "Job")].metadata.name'
+      value: iam-migrate
+    asserts:
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: PreSync }
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '0' }
+      - equal: { path: 'spec.template.spec.containers[0].args', value: [migrate] }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_URL
+            value: postgres://iam_owner:$(DATABASE_PASSWORD)@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
+            valueFrom: { secretKeyRef: { name: iam-migrate-database, key: password } }
+      - equal: { path: 'spec.template.spec.automountServiceAccountToken', value: false }
+      - equal: { path: 'spec.template.spec.priorityClassName', value: vilna-prod }
+      - equal: { path: 'spec.template.metadata.labels["vilna.io/egress-databases"]', value: 'true' }
+
+  - it: bootstraps after the migration, as the runtime login and with the listed principals
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set:
+      serviceAccounts:
+        enabled: true
+        audience: api-gateway
+        principals:
+          - { name: users, namespace: user-service, serviceAccount: routes, role: route-registrar }
+          - { name: drill, namespace: api-gateway-test, serviceAccount: drill, role: policy-drill }
+      migrate.enabled: true
+      bootstrap:
+        {
+          enabled: true,
+          adminUserId: 11111111-1111-4111-8111-111111111111,
+          iamHost: api.vilnacrm.com,
+        }
+    documentSelector:
+      path: '$[?(@.kind == "Job")].metadata.name'
+      value: iam-bootstrap
+    asserts:
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: PreSync }
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '1' }
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - iam-bootstrap
+            - --admin-user
+            - 11111111-1111-4111-8111-111111111111
+            - --iam-host
+            - api.vilnacrm.com
+            - --principal
+            - users=system:serviceaccount:user-service:routes
+            - --role
+            - users=route-registrar
+            - --principal
+            - drill=system:serviceaccount:api-gateway-test:drill
+            - --role
+            - drill=policy-drill
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_URL
+            value: postgres://iam_runtime:$(DATABASE_PASSWORD)@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: IAM_NAMESPACE, value: api-gateway }
+
+  - it: runs iam-migrate locked down
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set:
+      migrate.enabled: true
+      bootstrap:
+        {
+          enabled: true,
+          adminUserId: 11111111-1111-4111-8111-111111111111,
+          iamHost: api.vilnacrm.com,
+        }
+    documentSelector:
+      path: '$[?(@.kind == "Job")].metadata.name'
+      value: iam-migrate
+    asserts:
+      - lengthEqual: { path: spec.template.spec.containers, count: 1 }
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: { drop: [ALL] }
+      - equal:
+          path: spec.template.spec.securityContext
+          value: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].image',
+            value: ghcr.io/vilnacrm-org/api-gateway-service@sha256:abababababababababababababababababababababababababababababababab,
+          }
+
+  - it: runs iam-bootstrap locked down
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set:
+      migrate.enabled: true
+      bootstrap:
+        {
+          enabled: true,
+          adminUserId: 11111111-1111-4111-8111-111111111111,
+          iamHost: api.vilnacrm.com,
+        }
+    documentSelector:
+      path: '$[?(@.kind == "Job")].metadata.name'
+      value: iam-bootstrap
+    asserts:
+      - lengthEqual: { path: spec.template.spec.containers, count: 1 }
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: { drop: [ALL] }
+      - equal:
+          path: spec.template.spec.securityContext
+          value: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      - equal:
+          {
+            path: 'spec.template.spec.containers[0].image',
+            value: ghcr.io/vilnacrm-org/api-gateway-service@sha256:abababababababababababababababababababababababababababababababab,
+          }
+
+  - it: adds two Jobs, and only when they are switched on
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set:
+      migrate.enabled: true
+      bootstrap:
+        {
+          enabled: true,
+          adminUserId: 11111111-1111-4111-8111-111111111111,
+          iamHost: api.vilnacrm.com,
+        }
+    asserts:
+      - hasDocuments: { count: 23 }

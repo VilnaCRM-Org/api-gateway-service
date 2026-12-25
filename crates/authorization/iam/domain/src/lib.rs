@@ -136,6 +136,7 @@ pub use openapi_spec::event::{OpenApiSpecLoaded, OpenApiSpecRetired};
 pub use openapi_spec::statement::OpenApiSpecStatement;
 pub use openapi_spec::{OpenApiSpec, OpenApiSpecContent, OpenApiSpecParts};
 pub use policy::anonymous_route_guard::{AnonymousRouteGuard, AnonymousRouteRefused};
+pub use policy::automation_role::{AutomationRole, UnscopedPrincipal};
 pub use policy::caller_token_rule::CallerTokenRule;
 pub use policy::catalogue_activation::{
     CatalogueActivation, FlagChange, GrantRecord, KeyRename, OrphanedGrant,
@@ -167,6 +168,9 @@ pub use policy::route_revocation_rule::{RouteChangeClass, RouteRevocationRule};
 pub use policy::route_scope_guard::{RouteScopeGuard, RouteScopeRefused};
 pub use policy::route_set_diff::{ChangedRoute, RouteSetDiff};
 pub use policy::route_set_version::RouteSetVersion;
+pub use policy::service_account_trust::{
+    InvalidServiceAccount, ServiceAccountBinding, ServiceAccountTrust,
+};
 pub use policy::service_catalog::ServiceCatalog;
 pub use policy::spec_diff::{FlagDowngrade, RemovedGrant, RoleGrants, SpecDiff, WildcardGain};
 pub use policy::spec_scope_guard::{SpecScopeDenied, SpecScopeGuard};
@@ -234,6 +238,7 @@ pub use port::role_repository::{RoleGrant, RolePageQuery, RoleRepository};
 pub use port::route_repository::{RoutePageQuery, RouteRepository};
 pub use port::route_table_compiler::{RouteMatcher, RouteTableCompiler};
 pub use port::security_audit_log::SecurityAuditLog;
+pub use port::service_account_review::{ReviewedServiceAccount, ServiceAccountReview};
 pub use port::singleton_leadership::{
     LeaderBatch, Leadership, SingletonLeadership, SingletonTask, TOPIC_AHEAD_STATE, TopicAheadState,
 };

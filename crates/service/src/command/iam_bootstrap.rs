@@ -5,16 +5,22 @@
 //! subject named by `--admin-user <uuid>` or `--admin-service <service-name>`. With
 //! `--iam-host <host>` it also seeds the upstream `iam-control` and the routes of IAM's management
 //! API on that host; `--repair-routes --iam-host <host>` restores that seed and creates no
-//! administrator.
+//! administrator. Each `--principal <name>=system:serviceaccount:<namespace>:<account>` seeds a
+//! service principal with the role `route-registrar`, or with the one that `--role <name>=<role>`
+//! names (Story 16.7). A repeat with the same arguments changes nothing and succeeds.
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use iam_application::IamError;
-use iam_domain::{RouteHost, SubjectKind, SubjectRef};
+use iam_domain::{
+    AutomationRole, RouteHost, ServiceAccountBinding, ServiceAccountTrust, ServiceName,
+    SubjectKind, SubjectRef,
+};
 
 use crate::bootstrap::{
-    Adapters, AdministratorError, bootstrap_with_routes, repair_gateway_routes,
+    Adapters, AdministratorError, Bootstrapped, PrincipalSeed, bootstrap_with_routes,
+    repair_gateway_routes, seed_principals,
 };
 use crate::cli::IamBootstrapArgs;
 use crate::command::{self, REJECTED};
@@ -22,13 +28,15 @@ use crate::config::Config;
 
 /// Runs `iam-bootstrap`: creates the first administrator or repairs the seeded IAM routes.
 ///
-/// It prints `bootstrapped <subject>`, followed by a line that says whether the IAM routes were
+/// It prints `bootstrapped <subject>`, or `already bootstrapped <subject>` when a run before it did
+/// the same, one such line for each principal, and a line that says whether the IAM routes were
 /// seeded; with `--repair-routes` it restores the seeded upstream and routes and prints
 /// `repaired the IAM upstream and routes of <host>`.
 ///
-/// Returns 0 on success, 1 when an active administrator assignment exists already or the database
-/// or a migration is not ready (the error is printed as `error: <message>`), and 2 for an invalid
-/// subject or host option, a `--repair-routes` without `--iam-host` or with a subject option, an
+/// Returns 0 on success, 1 when only other subjects are permanent administrators, `--role` names an unknown
+/// role or the database or a migration is not ready (the error is printed as `error: <message>`),
+/// and 2 for an invalid subject, principal or host option, a principal that
+/// `SERVICE_ACCOUNT_ALLOWLIST` maps to another account, a `--repair-routes` without `--iam-host` or with a subject option, an
 /// invalid configuration, reported as one line per problem, or a seed that finds an upstream
 /// `iam-control` or a route of the seeded host that is not a system entry (the message names the
 /// entries; `--repair-routes` replaces them).
@@ -46,10 +54,7 @@ fn execute(
 ) -> io::Result<ExitCode> {
     let plan = match plan_of(&args) {
         Ok(plan) => plan,
-        Err(message) => {
-            writeln!(stderr, "{message}")?;
-            return Ok(ExitCode::from(REJECTED));
-        }
+        Err(refusal) => return refusal.report(stderr),
     };
     let config = match Config::from_args(args.service) {
         Ok(config) => config,
@@ -60,9 +65,17 @@ fn execute(
             return Ok(ExitCode::from(REJECTED));
         }
     };
+    if let Err(refusal) = listed(&plan, config.service_accounts.as_ref()) {
+        return refusal.report(stderr);
+    }
+    // The command reviews no token, and its Job mounts none of its own to ask the cluster with.
+    let config = Config {
+        service_accounts: None,
+        ..config
+    };
     match carry_out(&config, plan.clone()) {
-        Ok(()) => {
-            report(&plan, stdout)?;
+        Ok(outcomes) => {
+            report(&plan, &outcomes, stdout)?;
             Ok(ExitCode::SUCCESS)
         }
         Err(failure) => Ok(failure_status(&failure, stderr)),
@@ -96,27 +109,79 @@ enum Plan {
     Create {
         subject: SubjectRef,
         iam_host: Option<RouteHost>,
+        principals: Vec<Principal>,
     },
     /// Restores the seeded upstream and routes of the host.
     Repair { iam_host: RouteHost },
 }
 
-/// Prints what the successful `plan` did.
-fn report(plan: &Plan, stdout: &mut dyn Write) -> io::Result<()> {
+/// A declared principal: the account that acts as it and its role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Principal {
+    binding: ServiceAccountBinding,
+    role: AutomationRole,
+}
+
+/// Why the options name no plan.
+#[derive(Debug, PartialEq, Eq)]
+enum PlanRefusal {
+    /// An option is missing, malformed or contradicts another one; exit status 2.
+    Options(String),
+    /// `--role` names a role outside the closed set; exit status 1.
+    UnknownRole(String),
+}
+
+impl PlanRefusal {
+    /// Prints the refusal and returns its exit status.
+    fn report(&self, stderr: &mut dyn Write) -> io::Result<ExitCode> {
+        match self {
+            Self::Options(message) => {
+                writeln!(stderr, "{message}")?;
+                Ok(ExitCode::from(REJECTED))
+            }
+            Self::UnknownRole(role) => writeln!(
+                stderr,
+                "error: --role: \"{}\" is not one of route-registrar, policy-drill",
+                role.escape_debug()
+            )
+            .map(|()| ExitCode::FAILURE),
+        }
+    }
+}
+
+impl From<String> for PlanRefusal {
+    fn from(message: String) -> Self {
+        Self::Options(message)
+    }
+}
+
+/// Prints what the successful `plan` did: `outcomes` are those of the administrator and of the
+/// principals, in their order.
+fn report(plan: &Plan, outcomes: &[Bootstrapped], stdout: &mut dyn Write) -> io::Result<()> {
     match plan {
         Plan::Create {
             subject,
-            iam_host: Some(host),
+            iam_host,
+            principals,
         } => {
-            writeln!(stdout, "bootstrapped {subject}")?;
-            writeln!(stdout, "seeded the IAM upstream and routes of {host}")
-        }
-        Plan::Create {
-            subject,
-            iam_host: None,
-        } => {
-            writeln!(stdout, "bootstrapped {subject}")?;
-            writeln!(stdout, "no IAM routes seeded: --iam-host is absent")
+            let names = std::iter::once(subject.to_string()).chain(principals.iter().map(|seed| {
+                format!(
+                    "service:{} as {}",
+                    seed.binding.principal(),
+                    seed.role.name()
+                )
+            }));
+            for (name, outcome) in names.zip(outcomes) {
+                let done = match outcome {
+                    Bootstrapped::Now => "bootstrapped",
+                    Bootstrapped::Before => "already bootstrapped",
+                };
+                writeln!(stdout, "{done} {name}")?;
+            }
+            match iam_host {
+                Some(host) => writeln!(stdout, "seeded the IAM upstream and routes of {host}"),
+                None => writeln!(stdout, "no IAM routes seeded: --iam-host is absent"),
+            }
         }
         Plan::Repair { iam_host } => {
             writeln!(stdout, "repaired the IAM upstream and routes of {iam_host}")
@@ -129,22 +194,106 @@ fn report(plan: &Plan, stdout: &mut dyn Write) -> io::Result<()> {
 /// # Errors
 ///
 /// The message to print when the subject options are wrong (see [`subject_of`]), the host is no
-/// host name, `--repair-routes` lacks `--iam-host` or comes with a subject option.
-fn plan_of(args: &IamBootstrapArgs) -> Result<Plan, String> {
+/// host name, a principal or its role is unusable (see [`principals_of`]), `--repair-routes` lacks
+/// `--iam-host` or comes with a subject or principal option.
+fn plan_of(args: &IamBootstrapArgs) -> Result<Plan, PlanRefusal> {
     let (user, service) = (args.admin_user.as_deref(), args.admin_service.as_deref());
     if args.repair_routes {
         if user.is_some() || service.is_some() {
-            return Err(
-                "--repair-routes cannot be used with --admin-user or --admin-service".to_owned(),
-            );
+            let message = "--repair-routes cannot be used with --admin-user or --admin-service";
+            return Err(message.to_owned().into());
+        }
+        if !args.principals.is_empty() || !args.roles.is_empty() {
+            let message = "--repair-routes cannot be used with --principal or --role";
+            return Err(message.to_owned().into());
         }
         return host_of(args.iam_host.as_deref())?
             .map(|iam_host| Plan::Repair { iam_host })
-            .ok_or_else(|| "--repair-routes requires --iam-host".to_owned());
+            .ok_or_else(|| "--repair-routes requires --iam-host".to_owned().into());
     }
     let subject = subject_of(user, service)?;
     let iam_host = host_of(args.iam_host.as_deref())?;
-    Ok(Plan::Create { subject, iam_host })
+    let principals = principals_of(&args.principals, &args.roles)?;
+    Ok(Plan::Create {
+        subject,
+        iam_host,
+        principals,
+    })
+}
+
+/// The principals that `--principal` declares, each with the role of its `--role` or the role
+/// `route-registrar`.
+///
+/// # Errors
+///
+/// [`PlanRefusal::UnknownRole`] for a role outside the closed set; [`PlanRefusal::Options`] for a
+/// malformed option, a principal, an account or a role option that is named twice, a role of a
+/// principal that is not declared, and a principal that cannot hold its role.
+fn principals_of(principals: &[String], roles: &[String]) -> Result<Vec<Principal>, PlanRefusal> {
+    let mut chosen: Vec<(ServiceName, AutomationRole)> = Vec::new();
+    for option in roles {
+        let (name, role) = role_of(option)?;
+        if chosen.iter().any(|(known, _role)| *known == name) {
+            return Err(format!("--role: {name} is named twice").into());
+        }
+        chosen.push((name, role));
+    }
+    let bindings = principals
+        .iter()
+        .map(|option| ServiceAccountBinding::parse(option))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("--principal: {error}"))?;
+    ServiceAccountTrust::new(String::new(), bindings.clone())
+        .map_err(|error| format!("--principal: {error}"))?;
+    if let Some((name, _role)) = chosen
+        .iter()
+        .find(|(name, _role)| !bindings.iter().any(|binding| binding.principal() == name))
+    {
+        return Err(format!("--role: {name} is no --principal").into());
+    }
+    bindings
+        .into_iter()
+        .map(|binding| {
+            let role = chosen
+                .iter()
+                .find(|(name, _role)| name == binding.principal())
+                .map_or(AutomationRole::RouteRegistrar, |(_name, role)| *role);
+            role.grants(binding.principal())
+                .map_err(|error| format!("--principal: {error}"))?;
+            Ok(Principal { binding, role })
+        })
+        .collect()
+}
+
+/// The principal and the role of a `--role <name>=<role>`.
+fn role_of(option: &str) -> Result<(ServiceName, AutomationRole), PlanRefusal> {
+    let (name, role) = option
+        .split_once('=')
+        .ok_or_else(|| format!("--role: {option:?} is not of the form <name>=<role>"))?;
+    let name = ServiceName::new(name)
+        .map_err(|_error| format!("--role: {name:?} is not a service name"))?;
+    let role =
+        AutomationRole::parse(role).ok_or_else(|| PlanRefusal::UnknownRole(role.to_owned()))?;
+    Ok((name, role))
+}
+
+/// Refuses a declared principal that the allow-list of the service, when there is one, does not
+/// map to the same account, because its tokens would not be accepted as that principal.
+fn listed(plan: &Plan, trust: Option<&ServiceAccountTrust>) -> Result<(), PlanRefusal> {
+    let (Plan::Create { principals, .. }, Some(trust)) = (plan, trust) else {
+        return Ok(());
+    };
+    let unlisted = principals
+        .iter()
+        .find(|seed| trust.principal_of(seed.binding.username()) != Some(seed.binding.principal()));
+    unlisted.map_or(Ok(()), |seed| {
+        Err(format!(
+            "--principal: SERVICE_ACCOUNT_ALLOWLIST does not hold {}={}",
+            seed.binding.principal(),
+            seed.binding.username()
+        )
+        .into())
+    })
 }
 
 /// The host that `--iam-host` names, when it is given.
@@ -172,23 +321,37 @@ enum CreateError {
     Administrator(#[from] AdministratorError),
 }
 
-/// Runs the plan on a runtime of its own.
-fn carry_out(config: &Config, plan: Plan) -> Result<(), CreateError> {
+/// Runs the plan on a runtime of its own and returns the outcomes that [`report`] prints.
+fn carry_out(config: &Config, plan: Plan) -> Result<Vec<Bootstrapped>, CreateError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(CreateError::Runtime)?;
     runtime.block_on(async {
-        let adapters = Adapters::connect(config)
-            .await
-            .map_err(CreateError::Wiring)?;
-        let outcome = match plan {
-            Plan::Create { subject, iam_host } => {
-                bootstrap_with_routes(&adapters, subject, iam_host).await
+        let adapters = Adapters::connect(config).map_err(CreateError::Wiring)?;
+        match plan {
+            Plan::Create {
+                subject,
+                iam_host,
+                principals,
+            } => {
+                let seeds: Vec<PrincipalSeed> = principals
+                    .iter()
+                    .map(|seed| PrincipalSeed {
+                        principal: seed.binding.principal().clone(),
+                        role: seed.role,
+                    })
+                    .collect();
+                let administrator = bootstrap_with_routes(&adapters, subject, iam_host).await?;
+                let mut outcomes = vec![administrator];
+                outcomes.extend(seed_principals(&adapters, &seeds).await?);
+                Ok(outcomes)
             }
-            Plan::Repair { iam_host } => repair_gateway_routes(&adapters, iam_host).await,
-        };
-        outcome.map_err(CreateError::from)
+            Plan::Repair { iam_host } => {
+                repair_gateway_routes(&adapters, iam_host).await?;
+                Ok(Vec::new())
+            }
+        }
     })
 }
 

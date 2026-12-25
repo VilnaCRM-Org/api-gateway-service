@@ -59,7 +59,7 @@ CMD ["watchexec", "--restart", "--stop-signal", "SIGTERM", "--watch", "crates", 
 
 # The binary links only glibc and libgcc_s (TLS is rustls), so the image carries no OpenSSL: base-nossl plus the
 # builder's libgcc_s, which is all that `cc` adds that the binary uses.
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5 AS prod
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b AS prod
 LABEL org.opencontainers.image.licenses="CC0-1.0"
 COPY --from=builder /out/service /app/service
 COPY --from=builder /out/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
@@ -74,8 +74,9 @@ ENV APP_ENV=prod \
     MIMALLOC_ARENA_EAGER_COMMIT=0 \
     MIMALLOC_PURGE_DELAY=0
 USER 65532:65532
-# 8081: `service serve` (iam-control); 8443, 9090 and 9092: the public, internal and probe listeners of `service gateway`.
-EXPOSE 8081 8443 9090 9092
+# 8081: `service serve` (iam-control); 8443 (8080 for plain HTTP behind the platform edge), 9090 and 9092: the
+# public, internal and probe listeners of `service gateway`.
+EXPOSE 8080 8081 8443 9090 9092
 STOPSIGNAL SIGTERM
 # distroless has no shell, curl or wget: the binary probes itself (exec form is mandatory). This is the check of the
 # default mode; a container that runs `service gateway` replaces it with `["/app/service", "healthcheck", "--mode",

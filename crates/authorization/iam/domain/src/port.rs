@@ -55,6 +55,7 @@ pub mod role_repository;
 pub mod route_repository;
 pub mod route_table_compiler;
 pub mod security_audit_log;
+pub mod service_account_review;
 pub mod singleton_leadership;
 pub mod startup_lock;
 pub mod state_record_codec;

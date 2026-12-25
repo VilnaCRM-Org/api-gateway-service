@@ -11,7 +11,7 @@
 ARG ROUTER_IMAGE=ghcr.io/graphql-hive/router:0.3.25@sha256:47fdbbf138595958e7a785c94e15356bd95b8082f16d3d95c5a764afd5639014
 FROM ${ROUTER_IMAGE} AS upstream
 
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
 LABEL org.opencontainers.image.title="federation-router" \
       org.opencontainers.image.description="Hive Router 0.3.25 (MIT, https://github.com/graphql-hive/router) on distroless base-nossl-debian13" \
       org.opencontainers.image.version="0.3.25"

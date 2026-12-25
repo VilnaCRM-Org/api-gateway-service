@@ -29,12 +29,13 @@ impl ConfigurationRules {
     /// The verdict on `observation`: every broken rule, in a fixed order.
     ///
     /// The topic rules always apply, with the replication factor and `min.insync.replicas` relaxed
-    /// under [`ConfigGates::Relaxed`]. The ACL rules apply under [`ConfigGates::Enforce`] only.
+    /// under [`ConfigGates::Relaxed`] and both 1 under [`ConfigGates::SingleBroker`]. The ACL rules
+    /// apply unless the gates are relaxed.
     #[must_use]
     pub fn evaluate(self, observation: &TopicObservation) -> ConfigurationVerdict {
         let mut violations = self.topic_violations(observation);
         let source = match self.gates {
-            ConfigGates::Enforce => {
+            ConfigGates::Enforce | ConfigGates::SingleBroker => {
                 violations.extend(Self::writer_violations(observation));
                 let (violation, checked) = Self::allow_everyone(observation);
                 violations.extend(violation);
@@ -74,6 +75,7 @@ impl ConfigurationRules {
     fn min_insync_replicas(self, actual: Option<&str>) -> Option<Violation> {
         let (expected, accepted): (&str, fn(u32) -> bool) = match self.gates {
             ConfigGates::Enforce => ("2", |value| value == 2),
+            ConfigGates::SingleBroker => ("1", |value| value == 1),
             ConfigGates::Relaxed => ("at least 1", |value| value >= 1),
         };
         let valid = actual
@@ -91,6 +93,7 @@ impl ConfigurationRules {
     fn replication_factor(self, actual: usize) -> Option<Violation> {
         let (expected, valid) = match self.gates {
             ConfigGates::Enforce => ("3", actual == 3),
+            ConfigGates::SingleBroker => ("1", actual == 1),
             ConfigGates::Relaxed => ("at least 1", actual >= 1),
         };
         (!valid).then(|| Violation::new("replication.factor", expected, &actual.to_string()))

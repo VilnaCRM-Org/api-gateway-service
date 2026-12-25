@@ -1,15 +1,11 @@
-//! Settings of the test stack (PostgreSQL and the SQS emulator), read from the environment the Make targets export.
+//! Settings of the test stack (PostgreSQL), read from the environment the Make targets export.
 
 use std::time::Duration;
 
-use shared_infrastructure::messaging::SqsSettings;
 use shared_infrastructure::persistence::{POOL_MAX_LIFETIME, PostgresSettings};
 
 /// URL that nothing listens on: the "unreachable database" case. No container is stopped.
 pub(crate) const DEAD_DATABASE_URL: &str = "postgres://app:unused@127.0.0.1:1/app";
-
-/// Endpoint that nothing listens on: the "unreachable broker" case.
-pub(crate) const DEAD_SQS_ENDPOINT: &str = "http://127.0.0.1:1";
 
 #[expect(
     clippy::disallowed_methods,
@@ -29,17 +25,5 @@ pub(crate) fn postgres_settings() -> PostgresSettings {
         acquire_timeout: Duration::from_secs(30),
         statement_timeout: Duration::from_secs(5),
         max_lifetime: POOL_MAX_LIFETIME,
-    }
-}
-
-/// Settings of the SQS emulator of the test stack, with generous timeouts: a call that must succeed
-/// does not depend on how fast the machine opens a connection.
-pub(crate) fn sqs_settings() -> SqsSettings {
-    SqsSettings {
-        region: env("AWS_REGION"),
-        endpoint_url: Some(env("AWS_ENDPOINT_URL_SQS")),
-        connect_timeout: Duration::from_secs(10),
-        operation_timeout: Duration::from_secs(30),
-        max_attempts: 1,
     }
 }

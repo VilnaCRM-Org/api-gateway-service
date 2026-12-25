@@ -1,5 +1,6 @@
 //! The access record of one gateway decision (FR-50, architecture section 12.1).
 
+use std::net::IpAddr;
 use std::time::SystemTime;
 
 use shared_domain::Uuid;
@@ -61,4 +62,6 @@ pub struct AccessRecord {
     pub policy_version: Option<i64>,
     /// The first 8 hexadecimal characters of the SHA-256 digest of the credential.
     pub credential_digest_prefix: Option<String>,
+    /// The client address that the edge proxy named; absent unless the gateway is set to read it.
+    pub client_address: Option<IpAddr>,
 }

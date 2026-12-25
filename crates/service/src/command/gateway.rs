@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::serve::Listener;
 use iam_application::{
     AppliedPoll, AppliedPollSettings, EndpointReadyPeers, OpenStreams, PodProbes,
     ReadYourWritesBarrier, ReadinessGate, StreamReauthorizer,
@@ -46,7 +45,7 @@ use crate::bootstrap::gateway::supergraph_file;
 use crate::bootstrap::gateway::upstream::HyperUpstreamForwarder;
 use crate::bootstrap::gateway::{self, GatewayAdapters, internal, pipeline, policy, probe};
 use crate::bootstrap::{TaskStop, TaskSupervisor};
-use crate::config::{GatewayConfig, TlsFiles};
+use crate::config::{ClientAddressSettings, GatewayConfig, TlsFiles, TrustedPeers};
 use crate::telemetry;
 
 /// The most threads the runtime lends to blocking calls.
@@ -124,19 +123,9 @@ fn spawn_probe_server(
     })
 }
 
-/// Serves the public listener with connection shedding: while the pod is not ready, its HTTP/2
-/// connections receive `GOAWAY` and its HTTP/1.1 responses `Connection: close` (Story 15.1).
-fn spawn_shedding_server<L>(listener: L, router: Router, signals: ConnectionSignals) -> Server
-where
-    L: Listener,
-    L::Addr: Into<SocketAddr>,
-{
-    tokio::spawn(shedding::serve(listener, router, signals))
-}
-
 /// The TLS configuration of the proxy listeners, with the watcher that replaces the certificate
 /// without a restart; `None` serves plain HTTP, which the configuration allows only in `dev` and
-/// `test`. The public and the east-west listener share it, so they present the same certificate.
+/// `test` or with `GATEWAY_PLAIN_HTTP`. The public and the east-west listener share it, so they present the same certificate.
 fn tls_config(
     tls: Option<&TlsFiles>,
     tasks: &mut TaskSupervisor,
@@ -159,29 +148,7 @@ fn tls_config(
     Ok(Some(listener::server_config(resolver)?))
 }
 
-/// Starts a proxy server on `socket`: over TLS with `config` when there is one, over plain HTTP
-/// otherwise. The accept loop reads no Proxy Protocol header: the client address is the TCP peer.
-fn start_proxy(
-    socket: TcpListener,
-    config: Option<Arc<ServerConfig>>,
-    router: Router,
-    signals: ConnectionSignals,
-) -> Result<Server, BoxError> {
-    match config {
-        Some(config) => Ok(spawn_shedding_server(
-            TlsListener::new(socket, config)?,
-            router,
-            signals,
-        )),
-        None => Ok(spawn_shedding_server(
-            listener::without_delay(socket),
-            router,
-            signals,
-        )),
-    }
-}
-
-/// Starts the public server behind the limits of `edge` (Story 10.9): over TLS with `config` when
+/// Starts a proxy server behind the limits of `edge` (Story 10.9): over TLS with `config` when
 /// there is one, over plain HTTP otherwise. With `GATEWAY_PROXY_PROTOCOL`, every connection starts
 /// with a Proxy Protocol v2 header, read before the TLS handshake, and one without it is closed.
 fn start_edge_proxy(
@@ -208,9 +175,19 @@ fn start_edge_proxy(
 }
 
 /// The edge of the public listener: the limits of the story, the connection age jittered through
-/// the `Rng` port, and the Proxy Protocol of `GATEWAY_PROXY_PROTOCOL`.
+/// the `Rng` port, the Proxy Protocol of `GATEWAY_PROXY_PROTOCOL` and the peers that may name a client.
 fn public_edge(config: &GatewayConfig, adapters: &GatewayAdapters) -> Edge {
     Edge::standard(config.proxy_protocol, Arc::clone(&adapters.rng))
+        .with_client_address(config.client_address.clone())
+}
+
+/// The edge of the east-west listener: no peer of it may name a client, so the header that the
+/// edge proxy uses is removed there and never reaches an upstream.
+fn mesh_edge(config: &GatewayConfig) -> Edge {
+    Edge::new(EdgeLimits::default(), false, None).with_client_address(ClientAddressSettings {
+        header: config.client_address.header.clone(),
+        trusted: TrustedPeers::default(),
+    })
 }
 
 /// The collaborators the public pipeline is wired with besides the configuration and the clock.
@@ -529,9 +506,10 @@ fn start_servers(
         stopping.clone(),
     );
     let signals = ConnectionSignals::new(stopping.clone(), Some(gate.shedding()));
-    let mesh = start_proxy(sockets.mesh, tls.clone(), mesh_router, signals.clone())?;
-    let edge = public_edge(config, adapters);
-    let public = start_edge_proxy(sockets.public, tls, public_router, signals, edge)?;
+    let edges = (mesh_edge(config), public_edge(config, adapters));
+    let (to_mesh, to_public) = (signals.clone(), signals);
+    let mesh = start_edge_proxy(sockets.mesh, tls.clone(), mesh_router, to_mesh, edges.0)?;
+    let public = start_edge_proxy(sockets.public, tls, public_router, to_public, edges.1)?;
     let internal = spawn_server(sockets.internal, internal_router, stopping.clone());
     let probe_router = with_drain(probe_router(policy, sidecar), drain);
     let probe = spawn_probe_server(sockets.probe, probe_router, stopping.clone());

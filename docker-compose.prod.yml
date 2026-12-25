@@ -8,10 +8,6 @@ services:
     environment:
       APP_ENV: prod
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
-      AWS_REGION: ${AWS_REGION:?AWS_REGION is required}
-      AWS_ENDPOINT_URL_SQS: !reset null # real SQS through the default credential chain
-      AWS_ACCESS_KEY_ID: !reset null
-      AWS_SECRET_ACCESS_KEY: !reset null
       # The production cluster: SASL SCRAM over TLS and the enforced gates. KAFKA_CA_FILE needs a file mounted
       # into the container, which a deployment adds.
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:?KAFKA_BOOTSTRAP_SERVERS is required}
@@ -23,6 +19,9 @@ services:
       # plain http:// URL, and its tenant.
       LOKI_QUERY_URL: ${LOKI_QUERY_URL:?LOKI_QUERY_URL is required}
       LOKI_TENANT_ID: ${LOKI_TENANT_ID:-iam}
+      # The address of this container on the network of the database, which docker does not tell it: give the container
+      # a fixed `ipv4_address` and name it here. Without it the outbox relay never leads and no policy is published.
+      POD_IP: ${POD_IP:-}
       # Sync-Fence (Story 13.4, FR-76): a compose deployment has no Kubernetes API, and in prod the default `kubernetes`
       # discovery stops the start-up, so the gateway pods are listed statically: by default the `iam-gateway` service of
       # this file, polled on its internal listener. List every gateway of the deployment, or set `kubernetes` in a cluster.
@@ -99,9 +98,6 @@ services:
           memory: 128M
 
   database:
-    profiles: [local]
-
-  localstack:
     profiles: [local]
 
   kafka:

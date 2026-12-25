@@ -9,22 +9,35 @@
 //! transaction, that the lease is still held by the backend of the lease connection: a lease that
 //! the server released (a terminated backend, a lost connection) ends the leadership at the next
 //! batch, and another replica takes it at its own next batch.
+//!
+//! The lease counts only on a session that belongs to this process alone ([`SessionGuard`]). The
+//! replica marks the session when it opens it, reads it twice around a transaction boundary when it
+//! took the lease, and reads it again, on the lease connection, whenever a batch opens: any
+//! difference ends the leadership before the batch wrote anything.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use iam_domain::{Leadership, RepositoryError, SingletonLeadership, SingletonTask};
 use sqlx::{Connection as _, PgConnection};
 
+use self::session_guard::{Session, SessionRefusal};
 use super::advisory_lock_leadership::{PgLeaderBatch, unavailable};
+
+pub use self::session_guard::SessionGuard;
+
+mod session_guard;
 
 /// The keep-alive of the lease connection: a replica that vanished without closing its connection
 /// frees the lease once the server gave up on it, after about 10 + 3 × 5 seconds.
-const OPEN_LEASE: &str = "SELECT pg_backend_pid(), \
+const OPEN_LEASE: &str = "SELECT \
+    set_config('iam.lease_marker', gen_random_uuid()::text, false), \
     set_config('tcp_keepalives_idle', '10', false), \
     set_config('tcp_keepalives_interval', '5', false), \
     set_config('tcp_keepalives_count', '3', false)";
 
 const TRY_LEASE: &str = "SELECT pg_try_advisory_lock($1)";
+
+const FREE_LEASE: &str = "SELECT pg_advisory_unlock($1)";
 
 /// Takes the lock of the batch and reads whether the backend of the lease connection still holds
 /// the lease; a `bigint` advisory key is shown in `pg_locks` as its high half in `classid`, its low
@@ -36,12 +49,24 @@ const OPEN_BATCH: &str = "SELECT pg_try_advisory_xact_lock($1), EXISTS (
             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
     )";
 
+/// What the server knows about the session of the statement: its backend, the marker of the
+/// replica, whether the backend holds the lease, and the client that is connected to it.
+const READ_SESSION: &str =
+    "SELECT pid, current_setting('iam.lease_marker', true) AS marker, EXISTS (
+        SELECT 1 FROM pg_locks
+        WHERE locktype = 'advisory' AND granted AND pg_locks.pid = pg_backend_pid()
+            AND classid = $1::bigint::oid AND objid = $2::bigint::oid AND objsubid = 1
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    ) AS leased, host(client_addr) AS client_addr, client_port
+    FROM pg_stat_activity WHERE pid = pg_backend_pid()";
+
 /// The connection that holds, or tries to take, the lease.
 #[derive(Debug)]
 struct Lease {
     connection: PgConnection,
-    pid: i32,
-    held: bool,
+    marker: String,
+    /// The session that holds the lease, once the guard accepted it.
+    session: Option<Session>,
 }
 
 /// How the opening of a batch ended.
@@ -59,34 +84,48 @@ enum Opened {
 pub struct PgLeaseLeadership {
     pool: sqlx::PgPool,
     lease_key: i64,
+    guard: SessionGuard,
     lease: Mutex<Option<Lease>>,
+    refused: Mutex<Option<SessionRefusal>>,
 }
 
 impl PgLeaseLeadership {
     /// Builds the leadership over a pool; the lease connection is taken from it on the first batch
     /// and detached, so the pool opens a replacement. `lease_key` differs from the lock key of
-    /// every task.
+    /// every task; `guard` judges the session that takes the lease.
     #[must_use]
-    pub const fn new(pool: sqlx::PgPool, lease_key: i64) -> Self {
+    pub const fn new(pool: sqlx::PgPool, lease_key: i64, guard: SessionGuard) -> Self {
         Self {
             pool,
             lease_key,
+            guard,
             lease: Mutex::new(None),
+            refused: Mutex::new(None),
         }
     }
 
     async fn open(&self, task: &SingletonTask) -> Result<Leadership, RepositoryError> {
+        if let Err(refusal) = self.guard.precondition() {
+            self.refuse(refusal);
+            return Ok(Leadership::Follower);
+        }
         let kept = locked(&self.lease).take();
         let lease = match kept {
             Some(lease) => lease,
             None => self.connect().await?,
         };
-        let lease = self.hold(lease).await?;
-        if !lease.held {
+        let mut lease = match self.hold(lease).await? {
+            Ok(lease) => lease,
+            Err(refusal) => {
+                self.refuse(refusal);
+                return Ok(Leadership::Follower);
+            }
+        };
+        let Some(session) = lease.session.clone() else {
             self.keep(lease);
             return Ok(Leadership::Follower);
-        }
-        let opened = self.open_batch(task, lease.pid).await;
+        };
+        let opened = self.open_batch(task, &mut lease, &session).await;
         if matches!(opened, Ok(Opened::LeaseLost)) {
             log_lease_lost(self.lease_key);
         } else {
@@ -103,52 +142,127 @@ impl PgLeaseLeadership {
         *locked(&self.lease) = Some(lease);
     }
 
+    /// Logs why this replica does not lead, once for as long as the reason stays the same: the
+    /// next batch asks again.
+    fn refuse(&self, refusal: SessionRefusal) {
+        let mut last = locked(&self.refused);
+        if last.as_ref() != Some(&refusal) {
+            log_refused(self.lease_key, &refusal);
+            *last = Some(refusal);
+        }
+    }
+
     /// The lease connection, which tried to take the lease unless it already holds it; a failed
-    /// connection is dropped, and the next batch opens a new one.
-    async fn hold(&self, mut lease: Lease) -> Result<Lease, RepositoryError> {
-        if !lease.held {
-            lease.held = sqlx::query_scalar(TRY_LEASE)
-                .bind(self.lease_key)
-                .fetch_one(&mut lease.connection)
-                .await
-                .map_err(unavailable)?;
-            if lease.held {
+    /// connection is dropped, and the next batch opens a new one. A session that the guard refuses
+    /// never takes the lease: behind a pooler, closing the connection would not free it.
+    async fn hold(
+        &self,
+        mut lease: Lease,
+    ) -> Result<Result<Lease, SessionRefusal>, RepositoryError> {
+        if lease.session.is_some() {
+            return Ok(Ok(lease));
+        }
+        let before = self.session_of(&mut lease.connection).await?;
+        if let Err(refusal) = self.guard.check(&before) {
+            report_release(lease.connection.close().await.map_err(unavailable));
+            return Ok(Err(refusal));
+        }
+        let held: bool = sqlx::query_scalar(TRY_LEASE)
+            .bind(self.lease_key)
+            .fetch_one(&mut lease.connection)
+            .await
+            .map_err(unavailable)?;
+        if !held {
+            return Ok(Ok(lease));
+        }
+        match self.judge(&mut lease).await? {
+            Ok(session) => {
+                lease.session = Some(session);
+                *locked(&self.refused) = None;
+                self.guard.report_skipped();
                 log_lease_taken(self.lease_key);
+                Ok(Ok(lease))
+            }
+            Err(refusal) => {
+                let freed = sqlx::query(FREE_LEASE)
+                    .bind(self.lease_key)
+                    .execute(&mut lease.connection)
+                    .await;
+                report_release(freed.map(|_done| ()).map_err(unavailable));
+                report_release(lease.connection.close().await.map_err(unavailable));
+                Ok(Err(refusal))
             }
         }
-        Ok(lease)
+    }
+
+    /// The session that took the lease, when it is one of this process: it is read inside a
+    /// transaction and again after it, and both have to be the marked session with the lease.
+    async fn judge(
+        &self,
+        lease: &mut Lease,
+    ) -> Result<Result<Session, SessionRefusal>, RepositoryError> {
+        let mut transaction = lease.connection.begin().await.map_err(unavailable)?;
+        let inside = self.session_of(&mut transaction).await?;
+        transaction.commit().await.map_err(unavailable)?;
+        let after = self.session_of(&mut lease.connection).await?;
+        let marked = after.marker.as_ref() == Some(&lease.marker);
+        if inside != after || !marked || !after.leased {
+            return Ok(Err(SessionRefusal::Changed));
+        }
+        Ok(self.guard.check(&after).map(|()| after))
+    }
+
+    async fn session_of(&self, connection: &mut PgConnection) -> Result<Session, RepositoryError> {
+        let (high, low) = halves(self.lease_key);
+        sqlx::query_as(READ_SESSION)
+            .bind(high)
+            .bind(low)
+            .fetch_one(connection)
+            .await
+            .map_err(unavailable)
     }
 
     async fn connect(&self) -> Result<Lease, RepositoryError> {
         let mut connection = self.pool.acquire().await.map_err(unavailable)?.detach();
-        let (pid, _idle, _interval, _count): (i32, String, String, String) =
+        let (marker, _idle, _interval, _count): (String, String, String, String) =
             sqlx::query_as(OPEN_LEASE)
                 .fetch_one(&mut connection)
                 .await
                 .map_err(unavailable)?;
         Ok(Lease {
             connection,
-            pid,
-            held: false,
+            marker,
+            session: None,
         })
     }
 
-    async fn open_batch(&self, task: &SingletonTask, pid: i32) -> Result<Opened, RepositoryError> {
+    async fn open_batch(
+        &self,
+        task: &SingletonTask,
+        lease: &mut Lease,
+        session: &Session,
+    ) -> Result<Opened, RepositoryError> {
         let (high, low) = halves(self.lease_key);
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
         let (locked, leased): (bool, bool) = sqlx::query_as(OPEN_BATCH)
             .bind(task.lock_key())
-            .bind(pid)
+            .bind(session.pid)
             .bind(high)
             .bind(low)
             .fetch_one(&mut *transaction)
             .await
             .map_err(unavailable)?;
-        if locked && leased {
+        // A connection that broke holds no lease, whatever the server still shows for its backend.
+        let same = leased
+            && self
+                .session_of(&mut lease.connection)
+                .await
+                .is_ok_and(|current| current == *session);
+        if locked && same {
             return Ok(Opened::Leader(PgLeaderBatch::led(*task, transaction)));
         }
         transaction.rollback().await.map_err(unavailable)?;
-        Ok(if leased {
+        Ok(if same {
             Opened::Busy
         } else {
             Opened::LeaseLost
@@ -199,6 +313,14 @@ const fn halves(key: i64) -> (i64, i64) {
 
 fn log_lease_taken(lease_key: i64) {
     tracing::info!(lease_key, "this replica took the singleton lease");
+}
+
+fn log_refused(lease_key: i64, refusal: &SessionRefusal) {
+    tracing::error!(
+        lease_key,
+        reason = %refusal,
+        "this replica does not take the singleton lease: it needs a direct database session"
+    );
 }
 
 fn log_lease_lost(lease_key: i64) {

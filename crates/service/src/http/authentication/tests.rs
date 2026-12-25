@@ -220,14 +220,14 @@ async fn an_authorization_value_that_is_not_text_is_the_401_problem() {
 }
 
 #[tokio::test]
-async fn an_unreadable_revocation_state_is_the_500_problem_without_a_challenge() {
+async fn an_unreadable_revocation_state_is_the_503_problem_without_a_challenge() {
     let (answer, _tokens) = send(
         "/protected",
         &[("authorization", bearer(UNAVAILABLE_TOKEN).as_str())],
     )
     .await;
 
-    assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(answer.challenge, None);
 }
 

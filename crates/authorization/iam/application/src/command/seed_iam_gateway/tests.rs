@@ -26,12 +26,13 @@ fn at() -> SystemTime {
 }
 
 fn seed() -> IamGatewaySeed {
-    IamGatewaySeed::new(RouteHost::new(HOST).unwrap())
+    IamGatewaySeed::new(RouteHost::new(HOST).unwrap(), None)
 }
 
 fn command(mode: SeedMode) -> SeedIamGatewayCommand {
     SeedIamGatewayCommand {
         host: RouteHost::new(HOST).unwrap(),
+        namespace: None,
         mode,
     }
 }
@@ -41,12 +42,10 @@ fn upstream_id() -> UpstreamId {
 }
 
 fn stored_upstream() -> UpstreamParts {
-    let (name, settings) = UpstreamFields::new(
-        IamGatewaySeed::UPSTREAM_NAME,
-        &IamGatewaySeed::upstream_draft(),
-    )
-    .unwrap()
-    .into_parts();
+    let (name, settings) =
+        UpstreamFields::new(IamGatewaySeed::UPSTREAM_NAME, &seed().upstream_draft())
+            .unwrap()
+            .into_parts();
     UpstreamParts {
         id: upstream_id(),
         name,
@@ -232,7 +231,7 @@ async fn the_seed_never_changes_an_existing_upstream_or_route() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
     let mut upstream = stored_upstream();
     let (_name, other) = UpstreamFields::new("iam-control", &{
-        let mut draft = IamGatewaySeed::upstream_draft();
+        let mut draft = seed().upstream_draft();
         draft.port = 8080;
         draft
     })
@@ -330,7 +329,7 @@ async fn repair_restores_a_changed_route_as_a_revocation_class_change() {
 async fn repair_restores_a_changed_upstream() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
     let mut upstream = stored_upstream();
-    let mut draft = IamGatewaySeed::upstream_draft();
+    let mut draft = seed().upstream_draft();
     draft.forward_credentials = false;
     let (_name, other) = UpstreamFields::new("iam-control", &draft)
         .unwrap()
@@ -723,7 +722,7 @@ async fn repair_deletes_the_non_system_routes_of_the_squatter_before_it_becomes_
 async fn repair_of_a_system_upstream_deletes_no_route() {
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
     let mut upstream = stored_upstream();
-    let mut draft = IamGatewaySeed::upstream_draft();
+    let mut draft = seed().upstream_draft();
     draft.port = 8_080;
     upstream.settings = UpstreamFields::new(IamGatewaySeed::UPSTREAM_NAME, &draft)
         .unwrap()
@@ -775,4 +774,31 @@ async fn repair_retires_every_page_of_the_routes_of_the_squatter() {
         102,
         "101 deletions and the upstream update"
     );
+}
+
+#[tokio::test]
+async fn repair_moves_the_upstream_to_the_namespace_that_iam_runs_in() {
+    let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let handler = handler(
+        FakeUpstreamRepository::holding(vec![stored_upstream()]),
+        FakeRouteRepository::holding(stored_routes()),
+        &unit_of_work,
+    );
+
+    handler
+        .handle(SeedIamGatewayCommand {
+            namespace: Some("api-gateway".to_owned()),
+            ..command(SeedMode::Repair)
+        })
+        .await
+        .unwrap();
+
+    let committed = unit_of_work.committed();
+    let [update] = committed.as_slice() else {
+        panic!("one upstream update expected: {committed:?}");
+    };
+    let GatewayStatement::Upstream(statement) = gateway_statement(update) else {
+        panic!("an upstream statement expected");
+    };
+    assert_eq!(statement.upstream().settings.namespace(), "api-gateway");
 }

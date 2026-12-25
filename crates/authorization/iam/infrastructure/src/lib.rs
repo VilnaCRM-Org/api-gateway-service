@@ -30,7 +30,9 @@ pub use access_log::{
     BATCH_BYTES, LaneSplitSink, LokiPushAccessLogSink, LokiSinkSettings, LokiTransport,
     StdoutAccessLogSink, credential_digest_prefix, render_entry,
 };
-pub use access_log_query::{LokiAccessLogQuery, LokiQueryTransport, LokiResponse};
+pub use access_log_query::{
+    LokiAccessLogQuery, LokiQueryTransport, LokiResponse, VictoriaLogsAccessLogQuery,
+};
 pub use bucket_local_rate_limiter::BucketLocalRateLimiter;
 pub use buffered_rejected_attempt_log::BufferedRejectedAttemptLog;
 pub use clock::LinuxBootClock;
@@ -44,7 +46,7 @@ pub use kafka::{
 };
 pub use kubernetes::{
     KubernetesEndpointWatch, KubernetesPodLister, KubernetesSettings, KubernetesSetupError,
-    StaticEndpointWatch, StaticEndpointsError,
+    KubernetesTokenReviewer, StaticEndpointWatch, StaticEndpointsError,
 };
 pub use peer_freshness::{EmptyPeerFreshnessClient, HyperPeerFreshnessClient};
 pub use persistence::PgPolicyEpochRepository;
@@ -56,7 +58,7 @@ pub use persistence::change_receipt::PgChangeReceiptRepository;
 pub use persistence::graphql_permission::PgGraphQlPermissionRepository;
 pub use persistence::graphql_spec::PgGraphQlSpecRepository;
 pub use persistence::idempotency::PgIdempotencyRepository;
-pub use persistence::lease_leadership::PgLeaseLeadership;
+pub use persistence::lease_leadership::{PgLeaseLeadership, SessionGuard};
 pub use persistence::maintenance_store::PgMaintenanceStore;
 pub use persistence::openapi_spec::PgOpenApiSpecRepository;
 pub use persistence::outbox_listener::PgOutboxListener;
@@ -95,6 +97,9 @@ pub use token::caching_token_repository::CachingTokenRepository;
 pub use token::jwt_access_token_verifier::{JwtAccessTokenVerifier, JwtSettings};
 pub use token::jwt_key_set::{JwtKeyFileError, JwtKeySet};
 pub use token::moka_token_memo::{MokaTokenMemo, TokenMemoSettings};
+pub use token::service_account_token_repository::{
+    REFUSAL_MEMO_TTL, REVIEW_MEMO_TTL, ServiceAccountPorts, ServiceAccountTokenRepository,
+};
 pub use valkey_rate_limit_store::{
     InvalidValkeyCa, InvalidValkeyUrl, ValkeyCaCertificates, ValkeyEndpoint, ValkeyRateLimitStore,
 };

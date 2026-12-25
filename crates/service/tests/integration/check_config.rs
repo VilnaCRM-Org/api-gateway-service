@@ -7,7 +7,7 @@ use test_support::access_token::DEVELOPMENT_PUBLIC_KEYS_FILE;
 
 use crate::support::{Scratch, VALID_ENVIRONMENT, stderr, stdout};
 
-const FULL_ENVIRONMENT: [(&str, &str); 41] = [
+const FULL_ENVIRONMENT: [(&str, &str); 34] = [
     ("APP_ENV", "dev"),
     ("APP_HOST", "127.0.0.1"),
     ("APP_PORT", "0"),
@@ -19,13 +19,6 @@ const FULL_ENVIRONMENT: [(&str, &str); 41] = [
     ("DATABASE_MAX_CONNECTIONS", "5"),
     ("DATABASE_ACQUIRE_TIMEOUT", "1s"),
     ("DATABASE_STATEMENT_TIMEOUT", "2s"),
-    ("AWS_REGION", "us-east-1"),
-    ("AWS_ENDPOINT_URL_SQS", "http://127.0.0.1:1"),
-    ("AWS_ACCESS_KEY_ID", "test"),
-    ("AWS_SECRET_ACCESS_KEY", "test"),
-    ("SQS_CONNECT_TIMEOUT", "300ms"),
-    ("SQS_OPERATION_TIMEOUT", "1s"),
-    ("SQS_MAX_ATTEMPTS", "2"),
     ("HEALTH_PROBE_TIMEOUT", "2s"),
     ("HTTP_REQUEST_TIMEOUT", "5s"),
     ("HTTP_MAX_BODY_BYTES", "2048"),
@@ -66,6 +59,21 @@ fn a_valid_environment_exits_0_and_prints_configuration_ok() {
 }
 
 #[test]
+fn a_production_environment_without_any_aws_variable_is_valid() {
+    let scratch = Scratch::new();
+    let variables = [
+        VALID_ENVIRONMENT[0],
+        ("APP_ENV", "prod"),
+        ("KAFKA_CONFIG_GATES", "single-broker"),
+    ];
+
+    let output = scratch.run(&["check-config"], &variables);
+
+    assert_eq!(stderr(&output), "");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
 fn every_variable_of_the_table_is_accepted_together() {
     let scratch = Scratch::new();
 
@@ -84,8 +92,8 @@ fn flags_replace_variables() {
             "check-config",
             "--database-url",
             "postgres://u@h/d",
-            "--aws-region",
-            "eu-west-1",
+            "--health-probe-timeout",
+            "4s",
         ],
         &[],
     );
@@ -110,35 +118,13 @@ fn every_invalid_or_missing_variable_is_named_in_one_run_without_its_value() {
     assert_eq!(stdout(&output), "");
     let errors = stderr(&output);
     let lines: Vec<&str> = errors.lines().collect();
-    assert_eq!(lines.len(), 4, "{errors}");
+    assert_eq!(lines.len(), 3, "{errors}");
     assert!(lines[0].starts_with("APP_ENV: "));
     assert!(lines[1].starts_with("APP_PORT: "));
     assert!(lines[2].starts_with("DATABASE_URL: "));
-    assert!(lines[3].starts_with("AWS_REGION: "));
     assert!(!errors.contains("hunter2"));
     assert!(!errors.contains("99999"));
     assert!(!errors.contains("staging"));
-}
-
-#[test]
-fn an_sqs_endpoint_with_a_malformed_host_is_named_without_its_value() {
-    let scratch = Scratch::new();
-    let variables = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        ("AWS_ENDPOINT_URL_SQS", "http://exa mple:4566"),
-    ];
-
-    let output = scratch.run(&["check-config"], &variables);
-
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(stdout(&output), "");
-    let errors = stderr(&output);
-    assert_eq!(
-        errors,
-        "AWS_ENDPOINT_URL_SQS: must be an http:// or https:// URL\n"
-    );
-    assert!(!errors.contains("exa mple"));
 }
 
 #[rstest]
@@ -147,11 +133,7 @@ fn an_sqs_endpoint_with_a_malformed_host_is_named_without_its_value() {
 #[case("30d")]
 fn a_statement_timeout_outside_its_range_is_rejected(#[case] value: &str) {
     let scratch = Scratch::new();
-    let variables = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        ("DATABASE_STATEMENT_TIMEOUT", value),
-    ];
+    let variables = [VALID_ENVIRONMENT[0], ("DATABASE_STATEMENT_TIMEOUT", value)];
 
     let output = scratch.run(&["check-config"], &variables);
 
@@ -164,67 +146,11 @@ fn a_statement_timeout_outside_its_range_is_rejected(#[case] value: &str) {
 }
 
 #[test]
-fn a_key_id_without_a_secret_names_the_missing_variable() {
-    let scratch = Scratch::new();
-    let variables = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        ("AWS_ACCESS_KEY_ID", "key"),
-    ];
-
-    let output = scratch.run(&["check-config"], &variables);
-
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stderr(&output),
-        "AWS_SECRET_ACCESS_KEY: is required when AWS_ACCESS_KEY_ID is set\n"
-    );
-}
-
-#[test]
-fn a_secret_without_a_key_id_names_the_missing_variable() {
-    let scratch = Scratch::new();
-    let variables = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        ("AWS_SECRET_ACCESS_KEY", "secret"),
-    ];
-
-    let output = scratch.run(&["check-config"], &variables);
-
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stderr(&output),
-        "AWS_ACCESS_KEY_ID: is required when AWS_SECRET_ACCESS_KEY is set\n"
-    );
-}
-
-#[test]
-fn both_credentials_set_or_both_unset_is_valid() {
-    let scratch = Scratch::new();
-    let both = [
-        VALID_ENVIRONMENT[0],
-        VALID_ENVIRONMENT[1],
-        ("AWS_ACCESS_KEY_ID", "key"),
-        ("AWS_SECRET_ACCESS_KEY", "secret"),
-    ];
-
-    assert_eq!(scratch.run(&["check-config"], &both).status.code(), Some(0));
-    assert_eq!(
-        scratch
-            .run(&["check-config"], &VALID_ENVIRONMENT)
-            .status
-            .code(),
-        Some(0)
-    );
-}
-
-#[test]
 fn the_help_lists_every_flag_and_never_a_value() {
     let scratch = Scratch::new();
     let variables = [
         ("DATABASE_URL", "postgres://u:topsecret@h/db"),
-        ("AWS_SECRET_ACCESS_KEY", "credentialvalue"),
+        ("KAFKA_SASL_PASSWORD", "credentialvalue"),
         ("APP_PORT", "4242"),
     ];
 
@@ -248,11 +174,6 @@ fn the_help_lists_every_flag_and_never_a_value() {
         "--database-max-connections",
         "--database-acquire-timeout",
         "--database-statement-timeout",
-        "--aws-region",
-        "--aws-endpoint-url-sqs",
-        "--sqs-connect-timeout",
-        "--sqs-operation-timeout",
-        "--sqs-max-attempts",
         "--health-probe-timeout",
         "--http-request-timeout",
         "--http-max-body-bytes",
@@ -266,8 +187,8 @@ fn the_help_lists_every_flag_and_never_a_value() {
         assert!(help.contains(flag), "{flag} is missing from the help");
     }
     assert!(help.contains("[env: DATABASE_URL]"));
-    assert!(!help.contains("AWS_ACCESS_KEY_ID"));
-    assert!(!help.contains("AWS_SECRET_ACCESS_KEY"));
+    assert!(!help.contains("AWS_"));
+    assert!(!help.contains("SQS_"));
     assert!(stdout(&root).contains("check-config"));
 }
 
@@ -304,7 +225,7 @@ fn the_env_file_of_the_working_directory_is_loaded() {
     let scratch = Scratch::new();
     scratch.write(
         ".env",
-        "DB_USER=u\nDATABASE_URL=postgres://${DB_USER}:p@h/d\nAWS_REGION=us-east-1\n",
+        "DB_USER=u\nDATABASE_URL=postgres://${DB_USER}:p@h/d\n",
     );
 
     let output = scratch.run(&["check-config"], &[]);
@@ -320,20 +241,12 @@ fn the_process_environment_wins_over_the_env_file() {
 
     let invalid_in_the_process = scratch.run(
         &["check-config"],
-        &[
-            VALID_ENVIRONMENT[0],
-            VALID_ENVIRONMENT[1],
-            ("APP_PORT", "not-a-port"),
-        ],
+        &[VALID_ENVIRONMENT[0], ("APP_PORT", "not-a-port")],
     );
     scratch.write(".env", "APP_PORT=not-a-port\n");
     let valid_in_the_process = scratch.run(
         &["check-config"],
-        &[
-            VALID_ENVIRONMENT[0],
-            VALID_ENVIRONMENT[1],
-            ("APP_PORT", "9001"),
-        ],
+        &[VALID_ENVIRONMENT[0], ("APP_PORT", "9001")],
     );
 
     assert_eq!(invalid_in_the_process.status.code(), Some(2));
@@ -351,7 +264,6 @@ fn a_directory_without_an_env_file_has_no_configuration() {
     assert_eq!(output.status.code(), Some(2));
     let errors = stderr(&output);
     assert!(errors.starts_with("DATABASE_URL: is required\n"));
-    assert!(errors.contains("AWS_REGION: is required\n"));
 }
 
 #[test]
@@ -636,11 +548,11 @@ fn a_key_file_of_three_keys_is_accepted() {
 #[rstest]
 #[case::relaxed_gates_in_prod(
     &[("APP_ENV", "prod"), ("KAFKA_CONFIG_GATES", "relaxed")],
-    "KAFKA_CONFIG_GATES: must be enforce unless APP_ENV is dev or test\n"
+    "KAFKA_CONFIG_GATES: must be enforce or single-broker unless APP_ENV is dev or test\n"
 )]
 #[case::relaxed_gates_without_an_environment(
     &[("KAFKA_CONFIG_GATES", "relaxed")],
-    "KAFKA_CONFIG_GATES: must be enforce unless APP_ENV is dev or test\n"
+    "KAFKA_CONFIG_GATES: must be enforce or single-broker unless APP_ENV is dev or test\n"
 )]
 #[case::plaintext_in_prod(
     &[("APP_ENV", "prod"), ("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT")],
@@ -656,7 +568,7 @@ fn a_key_file_of_three_keys_is_accepted() {
         ("KAFKA_CONFIG_GATES", "relaxed"),
     ],
     "KAFKA_SECURITY_PROTOCOL: must be SASL_SSL unless APP_ENV is dev or test\n\
-     KAFKA_CONFIG_GATES: must be enforce unless APP_ENV is dev or test\n"
+     KAFKA_CONFIG_GATES: must be enforce or single-broker unless APP_ENV is dev or test\n"
 )]
 #[case::an_unknown_protocol(
     &[("KAFKA_SECURITY_PROTOCOL", "SSL")],
@@ -664,7 +576,7 @@ fn a_key_file_of_three_keys_is_accepted() {
 )]
 #[case::an_unknown_gate(
     &[("KAFKA_CONFIG_GATES", "lenient")],
-    "KAFKA_CONFIG_GATES: must be one of enforce, relaxed\n"
+    "KAFKA_CONFIG_GATES: must be one of enforce, single-broker, relaxed\n"
 )]
 #[case::an_unknown_mechanism(
     &[("KAFKA_SASL_MECHANISM", "PLAIN")],
@@ -760,7 +672,6 @@ fn sasl_credentials_are_required_with_sasl_ssl_and_ignored_with_plaintext() {
         &["check-config"],
         &[
             VALID_ENVIRONMENT[0],
-            VALID_ENVIRONMENT[1],
             ("APP_ENV", "dev"),
             ("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT"),
         ],
@@ -1015,6 +926,22 @@ fn a_usable_tls_pair_is_accepted_in_prod() {
             ("LOKI_PUSH_URL", LOKI_PUSH_URL),
             ("GATEWAY_TLS_CERT_FILE", pair.cert.to_str().unwrap()),
             ("GATEWAY_TLS_KEY_FILE", pair.key.to_str().unwrap()),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
+fn plain_http_that_is_chosen_is_accepted_in_prod() {
+    let scratch = Scratch::new();
+
+    let output = scratch.run(
+        &["check-config", "--mode", "gateway"],
+        &[
+            ("APP_ENV", "prod"),
+            ("LOKI_PUSH_URL", LOKI_PUSH_URL),
+            ("GATEWAY_PLAIN_HTTP", "true"),
         ],
     );
 
@@ -1370,11 +1297,7 @@ fn static_pod_discovery_without_static_pods_exits_2_naming_the_variable() {
 
     let output = scratch.run(
         &["check-config", "--mode", "control"],
-        &[
-            VALID_ENVIRONMENT[0],
-            VALID_ENVIRONMENT[1],
-            ("SYNC_FENCE_POD_DISCOVERY", "static"),
-        ],
+        &[VALID_ENVIRONMENT[0], ("SYNC_FENCE_POD_DISCOVERY", "static")],
     );
 
     assert_eq!(output.status.code(), Some(2));
@@ -1393,7 +1316,6 @@ fn static_pod_discovery_with_static_pods_is_accepted() {
         &["check-config", "--mode", "control"],
         &[
             VALID_ENVIRONMENT[0],
-            VALID_ENVIRONMENT[1],
             ("SYNC_FENCE_POD_DISCOVERY", "static"),
             ("SYNC_FENCE_STATIC_PODS", "gateway-1=127.0.0.1:9090"),
             ("SYNC_FENCE_MARGIN", "250ms"),
@@ -1425,7 +1347,7 @@ fn a_sync_fence_setting_out_of_range_exits_2_naming_the_variable(
 
     let output = scratch.run(
         &["check-config", "--mode", "control"],
-        &[VALID_ENVIRONMENT[0], VALID_ENVIRONMENT[1], setting],
+        &[VALID_ENVIRONMENT[0], setting],
     );
 
     assert_eq!(output.status.code(), Some(2));
@@ -1524,7 +1446,6 @@ fn a_transaction_timeout_below_the_hard_bound_is_accepted_and_the_gateway_has_no
         &["check-config", "--mode", "control"],
         &[
             VALID_ENVIRONMENT[0],
-            VALID_ENVIRONMENT[1],
             ("KAFKA_TRANSACTION_TIMEOUT", "4s"),
             ("FRESHNESS_HARD_BOUND", "5s"),
         ],
