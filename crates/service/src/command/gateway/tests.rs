@@ -47,12 +47,10 @@ async fn bound_sockets_report_their_own_addresses() {
     assert_ne!(bound.internal.port(), 0);
     assert_ne!(bound.probe.port(), 0);
     assert_ne!(bound.decision.port(), 0);
-    assert_ne!(bound.mesh.port(), 0);
     assert_ne!(bound.public, bound.internal);
     assert_ne!(bound.internal, bound.probe);
     assert_ne!(bound.probe, bound.decision);
-    assert_ne!(bound.decision, bound.mesh);
-    assert_ne!(bound.mesh, bound.public);
+    assert_ne!(bound.decision, bound.public);
 }
 
 #[tokio::test]
@@ -76,7 +74,6 @@ fn config_on(address: SocketAddr) -> GatewayConfig {
     args.listen = Some(text.clone());
     args.internal_listen = Some(text.clone());
     args.decision_listen = Some(text.clone());
-    args.mesh_listen = Some(text.clone());
     args.probe_listen = Some(text);
     GatewayConfig::from_args(&args).unwrap()
 }
@@ -146,22 +143,6 @@ async fn the_plain_public_server_answers_503_and_ends_on_the_stop_flag() {
     assert!(tasks.is_empty());
 }
 
-#[test]
-fn the_mesh_edge_removes_the_client_address_header_and_believes_nobody() {
-    let mut config = config_on(loopback());
-    config.client_address = ClientAddressSettings {
-        header: Some("x-edge-client-ip".parse().unwrap()),
-        trusted: TrustedPeers::parse("127.0.0.0/8").unwrap(),
-    };
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert("x-edge-client-ip", "203.0.113.9".parse().unwrap());
-
-    let client = mesh_edge(&config).rule_of(loopback()).take(&mut headers);
-
-    assert_eq!(client, loopback().ip());
-    assert!(headers.is_empty());
-}
-
 /// An access log step over a writer that is stopped at once: the tests below read no record.
 fn access_log_step(clock: &Arc<dyn Clock>) -> Arc<pipeline::PipelineAccessLog> {
     let adapters = AccessLogAdapters::start(
@@ -191,7 +172,7 @@ async fn a_gateway_without_a_freshness_state_wires_the_stale_router_and_the_bare
     let clock: Arc<dyn Clock> = Arc::new(shared_infrastructure::clock::SystemClock);
 
     let (_stop, mut tasks) = stopped_supervisor();
-    let routers = proxy_routers(
+    let router = public_router(
         &config_on(loopback()),
         &policy,
         &clock,
@@ -207,20 +188,13 @@ async fn a_gateway_without_a_freshness_state_wires_the_stale_router_and_the_bare
     .unwrap();
     assert!(tasks.is_empty(), "no pipeline, no precompute of plans");
     let _internal = internal_router(&config_on(loopback()), &policy);
-    let answer = routers
-        .public
-        .oneshot(Request::get("/anything").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let mesh_answer = routers
-        .mesh
+    let answer = router
         .oneshot(Request::get("/anything").body(Body::empty()).unwrap())
         .await
         .unwrap();
 
     assert!(policy.freshness.is_none());
     assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(mesh_answer.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
@@ -283,7 +257,7 @@ async fn a_gateway_with_a_freshness_state_serves_the_freshness_endpoint_and_the_
 
     let clock: Arc<dyn Clock> = Arc::new(shared_infrastructure::clock::SystemClock);
     let (_stop, mut tasks) = stopped_supervisor();
-    let routers = proxy_routers(
+    let router = public_router(
         &config_on(loopback()),
         &policy,
         &clock,
@@ -303,13 +277,7 @@ async fn a_gateway_with_a_freshness_state_serves_the_freshness_endpoint_and_the_
         "the precompute of the plans of trusted documents"
     );
     let internal = internal_router(&config_on(loopback()), &policy);
-    let gated = routers
-        .public
-        .oneshot(Request::get("/anything").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let mesh_gated = routers
-        .mesh
+    let gated = router
         .oneshot(Request::get("/anything").body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -323,7 +291,6 @@ async fn a_gateway_with_a_freshness_state_serves_the_freshness_endpoint_and_the_
         .unwrap();
 
     assert_eq!(gated.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(mesh_gated.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(report.status(), StatusCode::OK);
 }
 
@@ -470,7 +437,6 @@ fn the_listening_and_runtime_entries_name_the_addresses_the_mode_and_the_workers
     let config = config_on(loopback());
     let bound = Bound {
         public: SocketAddr::from(([127, 0, 0, 1], 8443)),
-        mesh: SocketAddr::from(([127, 0, 0, 1], 8447)),
         internal: SocketAddr::from(([127, 0, 0, 1], 8444)),
         probe: SocketAddr::from(([127, 0, 0, 1], 8445)),
         decision: SocketAddr::from(([127, 0, 0, 1], 8446)),
@@ -493,7 +459,6 @@ fn the_listening_and_runtime_entries_name_the_addresses_the_mode_and_the_workers
             .map(|(_key, value)| value.clone())
     };
     assert_eq!(field("public_addr").as_deref(), Some("127.0.0.1:8443"));
-    assert_eq!(field("mesh_addr").as_deref(), Some("127.0.0.1:8447"));
     assert_eq!(field("tls").as_deref(), Some("false"));
     assert_eq!(field("env").as_deref(), Some("test"));
     assert_eq!(field("pod").as_deref(), Some(""));

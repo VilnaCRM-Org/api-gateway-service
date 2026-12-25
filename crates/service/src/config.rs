@@ -371,9 +371,6 @@ pub struct GatewayConfig {
     /// `GATEWAY_DECISION_LISTEN`: the decision listener, which serves the decision API from the
     /// snapshot and nothing else.
     pub decision_listen: SocketAddr,
-    /// `GATEWAY_MESH_LISTEN`: the east-west listener, which serves the calls between services
-    /// through the pipeline of the public listener (FR-90).
-    pub mesh_listen: SocketAddr,
     /// The certificate and key of the public listener; `None` serves plain HTTP, which `APP_ENV`
     /// `dev` and `test` accept, and any other only with `GATEWAY_PLAIN_HTTP`.
     pub tls: Option<TlsFiles>,
@@ -524,7 +521,6 @@ impl GatewayConfig {
                 internal_listen: listeners.internal,
                 probe_listen: listeners.probe,
                 decision_listen: listeners.decision,
-                mesh_listen: listeners.mesh,
                 tls: tls.into_files(),
                 kafka_tail: tail_connection(kafka.tail, pod_name.as_deref()),
                 kafka: kafka.bootstrap,
@@ -1285,21 +1281,20 @@ fn static_discovery(collector: &mut Collector, file: Option<String>) -> Option<U
     }
 }
 
-/// The five listener addresses of the gateway.
+/// The four listener addresses of the gateway.
 struct Listeners {
     public: SocketAddr,
     internal: SocketAddr,
     probe: SocketAddr,
     decision: SocketAddr,
-    mesh: SocketAddr,
     proxy_protocol: bool,
     client_address: ClientAddressSettings,
     docs_hosts: Vec<RouteHost>,
     federated: FederatedRouteSettings,
 }
 
-/// `GATEWAY_LISTEN`, `GATEWAY_INTERNAL_LISTEN`, `GATEWAY_PROBE_LISTEN`, `GATEWAY_DECISION_LISTEN`
-/// and `GATEWAY_MESH_LISTEN`: five addresses that differ from one another (port 0, which selects
+/// `GATEWAY_LISTEN`, `GATEWAY_INTERNAL_LISTEN`, `GATEWAY_PROBE_LISTEN` and
+/// `GATEWAY_DECISION_LISTEN`: four addresses that differ from one another (port 0, which selects
 /// any free port, never clashes), and the options of the public listener.
 fn listeners(
     collector: &mut Collector,
@@ -1328,7 +1323,6 @@ fn listeners(
         ("GATEWAY_INTERNAL_LISTEN", internal),
     );
     let decision = decision_listener(collector, args, [public, internal, probe]);
-    let mesh = mesh_listener(collector, args, [public, internal, probe, decision]);
     let ((proxy_protocol, client_address), docs_hosts, federated) =
         public_options(collector, args, app_env);
     Some(Listeners {
@@ -1336,7 +1330,6 @@ fn listeners(
         internal: internal?,
         probe: probe?,
         decision: decision?,
-        mesh: mesh?,
         proxy_protocol: proxy_protocol?,
         client_address: client_address?,
         docs_hosts: docs_hosts?,
@@ -1486,28 +1479,6 @@ fn proxy_protocol(collector: &mut Collector, args: &GatewayArgs) -> Option<bool>
             "must be true or false",
         ),
     )
-}
-
-/// `GATEWAY_MESH_LISTEN`: an address that differs from the four others.
-fn mesh_listener(
-    collector: &mut Collector,
-    args: &GatewayArgs,
-    others: [Option<SocketAddr>; 4],
-) -> Option<SocketAddr> {
-    let mesh = collector.collect(
-        "GATEWAY_MESH_LISTEN",
-        listen_address(args.mesh_listen.as_deref(), 8444),
-    );
-    let names = [
-        "GATEWAY_LISTEN",
-        "GATEWAY_INTERNAL_LISTEN",
-        "GATEWAY_PROBE_LISTEN",
-        "GATEWAY_DECISION_LISTEN",
-    ];
-    for (name, other) in names.into_iter().zip(others) {
-        collector.distinct(("GATEWAY_MESH_LISTEN", mesh), (name, other));
-    }
-    mesh
 }
 
 fn listen_address(raw: Option<&str>, default_port: u16) -> Parsed<SocketAddr> {

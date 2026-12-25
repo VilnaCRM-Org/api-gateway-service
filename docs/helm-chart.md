@@ -25,7 +25,7 @@ The manifests under `deploy/kubernetes/` stay until a maintainer retires them wi
 | --- | --- |
 | NetworkPolicy, Certificate, Secret, ClusterRole | The platform owns them; the admission rules refuse them in a service chart |
 | The federation router sidecar | It needs a second published image. Without it the federated route has no router ([operations.md](operations.md#the-federated-route-and-its-router-sidecar)) |
-| The Service of the mesh listener | Nothing calls it. The gateway still opens port 8444, with the same checks as the public port, until the listener is removed with its protected tests. The network policy of the platform admits only pods of the same namespace to it |
+| The Service of the mesh listener | The listener is gone. Services call each other directly, and the network policies of the platform list each flow |
 | The gateway dashboard | The library has no dashboard template yet, and the admission rules know no dashboard kind |
 
 ## Invariants

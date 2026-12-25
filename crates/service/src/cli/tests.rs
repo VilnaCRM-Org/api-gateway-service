@@ -160,8 +160,6 @@ fn gateway_takes_every_gateway_setting_as_a_flag() {
         "0.0.0.0:3",
         "--gateway-decision-listen",
         "0.0.0.0:4",
-        "--gateway-mesh-listen",
-        "0.0.0.0:5",
         "--gateway-tls-cert-file",
         "cert.pem",
         "--gateway-tls-key-file",
@@ -184,7 +182,6 @@ fn gateway_takes_every_gateway_setting_as_a_flag() {
     assert_eq!(args.internal_listen.as_deref(), Some("0.0.0.0:2"));
     assert_eq!(args.probe_listen.as_deref(), Some("0.0.0.0:3"));
     assert_eq!(args.decision_listen.as_deref(), Some("0.0.0.0:4"));
-    assert_eq!(args.mesh_listen.as_deref(), Some("0.0.0.0:5"));
     assert_eq!(args.tls_cert_file.as_deref(), Some("cert.pem"));
     assert_eq!(args.tls_key_file.as_deref(), Some("key.pem"));
     assert_eq!(args.plain_http.as_deref(), Some("false"));
@@ -203,7 +200,6 @@ fn the_gateway_settings_are_bound_to_their_variables_and_hide_their_values() {
         ("internal_listen", "GATEWAY_INTERNAL_LISTEN"),
         ("probe_listen", "GATEWAY_PROBE_LISTEN"),
         ("decision_listen", "GATEWAY_DECISION_LISTEN"),
-        ("mesh_listen", "GATEWAY_MESH_LISTEN"),
         ("tls_cert_file", "GATEWAY_TLS_CERT_FILE"),
         ("tls_key_file", "GATEWAY_TLS_KEY_FILE"),
         ("plain_http", "GATEWAY_PLAIN_HTTP"),

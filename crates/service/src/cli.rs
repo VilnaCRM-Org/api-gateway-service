@@ -460,14 +460,6 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub decision_listen: Option<String>,
-    /// Address of the east-west listener that serves the calls between services through the same
-    /// pipeline as the public listener (default `0.0.0.0:8444`).
-    #[arg(
-        long = "gateway-mesh-listen",
-        env = "GATEWAY_MESH_LISTEN",
-        hide_env_values = true
-    )]
-    pub mesh_listen: Option<String>,
     /// PEM file of the certificate chain of the public listener, hot-reloaded; required with
     /// `GATEWAY_TLS_KEY_FILE`, and outside `APP_ENV` `dev` and `test` unless `GATEWAY_PLAIN_HTTP`
     /// is true.
