@@ -80,6 +80,47 @@ fn a_finished_pod_is_terminated_whatever_its_container_says() {
     assert_eq!(pods[0].gateway(), ContainerState::Terminated);
 }
 
+/// The chart names the container after the workload (deploy/chart/tests/invariants_test.yaml).
+#[test]
+fn the_container_of_the_chart_is_the_gateway() {
+    for (state, expected) in [
+        (json!({"running": {}}), ContainerState::Running),
+        (json!({"terminated": {}}), ContainerState::Terminated),
+        (json!({"waiting": {}}), ContainerState::NotStarted),
+    ] {
+        let body = list(&json!([{
+            "metadata": {"name": "iam-gateway-a"},
+            "status": {"phase": "Running", "podIP": "10.0.0.5", "containerStatuses": [
+                {"name": "iam-gateway", "state": state}
+            ]}
+        }]));
+
+        let pods = parse_list(&body, 9090).unwrap();
+
+        assert_eq!(pods[0].gateway(), expected);
+    }
+}
+
+/// Counting such a pod as not started would let a revocation report success without asking it.
+#[test]
+fn a_running_pod_without_a_known_container_counts_as_running() {
+    let body = list(&json!([{
+        "metadata": {"name": "renamed"},
+        "status": {"phase": "Running", "podIP": "10.0.0.6", "containerStatuses": [
+            {"name": "something-else", "state": {"running": {}}}
+        ]}
+    }]));
+
+    let pods = parse_list(&body, 9090).unwrap();
+
+    assert_eq!(pods[0].gateway(), ContainerState::Running);
+}
+
+#[test]
+fn null_items_are_an_empty_fleet() {
+    assert_eq!(parse_list(br#"{"items": null}"#, 9090).unwrap(), Vec::new());
+}
+
 #[test]
 fn a_body_that_is_no_pod_list_is_an_error() {
     assert!(parse_list(b"not json", 9090).is_err());

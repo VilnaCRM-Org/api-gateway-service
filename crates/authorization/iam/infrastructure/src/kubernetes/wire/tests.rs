@@ -1,4 +1,4 @@
-use iam_domain::SliceChange;
+use iam_domain::{EndpointSlice, SliceChange};
 use serde_json::json;
 
 use super::{WatchEvent, batch, parse_event, parse_list};
@@ -158,6 +158,59 @@ fn a_bookmark_carries_only_the_version() {
         parse_event(&line("BOOKMARK", &object)).unwrap(),
         WatchEvent::Bookmark("99".to_owned())
     );
+}
+
+/// The API server writes every empty list as `null`: this is a bookmark as it sends one.
+#[test]
+fn a_bookmark_of_the_api_server_has_null_lists() {
+    let object = json!({
+        "kind": "EndpointSlice", "apiVersion": "discovery.k8s.io/v1",
+        "metadata": {"resourceVersion": "1350"},
+        "addressType": "", "endpoints": null, "ports": null
+    });
+
+    assert_eq!(
+        parse_event(&line("BOOKMARK", &object)).unwrap(),
+        WatchEvent::Bookmark("1350".to_owned())
+    );
+}
+
+/// The slice of a Service that was scaled to zero. A failure here would keep its last pods in use.
+#[test]
+fn a_slice_without_endpoints_empties_the_set() {
+    let object = json!({
+        "metadata": {"name": "users-abc", "resourceVersion": "12", "labels": null},
+        "addressType": "IPv4", "endpoints": null, "ports": null
+    });
+    let emptied = EndpointSlice {
+        name: "users-abc".to_owned(),
+        endpoints: Vec::new(),
+    };
+
+    assert_eq!(
+        parse_event(&line("MODIFIED", &object)).unwrap(),
+        WatchEvent::Change(SliceChange::Upserted(emptied.clone()), "12".to_owned())
+    );
+    let body = json!({"metadata": {"resourceVersion": "12"}, "items": [object]});
+    assert_eq!(
+        parse_list(body.to_string().as_bytes()).unwrap().slices,
+        vec![emptied]
+    );
+}
+
+#[test]
+fn null_items_addresses_and_conditions_are_empty() {
+    let listing = parse_list(br#"{"metadata": {"resourceVersion": "3"}, "items": null}"#).unwrap();
+    assert!(listing.slices.is_empty());
+
+    let object = json!({
+        "metadata": {"name": "a", "resourceVersion": "4"}, "addressType": "IPv4",
+        "endpoints": [{"addresses": null, "conditions": null}], "ports": [{"port": null}]
+    });
+    assert!(matches!(
+        parse_event(&line("ADDED", &object)).unwrap(),
+        WatchEvent::Change(SliceChange::Upserted(slice), _) if slice.endpoints.is_empty()
+    ));
 }
 
 #[test]
