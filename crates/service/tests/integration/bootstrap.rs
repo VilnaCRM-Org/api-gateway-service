@@ -155,7 +155,6 @@ async fn connect_makes_no_network_access_and_orders_the_probes() {
         [
             Dependency::Database,
             Dependency::Cache,
-            Dependency::Kafka,
             Dependency::AccessLogStore
         ]
     );
