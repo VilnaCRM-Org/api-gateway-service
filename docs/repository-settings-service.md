@@ -2,7 +2,7 @@
 
 The jobs that api-gateway-service adds to the workflows of the template. [Repository settings](repository-settings.md) lists the template's jobs; the invariant check reads both files, so a service-owned job is listed here and a template sync never changes this file.
 
-None of these jobs is a required check yet: the required checks are protected configuration (`.claude/rust-sdlc.yml` and the branch rules), and adding a check needs the label `approved-config-change`.
+`image-scan` is a required check. None of the other jobs is one yet: the required checks are protected configuration (`.claude/rust-sdlc.yml` and the branch rules), and adding a check needs the label `approved-config-change`.
 
 ## `tests.yml` (Tests)
 
@@ -10,12 +10,17 @@ None of these jobs is a required check yet: the required checks are protected co
 | --- | --- | --- | --- |
 | `gateway-e2e-tests` | Gateway end-to-end tests | G13 (`make e2e-tests` with the data plane running) | no |
 | `federation-e2e-tests` | Federation end-to-end tests | G13 (`make e2e-tests` with `--tags @federation` against the seeded federated stack) | no |
+| `gateway-smoke-load-tests` | Gateway smoke load tests | G22 (`make smoke-load-tests` with the data plane running and the gateway credentials set) | no |
 
-## `load-tests.yml` (Load tests)
+On a draft the first step of these three jobs fails at once; they run when the pull request is marked ready for review.
+
+## `security.yml` (Security)
 
 | Job | Check name | Gate | Required |
 | --- | --- | --- | --- |
-| `gateway-smoke-load-tests` | Gateway smoke load tests | G22 (`make smoke-load-tests` with the data plane running and the gateway credentials set) | no |
+| `image-scan` | Production-image scan | G10 | yes |
+
+The `image-scan` job runs on drafts too. It scans the production image, then builds the image of the gateway's `federation-router` sidecar from `deploy/federation-router/Dockerfile` (ADR 0034) and scans it, both with `make image-scan` against the same zero HIGH and CRITICAL bar.
 
 ## `chart-testing.yml` (Chart testing)
 

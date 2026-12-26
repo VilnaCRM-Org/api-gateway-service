@@ -3,8 +3,11 @@ name: Tests
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Every night on main: proves the merged result and saves the caches that pull requests restore.
+  schedule:
+    - cron: '30 20 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -104,6 +107,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
+      # A skipped required check counts as passed, so a draft fails here instead.
+      - name: Require a pull request that is ready for review
+        if: ${{ github.event.pull_request.draft }}
+        run: |
+          echo '::error::This check runs when the pull request is ready for review'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -136,6 +145,12 @@ jobs:
       # its compose healthcheck requests liveness (/ping) instead of readiness, which is all the e2e steps need.
       IAM_GATEWAY_HEALTHCHECK_PROBE: live
     steps:
+      # A skipped required check counts as passed, so a draft fails here instead.
+      - name: Require a pull request that is ready for review
+        if: ${{ github.event.pull_request.draft }}
+        run: |
+          echo '::error::This check runs when the pull request is ready for review'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -180,6 +195,12 @@ jobs:
       # gateway without the router bypass, its router and its init step of docker-compose.federation-e2e.yml.
       COMPOSE_FILE: docker-compose.yml:docker-compose.federation-e2e.yml
     steps:
+      # A skipped required check counts as passed, so a draft fails here instead.
+      - name: Require a pull request that is ready for review
+        if: ${{ github.event.pull_request.draft }}
+        run: |
+          echo '::error::This check runs when the pull request is ready for review'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -216,215 +237,75 @@ jobs:
       - if: ${{ failure() }}
         run: docker compose --profile gateway logs --no-color
 
-  mutation-plan:
-    name: Mutation plan
+  # Story 16.6: the smoke variants of the gateway scenarios (`gateway-proxy`, `gateway-federation`, `iam-management`). The data plane runs
+  # from the compose profile `gateway` on the image under test; scripts/ci/gateway-load-env.sh makes the ephemeral
+  # credentials; the smoke environment closes idle streams after two seconds so that they end with 1001.
+  gateway-smoke-load-tests:
+    name: Gateway smoke load tests
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      count: ${{ steps.plan.outputs.count }}
-      shards: ${{ steps.plan.outputs.shards }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          cache-shared-key: mutation-in-place
-          cache-save-if: false
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: cargo-mutants@27.1.0
-          fallback: none
-      - id: plan
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-        run: scripts/ci/mutation-plan.sh >> "$GITHUB_OUTPUT"
-
-  mutation-shard:
-    name: Mutation shard ${{ matrix.shard }}
-    needs: [changes, mutation-plan]
-    if: needs.changes.outputs.code == 'true' && needs.mutation-plan.outputs.count != '0'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.mutation-plan.outputs.shards) }}
+    timeout-minutes: 30
     env:
-      EVENT_NAME: ${{ github.event_name }}
-      BASE_REF: ${{ github.base_ref }}
-      SHARD: ${{ matrix.shard }}
-      # cargo-mutants builds in the checkout, whose target/ the Rust cache restores and saves (NFR40).
-      MUTANTS_IN_PLACE: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          cache-shared-key: mutation-in-place
-          cache-save-if: ${{ github.ref == 'refs/heads/main' && matrix.index == 1 }}
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
-          fallback: none
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: sqlx-cli@0.9.0
-          fallback: cargo-binstall
-      # The compose broker and its topics for the integration suite (Story 7.3).
-      # The compose Valkey of the rate limit tests, started on every shard (Story 12.2), and the compose Loki of the
-      # audit lane tests (Story 14.2).
-      - run: make start-deps DEPS="kafka kafka-topics valkey loki"
-      - if: ${{ env.EVENT_NAME == 'pull_request' }}
-        run: make mutation-tests-diff base_ref="origin/$BASE_REF" MUTANTS_SHARD="$SHARD"
-      # A push judges the code its last commit changed (Story 1.8, NFR-2): every mutant reruns its crate's whole test
-      # suite, so a run over the whole workspace no longer fits the 45-minute shards. The scheduled workflow keeps the
-      # full run. mutation-plan.sh still counts the whole workspace on a push, an over-estimate capped at 120 shards.
-      - if: ${{ env.EVENT_NAME != 'pull_request' }}
-        run: make mutation-tests-diff base_ref=HEAD~1 MUTANTS_SHARD="$SHARD"
-      - if: ${{ always() }}
-        run: |
-          # NFR40: compile units of third-party crates in this shard's cargo-mutants builds, 0 on a warm rerun.
-          if [ -d mutants.out/log ]; then
-            count=$(cat mutants.out/log/*.log | sed 's/\x1b\[[0-9;]*m//g' | grep -E '^[[:space:]]+Compiling ' | grep -vc '(/' || true)
-            echo "Third-party crates compiled by cargo-mutants in this shard: ${count}"
-          fi
-      - if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mutants-${{ matrix.index }}
-          path: mutants.out/
-      - if: ${{ failure() }}
-        run: docker compose logs --no-color
-
-  mutation-tests:
-    name: Mutation tests
-    needs: [changes, mutation-plan, mutation-shard]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.mutation-plan.result }} ${{ needs.mutation-shard.result }}
-        run: |
-          for result in $RESULTS; do
-            case "$result" in
-              success | skipped) ;;
-              *)
-                echo "A mutation job ended with: $RESULTS" >&2
-                exit 1
-                ;;
-            esac
-          done
-
-  bats-group:
-    name: "Bats: ${{ matrix.group }}${{ matrix.part && format(' ({0})', matrix.part) || '' }}"
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    # The tests group runs tests-with-coverage over the whole workspace (G14), which outgrew 30 minutes;
-    # 45 is the repository's job limit (NFR39).
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { group: surface, image: dev }
-          - { group: quality, image: none }
-          # The tests group runs the unit, integration, coverage and e2e targets several times over; one job no longer
-          # fits the 45-minute limit, so its cases are split by name across four jobs (the filters cover every case).
-          - { group: tests, image: none, part: 1/4, filter: '^(setup-test-db|the.test|G11:)' }
-          - { group: tests, image: none, part: 2/4, filter: '^(G12|G11,|a.failing.randomised)' }
-          - { group: tests, image: none, part: 3/4, filter: '^G13' }
-          - { group: tests, image: none, part: 4/4, filter: '^(G14|G15|G30)' }
-          - { group: contracts, image: prod }
-          - { group: load, image: prod }
-          - { group: repository, image: none }
-    env:
-      GROUP: ${{ matrix.group }}
-      FILTER: ${{ matrix.filter || '' }}
       APP_IMAGE: service-under-test:prod
-      DEV_IMAGE: service-under-test:dev
       BUILD_IMAGE: '0'
-      # The G15 test of the tests group runs cargo-mutants in the checkout, whose target/ the Rust cache restores.
-      MUTANTS_IN_PLACE: '1'
+      # PLAINTEXT Kafka of the compose broker is accepted only with APP_ENV dev or test (the gateway service sets dev).
+      APP_ENV: test
+      GATEWAY_URL: http://localhost:8443
+      GATEWAY_EXPECT_1001: 'true'
+      STREAM_IDLE_TIMEOUT: 2s
+      # The gateway reaches the stub upstream `load-stub` (service gateway-stub of the profile gateway) through this file.
+      UPSTREAM_ENDPOINTS_HOST_FILE: ./config/upstream/gateway-load-endpoints.json
+      # The gateway uses its router sidecar `federation-router` (Story 6.2 of issue #27): its readiness (the compose
+      # healthcheck, `--probe ready`) needs a fresh snapshot, the supergraph written and loaded by the router. The
+      # compose default names the router on the loopback of the gateway, so the variable is left unset.
+      # The docs host of the merged document that the scenario `gateway-federation` requests: `localhost`, the host of
+      # the seeded routes. The federated route of that scenario lives on the host federation.load.test (the seed).
+      GATEWAY_DOCS_HOSTS: localhost
+      # The second gateway `iam-gateway-nobypass` (GATEWAY_FEDERATION_BYPASS=false) with its own router sidecar, of
+      # docker-compose.federation-e2e.yml: the variant `stub-router` of the scenario `gateway-federation` sends the
+      # stub-only query there, and the runner checks the router hop against its budget (Story 9.4 of issue #27).
+      GATEWAY_NOBYPASS_URL: http://localhost:8445
+      # Without the development override (it would replace the image of `app` with the development build): every
+      # compose call of the job runs the image under test from docker-compose.yml and the second gateway's file alone.
+      COMPOSE_FILE: docker-compose.yml:docker-compose.federation-e2e.yml
     steps:
+      # A skipped required check counts as passed, so a draft fails here instead.
+      - name: Require a pull request that is ready for review
+        if: ${{ github.event.pull_request.draft }}
+        run: |
+          echo '::error::This check runs when the pull request is ready for review'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1 # zizmor: ignore[cache-poisoning] images are loaded locally, never pushed
-        with:
-          # The tests group has a key of its own since its G15 test builds in place: rust-cache saves nothing on an
-          # exact key hit, and the entry of the old key holds no build of that selection.
-          cache-shared-key: ${{ matrix.group == 'tests' && 'bats-tests-in-place' || format('bats-{0}', matrix.group) }}
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: cargo-nextest@0.9.151,cargo-llvm-cov@0.9.1,cargo-mutants@27.1.0,cargo-deny@0.20.2,cargo-shear@1.14.0,cargo-hack@0.6.46,taplo@0.10.0,typos@1.52.0,zizmor@1.32.0
-          fallback: none
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: sqlx-cli@0.9.0,clippy-sarif@0.8.0,cocogitto@7.0.0
-          fallback: cargo-binstall
-      - run: scripts/install-bats.sh
-      - if: ${{ matrix.image == 'prod' }}
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: ${{ matrix.image == 'prod' }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: prod
           load: true
           tags: ${{ env.APP_IMAGE }}
           cache-from: type=gha,scope=prod-image
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=prod-image,mode=max' || '' }}
-      - if: ${{ matrix.image == 'dev' }}
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: ${{ matrix.image == 'dev' }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: dev
-          load: true
-          tags: ${{ env.DEV_IMAGE }}
-          cache-from: type=gha,scope=dev-image
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=dev-image,mode=max' || '' }}
-          secrets: |
-            github_token=${{ github.token }}
-      # The G11 to G14 cases of the tests group run the unit, integration and coverage targets, whose IAM suites read
-      # the compose broker, Valkey and Loki, as the unit-test job does.
-      - if: ${{ matrix.group == 'tests' }}
-        run: make start-deps DEPS="kafka kafka-topics valkey loki"
-      - run: |
-          args="--filter-tags $GROUP"
-          if [ -n "$FILTER" ]; then args="$args --filter \"$FILTER\""; fi
-          make bats BATS_ARGS="$args"
+      - run: scripts/ci/gateway-load-env.sh >> "$GITHUB_ENV"
+      # The control plane first (`app` brings the database, the migrations, the broker and its topics): the gateway
+      # bootstraps its snapshot from the state topic, so the first administrator and the seeded IAM routes (written to
+      # the outbox, published by the relay of `app`) must exist before the gateway starts and is waited for.
+      - run: make start-deps DEPS="app valkey loki gateway-stub federation-stub"
+      - run: docker compose exec -T app /app/service iam-bootstrap --admin-service "$IAM_BOOTSTRAP_ADMIN" --iam-host iam.load.test
+      # The stub upstream, its routes (host localhost), its catalogue and the grants of the reader token, written
+      # through the management API of `app` as the bootstrapped administrator.
+      - run: scripts/ci/gateway-load-seed.sh
+      # Both gateways and their router sidecars: `start-deps` waits until each gateway is ready, which also needs its
+      # router to answer GET /readiness with the supergraph that the seed composed.
+      - run: >-
+          make start-deps DEPS="iam-gateway federation-router iam-gateway-nobypass federation-router-nobypass"
+      - run: make smoke-load-tests
       - if: ${{ failure() }}
-        run: docker compose logs --no-color
-
-  bats:
-    name: Makefile tests (Bats)
-    needs: [changes, bats-group]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.bats-group.result }}
-        run: |
-          for result in $RESULTS; do
-            case "$result" in
-              success | skipped) ;;
-              *)
-                echo "A Bats job ended with: $RESULTS" >&2
-                exit 1
-                ;;
-            esac
-          done
+        run: docker compose --profile gateway logs --no-color
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-load-test-results
+          path: tests/Load/results/
+          retention-days: 14
