@@ -149,7 +149,13 @@
         "users": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["iam-control", "iam-control-probe", "iam-gateway", "iam-gateway-bootstrap"],
+          "required": [
+            "iam-control",
+            "iam-control-probe",
+            "iam-gateway",
+            "iam-gateway-bootstrap",
+            "iam-state-drill"
+          ],
           "properties": {
             "iam-control": {
               "type": "object",
@@ -341,6 +347,38 @@
                       "type": "integer",
                       "minimum": 1048576,
                       "maximum": 1073741824
+                    }
+                  }
+                }
+              }
+            },
+            "iam-state-drill": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["acls"],
+              "properties": {
+                "acls": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["type", "name", "operations"],
+                    "properties": {
+                      "type": {
+                        "const": "topic"
+                      },
+                      "name": {
+                        "enum": ["iam.events.v1", "iam.policy.state.v1"]
+                      },
+                      "operations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "enum": ["Read", "Describe"]
+                        }
+                      }
                     }
                   }
                 }

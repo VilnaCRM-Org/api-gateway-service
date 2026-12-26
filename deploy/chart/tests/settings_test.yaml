@@ -250,3 +250,12 @@ tests:
       - equal: { path: data.ACCESS_LOG_STORE, value: victorialogs }
       - equal: { path: data.TOKEN_MEMO_CAPACITY, value: '50000' }
       - notExists: { path: data.LOKI_TENANT_ID }
+
+  - it: ends a silent stream before Cloudflare cuts it after 100 seconds
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: data.STREAM_IDLE_TIMEOUT, value: 90s }

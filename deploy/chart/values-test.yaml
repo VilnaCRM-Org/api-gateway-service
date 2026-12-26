@@ -16,8 +16,8 @@ database:
 
 accessLog:
   store: victorialogs
-  pushUrl: http://vlsingle-logs.observability.svc:9428/insert/loki/api/v1/push
-  queryUrl: http://vlsingle-logs.observability.svc:9428
+  pushUrl: http://victoria-logs.logs.svc:9428/insert/loki/api/v1/push
+  queryUrl: http://victoria-logs.logs.svc:9428
   # The store keeps two days in test.
   queryMaxRange: 48h
 

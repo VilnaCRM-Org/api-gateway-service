@@ -146,6 +146,13 @@ tests:
     asserts:
       - failedTemplate: { errorPattern: 'iam-control-probe' }
 
+  - it: refuses a write right for the user of the state drill
+    set:
+      kafka.users.iam-state-drill.acls:
+        [{ type: topic, name: iam.policy.state.v1, operations: [Write] }]
+    asserts:
+      - failedTemplate: { errorPattern: 'iam-state-drill' }
+
   - it: refuses a client-address header that any peer could send
     set:
       clientAddress.header: CF-Connecting-IP

@@ -21,6 +21,8 @@ UPSTREAM_DISCOVERY: kubernetes
 UPSTREAM_ZONE_AWARE: "false"
 DRAIN_PROPAGATION_DELAY: {{ printf "%ds" (int $v.lifecycle.preStop.seconds) | quote }}
 SHUTDOWN_GRACE_PERIOD: {{ printf "%ds" (int $v.drainSeconds) | quote }}
+{{- /* Cloudflare cuts a response after 100 silent seconds; the gateway ends the stream properly before that. */}}
+STREAM_IDLE_TIMEOUT: "90s"
 GATEWAY_LISTEN: "0.0.0.0:8080"
 GATEWAY_INTERNAL_LISTEN: "0.0.0.0:9090"
 GATEWAY_DECISION_LISTEN: "0.0.0.0:9091"

@@ -6,6 +6,10 @@ A Rollout of the library with what it has no key for. Args: dict "ctx", "args", 
 {{- $rollout := include "vilna-service.rollout" .ctx | fromYaml -}}
 {{- /* A pod must stay ready this long before the next one is replaced. */ -}}
 {{- $_ := set $rollout.spec "minReadySeconds" 15 -}}
+{{- /* The network ways that are no class of the library: the Kubernetes API and the log store. */ -}}
+{{- range list "vilna.io/egress-api-server" "vilna.io/egress-logs" -}}
+{{- $_ := set $rollout.spec.template.metadata.labels . "true" -}}
+{{- end -}}
 {{- $pod := $rollout.spec.template.spec -}}
 {{- $container := first $pod.containers -}}
 {{- $_ := set $container "args" .args -}}
