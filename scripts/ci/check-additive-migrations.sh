@@ -2,8 +2,8 @@
 # Refuse a migration that the running release could not survive (Story 16.8, T16.8.5).
 #
 # Usage: scripts/ci/check-additive-migrations.sh [--root <dir>] [--base <ref> | <file>...]
-# Migrations run in a PreSync hook, while the previous release still serves, so a new `*.up.sql` may only add. The
-# script reads every `migrations/*.up.sql` that is new or changed against the merge base of <ref> (default
+# Migrations run in a hook before the workloads change, while the previous release still serves, so a new `*.up.sql` may
+# only add. The script reads every `migrations/*.up.sql` that is new or changed against the merge base of <ref> (default
 # origin/main) and HEAD, the uncommitted and untracked ones included, or exactly the files that are named. It refuses
 # a file that drops (DROP, except DROP NOT NULL, which only widens what a column accepts), renames (RENAME),
 # truncates (TRUNCATE as a statement, not as a trigger event or a right) or retypes a column (ALTER ... TYPE).

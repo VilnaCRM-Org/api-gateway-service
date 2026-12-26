@@ -1,0 +1,13 @@
+# The edge add-on of bootstrap-infrastructure with the listener that the gateway asks for.
+enabled: true
+environment: test
+apiServer:
+  cidrs: [172.16.0.0/12, 192.168.0.0/16] # the addresses of a Docker network
+gateway:
+  listeners:
+    api: { hostname: api.vilnacrmtest.com, namespaces: [api-gateway-test] }
+  loadNamespaces: [api-gateway-test]
+traefik:
+  providers:
+    kubernetesGateway:
+      namespaces: [edge, api-gateway-test]

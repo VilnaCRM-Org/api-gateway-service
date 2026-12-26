@@ -1,6 +1,7 @@
 {{/*
 The settings of the service (docs/environment.md). Plain values are in the ConfigMap of the workload,
-whose checksum restarts the pods. Values from a Secret or from the pod itself are in `env`.
+whose checksum restarts the pods. Values from the pod itself are in `env`. A password is never in either:
+the service reads it from a Secret of another namespace (ADR 0041).
 */}}
 
 {{- define "api-gateway.kafkaConfig" -}}
@@ -21,6 +22,8 @@ UPSTREAM_DISCOVERY: kubernetes
 UPSTREAM_ZONE_AWARE: "false"
 DRAIN_PROPAGATION_DELAY: {{ printf "%ds" (int $v.lifecycle.preStop.seconds) | quote }}
 SHUTDOWN_GRACE_PERIOD: {{ printf "%ds" (int $v.drainSeconds) | quote }}
+{{- /* Cloudflare cuts a response after 100 silent seconds; the gateway ends the stream properly before that. */}}
+STREAM_IDLE_TIMEOUT: "90s"
 GATEWAY_LISTEN: "0.0.0.0:8080"
 GATEWAY_INTERNAL_LISTEN: "0.0.0.0:9090"
 GATEWAY_DECISION_LISTEN: "0.0.0.0:9091"
@@ -28,8 +31,8 @@ GATEWAY_PROBE_LISTEN: "0.0.0.0:9092"
 GATEWAY_PLAIN_HTTP: "true"
 RATE_LIMIT_STORE_CA_FILE: /etc/service/valkey-ca/ca.crt
 JWT_PUBLIC_KEYS_FILE: /etc/service/jwt/jwt-public-keys.pem
-ACCESS_LOG_STORE: {{ .Values.accessLog.store | quote }}
-LOKI_PUSH_URL: {{ .Values.accessLog.pushUrl | quote }}
+ACCESS_LOG_STORE: victorialogs
+{{ include "api-gateway.secretConfig" (dict "root" . "entries" (list "KAFKA_SASL_PASSWORD=iam-gateway/password" "KAFKA_BOOTSTRAP_SASL_PASSWORD=iam-gateway-bootstrap/password" "RATE_LIMIT_STORE_URL=iam-valkey/url")) }}
 {{ include "api-gateway.kafkaConfig" . }}
 KAFKA_CLIENT_ID: iam-gateway
 KAFKA_SASL_USERNAME: iam-gateway
@@ -46,11 +49,12 @@ APP_ENV: prod
 JWT_PUBLIC_KEYS_FILE: /etc/service/jwt/jwt-public-keys.pem
 IAM_NAMESPACE: {{ .Release.Namespace | quote }}
 TOKEN_MEMO_CAPACITY: {{ int .Values.tokenMemoCapacity | quote }}
-ACCESS_LOG_STORE: {{ .Values.accessLog.store | quote }}
+ACCESS_LOG_STORE: victorialogs
 LOKI_QUERY_URL: {{ .Values.accessLog.queryUrl | quote }}
 {{ include "api-gateway.kafkaConfig" . }}
 KAFKA_CLIENT_ID: iam-control
 KAFKA_SASL_USERNAME: iam-control
+DATABASE_URL: {{ include "api-gateway.databaseUrl" (dict "root" . "login" .Values.database.runtime) | quote }}
 {{- end -}}
 
 {{- define "api-gateway.controlConfig" -}}
@@ -58,7 +62,17 @@ KAFKA_SASL_USERNAME: iam-control
 APP_PORT: "8081"
 FRESHNESS_HARD_BOUND: {{ .Values.freshnessHardBound | quote }}
 ACCESS_LOG_QUERY_MAX_RANGE: {{ .Values.accessLog.queryMaxRange | quote }}
+{{- /* A query may span all that the store keeps, and an older time is refused. */}}
+ACCESS_LOG_HOT_RETENTION: {{ .Values.accessLog.queryMaxRange | quote }}
 KAFKA_PROBE_SASL_USERNAME: iam-control-probe
+{{- $secrets := append (include "api-gateway.controlSecrets" . | fromYamlArray) "KAFKA_PROBE_SASL_PASSWORD=iam-control-probe/password" }}
+{{- with .Values.accessLog.queryLogin }}
+{{- if .username }}
+ACCESS_LOG_QUERY_USERNAME: {{ .username | quote }}
+{{- $secrets = append $secrets (printf "ACCESS_LOG_QUERY_PASSWORD=%s/password" .secret) }}
+{{- end }}
+{{- end }}
+{{ include "api-gateway.secretConfig" (dict "root" . "entries" $secrets) }}
 SYNC_FENCE_POD_DISCOVERY: kubernetes
 GATEWAY_NAMESPACE: {{ .Release.Namespace | quote }}
 GATEWAY_FLEET_LABEL: app.kubernetes.io/name=iam-gateway
@@ -77,13 +91,18 @@ SERVICE_ACCOUNT_ALLOWLIST: {{ join "," $entries | quote }}
 {{- printf "%s=system:serviceaccount:%s:%s" .name .namespace .serviceAccount -}}
 {{- end -}}
 
-{{/* One variable from a Secret. Args: list NAME secret key. */}}
-{{- define "api-gateway.secretEnv" -}}
-- name: {{ index . 0 }}
-  valueFrom:
-    secretKeyRef:
-      name: {{ index . 1 }}
-      key: {{ index . 2 }}
+{{/* Which settings the service reads from which Secret. Args: dict "root" "entries", a list of
+`VARIABLE=secret/key`. The Roles of the platform name the same Secrets. */}}
+{{- define "api-gateway.secretConfig" -}}
+KUBERNETES_SECRETS: {{ join "," .entries | quote }}
+KUBERNETES_SECRETS_NAMESPACE: {{ .root.Values.secrets.namespace | quote }}
+{{- end -}}
+
+{{/* The Secrets that `serve` and the bootstrap Job share. */}}
+{{- define "api-gateway.controlSecrets" -}}
+- DATABASE_PASSWORD={{ .Values.database.runtime.secret }}/password
+- KAFKA_SASL_PASSWORD=iam-control/password
+- ACCESS_LOG_CURSOR_KEY=iam-control-access-log/cursor-key
 {{- end -}}
 
 {{/* One variable from the pod. Args: list NAME fieldPath. */}}
@@ -95,32 +114,28 @@ SERVICE_ACCOUNT_ALLOWLIST: {{ join "," $entries | quote }}
 {{- end -}}
 
 {{/*
-The database URL of one login. The schema admits only a host that is the read-write Service, because
-the relay holds a session that a pooler or a replica cannot give it. Kubernetes expands
-$(DATABASE_PASSWORD), so the password must hold only characters that need no escape in a URL.
+The database URL of one login; the service adds the password. The schema admits only a host that is
+the read-write Service, because the relay holds a session that a pooler or a replica cannot give it.
 Args: dict "root" "login" (database.runtime or database.owner).
 */}}
-{{- define "api-gateway.databaseEnv" -}}
+{{- define "api-gateway.databaseUrl" -}}
 {{- $db := .root.Values.database -}}
-{{ include "api-gateway.secretEnv" (list "DATABASE_PASSWORD" .login.secret "password") }}
-- name: DATABASE_URL
-  value: {{ printf "postgres://%s:$(DATABASE_PASSWORD)@%s:%d/%s?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt" .login.user $db.host (int $db.port) $db.name | quote }}
+{{- printf "postgres://%s@%s:%d/%s?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt" .login.user $db.host (int $db.port) $db.name -}}
 {{- end -}}
 
-{{/* Read-only volumes and their mounts. Args: a list of lists name, kind (`secret` or `configMap`),
-object, mountPath. A directory, never a subPath, so that a renewed file reaches the running pod. */}}
+{{/* Read-only volumes and their mounts. Args: a list of lists name, ConfigMap, mountPath. A directory, never a subPath, so that a renewed file reaches the running pod. */}}
 {{- define "api-gateway.fileVolumes" -}}
 {{- range . }}
 - name: {{ index . 0 }}
-  {{ index . 1 }}:
-    {{ ternary "secretName" "name" (eq (index . 1) "secret") }}: {{ index . 2 }}
+  configMap:
+    name: {{ index . 1 }}
 {{- end }}
 {{- end -}}
 
 {{- define "api-gateway.fileMounts" -}}
 {{- range . }}
 - name: {{ index . 0 }}
-  mountPath: {{ index . 3 }}
+  mountPath: {{ index . 2 }}
   readOnly: true
 {{- end }}
 {{- end -}}

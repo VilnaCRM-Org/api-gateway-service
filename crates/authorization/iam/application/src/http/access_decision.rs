@@ -75,7 +75,7 @@ pub(crate) async fn list_access_decisions(
 /// # Errors
 ///
 /// A problem document: 401 without a valid token, 403 without `iam:audit:read`, 422 for an invalid
-/// parameter or a missing or too long range, 503 when the log store is unavailable, 504 when it
+/// parameter or a missing, too long or too old range, 503 when the log store is unavailable, 504 when it
 /// does not answer in time.
 #[utoipa::path(
     get,
@@ -83,7 +83,7 @@ pub(crate) async fn list_access_decisions(
     operation_id = "api_access_decisions_get",
     tag = "iam",
     summary = "Searches the access decisions of the gateway.",
-    description = "Returns one page of the access decisions that the gateway logged in the audit lane, newest first, in the time range `from` to `until`, which is required and may span at most `ACCESS_LOG_QUERY_MAX_RANGE`. Every filter given must match: subject id, subject kind, decision, reason, upstream, route id and status. A page holds at most 500 decisions; `nextCursor` goes into `after` for the next, older page, and every decision is returned exactly once, including decisions that share a timestamp. A query that exceeds `ACCESS_LOG_QUERY_TIMEOUT` returns 504 and no partial page; a log store that cannot be reached returns 503. The caller needs `iam:audit:read`, and the search is itself recorded in the security audit log as `access_log.list`.",
+    description = "Returns one page of the access decisions that the gateway logged in the audit lane, newest first, in the time range `from` to `until`, which is required and may span at most `ACCESS_LOG_QUERY_MAX_RANGE`. A range that starts before the time that `ACCESS_LOG_HOT_RETENTION` leaves in the log store is refused with 422, which names that time; the archive has the older decisions. Every filter given must match: subject id, subject kind, decision, reason, upstream, route id and status. A page holds at most 500 decisions; `nextCursor` goes into `after` for the next, older page, and every decision is returned exactly once, including decisions that share a timestamp. A query that exceeds `ACCESS_LOG_QUERY_TIMEOUT` returns 504 and no partial page; a log store that cannot be reached returns 503. The caller needs `iam:audit:read`, and the search is itself recorded in the security audit log as `access_log.list`.",
     security(("bearerAuth" = [])),
     params(ListAccessDecisionsParams),
     responses(
@@ -97,7 +97,7 @@ pub(crate) async fn list_access_decisions(
             headers(("www-authenticate" = String, description = "The `Bearer` challenge."))
         ),
         (status = 403, description = "The caller lacks `iam:audit:read`.", body = Problem, content_type = "application/problem+json"),
-        (status = 422, description = "Validation failed, or the time range is missing or too long.", body = Problem, content_type = "application/problem+json"),
+        (status = 422, description = "Validation failed, or the time range is missing, too long or starts before the log store keeps decisions.", body = Problem, content_type = "application/problem+json"),
         (status = 503, description = "The access log store is unavailable.", body = Problem, content_type = "application/problem+json"),
         (status = 504, description = "The access log store did not answer in time.", body = Problem, content_type = "application/problem+json"),
         (status = "default", description = "Problem response.", body = Problem, content_type = "application/problem+json"),
@@ -124,7 +124,7 @@ pub async fn list(
     operation_id = "api_access_decisions_id_get",
     tag = "iam",
     summary = "Retrieves an access decision.",
-    description = "Returns the access decision with the identifier. The log store is searched in a window of plus or minus two seconds around the timestamp that the UUID v7 carries, so an id that is not a UUID v7, or whose decision was not logged, is not found. The caller needs `iam:audit:read`, and the read is itself recorded in the security audit log as `access_log.read`.",
+    description = "Returns the access decision with the identifier. The log store is searched in a window of plus or minus two seconds around the timestamp that the UUID v7 carries, so an id that is not a UUID v7, or whose decision was not logged or is older than the log store keeps it, is not found. The caller needs `iam:audit:read`, and the read is itself recorded in the security audit log as `access_log.read`.",
     security(("bearerAuth" = [])),
     params(("id" = String, Path, format = Uuid, description = "Access decision identifier")),
     responses(

@@ -1,8 +1,8 @@
 //! The adapter that reads access decisions back from `VictoriaLogs` (Story 16.4, ADR 0038).
 //!
-//! The gateways push to the Loki-compatible endpoint of `VictoriaLogs`, which takes the JSON line of
-//! a decision apart into fields of its own. This adapter asks for those fields in `LogsQL` and
-//! puts the record together again, so a search returns the same entries and pages as one of Loki.
+//! The gateway prints each decision of the audit lane as one line, and the log collector of the
+//! cluster copies it into the store. This adapter lets `LogsQL` take the line apart and puts the
+//! record together again, so a search returns the same entries and pages as one of Loki.
 
 use std::sync::Arc;
 
@@ -12,8 +12,7 @@ use iam_domain::{
 use shared_domain::Uuid;
 
 use self::fields::entries_of;
-use self::logsql::{find_query, query_url, ready_url, search_query};
-use super::logql::Labels;
+use self::logsql::{Source, find_query, query_url, ready_url, search_query};
 use super::{LokiQueryTransport, answered, page_of, read_of};
 
 mod fields;
@@ -24,20 +23,26 @@ mod logsql;
 pub struct VictoriaLogsAccessLogQuery {
     transport: Arc<dyn LokiQueryTransport>,
     base: String,
-    labels: Labels,
+    source: Source,
 }
 
 impl VictoriaLogsAccessLogQuery {
     /// An adapter that queries the `VictoriaLogs` at `base` (a URL such as
-    /// `http://victoria-logs:9428`) for the entries labelled `app` and `env`, through `transport`.
+    /// `http://victoria-logs:9428`) for the lines of `container` in `namespace`, through
+    /// `transport`.
     #[must_use]
-    pub fn new(transport: Arc<dyn LokiQueryTransport>, base: &str, app: &str, env: &str) -> Self {
+    pub fn new(
+        transport: Arc<dyn LokiQueryTransport>,
+        base: &str,
+        namespace: &str,
+        container: &str,
+    ) -> Self {
         Self {
             transport,
             base: base.to_owned(),
-            labels: Labels {
-                app: app.to_owned(),
-                env: env.to_owned(),
+            source: Source {
+                namespace: namespace.to_owned(),
+                container: container.to_owned(),
             },
         }
     }
@@ -61,7 +66,7 @@ impl VictoriaLogsAccessLogQuery {
         search: &AccessLogSearch,
     ) -> Result<Vec<AccessLogEntry>, AccessLogQueryError> {
         let (range, limit) = read_of(search);
-        let query = search_query(&self.labels, &search.filter, limit);
+        let query = search_query(&self.source, &search.filter, range, limit);
         let entries = self.query(&query, range).await?;
         Ok(page_of(search, entries))
     }
@@ -70,7 +75,8 @@ impl VictoriaLogsAccessLogQuery {
         let Some(range) = AccessLogRange::around(id) else {
             return Ok(None);
         };
-        let entries = self.query(&find_query(&self.labels, id), range).await?;
+        let query = find_query(&self.source, id, range);
+        let entries = self.query(&query, range).await?;
         Ok(entries
             .into_iter()
             .find(|entry| entry.record.decision_id == id))

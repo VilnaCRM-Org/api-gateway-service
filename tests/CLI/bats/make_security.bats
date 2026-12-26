@@ -84,7 +84,7 @@ image_content_findings() {
 # gateway the rest and the shared Kafka and Loki settings. A new `:?` entry of the file must be listed here: the
 # test "every variable that docker-compose.prod.yml requires is listed" compares both.
 PROD_REQUIRED_VARIABLES=(
-  DATABASE_URL AWS_REGION KAFKA_BOOTSTRAP_SERVERS KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD LOKI_QUERY_URL
+  DATABASE_URL KAFKA_BOOTSTRAP_SERVERS KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD LOKI_QUERY_URL
   JWT_PUBLIC_KEYS_HOST_FILE GATEWAY_KAFKA_SASL_PASSWORD KAFKA_BOOTSTRAP_SASL_PASSWORD RATE_LIMIT_STORE_URL
   LOKI_PUSH_URL UPSTREAM_ENDPOINTS_HOST_FILE GATEWAY_TLS_HOST_DIR
 )
@@ -95,7 +95,6 @@ PROD_REQUIRED_VARIABLES=(
 render_production_reference() {
   local -A values=(
     [DATABASE_URL]=postgres://app:unused@db.example.invalid:5432/app
-    [AWS_REGION]=eu-west-1
     [KAFKA_BOOTSTRAP_SERVERS]=kafka.example.invalid:9093
     [KAFKA_SASL_USERNAME]=iam-control
     [KAFKA_SASL_PASSWORD]=unused-control-password
@@ -389,7 +388,7 @@ LISTING
   chmod 0644 "${jwt_file}"
   local -a hardening=(--read-only --cap-drop ALL --security-opt no-new-privileges:true)
   local -a settings=(
-    -e APP_ENV=prod -e DATABASE_URL=postgres://app:unused@127.0.0.1:1/app -e AWS_REGION=us-east-1
+    -e APP_ENV=prod -e DATABASE_URL=postgres://app:unused@127.0.0.1:1/app
     -e KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1 -e KAFKA_SASL_USERNAME=iam-control -e KAFKA_SASL_PASSWORD=unused
     -e LOKI_QUERY_URL=http://127.0.0.1:1 -e JWT_PUBLIC_KEYS_FILE=/etc/service/jwt-public-keys.pem
     -v "${jwt_file}:/etc/service/jwt-public-keys.pem:ro"
@@ -400,7 +399,7 @@ LISTING
   assert_output 'configuration OK'
   # Without the settings that the production image requires, check-config names each of them.
   run docker run --rm "${hardening[@]}" -e APP_ENV=prod -e DATABASE_URL=postgres://app:unused@127.0.0.1:1/app \
-    -e AWS_REGION=us-east-1 "${image}" check-config
+    "${image}" check-config
   assert_failure 2
   for name in JWT_PUBLIC_KEYS_FILE KAFKA_BOOTSTRAP_SERVERS KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD LOKI_QUERY_URL; do
     assert_output --partial "${name}: is required"
@@ -423,7 +422,7 @@ LISTING
 
 @test "the production reference renders with limits, read-only root, dropped capabilities, no-new-privileges and restart policies" {
   require_docker
-  run render_production_reference DATABASE_URL=postgres://app:unused@db.example.invalid:5432/app AWS_REGION=eu-west-1
+  run render_production_reference DATABASE_URL=postgres://app:unused@db.example.invalid:5432/app
   assert_success
   local rendered="${output}"
   # Both services that take their settings from the reference carry the production values of the architecture.
@@ -445,7 +444,7 @@ LISTING
     && JSON.stringify(data.services[name].security_opt) === JSON.stringify(["no-new-privileges:true"]))' <<<"${rendered}"
   assert_success
   run json_query 'data.services.app.environment.APP_ENV === "prod"
-    && !("AWS_ENDPOINT_URL_SQS" in data.services.app.environment)' <<<"${rendered}"
+    && !Object.keys(data.services.app.environment).some((name) => name.startsWith("AWS_"))' <<<"${rendered}"
   assert_success
   # The restart policies (FR91): the service restarts unless it was stopped and gets 15 s to drain; the one-shot
   # migration never restarts.

@@ -1,0 +1,152 @@
+# The log collector of the platform, reduced to the container logs: `sources.containers` and `container_lines` are those
+# of charts/platform-logs/files/collect.yaml (draft 925 of bootstrap-infrastructure), word for word, because what they
+# cut out of a line decides what iam-control can read back. Copy them again when that file changes.
+data_dir: /vector-data-dir
+sources:
+  containers:
+    type: file
+    # <namespace>_<pod>_<uid>/<container>/<restart>.log. The collector never reads its own
+    # log, which would feed itself. The namespace is in the pattern, so that no other
+    # program can hide behind the name of the container.
+    # The rotated files count too: a collector that comes back reads what it missed.
+    include: [/var/log/pods/*/*/*.log, '/var/log/pods/*/*/*.log.*']
+    exclude:
+      ['/var/log/pods/logs_vector-*/vector/*', '/var/log/pods/*/*/*.gz', '/var/log/pods/*/*/*.tmp']
+    fingerprint:
+      strategy: checksum
+    glob_minimum_cooldown_ms: 10000
+    ignore_older_secs: 86400
+    max_line_bytes: 65536
+    max_read_bytes: 65536
+transforms:
+  container_lines:
+    type: remap
+    inputs: [containers]
+    drop_on_error: true
+    drop_on_abort: true
+    source: |-
+      path = parse_regex!(.file, r'/pods/(?P<namespace>[^_/]+)_(?P<pod>[^_/]+)_[^/]+/(?P<container>[^/]+)/[^/]+$')
+      line = parse_regex!(.message, r'^(?P<time>\S+) (?P<stream>stdout|stderr) (?P<part>[FP]) (?P<text>(?s).*)$')
+      text = line.text
+      record = {
+        "kind": "app",
+        "timestamp": parse_timestamp!(line.time, "%+"),
+        "node": get_env_var("VECTOR_NODE_NAME") ?? "unknown",
+        "namespace": path.namespace,
+        "pod": path.pod,
+        "container": path.container,
+        "stream": line.stream
+      }
+      entry = object(parse_json(text) ?? null) ?? {}
+      if path.namespace == "edge" && path.container == "traefik" && exists(entry.RequestHost) {
+        # An access line. Only these fields go on, whatever Traefik writes: no path, no
+        # query string, no client address, no header but the two of Cloudflare.
+        record.kind = "edge"
+        # A client chooses these texts, so each must look like what it should be.
+        host = downcase(to_string(entry.RequestHost) ?? "")
+        if match(host, r'^[a-z0-9.-]{1,253}$') { record.host = host }
+        method = to_string(entry.RequestMethod) ?? ""
+        if match(method, r'^[A-Z]{1,10}$') { record.method = method }
+        ray = to_string(entry."request_Cf-Ray") ?? ""
+        if match(ray, r'^[0-9a-f]{16}(?:-[A-Z]{3})?$') { record.trace_id = ray }
+        country = to_string(entry."request_Cf-Ipcountry") ?? ""
+        if match(country, r'^[A-Z0-9]{2}$') { record.country = country }
+        record.status = to_int(to_string(entry.DownstreamStatus) ?? "") ?? null
+        record.origin_status = to_int(to_string(entry.OriginStatus) ?? "") ?? null
+        record.duration_ms = round((to_float(entry.Duration) ?? 0.0) / 1000000.0, 1)
+        record.bytes = to_int(to_string(entry.DownstreamContentSize) ?? "") ?? null
+        router = to_string(entry.RouterName) ?? ""
+        if match(router, r'^[A-Za-z0-9@._/-]{1,300}$') { record.router = router }
+        record.message = "request"
+      } else if path.namespace == "logs" && path.container == "edge-blocks" && line.stream == "stdout" && exists(entry.time) {
+        # A request that Cloudflare blocked, as files/blocks.yaml prints it.
+        record.kind = "block"
+        record.timestamp = parse_timestamp(entry.time, "%+") ?? record.timestamp
+        for_each(["host", "method", "country", "trace_id", "action", "source", "rule", "ruleset"]) -> |_i, name| {
+          value = to_string(get!(entry, [name])) ?? ""
+          if match(value, r'^[A-Za-z0-9._-]{1,253}$') { record = set!(record, [name], value) }
+        }
+        record.status = to_int(to_string(entry.status) ?? "") ?? null
+        record.requests = to_int(to_string(entry.requests) ?? "") ?? null
+        record.message = "blocked"
+      } else if includes(["api-gateway", "api-gateway-test", "user-service", "user-service-test"], path.namespace) && entry.audit_event != null {
+        # A decision of the gateway or a sign-in event, by the contract in
+        # docs/edge-and-logs.md. Only these fields go on, each only in its form, so a
+        # mail address, a token or a full address does not get into the archive.
+        record.kind = "auth"
+        if starts_with(path.namespace, "api-gateway") { record.kind = "gateway" }
+        event = to_string(entry.audit_event) ?? ""
+        if !match(event, r'^[a-z][a-z0-9_.]{0,63}$') { event = "invalid" }
+        record.event = event
+        outcome = to_string(entry.outcome) ?? ""
+        if match(outcome, r'^[a-z_]{1,32}$') { record.outcome = outcome }
+        reason = to_string(entry.reason) ?? ""
+        if match(reason, r'^[a-z][a-z_]{0,63}$') { record.reason = reason }
+        operation = to_string(entry.operation) ?? ""
+        if match(operation, r'^[A-Za-z][A-Za-z_]{0,63}$') { record.operation = operation }
+        user = downcase(to_string(entry.user_id) ?? "")
+        if match(user, r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$') { record.user_id = user }
+        trace = to_string(entry.trace_id) ?? ""
+        if match(trace, r'^(?:[0-9a-f]{32}|[0-9a-f]{16}(?:-[A-Z]{3})?)$') { record.trace_id = trace }
+        address = replace(to_string(entry.source_address) ?? "", r'(?i)^::ffff:', "")
+        if is_ipv4(address) { record.source_net = ip_subnet!(address, "/16") + "/16" }
+        if is_ipv6(address) { record.source_net = ip_subnet!(address, "/32") + "/32" }
+        record.message = event
+      } else {
+        # Any other program: known forms of credentials and addresses are cut out. A
+        # program must still not log a secret, because no pattern knows them all.
+        trace = to_string(entry.trace_id) ?? ""
+        if trace == "" {
+          trace = to_string(entry.traceId) ?? ""
+        }
+        if trace == "" {
+          found = parse_regex(text, r'(?i)\b(?:trace_?id|cf-?ray)"?\s*[=:]\s*"?(?P<id>[0-9a-fA-F]{16,32})\b') ?? {}
+          trace = to_string(found.id)
+        }
+        if match(trace, r'^[0-9a-zA-Z-]{8,64}$') { record.trace_id = trace }
+        text = replace(text, r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*', "[key]")
+        text = replace(text, r'^[A-Za-z0-9+/]{40,}={0,2}$', "[key]")
+        text = replace(text, r'\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?', "[token]")
+        text = replace(text, r'(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}', "[token]")
+        text = replace(text, r'\b(?:gh[opsur]_|github_pat_|glpat-|hvs\.|xox[abpr]-|xapp-|[rs]k_(?:live|test)_|sk-(?:ant|proj)-|npm_|whsec_|dop_v1_|AIza|SG\.|AKIA|ASIA)[A-Za-z0-9_.-]{8,}', "[token]")
+        text = replace(text, r'(?P<scheme>[a-z][a-z0-9+.-]*:(?:\\?/){2})[^\s/@"]+@', "${scheme}[login]@")
+        text = replace(text, r'(?i)(?P<name>[?&](?:code|key|otp|sig)=)[^\s&"\x27]+', "${name}[secret]")
+        text = replace(text, r'(?i)(?P<name>--?[a-z-]*(?:password|token|secret|api-?key)[a-z-]*)\s+[^\s=:]\S*', "${name} [secret]")
+        # SQL: CREATE ROLE x PASSWORD '...', also E'...', U&'...' and $$...$$
+        text = replace(text, r'(?i)(?P<name>\bpassword(?:\s|\\[nrt])+)(?:E|U&|U\\u0026)?(?:\\?[\x27"$]|\\u0027).*', "${name}[secret]")
+        # A header with several values, outside quotes: everything up to the end goes.
+        text = replace(text, r'(?i)(?P<name>[a-z0-9_-]*(?:cookie|authorization)[a-z0-9_-]*\s*(?:=>|[=:])\s*)[^\s"\x27\\\[{].*', "${name}[secret]")
+        # The value is a list, an object, a text in quotes, or one word. A nested
+        # object, or a list or a text without its end, goes up to the end of the line.
+        text = replace(text, r'(?i)(?P<name>[a-z0-9_-]*(?:passw(?:or)?d|passphrase|pwd|_pass|\b(?:pass|sid|otp|csrf)\b|(?:private|encryption|enc|signing|master|jwt|app)[_-]?key|secret|token|api[_-]?key|access[_-]?key|authorization|cookie|credential|signature|session_?id|sessid)[a-z0-9_-]*\\?["\x27]?\]?\s*(?:=>|[=:])\s*)(?:\[(?:"(?:[^"\\]|\\.)*"|\x27(?:[^\x27\\]|\\.)*\x27|[^\]"\x27])*\]|\{[^{}]*\}|"(?:[^"\\]|\\.)*"|\x27(?:[^\x27\\]|\\.)*\x27|\\".*?\\"|[\[{"\x27\\].*|[^\s,;&}"\x27]+)', "${name}[secret]")
+        text = replace(text, r'(?i)\b[a-z0-9._%+-]+(?:@|%40|\\u0040)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*\b', "[mail]")
+        text = replace(text, r'\b(?P<net>(?:\d{1,3}\.){2})\d{1,3}\.\d{1,3}\b', "${net}x.x")
+        text = replace(text, r'(?i)\b(?P<net>[0-9a-f]{3,4}:):[0-9a-f:]+', "${net}x")
+        text = replace(text, r'(?i)\b(?P<net>[0-9a-f]{1,4}:[0-9a-f]{1,4}:)(?:[0-9a-f]{0,4}:){1,5}[0-9a-f]{0,4}', "${net}x")
+        record.message = text
+        level = downcase(to_string(entry.level) ?? "")
+        if match(level, r'^[a-z]{1,16}$') { record.level = level }
+      }
+      . = compact(record)
+sinks:
+  store:
+    type: http
+    inputs: [container_lines]
+    uri: http://victoria-logs:9428/insert/jsonline?_msg_field=message&_time_field=timestamp&_stream_fields=kind,namespace,container,node
+    encoding:
+      codec: json
+    framing:
+      method: newline_delimited
+    compression: gzip
+    healthcheck:
+      enabled: false
+    batch:
+      max_bytes: 1000000
+      timeout_secs: 1
+    # The queue takes a burst, for example at the first start, and a short outage of the
+    # store. When it is full, new lines are dropped for the search only, so that the
+    # archive goes on. This is the smallest disk queue that Vector allows.
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: drop_newest

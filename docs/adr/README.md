@@ -41,8 +41,9 @@ These records explain why the structure of the template is what it is. Each one 
 | [0035](0035-one-zone-sizing-behind-the-shared-edge.md) | One-zone sizing of the gateway behind the shared edge, with the measurement plan (proposed) | Kubernetes stories 16.2, 16.3, 16.5, 16.10 and 16.17; amends 0028, 0029 and 0031 |
 | [0036](0036-kubernetes-service-account-tokens-for-automated-callers.md) | Kubernetes service-account tokens for automated callers of IAM, checked through TokenReview (proposed) | Kubernetes story 16.7, FR-3, FR-25 |
 | [0037](0037-single-broker-kafka-gate-level.md) | A Kafka gate level for a platform with one broker: `single-broker` (proposed) | Kubernetes story 16.1, FR-72; amends 0029 |
-| [0038](0038-victorialogs-as-the-access-log-store.md) | VictoriaLogs as a store of the access log (proposed) | Kubernetes story 16.4, FR-50, FR-52, NFR-24; amends 0019 |
+| [0038](0038-victorialogs-as-the-access-log-store.md) | VictoriaLogs as a store of the access log, filled by the log collector | Kubernetes story 16.4, FR-50, FR-52, NFR-24; amends 0019 |
 | [0039](0039-verification-of-a-deployed-release.md) | Verification of a deployed release: lanes, guards and read-only checks (proposed) | Kubernetes stories 16.14 and 16.18 |
-| [0040](0040-plain-http-behind-the-platform-edge.md) | Plain HTTP behind the platform edge: `GATEWAY_PLAIN_HTTP` (proposed) | Kubernetes stories 16.3 and 16.5; amends 0028 |
+| [0040](0040-plain-http-behind-the-platform-edge.md) | Plain HTTP behind the platform edge: `GATEWAY_PLAIN_HTTP` | Kubernetes stories 16.3 and 16.5; amends 0028 |
+| [0041](0041-secrets-through-the-kubernetes-api.md) | Secrets in a namespace of their own, read through the Kubernetes API | Kubernetes epic 16, owner decision of 2026-12-26; amends 0040 |
 
 A downstream service keeps its own records in this directory next to the twelve of the template, the twenty of the IAM gateway (0013 to 0032), those of the gateway's cross-service features (0033 and 0034) and those of its Kubernetes platform (0035 onwards). To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above.

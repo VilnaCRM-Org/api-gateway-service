@@ -13,6 +13,8 @@ It serves what tests/Load/scripts/gateway-proxy.js asserts, with the standard li
                        an idle socket with 1001 (STREAM_IDLE_TIMEOUT)
   GET  /stream/sse     200 text/event-stream with one event and then silence, so that the gateway ends an idle
                        stream (STREAM_IDLE_TIMEOUT) and the client reconnects
+  GET  /stream/heartbeat  the same event and then a comment every STUB_HEARTBEAT_SECONDS (default 45), as an upstream
+                       behind Cloudflare must send it, which ends a response after 100 silent seconds (ADR 0035)
 
 Usage: gateway-load-stub.py [port]   (default 8080)
 """
@@ -20,6 +22,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import signal
 import sys
 
@@ -116,7 +119,7 @@ async def websocket(reader, writer, headers):
         await writer.drain()
 
 
-async def sse(reader, writer):
+async def sse(reader, writer, heartbeat=None):
     writer.write(
         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
         b"Transfer-Encoding: chunked\r\n\r\n"
@@ -124,9 +127,14 @@ async def sse(reader, writer):
     event = b"data: ready\n\n"
     writer.write(f"{len(event):x}\r\n".encode("ascii") + event + b"\r\n")
     await writer.drain()
-    # Silence until the peer goes away: the gateway ends the stream when it is idle.
-    while await reader.read(1024):
-        pass
+    # Silence, or heartbeats, until the peer goes away: the gateway ends the stream when it is idle.
+    while True:
+        try:
+            if not await asyncio.wait_for(reader.read(1024), heartbeat):
+                return
+        except TimeoutError:
+            writer.write(b"d\r\n: heartbeat\n\n\r\n")
+            await writer.drain()
 
 
 async def serve(reader, writer):
@@ -141,6 +149,9 @@ async def serve(reader, writer):
                 return
             if method == "GET" and path == "/stream/sse":
                 await sse(reader, writer)
+                return
+            if method == "GET" and path == "/stream/heartbeat":
+                await sse(reader, writer, float(os.environ.get("STUB_HEARTBEAT_SECONDS", "45")))
                 return
             payload = JSON_ROUTES.get((method, path))
             if payload is None:

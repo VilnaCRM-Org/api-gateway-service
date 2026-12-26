@@ -106,7 +106,7 @@ fn gateway(push_url: Uri, capacity: usize) -> Gateway {
     let clock = Arc::new(ManualClock::at(at(NOW)));
     let shared: Arc<dyn Clock> = Arc::<ManualClock>::clone(&clock);
     let audit = AuditLaneSettings {
-        push_url,
+        push_url: Some(push_url),
         tenant_id: "iam".to_owned(),
         flush_interval: Duration::from_millis(20),
         max_pending: MAX_PENDING,

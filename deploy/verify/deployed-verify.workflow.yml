@@ -1,0 +1,93 @@
+# The caller of the shared verification of a deployed release (Story 16.14). It is no workflow while it lies here. To turn
+# it on, follow "After every release" in docs/operations.md: copy it to .github/workflows/deployed-verify.yml and replace
+# <COMMIT> by a full commit of `main` of bootstrap-infrastructure, which has the called workflow then.
+name: deployed verify
+run-name: ${{ inputs.correlation-id || format('deployed verify, {0}', github.event_name) }}
+
+on:
+  # A release. The promotion to prod counts only this run.
+  push:
+    branches: [main]
+    paths: [deploy/chart/release.yaml]
+  # The nightly run.
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+    inputs:
+      correlation-id:
+        description: Unique name of this run, so that the caller finds it again
+        type: string
+        default: ''
+      profile:
+        description: prod runs only the read-only specs
+        type: choice
+        options: [test, prod]
+        default: test
+      digest:
+        description: Image digest that the site must serve
+        type: string
+        default: ''
+      rollout:
+        description: Rollout that waits for this run
+        type: string
+        default: ''
+
+permissions:
+  contents: none
+
+# A newer release replaces the run of the older one; other runs never stop each other.
+concurrency:
+  group: deployed-verify-${{ github.event_name == 'push' && 'push' || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    if: vars.DEPLOYED_VERIFY_ENABLED == 'true'
+    permissions:
+      contents: none
+    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/dispatch-guard.yml@<COMMIT>
+    with:
+      allowlist: Kravalg,dmytrocraft # who may start it by hand
+
+  verify:
+    needs: guard
+    if: github.event_name != 'workflow_dispatch' || github.triggering_actor == github.actor
+    permissions:
+      contents: read
+    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/deployed-verify.yml@<COMMIT>
+    with:
+      suites: '["test-deployed-smoke"]'
+      profile: ${{ inputs.profile || 'test' }}
+      digest: ${{ inputs.digest || '' }}
+      wait-minutes: ${{ github.event_name == 'push' && 75 || 0 }}
+      correlation-id: ${{ inputs.correlation-id || '' }}
+      rollout: ${{ inputs.rollout || '' }}
+      reports: target/verify
+
+  alert:
+    needs:
+      - guard
+      - verify
+    if: failure() && needs.guard.result == 'success' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update one issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Nightly failed: deployed verification"
+          body="The run and its reports: ${RUN_URL}"
+          number="$(gh issue list --state open --author "app/github-actions" --limit 100 \
+            --json number,title | jq -r --arg title "$title" \
+            '[.[] | select(.title == $title)] | sort_by(.number) | (.[0].number // empty)')"
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

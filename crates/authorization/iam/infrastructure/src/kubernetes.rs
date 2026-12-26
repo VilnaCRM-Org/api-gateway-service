@@ -11,15 +11,20 @@
 //!
 //! `KubernetesTokenReviewer` asks the cluster about the `ServiceAccount` tokens of the callers of
 //! the management API (ADR 0036); its only right is `create` on `tokenreviews`.
+//!
+//! `KubernetesSecretReader` reads the passwords of a command from Secrets that no pod can mount
+//! (ADR 0041); it needs `get` on each of them by name.
 
 mod pod_wire;
 pub mod pods;
+pub mod secrets;
 pub mod static_endpoints;
 pub mod token_review;
 pub mod watch;
 mod wire;
 
 pub use pods::KubernetesPodLister;
+pub use secrets::KubernetesSecretReader;
 pub use static_endpoints::{StaticEndpointWatch, StaticEndpointsError};
 pub use token_review::KubernetesTokenReviewer;
 pub use watch::{KubernetesEndpointWatch, KubernetesSettings, KubernetesSetupError};

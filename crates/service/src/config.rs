@@ -22,6 +22,7 @@ use iam_infrastructure::{
     JwtKeySet, JwtSettings, KafkaSecret, KafkaSecurity, KafkaSettings, ProbeCredentials,
     SaslMechanism, StaticEndpointWatch, TokenMemoSettings, ValkeyCaCertificates, ValkeyEndpoint,
 };
+use percent_encoding::NON_ALPHANUMERIC;
 use shared_infrastructure::persistence::{
     MAX_STATEMENT_TIMEOUT, MIN_STATEMENT_TIMEOUT, POOL_MAX_LIFETIME, PostgresSettings,
 };
@@ -44,6 +45,7 @@ mod federated_plan_cache;
 mod router_ready_path;
 mod router_transport;
 mod router_url;
+mod secret_references;
 mod service_accounts;
 mod sync_fence;
 mod user_events;
@@ -62,13 +64,17 @@ use self::user_events::user_events_settings;
 
 pub use access_log_query::{
     AccessLogQuerySettings, AccessLogStore, CursorKey, DEFAULT_LOKI_QUERY_URL, DEFAULT_MAX_RANGE,
-    DEFAULT_TIMEOUT, MIN_CURSOR_KEY_BYTES,
+    DEFAULT_TIMEOUT, DecisionSource, MIN_CURSOR_KEY_BYTES,
 };
 pub use audit_lane::{
     AuditLaneSettings, DEFAULT_LOKI_PUSH_URL, DEFAULT_LOKI_TENANT_ID, DEFAULT_MAX_PENDING,
     env_label,
 };
 pub use client_address::{ClientAddressSettings, TrustedPeers};
+pub use secret_references::{
+    SECRETS_VARIABLE, SecretReference, SecretReferences, SecretSettings, Slot, secret_references,
+    stand_in_for_secrets,
+};
 pub use sync_fence::{
     DEFAULT_GATEWAY_FLEET_LABEL, DEFAULT_GATEWAY_NAMESPACE, DEFAULT_SYNC_FENCE_MARGIN,
     PodDiscovery, SyncFenceSettings,
@@ -117,6 +123,12 @@ pub struct ConfigProblem {
 pub struct ConfigErrors(Vec<ConfigProblem>);
 
 impl ConfigErrors {
+    /// One problem of `variable`.
+    #[must_use]
+    pub fn of(variable: &'static str, reason: String) -> Self {
+        Self(vec![ConfigProblem { variable, reason }])
+    }
+
     /// The problems in the order of the variables of the configuration table; the rules that
     /// relate two variables come last.
     #[must_use]
@@ -371,9 +383,6 @@ pub struct GatewayConfig {
     /// `GATEWAY_DECISION_LISTEN`: the decision listener, which serves the decision API from the
     /// snapshot and nothing else.
     pub decision_listen: SocketAddr,
-    /// `GATEWAY_MESH_LISTEN`: the east-west listener, which serves the calls between services
-    /// through the pipeline of the public listener (FR-90).
-    pub mesh_listen: SocketAddr,
     /// The certificate and key of the public listener; `None` serves plain HTTP, which `APP_ENV`
     /// `dev` and `test` accept, and any other only with `GATEWAY_PLAIN_HTTP`.
     pub tls: Option<TlsFiles>,
@@ -524,7 +533,6 @@ impl GatewayConfig {
                 internal_listen: listeners.internal,
                 probe_listen: listeners.probe,
                 decision_listen: listeners.decision,
-                mesh_listen: listeners.mesh,
                 tls: tls.into_files(),
                 kafka_tail: tail_connection(kafka.tail, pod_name.as_deref()),
                 kafka: kafka.bootstrap,
@@ -1285,21 +1293,20 @@ fn static_discovery(collector: &mut Collector, file: Option<String>) -> Option<U
     }
 }
 
-/// The five listener addresses of the gateway.
+/// The four listener addresses of the gateway.
 struct Listeners {
     public: SocketAddr,
     internal: SocketAddr,
     probe: SocketAddr,
     decision: SocketAddr,
-    mesh: SocketAddr,
     proxy_protocol: bool,
     client_address: ClientAddressSettings,
     docs_hosts: Vec<RouteHost>,
     federated: FederatedRouteSettings,
 }
 
-/// `GATEWAY_LISTEN`, `GATEWAY_INTERNAL_LISTEN`, `GATEWAY_PROBE_LISTEN`, `GATEWAY_DECISION_LISTEN`
-/// and `GATEWAY_MESH_LISTEN`: five addresses that differ from one another (port 0, which selects
+/// `GATEWAY_LISTEN`, `GATEWAY_INTERNAL_LISTEN`, `GATEWAY_PROBE_LISTEN` and
+/// `GATEWAY_DECISION_LISTEN`: four addresses that differ from one another (port 0, which selects
 /// any free port, never clashes), and the options of the public listener.
 fn listeners(
     collector: &mut Collector,
@@ -1328,7 +1335,6 @@ fn listeners(
         ("GATEWAY_INTERNAL_LISTEN", internal),
     );
     let decision = decision_listener(collector, args, [public, internal, probe]);
-    let mesh = mesh_listener(collector, args, [public, internal, probe, decision]);
     let ((proxy_protocol, client_address), docs_hosts, federated) =
         public_options(collector, args, app_env);
     Some(Listeners {
@@ -1336,7 +1342,6 @@ fn listeners(
         internal: internal?,
         probe: probe?,
         decision: decision?,
-        mesh: mesh?,
         proxy_protocol: proxy_protocol?,
         client_address: client_address?,
         docs_hosts: docs_hosts?,
@@ -1486,28 +1491,6 @@ fn proxy_protocol(collector: &mut Collector, args: &GatewayArgs) -> Option<bool>
             "must be true or false",
         ),
     )
-}
-
-/// `GATEWAY_MESH_LISTEN`: an address that differs from the four others.
-fn mesh_listener(
-    collector: &mut Collector,
-    args: &GatewayArgs,
-    others: [Option<SocketAddr>; 4],
-) -> Option<SocketAddr> {
-    let mesh = collector.collect(
-        "GATEWAY_MESH_LISTEN",
-        listen_address(args.mesh_listen.as_deref(), 8444),
-    );
-    let names = [
-        "GATEWAY_LISTEN",
-        "GATEWAY_INTERNAL_LISTEN",
-        "GATEWAY_PROBE_LISTEN",
-        "GATEWAY_DECISION_LISTEN",
-    ];
-    for (name, other) in names.into_iter().zip(others) {
-        collector.distinct(("GATEWAY_MESH_LISTEN", mesh), (name, other));
-    }
-    mesh
 }
 
 fn listen_address(raw: Option<&str>, default_port: u16) -> Parsed<SocketAddr> {
@@ -1791,7 +1774,11 @@ fn server(collector: &mut Collector, args: &ServeArgs) -> Option<Server> {
 }
 
 fn database(collector: &mut Collector, args: &DatabaseArgs) -> Option<PostgresSettings> {
-    let url = collector.collect("DATABASE_URL", database_url(args.url.as_deref()));
+    let url = collector.collect(
+        "DATABASE_URL",
+        database_url(args.url.as_deref())
+            .and_then(|url| with_password(url, args.database_password.as_deref())),
+    );
     let max_connections = collector.collect(
         "DATABASE_MAX_CONNECTIONS",
         bounded(args.max_connections.as_deref(), 10, 1..=100),
@@ -2442,6 +2429,27 @@ fn database_url(raw: Option<&str>) -> Parsed<String> {
     } else {
         Err("must be a postgres:// or postgresql:// URL".to_owned())
     }
+}
+
+/// `url` with `DATABASE_PASSWORD` as the password of its user, written so that no character of it is
+/// read as a part of the URL.
+fn with_password(url: String, password: Option<&str>) -> Parsed<String> {
+    let Some(password) = password else {
+        return Ok(url);
+    };
+    let reason = "must name a user without a password when DATABASE_PASSWORD is set";
+    let user = url.find("://").and_then(|scheme| {
+        let start = scheme.checked_add("://".len())?;
+        let authority = url.get(start..)?.split(['/', '?', '#']).next()?;
+        let (user, _host) = authority.rsplit_once('@')?;
+        let usable = !user.is_empty() && !user.contains(':');
+        usable.then(|| start.checked_add(user.len()))?
+    });
+    let (before, after) = user
+        .and_then(|end| url.split_at_checked(end))
+        .ok_or(reason)?;
+    let password = percent_encoding::utf8_percent_encode(password, NON_ALPHANUMERIC);
+    Ok(format!("{before}:{password}{after}"))
 }
 
 fn required(raw: Option<&str>) -> Parsed<String> {

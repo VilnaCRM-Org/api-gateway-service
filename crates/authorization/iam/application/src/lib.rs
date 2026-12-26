@@ -279,7 +279,7 @@ pub use query::find_graphql_spec::{FindGraphQlSpecQuery, FindGraphQlSpecQueryHan
 pub use query::find_openapi_spec::{FindOpenApiSpecQuery, FindOpenApiSpecQueryHandler};
 pub use query::get_access_decision::{GetAccessDecisionQuery, GetAccessDecisionQueryHandler};
 pub use query::get_access_decisions::{
-    AccessDecisionPage, GetAccessDecisionsQuery, GetAccessDecisionsQueryHandler,
+    AccessDecisionPage, GetAccessDecisionsQuery, GetAccessDecisionsQueryHandler, SearchBounds,
 };
 pub use query::get_bulk_operation::{GetBulkOperationQuery, GetBulkOperationQueryHandler};
 pub use query::get_change_receipt::{GetChangeReceiptQuery, GetChangeReceiptQueryHandler};

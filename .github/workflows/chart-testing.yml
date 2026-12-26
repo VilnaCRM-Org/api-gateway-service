@@ -1,6 +1,6 @@
 # Lints, unit-tests and renders deploy/chart on every pull request, checks each render against the
 # admission rules of bootstrap-infrastructure and runs the tests of the alert rules
-# (docs/helm-chart.md). A second job checks the migrations that its PreSync hook runs.
+# (docs/helm-chart.md). A second job checks the migrations that its Job runs.
 #
 # The library chart comes from GHCR, by version and by the digest recorded in
 # deploy/chart/vilna-service.digest. There is no fallback to a local copy and no skip, so this job

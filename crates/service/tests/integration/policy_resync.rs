@@ -12,11 +12,12 @@ use iam_application::{
 use iam_domain::{
     BulkChunkCommitter as _, BulkChunker, BulkKind, BulkOperationId, BulkOperationRepository as _,
     BulkStamp, BulkStatus, CatalogueStatement, CatalogueStatementParts, ChangeId, ChangeStatement,
-    ContentHash, DecisionEffect, EntryInsert, FramedRecord, GraphQlSpecStatement,
-    IamUnitOfWork as _, LogEpoch, OpenApiSpecStatement, PermissionFlags, PermissionId,
-    PermissionKey, PermissionKeyKind, PolicyDigestValue, PolicyVersion, RelayEpoch, RoleKind,
-    RoleStatement, ServiceName, SpecId, SpecStatus, SpecTransition, StateKey, VersionedRecord,
-    WriteMode,
+    ContentHash, DecisionEffect, EntryInsert, FramedRecord, GlobalTokenCutoff,
+    GraphQlSpecStatement, IamUnitOfWork as _, LogEpoch, OpenApiSpecStatement, PermissionFlags,
+    PermissionId, PermissionKey, PermissionKeyKind, PolicyDigestValue, PolicyVersion, RelayEpoch,
+    RevocationSource, RevocationStatement, RoleKind, RoleStatement, ServiceName, SessionId,
+    SessionRevocation, SessionRevocationId, SpecId, SpecStatus, SpecTransition, StateKey,
+    UserTokenCutoff, VersionedRecord, WriteMode,
 };
 use iam_infrastructure::{
     JsonStateRecordCodec, PgBulkOperationRepository, PgIamUnitOfWork, PgPolicyEpochRepository,
@@ -429,6 +430,84 @@ async fn a_gateway_bootstraps_from_the_topic_that_a_resync_of_reactivated_catalo
     });
 
     let outcome = run_bootstrap(machine, &log).await;
+
+    let BootstrapOutcome::Started(snapshot) = outcome else {
+        panic!("the bootstrap did not start: {outcome:?}");
+    };
+    assert_eq!(snapshot.version.value(), version);
+    assert_eq!(snapshot.digest.as_bytes().to_vec(), digest);
+}
+
+/// Revokes a session, cuts a user off and sets the global cut-off, as the commands do.
+async fn revoke(pool: &PgPool, rng: &mut TestRng) {
+    let user = Uuid::parse("0190f2a8-7b3c-7d4e-8f10-0000000000b1").unwrap();
+    let instant = stamp().occurred_at;
+    let officer = iam_domain::ActorRef::System(iam_domain::SystemComponent::Startup);
+    let statements = [
+        RevocationStatement::Session(SessionRevocation {
+            id: SessionRevocationId::from_uuid(uuid_v7(rng)),
+            session: SessionId::new("session-1").unwrap(),
+            user,
+            source: RevocationSource::Operator,
+            revoked_by: officer.clone(),
+            revoked_at: instant,
+            prune_after: instant,
+        }),
+        RevocationStatement::UserCutoff(UserTokenCutoff {
+            user,
+            tokens_valid_after: instant,
+            source: RevocationSource::Operator,
+            updated_at: instant,
+            prune_after: instant,
+        }),
+        RevocationStatement::GlobalCutoff(GlobalTokenCutoff {
+            tokens_valid_after: instant,
+            set_by: officer,
+            set_at: instant,
+        }),
+    ];
+    let change = rebuilt(&iam_change(rng, DecisionEffect::Affected, 0), |parts| {
+        parts.statements = statements.map(ChangeStatement::from).to_vec();
+    });
+    PgIamUnitOfWork::new(pool.clone())
+        .commit(change, WriteMode::Published)
+        .await
+        .unwrap();
+}
+
+/// Story 16.18: after the loss of the topic only the records of the resync exist.
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_gateway_bootstraps_with_the_revocations_from_a_new_topic_that_only_a_resync_filled(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    seeded(&pool, &mut rng).await;
+    revoke(&pool, &mut rng).await;
+    let change_id =
+        ChangeId::from_uuid(Uuid::parse("0190f2a8-7b3c-7d4e-8f10-1234567890ac").unwrap());
+    handler(&pool, None)
+        .handle(command(change_id))
+        .await
+        .unwrap();
+    let id = BulkOperationId::from_uuid(change_id.as_uuid());
+    run_to_the_end(&pool, &committer(&pool, 2), id).await;
+    sqlx::query("DELETE FROM iam_outbox WHERE kind = 'state' AND log_epoch = 0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_epoch, version, digest) = epoch_row(&pool).await;
+    let topic = compacted_topic(&pool).await;
+    let revocations = topic
+        .iter()
+        .filter(|framed| framed.record.key.to_string().starts_with("revocation/"))
+        .count();
+    assert_eq!(revocations, 3);
+    let machine = BootstrapMachine::new(BootstrapPorts {
+        codec: Arc::new(JsonStateRecordCodec),
+        digest: Arc::new(Sha256PolicyDigest),
+    });
+
+    let outcome = run_bootstrap(machine, &FakePolicyBootstrapLog::with(topic)).await;
 
     let BootstrapOutcome::Started(snapshot) = outcome else {
         panic!("the bootstrap did not start: {outcome:?}");
