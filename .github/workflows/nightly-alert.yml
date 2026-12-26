@@ -4,7 +4,7 @@ name: Nightly alert
 
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] runs only after a scheduled run on main and uses no code or artifact of it
-    workflows: [Scheduled verification, Quality, Tests, Contracts, Security]
+    workflows: [Scheduled verification, Quality, Tests, Contracts, Security, Repository]
     types: [completed]
     branches: [main]
 
@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.name == 'Scheduled verification' && github.event.workflow_run.display_title || github.event.workflow_run.name }}
+  # The event is in the name, so that a run that is not scheduled never displaces a waiting alert.
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.name == 'Scheduled verification' && github.event.workflow_run.display_title || github.event.workflow_run.name }}
   cancel-in-progress: false
 
 jobs:

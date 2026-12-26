@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Seam files: changed away from the template, so the template sync must not overwrite them.
-const SEAM_FILES: [&str; 40] = [
+const SEAM_FILES: [&str; 43] = [
     ".github/workflows/tests.yml",
     "docs/operations.md",
     "docs/make-targets.md",
@@ -49,6 +49,10 @@ const SEAM_FILES: [&str; 40] = [
     "docs/environment.md",
     // The nightly run of this service judges the changed code, and its image scan covers the router sidecar.
     ".github/workflows/nightly-alert.yml",
+    // A push repeats these checks while publishing is switched on.
+    ".github/workflows/contracts.yml",
+    ".github/workflows/quality.yml",
+    ".github/workflows/repository.yml",
     ".github/workflows/security.yml",
     "scripts/ci/mutation-plan.sh",
     "scripts/ci/nightly-plan.sh",

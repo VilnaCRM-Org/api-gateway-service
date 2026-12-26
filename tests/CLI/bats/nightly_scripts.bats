@@ -164,6 +164,23 @@ shards=[{"index":1,"shard":"0/2"},{"index":2,"shard":"1/2"}]'
   assert_output 'abc --list -- cargo mutants --workspace'
 }
 
+@test "mutation-plan: more mutants than one night can judge print a warning, 1800 do not" {
+  mkdir -p "${repo}/scripts/ci"
+  cp "${REPO_ROOT}/scripts/ci/mutation-plan.sh" "${repo}/scripts/ci/"
+  for count in 1800 1801; do
+    printf '#!/usr/bin/env bash\necho %s\n' "${count}" >"${repo}/scripts/mutation-diff.sh"
+    chmod +x "${repo}/scripts/mutation-diff.sh"
+    run --separate-stderr env EVENT_NAME=schedule BASE_SHA=abc "${repo}/scripts/ci/mutation-plan.sh"
+    assert_success
+    assert_line "count=${count}"
+    if [ "${count}" -gt 1800 ]; then
+      [[ "${stderr}" == *'::warning::1801 mutants'* ]]
+    else
+      [ -z "${stderr}" ]
+    fi
+  done
+}
+
 @test "nightly-alert: a failure opens an issue, and the next one comments on it" {
   echo '[]' >"${answers}/issues"
   alert

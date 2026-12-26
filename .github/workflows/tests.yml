@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
+  # The gate of publish.yml reads these runs, so a push repeats the checks only while publishing is switched on.
+  push:
+    branches: [main]
   # Every night on main: proves the merged result and saves the caches that pull requests restore.
   schedule:
     - cron: '30 20 * * *'
@@ -23,6 +26,7 @@ env:
 jobs:
   changes:
     name: Changes (Tests)
+    if: ${{ github.event_name != 'push' || vars.API_GATEWAY_PUBLISH_ENABLED == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

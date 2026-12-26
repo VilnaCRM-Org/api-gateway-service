@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The files of this commit must be those of the merged pull request, and its checks green, before anything is signed.
+  # Every workflow that tests a push to `main` must be green on this exact commit before anything is signed.
   checks:
     name: Checks of this commit
     if: ${{ vars.API_GATEWAY_PUBLISH_ENABLED == 'true' }}
@@ -34,7 +34,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
