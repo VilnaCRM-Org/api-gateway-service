@@ -5,7 +5,8 @@
 #   verify   the test environment: guard, seed, functional smoke, event stream, Schemathesis against iam-control, and
 #            the smoke profile of the k6 scenario health with the budgets of the repository. The scenario
 #            iam-management stays out: it creates roles and never deletes them
-#   nightly  the lanes of verify with more Schemathesis examples, then the average profile of health
+#   nightly  the lanes of verify with more Schemathesis examples, then the average profile of health, and an event stream
+#            that must stay open over two heartbeats of the upstream (100 seconds, VERIFY_HEARTBEAT_WINDOW)
 #   smoke    production too: read-only requests (scripts/verify/readonly.sh), no credential, no write
 # A lane that lacks a setting or a tool is `not_run`, and that is red like a failure: a run without data never passes.
 # In verify and nightly nothing else starts when the guard or the seed is red. Otherwise every lane runs, even after
@@ -65,14 +66,16 @@ lane() {
 # The event stream of the stub sends one event and stays open, so curl ends it after a few seconds (its status 28); a
 # gateway that ends an idle stream first gives 0. Either way the head and the event must have arrived.
 stream() {
-  local status=0
+  local path="$1" window="$2" heartbeats="$3" status=0
   (umask 077; printf 'Authorization: Bearer %s\n' "$VERIFY_TOKEN" >"$workdir/authorization")
-  curl --silent --show-error --no-buffer --max-time 5 --header "@${workdir}/authorization" --header "Host: ${VERIFY_HOST}" \
+  curl --silent --show-error --no-buffer --max-time "$window" --header "@${workdir}/authorization" --header "Host: ${VERIFY_HOST}" \
     --header 'Accept: text/event-stream' --dump-header "$workdir/stream-head" --output "$workdir/stream" \
-    "${VERIFY_BASE_URL}/stream/sse" || status=$?
+    "${VERIFY_BASE_URL}${path}" || status=$?
   [ "$status" -eq 0 ] || [ "$status" -eq 28 ] || return 1
   grep -Eq '^HTTP/[0-9.]+ 200' "$workdir/stream-head" || { echo "the stream did not open"; return 1; }
   grep -q '^data:' "$workdir/stream" || { echo "the stream sent no event"; return 1; }
+  [ "$(grep -c '^: heartbeat' "$workdir/stream")" -ge "$heartbeats" ] ||
+    { echo "fewer than ${heartbeats} heartbeats arrived in ${window} seconds"; return 1; }
 }
 
 # The checks and phases of the contract gate in CI, for the read operations only. The generated writes of an
@@ -116,7 +119,8 @@ execute() {
     guard) "$root/scripts/verify/guard.sh" ;;
     seed) "$root/scripts/verify/seed.sh" ;;
     verify-smoke) k6 run --no-usage-report --quiet "$root/tests/Load/verify/smoke.js" ;;
-    event-stream) stream ;;
+    event-stream) stream /stream/sse 5 0 ;;
+    event-stream-heartbeat) stream /stream/heartbeat "${VERIFY_HEARTBEAT_WINDOW:-100}" 2 ;;
     schemathesis) schemathesis_lane "$examples" ;;
     load-health) load health smoke ;;
     load-health-average) load health average ;;
@@ -153,6 +157,7 @@ lane schemathesis "schemathesis"
 lane load-health "$tokens"
 if [ "$profile" = nightly ]; then
   lane load-health-average "$tokens"
+  lane event-stream-heartbeat "curl VERIFY_TOKEN_FILE"
 fi
 report
 exit "$red"
