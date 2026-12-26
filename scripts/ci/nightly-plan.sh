@@ -8,7 +8,7 @@
 #   base=<sha>                 the commit of the last green mutation run on main; empty unless mutation=changed
 #   bats=true|false            false when the Bats suite already passed on this commit, and in the weekly run
 # No merged change is left out: a red or missing night keeps the base, so the next night judges its code too. When no
-# green run can be found, the base is the commit before the one that added this script: until then every pull request
+# green run since this script exists can be found, the base is the commit before the one that added this script: until then every pull request
 # ran the mutation tests itself. A manual run always runs both suites.
 # Run it in a full checkout. Exit status: 0; not 0 when no base can be found or RUN_KIND is unknown.
 set -euo pipefail
@@ -25,6 +25,8 @@ case "${RUN_KIND:?}" in
     ;;
 esac
 
+added=$(git log --first-parent --diff-merges=first-parent --diff-filter=A --no-patch --format=%H -- scripts/ci/nightly-plan.sh | tail -n 1)
+: "${added:?no commit added this script}"
 api="repos/${GITHUB_REPOSITORY:?}/actions"
 base=''
 bats=true
@@ -33,15 +35,18 @@ if runs=$(gh api "${api}/workflows/scheduled.yml/runs?branch=main&status=complet
   # Newest first. A run is red when any job is, and a skipped suite leaves it green, so the jobs decide.
   while read -r id sha; do
     [ -n "$id" ] || continue
+    # The runs of this commit are all read: the two suites may have passed in different runs.
+    if [ -n "$base" ] && [ "$sha" != "${GITHUB_SHA:?}" ]; then break; fi
     passed=$(gh api --paginate "${api}/runs/${id}/jobs?per_page=100" \
       --jq '.jobs[] | select(.conclusion == "success") | .name') || continue
     if [ "$sha" = "${GITHUB_SHA:?}" ] && grep -qxF 'Makefile tests (Bats)' <<<"$passed"; then
       bats=false
     fi
-    # The base must be a commit of this branch; a commit that is gone from it proves nothing here.
-    if grep -qxF 'Mutation tests' <<<"$passed" && git merge-base --is-ancestor "$sha" HEAD; then
+    # The base must be a commit of this branch that holds this script: a commit that is gone from the branch proves
+    # nothing here, and an older weekly run lies before the change to pull requests without mutation tests.
+    if [ -z "$base" ] && grep -qxF 'Mutation tests' <<<"$passed" &&
+      git merge-base --is-ancestor "$added" "$sha" && git merge-base --is-ancestor "$sha" HEAD; then
       base=$sha
-      break
     fi
   done <<<"$runs"
 else
@@ -53,8 +58,7 @@ if [ "$base" = "${GITHUB_SHA:?}" ] && [ "$RUN_KIND" = nightly ]; then
   mutation=none
   base=''
 elif [ -z "$base" ]; then
-  added=$(git log --first-parent --diff-merges=first-parent --diff-filter=A --no-patch --format=%H -- scripts/ci/nightly-plan.sh | tail -n 1)
-  base=$(git rev-parse --verify "${added:?no commit added this script}^1")
+  base=$(git rev-parse --verify "${added}^1")
 fi
 if [ "$RUN_KIND" = manual ]; then
   bats=true

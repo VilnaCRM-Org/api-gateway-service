@@ -41,12 +41,14 @@ teardown() {
   restore_planted
 }
 
-# A repository with four commits: start, the commit that adds nightly-plan.sh, and two later ones.
+# A repository with five commits: old, start, the commit that adds nightly-plan.sh, and two later ones.
 make_repo() {
   git init -q -b main "${repo}"
   git -C "${repo}" config user.name t
   git -C "${repo}" config user.email t@example.org
   git -C "${repo}" config commit.gpgsign false
+  git -C "${repo}" commit -q --allow-empty -m old
+  old=$(git -C "${repo}" rev-parse HEAD)
   git -C "${repo}" commit -q --allow-empty -m start
   start=$(git -C "${repo}" rev-parse HEAD)
   mkdir -p "${repo}/scripts/ci"
@@ -110,6 +112,24 @@ alert() {
   run_jobs 7 success success
   plan RUN_KIND=nightly
   assert_plan changed "${start}" true
+}
+
+@test "nightly-plan: a green run from before the script was added is no base" {
+  make_repo
+  runs "7:${old}"
+  run_jobs 7 success success
+  plan RUN_KIND=nightly
+  assert_plan changed "${start}" true
+}
+
+@test "nightly-plan: the two suites may pass in different runs of one commit" {
+  make_repo
+  runs "9:${head}" "8:${head}" "7:${middle}"
+  run_jobs 9 success skipped
+  run_jobs 8 failure success
+  run_jobs 7 success success
+  plan RUN_KIND=nightly
+  assert_plan none '' false
 }
 
 @test "nightly-plan: a manual run repeats the suites, over the whole workspace on request" {

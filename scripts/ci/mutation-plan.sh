@@ -48,7 +48,11 @@ else
 fi
 
 shard_count=$(((count + per_shard - 1) / per_shard))
-[ "$shard_count" -le "$max_shards" ] || shard_count=$max_shards
+if [ "$shard_count" -gt "$max_shards" ]; then
+  shard_count=$max_shards
+  echo "::warning::${count} mutants are more than ${max_shards} shards can judge in time: expect cancelled shards" \
+    "and mutants that no shard reached (docs/operations.md, \"Mutation runtime budget\")" >&2
+fi
 
 shards='['
 for ((index = 1; index <= shard_count; index++)); do
