@@ -37,7 +37,7 @@ spec:
       volumes:
         - { name: tls, secret: { secretName: tls, defaultMode: 0440 } }
         - { name: roles, configMap: { name: database-roles } }
-        - { name: data, emptyDir: {} }
+        - { name: data, emptyDir: { sizeLimit: 2Gi } }
 ---
 apiVersion: v1
 kind: Service
@@ -64,23 +64,15 @@ spec:
             - { name: KAFKA_NODE_ID, value: '1' }
             - { name: KAFKA_PROCESS_ROLES, value: 'broker,controller' }
             # LOCAL is for the administration commands inside the pod; nothing else can reach it.
-            - {
-                name: KAFKA_LISTENERS,
-                value: 'LOCAL://127.0.0.1:9092,CLIENT://:9093,CONTROLLER://127.0.0.1:9094',
-              }
-            - {
-                name: KAFKA_ADVERTISED_LISTENERS,
-                value: 'LOCAL://127.0.0.1:9092,CLIENT://kafka.kafka-test.svc:9093',
-              }
-            - {
-                name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP,
-                value: 'LOCAL:PLAINTEXT,CONTROLLER:PLAINTEXT,CLIENT:SASL_SSL',
-              }
+            - name: KAFKA_LISTENERS
+              value: 'LOCAL://127.0.0.1:9092,CLIENT://:9093,CONTROLLER://127.0.0.1:9094'
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: 'LOCAL://127.0.0.1:9092,CLIENT://kafka.kafka-test.svc:9093'
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: 'LOCAL:PLAINTEXT,CONTROLLER:PLAINTEXT,CLIENT:SASL_SSL'
             - { name: KAFKA_SASL_ENABLED_MECHANISMS, value: SCRAM-SHA-512 }
-            - {
-                name: KAFKA_LISTENER_NAME_CLIENT_SCRAM___SHA___512_SASL_JAAS_CONFIG,
-                value: 'org.apache.kafka.common.security.scram.ScramLoginModule required;',
-              }
+            - name: KAFKA_LISTENER_NAME_CLIENT_SCRAM___SHA___512_SASL_JAAS_CONFIG
+              value: 'org.apache.kafka.common.security.scram.ScramLoginModule required;'
             - { name: KAFKA_SSL_KEYSTORE_TYPE, value: PEM }
             - { name: KAFKA_SSL_KEYSTORE_LOCATION, value: /tls/keystore.pem }
             - { name: KAFKA_INTER_BROKER_LISTENER_NAME, value: LOCAL }
@@ -91,10 +83,8 @@ spec:
             - { name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: '1' }
             - { name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: '0' }
             - { name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: 'false' }
-            - {
-                name: KAFKA_AUTHORIZER_CLASS_NAME,
-                value: org.apache.kafka.metadata.authorizer.StandardAuthorizer,
-              }
+            - name: KAFKA_AUTHORIZER_CLASS_NAME
+              value: org.apache.kafka.metadata.authorizer.StandardAuthorizer
             - { name: KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND, value: 'false' }
             - { name: KAFKA_SUPER_USERS, value: 'User:ANONYMOUS' }
           ports: [{ containerPort: 9093 }]
@@ -136,18 +126,18 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: vlsingle-logs, namespace: observability }
+metadata: { name: victoria-logs, namespace: logs }
 spec:
   selector: { app: victoria-logs }
   ports: [{ port: 9428 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: victoria-logs, namespace: observability }
+metadata: { name: victoria-logs, namespace: logs }
 spec:
   selector: { matchLabels: { app: victoria-logs } }
   template:
-    metadata: { labels: { app: victoria-logs } }
+    metadata: { labels: { app: victoria-logs, app.kubernetes.io/name: victoria-logs } }
     spec:
       containers:
         - name: victoria-logs
@@ -180,3 +170,89 @@ spec:
           readinessProbe: { httpGet: { path: /health, port: 8080 }, periodSeconds: 1 }
           volumeMounts: [{ name: stub, mountPath: /stub, readOnly: true }]
       volumes: [{ name: stub, configMap: { name: verify-stub } }]
+---
+# Plays the tunnel: the edge admits only this pod, so every public request of the tests starts here.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: tunnel, namespace: cloudflared }
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: cloudflared } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cloudflared }
+      annotations: { kubectl.kubernetes.io/default-container: client }
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: client
+          image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+          command: [sleep, infinity]
+        - name: k6
+          image: grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8
+          command: [sleep, infinity]
+---
+# Has the egress labels of iam-gateway and none of iam-control: what it cannot reach, the gateway cannot reach.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+  namespace: api-gateway-test
+  labels: { app: probe, vilna.io/egress-kafka: 'true', vilna.io/egress-valkey: 'true' }
+spec:
+  automountServiceAccountToken: false
+  priorityClassName: vilna-test
+  terminationGracePeriodSeconds: 1
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: client
+      image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+      command: [sleep, infinity]
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      resources: { requests: { cpu: 5m, memory: 16Mi }, limits: { memory: 32Mi } }
+---
+# The callers of the management API. The gateway takes only a token that is bound to a pod, so each has one. The first
+# is on the list of tests/k3d/values.yaml; the last has the listed name in another namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: route-register, namespace: stub-test }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: route-register, namespace: stub-test }
+spec:
+  serviceAccountName: route-register
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: client
+      image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+      command: [sleep, infinity]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: stranger, namespace: stub-test }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: stranger, namespace: stub-test }
+spec:
+  serviceAccountName: stranger
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: client
+      image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+      command: [sleep, infinity]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: route-register, namespace: observability }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: route-register, namespace: observability }
+spec:
+  serviceAccountName: route-register
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: client
+      image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+      command: [sleep, infinity]

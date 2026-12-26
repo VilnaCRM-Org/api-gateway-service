@@ -4,7 +4,7 @@ tenant:
   team: platform
   ingress: { from: edge, ports: [8080] }
   scrapePorts: []
-  egress: [observability, databases, kafka, valkey]
+  egress: [databases, kafka, valkey]
   kafka: false
   gateway: true
   size: small

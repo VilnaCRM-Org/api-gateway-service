@@ -8,14 +8,49 @@ metadata:
 spec:
   # EndpointSlices of the upstreams and of the fleet, and TokenReview. The Jobs are not selected.
   podSelector:
-    matchExpressions:
-      - { key: app.kubernetes.io/name, operator: In, values: [iam-gateway, iam-control] }
+    matchLabels: { vilna.io/egress-api-server: 'true' }
   policyTypes: [Egress]
   egress:
     - to: # the addresses of the API server; here the ranges of a Docker network
         - ipBlock: { cidr: 172.16.0.0/12 }
         - ipBlock: { cidr: 192.168.0.0/16 }
       ports: [{ protocol: TCP, port: 6443 }]
+---
+# The log store answers only its collector (draft 925 of bootstrap-infrastructure). iam-gateway pushes the audit lane
+# there and waits for the answer; iam-control reads it back.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-logs
+  namespace: api-gateway-test
+spec:
+  podSelector:
+    matchLabels: { vilna.io/egress-logs: 'true' }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: logs }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: victoria-logs }
+      ports: [{ protocol: TCP, port: 9428 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: victoria-logs-from-gateway
+  namespace: logs
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: victoria-logs }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: api-gateway-test }
+          podSelector:
+            matchLabels: { vilna.io/egress-logs: 'true' }
+      ports: [{ protocol: TCP, port: 9428 }]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -82,3 +117,22 @@ metadata:
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: api-gateway-upstream }
 subjects:
   - { kind: ServiceAccount, name: iam-gateway, namespace: api-gateway-test }
+---
+# The controller of Argo Rollouts evicts the pods of a restart. Without this right the restart action of Argo CD never
+# starts, and the Rollout stays in `Progressing` until someone removes `spec.restartAt`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argo-rollouts-restart
+  namespace: api-gateway-test
+rules:
+  - { apiGroups: [''], resources: [pods/eviction], verbs: [create] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argo-rollouts-restart
+  namespace: api-gateway-test
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: argo-rollouts-restart }
+subjects:
+  - { kind: ServiceAccount, name: argo-rollouts, namespace: argo-rollouts }

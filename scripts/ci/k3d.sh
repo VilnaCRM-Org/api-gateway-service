@@ -57,7 +57,7 @@ create_cluster() {
   [ -n "${K3D_REGISTRIES:-}" ] ||
     printf 'mirrors:\n  ghcr.io:\n    endpoint: ["http://k3d-%s:5000"]\n' "$registry" >"$registries"
   # shellcheck disable=SC2086 # K3D_ARGS is a list of arguments
-  k3d cluster create "$name" --image rancher/k3s:v1.34.2-k3s1 --no-lb --timeout 120s \
+  k3d cluster create "$name" --image rancher/k3s:v1.34.13-k3s1@sha256:fb940fd33b04fe6894e5c09ca1d976e25a5eb378e2ee49144401d660dd1d306f --no-lb --timeout 120s \
     --registry-use "k3d-${registry}:${registry_port}" --registry-config "$registries" \
     --k3s-arg '--disable=traefik,metrics-server,servicelb@server:0' --kubeconfig-update-default=false ${K3D_ARGS:-} >/dev/null
   (umask 077; k3d kubeconfig get "$name" >"$KUBECONFIG")
@@ -66,7 +66,7 @@ create_cluster() {
 platform() {
   local charts="$PLATFORM_DIR/platform" file
   local space
-  for space in edge databases kafka-test valkey-test observability argo-rollouts stub-test; do
+  for space in edge cloudflared databases kafka-test valkey-test observability logs argo-rollouts stub-test; do
     kubectl create namespace "$space" --dry-run=client -o yaml
     echo ---
   done | apply
@@ -164,6 +164,7 @@ dependencies() {
   config stub-test verify-stub --from-file="$root/scripts/ci/gateway-load-stub.py"
 
   # What the chart reads (docs/service-release.md).
+  password kafka-iam-state-drill >/dev/null
   for user in iam-control iam-gateway iam-gateway-bootstrap iam-control-probe; do
     secret "$namespace" "$user" --from-literal=password="$(password "kafka-$user")"
   done
@@ -179,7 +180,7 @@ dependencies() {
   apply "$root/tests/k3d/dependencies.yaml"
   say 'waiting for the stand-ins'
   local space
-  for space in databases kafka-test valkey-test observability stub-test edge argo-rollouts; do
+  for space in cloudflared databases kafka-test valkey-test logs stub-test edge argo-rollouts; do
     kubectl -n "$space" wait --for=condition=Available deployment --all --timeout=240s >/dev/null &
   done
   local job
@@ -243,6 +244,11 @@ install() {
   need docker kubectl "$helm" jq python3
   render "$@"
   hook iam-migrate
+  # In a cluster an operator does this once, after the first migration (docs/operations.md, "Database roles").
+  # shellcheck disable=SC2016 # the shell of the pod expands it
+  kubectl -n databases exec --stdin deployment/postgres -- sh -c \
+    'PGPASSWORD="$OWNER_PASSWORD" psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 --host 127.0.0.1 --username iam_owner --dbname gateway' \
+    <"$root/deploy/database/runtime-grants.sql" || fail 'the rights of the runtime login'
   hook iam-bootstrap
   python3 - "$state/chart.yaml" <<'PY' | apply
 import sys
