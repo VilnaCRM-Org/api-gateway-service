@@ -149,12 +149,7 @@
         "users": {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "iam-control",
-            "iam-control-probe",
-            "iam-gateway",
-            "iam-gateway-bootstrap"
-          ],
+          "required": ["iam-control", "iam-control-probe", "iam-gateway", "iam-gateway-bootstrap"],
           "properties": {
             "iam-control": {
               "type": "object",

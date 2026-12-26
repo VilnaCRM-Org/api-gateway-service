@@ -128,7 +128,7 @@ for name, topic in topics.items():
     print(f"{bin_}kafka-topics.sh {server} --create --if-not-exists --topic {name} --partitions {topic['partitions']} "
           f"--replication-factor {topic['replicas']} {settings} >/dev/null")
 flags = {"topic": "--topic", "group": "--group", "transactionalId": "--transactional-id"}
-for user, settings in base["users"].items():
+for user, settings in {**base["users"], **test.get("users", {})}.items():
     secret = (state / f"kafka-{user}").read_text(encoding="utf-8").strip()
     print(f"{bin_}kafka-configs.sh {server} --alter --entity-type users --entity-name {user} "
           f"--add-config 'SCRAM-SHA-512=[password={secret}]' >/dev/null")
