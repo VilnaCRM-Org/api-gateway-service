@@ -7,27 +7,29 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use iam_infrastructure::{KubernetesSecretReader, KubernetesSettings};
 use shared_domain::BoxError;
+use tokio::time::Instant;
 
 use crate::config::{
     ConfigErrors, SECRETS_VARIABLE, SecretReference, SecretReferences, SecretSettings,
     secret_references,
 };
 
-/// How often and how fast a value is asked for. A new pod may have no way to the API in its first
-/// seconds, and on a first installation the rights can arrive after the pod.
+/// How long the values are asked for. A new pod may have no way to the API in its first seconds, and
+/// on a first installation the rights can arrive after the pod.
 #[derive(Debug, Clone, Copy)]
 pub struct Patience {
-    /// The most requests for one value, at least one.
-    pub attempts: u32,
-    /// The pause between two of them.
+    /// The longest time for all values together.
+    pub total: Duration,
+    /// The pause between two requests for one value.
     pub pause: Duration,
     /// The longest time that one request may take.
     pub timeout: Duration,
 }
 
-/// The patience of a pod that starts.
+/// The patience of a pod that starts. Its startup probe has to allow more, or the kubelet stops the pod
+/// before the error names the Secret.
 pub const STARTING_POD: Patience = Patience {
-    attempts: 30,
+    total: Duration::from_secs(30),
     pause: Duration::from_secs(1),
     timeout: Duration::from_secs(3),
 };
@@ -70,9 +72,10 @@ fn read_all(
     let reader =
         KubernetesSecretReader::new(api, &found.namespace).map_err(|error| error.to_string())?;
     runtime.block_on(async {
+        let deadline = Instant::now() + patience.total;
         let mut values = Vec::with_capacity(found.references.len());
         for reference in &found.references {
-            let encoded = read(&reader, reference, patience).await;
+            let encoded = read(&reader, reference, patience, deadline).await;
             let value = encoded.and_then(|text| decoded(&text)).map_err(|error| {
                 format!(
                     "the key {} of the Secret {}/{} cannot be read: {error}",
@@ -94,25 +97,24 @@ fn decoded(encoded: &str) -> Result<String, BoxError> {
         .ok_or_else(|| "the value is no text".into())
 }
 
-/// One value; the error is that of the last attempt.
+/// One value, asked for until `deadline`; the error is that of the last request.
 async fn read(
     reader: &KubernetesSecretReader,
     reference: &SecretReference,
     patience: Patience,
+    deadline: Instant,
 ) -> Result<String, BoxError> {
-    let attempt = async || {
+    loop {
+        let limit = deadline.min(Instant::now() + patience.timeout);
         let answer = reader.read(&reference.secret, &reference.key);
-        tokio::time::timeout(patience.timeout, answer)
+        let answer = tokio::time::timeout_at(limit, answer)
             .await
-            .unwrap_or_else(|_elapsed| Err("the Kubernetes API did not answer in time".into()))
-    };
-    for _ in 1..patience.attempts {
-        if let Ok(value) = attempt().await {
-            return Ok(value);
+            .unwrap_or_else(|_elapsed| Err("the Kubernetes API did not answer in time".into()));
+        if answer.is_ok() || Instant::now() + patience.pause >= deadline {
+            return answer;
         }
         tokio::time::sleep(patience.pause).await;
     }
-    attempt().await
 }
 
 #[cfg(test)]

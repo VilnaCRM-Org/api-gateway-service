@@ -10,9 +10,15 @@ use crate::cli::ServeArgs;
 use crate::config::ConfigErrors;
 
 const QUICK: Patience = Patience {
-    attempts: 3,
+    total: Duration::from_secs(5),
     pause: Duration::from_millis(1),
-    timeout: Duration::from_millis(500),
+    timeout: Duration::from_secs(2),
+};
+
+/// No time is left for a second request.
+const ONCE: Patience = Patience {
+    pause: QUICK.total,
+    ..QUICK
 };
 
 fn some(value: &str) -> Option<String> {
@@ -96,10 +102,10 @@ fn a_value_that_cannot_be_read_yet_is_asked_for_again() {
 
 #[test]
 fn a_value_that_stays_unreadable_is_a_problem_that_names_its_place() {
-    let api = api(vec![FORBIDDEN; 3]);
+    let api = api(vec![FORBIDDEN]);
     let mut args = args("DATABASE_PASSWORD=a/password");
 
-    let errors = resolve(&mut args, &api, QUICK).unwrap_err();
+    let errors = resolve(&mut args, &api, ONCE).unwrap_err();
 
     assert_eq!(
         problem(&errors),
@@ -135,14 +141,17 @@ fn an_api_that_does_not_answer_is_given_up() {
     let mut settings = api(Vec::new());
     settings.api_base = format!("http://{}", silent.local_addr().unwrap());
     let patience = Patience {
-        attempts: 1,
+        total: Duration::from_secs(1),
+        pause: Duration::from_millis(1),
         timeout: Duration::from_millis(50),
-        ..QUICK
     };
 
     let errors = resolve(&mut args("DATABASE_PASSWORD=a/b"), &settings, patience).unwrap_err();
 
     assert!(problem(&errors).1.ends_with("did not answer in time"));
+    // Several requests came, and they ended although the API stays silent.
+    silent.set_nonblocking(true).unwrap();
+    assert!(silent.incoming().take_while(Result::is_ok).count() > 1);
 }
 
 #[test]
@@ -168,7 +177,22 @@ fn without_a_list_the_api_is_not_asked_and_a_malformed_one_is_refused_first() {
 }
 
 #[test]
+fn all_values_share_the_time() {
+    // The first value uses up the time, so the second is asked for once although it could be retried.
+    let api = api(vec![("200 OK", r#"{"data":{"b":"b25l"}}"#), FORBIDDEN]);
+    let patience = Patience {
+        pause: Duration::from_secs(4),
+        ..QUICK
+    };
+    let mut args = args("DATABASE_PASSWORD=a/b,KAFKA_SASL_PASSWORD=c/d");
+
+    let errors = resolve(&mut args, &api, patience).unwrap_err();
+
+    assert!(problem(&errors).1.contains("the Secret keys/c"));
+}
+
+#[test]
 fn a_starting_pod_waits_for_half_a_minute() {
-    assert_eq!(STARTING_POD.attempts, 30);
-    assert_eq!(STARTING_POD.pause, Duration::from_secs(1));
+    assert_eq!(STARTING_POD.total, Duration::from_secs(30));
+    assert!(STARTING_POD.pause + STARTING_POD.timeout < STARTING_POD.total);
 }
