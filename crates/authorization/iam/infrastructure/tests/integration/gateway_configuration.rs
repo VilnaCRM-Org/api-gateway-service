@@ -928,3 +928,22 @@ async fn a_route_stored_with_a_plain_http_cors_origin_is_read_back_and_its_state
     };
     assert_eq!(state.fields, found.fields);
 }
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_stored_rate_policy_that_breaks_its_rules_is_unusable(pool: PgPool) {
+    let id = sqlx::types::Uuid::from_u128(1);
+    sqlx::query(
+        "INSERT INTO iam_rate_policies (id, name, key_kind, request_limit, period_seconds, burst,
+            fallback, version, created_at, updated_at)
+        VALUES ($1, 'per-ip', 'ip', 9223372036854775807, 1, 0, 'full', 1, now(), now())",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let id = RatePolicyId::parse(&id.to_string()).unwrap();
+
+    let found = PgRatePolicyRepository::new(pool).find_many(&[id]).await;
+
+    assert!(matches!(found, Err(RepositoryError::Unavailable(_))));
+}

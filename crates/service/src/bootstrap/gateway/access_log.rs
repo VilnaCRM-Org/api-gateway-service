@@ -90,16 +90,16 @@ impl AccessLogAdapters {
         let writer = AccessLogWriter::new(sink, clock, settings.class_budgets)
             .with_audit_gate(Arc::clone(&gate), Arc::clone(&counters));
         let stopping = Arc::clone(&stop);
-        let handle = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name(WRITER_THREAD.to_owned())
-            .spawn(move || writer.run(&receiver, &stopping))?;
-        Ok(Self {
-            recorder: Arc::new(recorder),
-            counters,
-            audit_gate: gate,
-            stop,
-            writer: Mutex::new(Some(handle)),
-        })
+            .spawn(move || writer.run(&receiver, &stopping))
+            .map(|handle| Self {
+                recorder: Arc::new(recorder),
+                counters,
+                audit_gate: gate,
+                stop,
+                writer: Mutex::new(Some(handle)),
+            })
     }
 
     /// Starts the writer of production: the ordinary lane to stdout and the audit lane to Loki

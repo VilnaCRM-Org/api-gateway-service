@@ -279,14 +279,8 @@ fn log_complete(hash: &str, summary: Summary) {
         unplanned,
         skipped,
     } = summary;
-    tracing::info!(
-        hash,
-        planned,
-        cached,
-        unplanned,
-        skipped,
-        "the plans of the trusted documents were precomputed"
-    );
+    let message = "the plans of the trusted documents were precomputed";
+    tracing::info!(hash, planned, cached, unplanned, skipped, "{message}");
 }
 
 fn log_partial(hash: &str, summary: Summary) {
@@ -296,14 +290,9 @@ fn log_partial(hash: &str, summary: Summary) {
         unplanned,
         skipped,
     } = summary;
-    tracing::warn!(
-        hash,
-        planned,
-        cached,
-        unplanned,
-        skipped,
-        "the plans of the trusted documents were precomputed up to the capacity of the plan cache; the skipped documents are planned on their first request"
-    );
+    let message = "the plans of the trusted documents were precomputed up to the capacity of the \
+                   plan cache; the skipped documents are planned on their first request";
+    tracing::warn!(hash, planned, cached, unplanned, skipped, "{message}");
 }
 
 #[cfg(test)]

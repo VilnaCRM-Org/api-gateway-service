@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{Method, Request, StatusCode, Uri};
+use http::{Request, StatusCode, Uri};
 use http_body_util::{BodyExt as _, Empty, Limited};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -59,11 +59,7 @@ impl HyperPeerFreshnessClient {
     }
 
     async fn fetch(&self, peer: &UpstreamEndpoint) -> Option<PeerObservation> {
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(peer_uri(peer)?)
-            .body(Empty::new())
-            .ok()?;
+        let request = Request::get(peer_uri(peer)?).body(Empty::new()).ok()?;
         let response = self.client.request(request).await.ok()?;
         if response.status() != StatusCode::OK {
             return None;

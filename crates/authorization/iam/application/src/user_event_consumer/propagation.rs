@@ -78,23 +78,23 @@ fn log_propagated(version: PolicyVersion, outcome: FenceOutcome, elapsed: Durati
     let policy_version = version.value();
     let pods_acknowledged = outcome.acknowledged();
     let pods_timed_out = outcome.timed_out();
+    let metric = "revocation_propagation_seconds";
+    let message = "user event revocation propagated";
     tracing::info!(
-        metric = "revocation_propagation_seconds",
+        message,
+        metric,
         seconds,
         status,
         policy_version,
         pods_acknowledged,
         pods_timed_out,
-        "user event revocation propagated"
     );
 }
 
 fn log_unpublished(version: PolicyVersion) {
     let policy_version = version.value();
-    tracing::warn!(
-        policy_version,
-        "the relay did not publish the version of a user event revocation in time; it is not fenced"
-    );
+    let message = "the relay did not publish the version of a user event revocation in time; it is not fenced";
+    tracing::warn!(policy_version, "{message}");
 }
 
 fn log_unreadable(error: &iam_domain::RepositoryError) {
@@ -104,3 +104,6 @@ fn log_unreadable(error: &iam_domain::RepositoryError) {
 fn log_fence_failed(error: &iam_domain::PodListError) {
     tracing::warn!(error = %error, "the gateway pods could not be listed for a user event revocation");
 }
+
+#[cfg(test)]
+mod tests;

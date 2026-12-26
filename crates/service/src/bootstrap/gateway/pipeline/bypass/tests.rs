@@ -362,3 +362,30 @@ fn variables_that_the_router_might_refuse_keep_the_router() {
     assert!(!fits(serde_json::json!({ "a": null })));
     assert!(!fits(serde_json::json!({ "a": "x", "m": 1 })));
 }
+
+#[test]
+fn a_fallback_to_the_router_is_logged_with_the_binding_and_the_reason() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    let id = "00000000-0000-0000-0000-0000000000ff";
+    let target = target_on(UpstreamId::parse(id).unwrap(), "/graphql");
+    super::fell_back(&target, super::Unfollowable::UnknownUpstream);
+
+    let lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .map(|line| (line.level, line.message, line.fields))
+        .collect();
+    let expected = [(
+        tracing::Level::WARN,
+        "the binding of a bypassed subgraph cannot be followed: the operation goes to the router"
+            .to_owned(),
+        vec![
+            ("subgraph".to_owned(), "stub".to_owned()),
+            ("upstream_id".to_owned(), id.to_owned()),
+            ("path".to_owned(), "/graphql".to_owned()),
+            ("reason".to_owned(), "UnknownUpstream".to_owned()),
+        ],
+    )];
+    assert_eq!(lines, expected);
+}

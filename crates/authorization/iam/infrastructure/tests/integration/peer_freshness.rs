@@ -130,3 +130,22 @@ async fn a_peer_that_refuses_the_connection_reads_as_no_answer() {
         None
     );
 }
+
+#[tokio::test]
+async fn a_peer_that_sends_more_than_a_report_holds_reads_as_no_answer() {
+    let body = Box::leak(
+        format!(
+            r#"{{"version":7,"fresh":true,"pad":"{}"}}"#,
+            "x".repeat(4096)
+        )
+        .into_boxed_str(),
+    );
+    let (address, _paths) = fake_peer(200, body).await;
+
+    assert_eq!(
+        HyperPeerFreshnessClient::new()
+            .read(&endpoint(address))
+            .await,
+        None
+    );
+}

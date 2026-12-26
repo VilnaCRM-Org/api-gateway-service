@@ -88,9 +88,9 @@ pub fn template_api_router() -> OpenApiRouter<AppState> {
         env!("CARGO_PKG_DESCRIPTION")
     ));
     API_VERSION.clone_into(&mut document.info.version);
-    if let Some(contact) = document.info.contact.as_mut() {
+    document.info.contact.iter_mut().for_each(|contact| {
         contact.url = Some(env!("CARGO_PKG_REPOSITORY").to_owned());
-    }
+    });
     OpenApiRouter::with_openapi(document)
         .nest("/api", health_check_application::router())
         .nest("/api", some_module_application::http::router())
@@ -192,12 +192,12 @@ fn complete_problem_responses(document: &mut utoipa::openapi::OpenApi) {
 /// Inserts every response of [`PROBLEM_RESPONSES`] that `responses` lacks.
 fn add_problem_responses(responses: &mut Responses) {
     for (status, description, challenge) in PROBLEM_RESPONSES {
-        if let Some(response) = problem_response(description, challenge) {
+        problem_response(description, challenge).map(|response| {
             responses
                 .responses
                 .entry(status.to_owned())
-                .or_insert(response);
-        }
+                .or_insert(response)
+        });
     }
 }
 

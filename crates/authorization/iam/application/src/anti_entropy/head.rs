@@ -266,11 +266,9 @@ impl HeadCheck<'_> {
 }
 
 fn log_republished(key: &str) {
-    tracing::warn!(
-        key,
-        metric = "anti_entropy_repairs_total",
-        "a lost or stale record is published again"
-    );
+    let metric = "anti_entropy_repairs_total";
+    let message = "a lost or stale record is published again";
+    tracing::warn!(key, metric, "{message}");
 }
 
 /// The alert for a topic whose newest head is above the PostgreSQL head.

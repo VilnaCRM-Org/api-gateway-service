@@ -161,10 +161,8 @@ impl FreshnessState {
 }
 
 fn log_refused(proof: &FreshnessProof) {
-    tracing::debug!(
-        taken_at = ?proof.taken_at,
-        "a proof taken before the last invalidation or watchdog gap was not attached"
-    );
+    let message = "a proof taken before the last invalidation or watchdog gap was not attached";
+    tracing::debug!(taken_at = ?proof.taken_at, "{message}");
 }
 
 #[cfg(test)]

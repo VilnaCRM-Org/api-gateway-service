@@ -1,5 +1,7 @@
+use crate::log_fixtures::entries as logged;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use test_support::log::LogRecorder;
 
 use iam_domain::{
     AccessDecision, AccessLogCursor, AccessLogEntry, AccessLogFilter, AccessLogQuery,
@@ -406,4 +408,19 @@ async fn a_cursor_the_handler_issued_pages_on() {
 
     assert_eq!(ids(&second), [3, 2]);
     assert_ne!(second.next, first.next);
+}
+
+#[test]
+fn the_duration_of_a_query_is_a_metric() {
+    let (log, _guard) = LogRecorder::install();
+    let start = SystemTime::UNIX_EPOCH;
+    let clock = FixedClock::at(start + Duration::from_secs(2));
+    super::log_seconds(&clock, start, "decisions", None);
+
+    assert_eq!(
+        logged(&log),
+        [
+            "INFO duration of a query of the access log store metric=access_log_query_seconds seconds=2.0 kind=decisions outcome=ok",
+        ]
+    );
 }

@@ -142,7 +142,7 @@ async fn an_unreachable_api_or_an_unreadable_own_token_is_unavailable() {
 
 #[test]
 fn an_unusable_api_base_is_refused_and_the_debug_output_names_the_url_only() {
-    for base in ["ftp://api", "http://"] {
+    for base in ["ftp://api", "http://", "http://two words"] {
         assert!(matches!(
             KubernetesTokenReviewer::new(&settings(base)).unwrap_err(),
             KubernetesSetupError::ApiBase

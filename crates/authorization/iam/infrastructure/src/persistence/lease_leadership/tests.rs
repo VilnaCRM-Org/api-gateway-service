@@ -2,7 +2,8 @@ use iam_domain::RepositoryError;
 use test_support::log::LogRecorder;
 use tracing::Level;
 
-use super::{halves, log_lease_lost, log_lease_taken, report_release};
+use super::session_guard::SessionRefusal;
+use super::{halves, log_lease_lost, log_lease_taken, log_refused, report_release};
 
 #[test]
 fn a_small_key_is_all_in_the_low_half() {
@@ -72,4 +73,24 @@ fn losing_the_lease_is_logged_as_a_warning_with_its_key() {
     assert_eq!(lines[0].level, Level::WARN);
     assert_eq!(lines[0].message, "this replica lost the singleton lease");
     assert_eq!(lines[0].field("lease_key"), Some("7202"));
+}
+
+#[test]
+fn a_refused_session_is_an_error_with_the_key_and_the_reason() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    log_refused(42, &SessionRefusal::Changed);
+
+    let lines = recorder.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, Level::ERROR);
+    assert_eq!(
+        lines[0].message,
+        "this replica does not take the singleton lease: it needs a direct database session"
+    );
+    assert_eq!(lines[0].field("lease_key"), Some("42"));
+    assert_eq!(
+        lines[0].field("reason"),
+        Some(SessionRefusal::Changed.to_string().as_str())
+    );
 }

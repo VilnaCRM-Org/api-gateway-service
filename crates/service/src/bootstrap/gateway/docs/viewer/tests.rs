@@ -1,3 +1,4 @@
+use axum::body::Body;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
@@ -5,7 +6,7 @@ use http_body_util::BodyExt as _;
 use iam_domain::PathNormalizer;
 use rstest::rstest;
 
-use super::{DocsPath, asset, page};
+use super::{DocsPath, asset, for_method, page};
 use crate::http::docs::DOCS_CONTENT_SECURITY_POLICY;
 
 fn target(path: &str) -> Option<DocsPath> {
@@ -130,4 +131,16 @@ async fn an_unknown_asset_is_the_404_problem() {
     );
     let problem: serde_json::Value = serde_json::from_slice(&body_of(response).await).unwrap();
     assert_eq!(problem["status"], 404);
+}
+
+#[tokio::test]
+async fn a_head_answer_claims_a_length_only_when_the_body_knows_it() {
+    let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>("chunk")]);
+
+    let unknown = for_method(Response::new(Body::from_stream(chunks)), &Method::HEAD);
+    let known = for_method(Response::new(Body::from("four")), &Method::HEAD);
+
+    assert_eq!(header(&unknown, "content-length"), None);
+    assert_eq!(header(&known, "content-length"), Some("4"));
+    assert_eq!(body_of(known).await, b"");
 }

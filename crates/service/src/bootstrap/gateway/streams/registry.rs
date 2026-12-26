@@ -572,13 +572,9 @@ fn log_closed(record: &StreamRecord, reason: CloseReason) {
     let subject = record.subject.as_deref().unwrap_or_default();
     let session = record.session.as_deref().unwrap_or_default();
     let reason = reason.label();
-    tracing::info!(
-        subject,
-        session,
-        version = record.version,
-        reason,
-        "stream closed by the gateway"
-    );
+    let version = record.version;
+    let message = "stream closed by the gateway";
+    tracing::info!(subject, session, version, reason, "{message}");
 }
 
 #[cfg(test)]

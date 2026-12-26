@@ -1,3 +1,4 @@
+use crate::log_fixtures::entries;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -600,4 +601,16 @@ async fn a_graphql_route_keeps_serving_its_subscriptions() {
         .await;
 
     assert!(matches!(analysis, Analysis::Analyzed(_)));
+}
+
+#[test]
+fn the_hit_ratio_of_the_document_cache_is_a_metric() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::emit_hit_ratio(1, 2);
+
+    assert_eq!(
+        entries(&log),
+        ["INFO metrics metric=graphql_document_cache_hit_ratio value=0.5",]
+    );
 }

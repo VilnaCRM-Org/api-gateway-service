@@ -1,5 +1,7 @@
+use crate::log_fixtures::entries;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use test_support::log::LogRecorder;
 
 use iam_domain::{
     LeaderBatch, PolicyDigestValue, PolicyVersion, PublishedRecord, RepositoryError, TaskState,
@@ -204,10 +206,17 @@ async fn a_recent_record_missing_at_its_offset_is_published_again() {
         ]),
     );
 
+    let (log, _guard) = LogRecorder::install();
+
     run(&rig).await.unwrap();
 
     assert_eq!(rig.store.republished(), vec![uuid(1)]);
     assert_eq!(rig.counters.repairs_total(), 1);
+    let entry = format!(
+        "WARN a lost or stale record is published again key={OTHER} \
+         metric=anti_entropy_repairs_total"
+    );
+    assert!(entries(&log).contains(&entry), "{:?}", entries(&log));
 }
 
 #[tokio::test]
@@ -400,10 +409,24 @@ async fn a_lost_record_whose_row_is_gone_is_an_alert() {
         ]),
     );
 
+    let (log, _guard) = LogRecorder::install();
+
     run(&rig).await.unwrap();
 
     assert_eq!(rig.store.republished().len(), 0);
     assert_eq!(rig.counters.repairs_total(), 1);
+    let lines = log.lines();
+    let alert = lines
+        .iter()
+        .find(|line| line.message.starts_with("anti-entropy alert"))
+        .unwrap();
+    assert_eq!(alert.level, tracing::Level::ERROR);
+    assert_eq!(
+        alert.message,
+        "anti-entropy alert: follow the runbook in docs/operations.md"
+    );
+    assert_eq!(alert.field("metric"), Some("anti_entropy_repairs_total"));
+    assert!(alert.field("alert").is_some() && alert.field("runbook").is_some());
 }
 
 #[tokio::test]

@@ -173,3 +173,28 @@ async fn the_adapter_of_a_store_is_ready_when_its_ready_endpoint_answers(
         (sent.to_owned(), endpoint.to_owned())
     );
 }
+
+#[tokio::test]
+async fn an_answer_cut_short_is_unavailable() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = bind().await;
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _peer) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 1024];
+        assert!(stream.read(&mut request).await.unwrap() > 0);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort")
+            .await
+            .unwrap();
+    });
+    let transport = HyperLokiQueryTransport::new("tenant-7", TIMEOUT).unwrap();
+
+    let error = transport
+        .get(&format!("http://{address}/ready"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, AccessLogQueryError::Unavailable);
+}

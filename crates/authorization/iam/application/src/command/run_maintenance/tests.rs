@@ -1,5 +1,7 @@
+use crate::log_fixtures::entries;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use test_support::log::LogRecorder;
 
 use iam_domain::{
     ActorRef, AuditChainHead, AuditHash, ChangeReceipt, ChangeStatement, DecisionEffect,
@@ -375,4 +377,16 @@ async fn a_role_repository_that_fails_fails_the_pass() {
 
     assert!(matches!(error, IamError::Storage(_)));
     assert_eq!(store.anchors().len(), 0);
+}
+
+#[test]
+fn a_committed_pass_logs_what_it_did() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::log_pass(2, 3, 4);
+
+    assert_eq!(
+        entries(&log),
+        ["DEBUG maintenance pass committed purged_grants=2 purged_records=3 anchored_seq=4",]
+    );
 }

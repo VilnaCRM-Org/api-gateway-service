@@ -205,13 +205,9 @@ impl SyncFenceCoordinator {
 fn record(outcome: FenceOutcome) {
     let status = outcome.status().as_str();
     let (pods_acknowledged, pods_timed_out) = (outcome.acknowledged(), outcome.timed_out());
-    tracing::info!(
-        metric = "sync_fence_outcomes_total",
-        status,
-        pods_acknowledged,
-        pods_timed_out,
-        "sync-fence outcome"
-    );
+    let metric = "sync_fence_outcomes_total";
+    let message = "sync-fence outcome";
+    tracing::info!(message, metric, status, pods_acknowledged, pods_timed_out,);
 }
 
 /// How many of the pods behind `receivers` acknowledged `version` before `expiry`.

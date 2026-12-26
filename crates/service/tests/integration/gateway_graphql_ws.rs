@@ -304,8 +304,8 @@ async fn stream_events(mut stream: TcpStream, head: &str, seen: &Seen) {
 
 async fn converse(mut stream: TcpStream, seen: Arc<Seen>) {
     let head = read_head(&mut stream).await;
-    if head.starts_with("POST ") {
-        return stream_events(stream, &head, &seen).await;
+    if head.starts_with("POST ") || drops(&head) {
+        return other_than_a_socket(stream, &head, &seen).await;
     }
     seen.connections.fetch_add(1, Ordering::SeqCst);
     let mut key = header_of(&head, "sec-websocket-key").unwrap().to_owned();
@@ -327,7 +327,7 @@ async fn converse(mut stream: TcpStream, seen: Arc<Seen>) {
             continue;
         };
         let decoded: Value = serde_json::from_str(text.as_str()).unwrap();
-        let (replies, hangup) = replies_to(&decoded);
+        let (replies, hangup) = replies_once_released(&decoded).await;
         seen.messages
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1571,4 +1571,87 @@ async fn a_socket_request_that_cannot_be_upgraded_is_answered_400() {
 
     assert_eq!(response.status(), 400);
     assert_eq!(harness.seen.connections(), 0);
+}
+
+/// Releases the answer of a `connection_init` whose payload `mode` is `held`.
+static HELD_ACK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Whether the upstream is told to hang up without answering.
+fn drops(head: &str) -> bool {
+    header_of(head, "x-upstream-mode") == Some("drop")
+}
+
+/// Takes a request that opens no socket: a GraphQL-over-SSE request, or one to hang up on.
+async fn other_than_a_socket(stream: TcpStream, head: &str, seen: &Seen) {
+    if !drops(head) {
+        stream_events(stream, head, seen).await;
+    }
+}
+
+async fn replies_once_released(message: &Value) -> (Vec<Message>, bool) {
+    if message["payload"]["mode"] == "held" {
+        HELD_ACK.notified().await;
+    }
+    replies_to(message)
+}
+
+#[tokio::test]
+async fn an_upstream_that_hangs_up_on_the_handshake_closes_the_socket_with_1013() {
+    let harness = Harness::start(BOUND).await;
+    let mut socket = harness
+        .connect_with(
+            "/graphql",
+            TRANSPORT,
+            Some("erin"),
+            &[("x-upstream-mode", "drop")],
+        )
+        .await
+        .unwrap();
+
+    socket.init(None).await;
+
+    assert_eq!(socket.closed_with().await, 1013);
+    assert_eq!(harness.seen.connections(), 0);
+}
+
+#[tokio::test]
+async fn a_subject_that_reaches_its_stream_cap_while_the_upstream_connects_is_closed_with_4429() {
+    use service::bootstrap::gateway::streams::{Grant, StreamRecord};
+
+    let harness = Harness::start(BOUND).await;
+    let mut socket = harness
+        .connect("/graphql", TRANSPORT, Some("erin"))
+        .await
+        .unwrap();
+    socket.init(Some(json!({ "mode": "held" }))).await;
+    wait_for(|| harness.seen.connections() == 1).await;
+
+    let subject = SubjectId::User(user_id(index_of("erin"))).to_string();
+    let held: Vec<_> = (0..8)
+        .map(|_| {
+            let record = StreamRecord {
+                subject: Some(subject.clone()),
+                session: None,
+                required_keys: Vec::new(),
+                scope: "global".to_owned(),
+                token_expires_at: None,
+                assignment_expires_at: None,
+                version: 7,
+                route: None,
+                service: None,
+            };
+            let grant = Grant {
+                principal: None,
+                host: HOST.to_owned(),
+                method: HttpMethod::Get,
+                path: "/graphql".to_owned(),
+                operation: None,
+            };
+            harness.streams.registry().open(record, grant).unwrap()
+        })
+        .collect();
+    HELD_ACK.notify_one();
+
+    assert_eq!(socket.closed_with().await, 4429);
+    drop(held);
 }

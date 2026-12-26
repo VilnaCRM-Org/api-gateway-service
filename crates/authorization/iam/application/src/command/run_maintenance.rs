@@ -172,10 +172,7 @@ impl RunMaintenanceCommandHandler {
         let version = role.parts().version;
         let role_id = role.parts().id;
         let own = self.audit(role_id, first, version, now)?;
-        let related = rest
-            .iter()
-            .map(|orphan| self.audit(role_id, orphan, version, now))
-            .collect::<Result<Vec<_>, IamError>>()?;
+        let related = self.audits(role_id, rest, version, now)?;
         let statement = RoleStatement::update(role, expected, actor);
         let change = IamChange::new(IamChangeParts {
             change_id: ChangeId::from_uuid(self.uuid_generator.generate()),
@@ -187,6 +184,20 @@ impl RunMaintenanceCommandHandler {
             idempotency: None,
         })?;
         Ok(change.with_related_audits(related)?)
+    }
+
+    /// The audit records of the purged grants `orphans` of one role, in their order.
+    fn audits(
+        &self,
+        role_id: RoleId,
+        orphans: &[&ExpiredOrphanedGrant],
+        version: EntityVersion,
+        now: SystemTime,
+    ) -> Result<Vec<SecurityAuditEvent>, IamError> {
+        orphans
+            .iter()
+            .map(|orphan| self.audit(role_id, orphan, version, now))
+            .collect()
     }
 
     /// The committed audit record of one purged grant: the grant and when it was orphaned before,
@@ -240,12 +251,8 @@ fn by_role(expired: Vec<ExpiredOrphanedGrant>) -> BTreeMap<RoleId, Vec<ExpiredOr
 /// A committed pass is routine, like the batches of the other singleton tasks, so it is logged at
 /// debug level and an idle service writes no entry for it.
 fn log_pass(purged_grants: usize, purged_records: u64, anchored_seq: i64) {
-    tracing::debug!(
-        purged_grants,
-        purged_records,
-        anchored_seq,
-        "maintenance pass committed"
-    );
+    let message = "maintenance pass committed";
+    tracing::debug!(purged_grants, purged_records, anchored_seq, "{message}");
 }
 
 fn log_deferred(role_id: RoleId) {

@@ -1,6 +1,8 @@
+use crate::log_fixtures::entries;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use test_support::log::LogRecorder;
 
 use iam_domain::{AccessClass, AccessLane, ClassBudgets, DecisionReason};
 use test_support::access_log_sink::RecordingAccessLogSink;
@@ -491,4 +493,16 @@ fn a_record_without_a_slot_does_not_take_the_slot_of_an_admitted_one() {
 
     assert_eq!(sink.records(AccessLane::Audit).len(), 2);
     assert_eq!(gate.reserved(), 0);
+}
+
+#[test]
+fn the_pending_audit_entries_are_a_metric() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::emit_pending(3);
+
+    assert_eq!(
+        entries(&log),
+        ["INFO metrics metric=access_log_audit_pending value=3",]
+    );
 }

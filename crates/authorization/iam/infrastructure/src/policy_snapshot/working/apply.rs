@@ -43,6 +43,9 @@ pub(in crate::policy_snapshot) struct Applier {
 
 type StagedHosts = Vec<(RouteHost, Option<HostRoutes>)>;
 
+/// Logged when the routes of a host do not compile.
+const ISOLATED_HOST: &str = "the routes of a host do not compile; the host is isolated and denies";
+
 /// The supergraph a version leads to, with the bindings of its graphs: `None` when the version
 /// leaves it as it is.
 type StagedSupergraph = Option<Option<(PublishedSupergraph, SubgraphBindings)>>;
@@ -191,11 +194,7 @@ impl Applier {
                     .compiler
                     .compile(&host, &parts)
                     .unwrap_or_else(|conflict| {
-                        tracing::error!(
-                            host = %host,
-                            %conflict,
-                            "the routes of a host do not compile; the host is isolated and denies"
-                        );
+                        tracing::error!(%host, %conflict, "{ISOLATED_HOST}");
                         Box::new(IsolatedHost)
                     });
                 (

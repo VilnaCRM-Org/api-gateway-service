@@ -807,3 +807,28 @@ fn a_socket_that_refuses_tcp_nodelay_is_logged_and_still_served() {
         "TCP_NODELAY could not be set on an accepted socket"
     );
 }
+
+#[test]
+fn a_refused_certificate_pair_is_logged_with_the_reason() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    log_rejected(&CertificateError::NoCertificate);
+
+    let lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .map(|line| (line.level, line.message, line.fields))
+        .collect();
+    let expected = [(
+        tracing::Level::ERROR,
+        "gateway certificate reload failed, the last valid pair stays in force".to_owned(),
+        vec![
+            ("metric".to_owned(), RELOAD_FAILURES_METRIC.to_owned()),
+            (
+                "error".to_owned(),
+                CertificateError::NoCertificate.to_string(),
+            ),
+        ],
+    )];
+    assert_eq!(lines, expected);
+}

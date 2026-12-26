@@ -75,9 +75,9 @@ pub(super) fn carry_version(response: &mut Response, from_iam: bool) {
         "{VERSION_COOKIE}={}; Max-Age={COOKIE_MAX_AGE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict",
         version.value()
     );
-    if let Ok(value) = HeaderValue::from_str(&cookie) {
-        response.headers_mut().append(SET_COOKIE, value);
-    }
+    let cookie = HeaderValue::from_str(&cookie).ok();
+    let headers = response.headers_mut();
+    headers.extend(cookie.map(|value| (SET_COOKIE, value)));
 }
 
 #[cfg(test)]

@@ -331,3 +331,54 @@ async fn the_composition_root_starts_the_writer_over_the_policy_of_the_pod() {
     spawn_for(&mut tasks, Some(&scratch.file()), &policy);
     assert_eq!(tasks.len(), 1);
 }
+
+#[test]
+fn the_writes_of_the_supergraph_file_are_logged_with_their_outcome() {
+    let (recorder, _guard) = test_support::log::LogRecorder::install();
+
+    let hash = ChunkId::new(&sha256("schema")).unwrap();
+    super::log_written(Path::new("/s.graphql"), &hash);
+    super::log_failed(
+        Path::new("/s.graphql"),
+        &hash,
+        &std::io::Error::other("full"),
+    );
+
+    let lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .map(|line| (line.level, line.message, line.fields))
+        .collect();
+    let expected = [
+        (
+            tracing::Level::INFO,
+            "the supergraph file of the router was written".to_owned(),
+            vec![
+                ("metric".to_owned(), super::WRITES_METRIC.to_owned()),
+                ("outcome".to_owned(), "written".to_owned()),
+                ("hash".to_owned(), hash.as_str().to_owned()),
+                ("file".to_owned(), "/s.graphql".to_owned()),
+            ],
+        ),
+        (
+            tracing::Level::INFO,
+            "the supergraph file of the router holds this supergraph".to_owned(),
+            vec![
+                ("metric".to_owned(), super::INFO_METRIC.to_owned()),
+                ("hash".to_owned(), hash.as_str().to_owned()),
+            ],
+        ),
+        (
+            tracing::Level::ERROR,
+            "the supergraph file of the router could not be written; the pod is not ready until a write succeeds".to_owned(),
+            vec![
+                ("metric".to_owned(), super::WRITES_METRIC.to_owned()),
+                ("outcome".to_owned(), "failed".to_owned()),
+                ("hash".to_owned(), hash.as_str().to_owned()),
+                ("file".to_owned(), "/s.graphql".to_owned()),
+                ("error".to_owned(), "full".to_owned()),
+            ],
+        ),
+    ];
+    assert_eq!(lines, expected);
+}

@@ -423,29 +423,20 @@ impl DerivedStateAudit for PolicySnapshotBuilder {
 }
 
 fn log_applied_version(version: i64) {
-    tracing::info!(
-        metric = "policy_applied_version",
-        version,
-        "policy snapshot published"
-    );
+    let metric = "policy_applied_version";
+    tracing::info!(metric, version, "policy snapshot published");
 }
 
 fn log_digest_info(digest: PolicyDigestValue) {
     let digest = digest.to_hex();
-    tracing::info!(
-        metric = "policy_digest_info",
-        digest = %digest,
-        "policy snapshot digest"
-    );
+    let metric = "policy_digest_info";
+    tracing::info!(metric, %digest, "policy snapshot digest");
 }
 
 fn log_derived_hash_info(hash: PolicyDigestValue) {
     let derived_hash = hash.to_hex();
-    tracing::info!(
-        metric = "policy_derived_hash_info",
-        derived_hash = %derived_hash,
-        "policy snapshot derived hash"
-    );
+    let metric = "policy_derived_hash_info";
+    tracing::info!(metric, %derived_hash, "policy snapshot derived hash");
 }
 
 #[cfg(test)]

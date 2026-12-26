@@ -825,3 +825,61 @@ fn the_bootstrap_backoff_doubles_from_its_start_and_stops_at_its_bound() {
     assert_eq!(backoff.delay(0), backoff.initial);
     assert_eq!(backoff.delay(u32::MAX), backoff.max);
 }
+
+#[test]
+fn the_events_of_a_troubled_bootstrap_carry_their_values() {
+    let (recorder, _guard) = test_support::log::LogRecorder::install();
+
+    super::log_bootstrap_seconds(1.5);
+    super::log_incomplete(9);
+    super::log_bootstrap_retry(2, Duration::from_millis(250));
+    super::log_topic_broken("retention.ms");
+    super::log_fenced(&iam_application::FenceCause::ConflictingContent);
+
+    let lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .map(|line| (line.level, line.message, line.fields))
+        .collect();
+    let expected = [
+        (
+            tracing::Level::INFO,
+            "gateway bootstrap finished".to_owned(),
+            vec![
+                ("metric".to_owned(), "policy_bootstrap_seconds".to_owned()),
+                ("seconds".to_owned(), "1.5".to_owned()),
+            ],
+        ),
+        (
+            tracing::Level::WARN,
+            "the state topic ends in a version that is not complete; the pod serves the version before it".to_owned(),
+            vec![
+                ("trailing".to_owned(), "9".to_owned()),
+            ],
+        ),
+        (
+            tracing::Level::WARN,
+            "the bootstrap failed; the pod stays not ready and tries again after the delay".to_owned(),
+            vec![
+                ("failures".to_owned(), "2".to_owned()),
+                ("delay_ms".to_owned(), "250".to_owned()),
+            ],
+        ),
+        (
+            tracing::Level::ERROR,
+            "the state topic breaks a configuration rule; the gateway does not start until it passes".to_owned(),
+            vec![
+                ("violations".to_owned(), "retention.ms".to_owned()),
+            ],
+        ),
+        (
+            tracing::Level::ERROR,
+            "the policy tail fenced itself; the pod keeps its last verified snapshot and rebootstraps".to_owned(),
+            vec![
+                ("metric".to_owned(), "policy_fenced".to_owned()),
+                ("cause".to_owned(), "a record of an applied version carries conflicting content".to_owned()),
+            ],
+        ),
+    ];
+    assert_eq!(lines, expected);
+}

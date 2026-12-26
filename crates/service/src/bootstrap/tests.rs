@@ -1529,3 +1529,18 @@ async fn the_serve_mode_adds_the_consumer_of_the_user_events_and_the_test_mode_d
         super::TaskStop::Drained
     );
 }
+
+#[tokio::test]
+async fn with_probe_ignores_a_dependency_that_has_no_probe() {
+    let adapters = adapters().with_probe(Arc::new(StubProbe::failing(Dependency::MessageBroker)));
+
+    let dependencies: Vec<_> = adapters
+        .probes
+        .iter()
+        .map(|probe| probe.dependency())
+        .collect();
+    assert_eq!(
+        dependencies,
+        [Dependency::Database, Dependency::Cache, Dependency::Kafka]
+    );
+}

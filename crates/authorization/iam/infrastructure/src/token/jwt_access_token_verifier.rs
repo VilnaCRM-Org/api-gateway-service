@@ -255,11 +255,12 @@ fn log_reload(keys: &JwtKeySet) {
     tracing::info!(keys = keys.len(), "reloaded the JWT public keys");
 }
 
+/// Logged when a changed key file is refused.
+const FAILED_RELOAD: &str =
+    "the JWT public key file cannot be reloaded; the last valid key set stays in force";
+
 fn log_failed_reload(error: &JwtKeyFileError) {
-    tracing::error!(
-        error = %error,
-        "the JWT public key file cannot be reloaded; the last valid key set stays in force"
-    );
+    tracing::error!(%error, "{FAILED_RELOAD}");
 }
 
 fn watch_loop(verifier: &Weak<JwtAccessTokenVerifier>, interval: Duration) {

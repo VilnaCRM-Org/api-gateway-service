@@ -12,6 +12,13 @@ use super::cluster::{ClusterConnector, ClusterReader, ProbeOutcome};
 use super::krafka_cluster::KrafkaConnector;
 use super::settings::KafkaSettings;
 
+/// Logged once per check while the gates are relaxed.
+const RELAXED_WARNING: &str = "KAFKA_CONFIG_GATES is relaxed: the replication factor, min.insync.replicas and the ACLs are not enforced";
+/// Logged with the violations of a topic that fails its check.
+const BROKEN_RULE_WARNING: &str = "the Kafka topic configuration breaks a rule";
+/// Logged with the cause when the cluster does not answer the inspection.
+const NOT_INSPECTED_WARNING: &str = "the Kafka cluster could not be inspected";
+
 /// Checks the configuration and the ACLs of the state topic.
 ///
 /// Every inspection opens its own connection, so a cluster that was down is found again as soon as
@@ -129,30 +136,21 @@ impl KrafkaTopicInspector {
 
     fn warn_relaxed(&self) {
         let gates = self.gates.identifier();
-        tracing::warn!(
-            topic = %self.topic,
-            gates,
-            "KAFKA_CONFIG_GATES is relaxed: the replication factor, min.insync.replicas and the ACLs are not enforced"
-        );
+        let topic = &self.topic;
+        tracing::warn!(%topic, gates, "{RELAXED_WARNING}");
     }
 
     fn warn_violations(&self, verdict: &ConfigurationVerdict) {
         let violations = verdict.describe();
-        tracing::warn!(
-            topic = %self.topic,
-            violations = %violations,
-            "the Kafka topic configuration breaks a rule"
-        );
+        let topic = &self.topic;
+        tracing::warn!(%topic, %violations, "{BROKEN_RULE_WARNING}");
     }
 
     async fn inspect_topic(&self) -> Result<ConfigurationVerdict, KafkaInspectionError> {
         let verdict = self.verdict().await.map_err(|error| {
             let cause = error_chain(error.as_ref());
-            tracing::warn!(
-                topic = %self.topic,
-                cause = %cause,
-                "the Kafka cluster could not be inspected"
-            );
+            let topic = &self.topic;
+            tracing::warn!(%topic, %cause, "{NOT_INSPECTED_WARNING}");
             KafkaInspectionError::Unavailable(error)
         })?;
         self.log(&verdict);

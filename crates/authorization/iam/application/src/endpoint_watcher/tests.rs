@@ -1,5 +1,7 @@
+use crate::log_fixtures::entries;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use test_support::log::LogRecorder;
 
 use iam_domain::{
     EndpointConditions, EndpointListing, EndpointParts, EndpointWatch, EndpointWatchError,
@@ -379,4 +381,21 @@ fn the_debug_form_of_a_discovering_watcher_names_the_interval_and_hides_the_feed
     assert!(shown.contains("Discovery"), "{shown}");
     assert!(shown.contains("every: 200ms"), "{shown}");
     assert!(!shown.contains("feed"), "{shown}");
+}
+
+#[test]
+fn a_failed_discovery_call_names_the_service_and_the_call() {
+    let (log, _guard) = LogRecorder::install();
+    let target = WatchTarget {
+        namespace: "services".to_owned(),
+        service: "crm".to_owned(),
+    };
+    super::log_failure(&target, "list", &EndpointWatchError::Expired);
+
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN endpoint discovery call failed; the last known endpoints stay in force target_service=services/crm call=list error=the watch resource version expired",
+        ]
+    );
 }

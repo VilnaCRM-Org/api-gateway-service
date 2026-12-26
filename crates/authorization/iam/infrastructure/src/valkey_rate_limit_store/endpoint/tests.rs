@@ -307,3 +307,35 @@ fn the_debug_text_of_an_endpoint_never_holds_a_password() {
         assert!(!text.contains("s3cret"), "{text}");
     }
 }
+
+#[tokio::test]
+async fn a_plain_sentinel_group_with_a_password_that_nobody_answers_is_a_connection_error() {
+    let endpoint = ValkeyEndpoint::parse("redis+sentinel://:s3cret@127.0.0.1:1/mymaster").unwrap();
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), endpoint.connect(None))
+        .await
+        .unwrap();
+
+    assert!(outcome.is_err());
+}
+
+#[tokio::test]
+async fn a_tls_sentinel_group_without_credentials_that_nobody_answers_is_a_connection_error() {
+    let endpoint = ValkeyEndpoint::parse("rediss+sentinel://127.0.0.1:1/mymaster").unwrap();
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), endpoint.connect(None))
+        .await
+        .unwrap();
+
+    assert!(outcome.is_err());
+}
+
+#[tokio::test]
+async fn a_tls_sentinel_node_the_client_cannot_read_is_a_connection_error() {
+    let endpoint = ValkeyEndpoint::Sentinel {
+        nodes: vec!["rediss://not a url".to_owned()],
+        service: "mymaster".to_owned(),
+    };
+
+    assert!(endpoint.connect(None).await.is_err());
+}

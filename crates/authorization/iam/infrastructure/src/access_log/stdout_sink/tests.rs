@@ -1,6 +1,8 @@
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
+use test_support::log::LogRecorder;
+use tracing::Level;
 
 use iam_domain::{
     AccessAggregate, AccessClass, AccessDecision, AccessEntry, AccessLane, AccessLogSink as _,
@@ -213,4 +215,43 @@ fn the_record_of_a_bypassed_request_names_its_subgraph() {
     let line = render_entry(AccessLane::Audit, &AccessEntry::Record(Box::new(bypassed)));
 
     assert_eq!(parsed(&line)["subgraph"], "stub");
+}
+
+/// Refuses the first write and keeps every later one.
+#[derive(Debug, Default)]
+struct BrokenOnce {
+    refused: bool,
+    kept: Buffer,
+}
+
+impl Write for BrokenOnce {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !std::mem::replace(&mut self.refused, true) {
+            return Err(io::Error::other("the pipe broke"));
+        }
+        self.kept.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_refused_entry_is_warned_about_and_the_next_one_is_written() {
+    let writer = BrokenOnce::default();
+    let kept = writer.kept.clone();
+    let sink = StdoutAccessLogSink::to_writer(writer);
+    let entry = AccessEntry::Record(Box::new(record()));
+    let (recorder, _guard) = LogRecorder::install();
+
+    sink.write(AccessLane::Audit, &entry);
+    sink.write(AccessLane::Audit, &entry);
+
+    assert_eq!(kept.text().lines().count(), 1);
+    let lines = recorder.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, Level::WARN);
+    assert_eq!(lines[0].message, "an access log entry could not be written");
+    assert_eq!(lines[0].field("error"), Some("the pipe broke"));
 }

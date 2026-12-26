@@ -548,28 +548,30 @@ fn log_listening(config: &GatewayConfig, bound: &Bound) {
     let env = mode(config.app_env);
     let pod = config.pod_name.as_deref().unwrap_or_default();
     let namespace = config.pod_namespace.as_deref().unwrap_or_default();
+    let (public_addr, mesh_addr) = (bound.public, bound.mesh);
+    let (internal_addr, probe_addr) = (bound.internal, bound.probe);
+    let decision_addr = bound.decision;
+    let version = env!("CARGO_PKG_VERSION");
+    let message = "listening";
     tracing::info!(
-        public_addr = %bound.public,
-        mesh_addr = %bound.mesh,
-        internal_addr = %bound.internal,
-        probe_addr = %bound.probe,
-        decision_addr = %bound.decision,
+        message,
+        %public_addr,
+        %mesh_addr,
+        %internal_addr,
+        %probe_addr,
+        %decision_addr,
         tls,
         env,
         pod,
         namespace,
-        version = env!("CARGO_PKG_VERSION"),
-        "listening"
+        version
     );
 }
 
 fn log_runtime(runtime: &Runtime) {
     let workers = runtime.metrics().num_workers();
-    tracing::info!(
-        workers,
-        max_blocking_threads = MAX_BLOCKING_THREADS,
-        "runtime started"
-    );
+    let max_blocking_threads = MAX_BLOCKING_THREADS;
+    tracing::info!(workers, max_blocking_threads, "runtime started");
 }
 
 fn log_failed(error: &BoxError) {
