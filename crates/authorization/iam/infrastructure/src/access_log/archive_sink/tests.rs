@@ -187,7 +187,8 @@ fn every_entry_of_both_lanes_gives_one_line_and_reaches_the_inner_sink() {
 
     sink.write(AccessLane::Access, &aggregate(AccessLane::Access));
     sink.write(AccessLane::Audit, &AccessEntry::Record(Box::new(record())));
-    inner.acknowledge(1);
+    inner.acknowledge(2);
+    sink.flush();
 
     let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     let events: Vec<Value> = text
@@ -196,5 +197,6 @@ fn every_entry_of_both_lanes_gives_one_line_and_reaches_the_inner_sink() {
         .collect();
     assert_eq!(events, ["access.aggregate", "audit.decision"]);
     assert_eq!(inner.entries().len(), 2);
-    assert_eq!(sink.acknowledged_audit(), Some(1));
+    assert_eq!(sink.acknowledged_audit(), Some(2));
+    assert_eq!(inner.flushes(), 1);
 }
