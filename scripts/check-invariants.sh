@@ -2,8 +2,9 @@
 # Repository invariants (gate G31, FR125): pins, toolchain agreement, gate set, repository name, licence,
 # blanket suppressions and the execution switch. One rule per letter:
 #   (a) workflow hygiene: pinned actions, permissions (declared, none that writes at the top level; a job writes only
-#       security-events in the code-scanning jobs codeql, clippy-sarif-upload and code-scanning, or any scope in the
-#       release and sync jobs of a workflow that no pull request starts; write-all nowhere), concurrency, timeouts
+#       security-events in the code-scanning jobs codeql, clippy-sarif-upload and code-scanning, or, in a workflow
+#       that no pull request starts, any scope in the release and sync jobs and issues in the job nightly-alert;
+#       write-all nowhere), concurrency, timeouts
 #       (declared, an integer of at most 45 minutes, 75 for the clean-clone job clean-bootstrap-ci of scheduled.yml);
 #       a quoted key ('jobs':, "pull-requests":) is read as the key it names, a permissions value is read-all,
 #       write-all or a mapping whose every value is read, write or none (a tag, anchor or alias is reported), and a
@@ -14,7 +15,8 @@
 #       or a call of a shell function whose body runs one; comments and image digests are no evidence), and an ADD
 #       of a URL in the Dockerfile carries --checksum=
 #   (c) one toolchain version in rust-toolchain.toml, the builder image tag and rust-version
-#   (d) the gate set of `make ci-list` equals the gate set of the pull-request workflows (and every workflow runs
+#   (d) the gate set of `make ci-list` equals the gate set of the pull-request workflows, except that the mutation
+#       and Bats gates may run in scheduled.yml instead (and every workflow runs
 #       only gate and CI-only targets); Bats groups; required checks
 #   (e) the repository name occurs only where DD-23 allows it
 #   (f) the licence identifier is CC0-1.0 everywhere it is stated
@@ -217,7 +219,7 @@ check_workflow_hygiene() {
     }
     function flush_job() {
       if (job != "") {
-        if (!has_timeout) out("job " job " has no timeout-minutes")
+        if (!has_timeout && !org_call) out("job " job " has no timeout-minutes")
         if (has_perm && !perm_ok && !(job in exempt)) out("job " job " has a permissions block without contents: read")
       }
       job = ""
@@ -230,10 +232,11 @@ check_workflow_hygiene() {
       out("line " NR ": a job is not a block mapping under a plain key at two spaces (a flow mapping, an anchor, an alias, a tag or another indentation), so its permissions and timeout cannot be read")
     }
     # One write scope of the job: allowed for security-events in a code-scanning job and for any scope in the
-    # release and sync jobs of a workflow that no pull request starts.
+    # release and sync jobs of a workflow that no pull request starts, and issues in its job nightly-alert.
     function grant(scope) {
       if (scope == "security-events" && (job in scanning)) return
       if (!pull_requests && (job in exempt)) return
+      if (!pull_requests && scope == "issues" && job == "nightly-alert") return
       out("job " job " grants " scope ": write")
     }
     # The value of a permissions key, read in full and failing closed: read-all, write-all, or a mapping (a block or
@@ -353,7 +356,7 @@ check_workflow_hygiene() {
       flush_job()
       job = $1
       sub(/:$/, "", job)
-      has_timeout = 0; has_perm = 0; perm_ok = 0; body = 0
+      has_timeout = 0; has_perm = 0; perm_ok = 0; body = 0; org_call = 0
       next
     }
     in_jobs && job == "" && !skip && $0 ~ /[^[:space:]]/ { refuse_job(); next }
@@ -367,6 +370,14 @@ check_workflow_hygiene() {
     in_jobs && job != "" {
       if ($0 ~ /[^[:space:]]/) body = 1
       if ($0 ~ /^    timeout-minutes:/) { has_timeout = 1; timeout_value($0) }
+      # GitHub refuses timeout-minutes on a job that calls a reusable workflow. Only a call of a workflow of
+      # bootstrap-infrastructure at a full commit SHA is exempt; its own jobs set the timeouts.
+      if ($0 ~ /^    uses:[[:space:]]+VilnaCRM-Org\/bootstrap-infrastructure\/\.github\/workflows\/[A-Za-z0-9_-]+\.yml@/) {
+        v = $0
+        sub(/^[^@]*@/, "", v)
+        sub(/[[:space:]]+(#.*)?$/, "", v)
+        if (length(v) == 40 && v ~ /^[0-9a-f]+$/) org_call = 1
+      }
       # The value of the key ends at the next line of the indentation of the key (the next key of the job, such as
       # steps:), so the `with:` inputs of a step, such as permission-contents: write of create-github-app-token,
       # are no scopes of the job token.
@@ -885,6 +896,9 @@ ci_only_targets=' ci bootstrap check-commit-message mutation-tests static-analys
 # Gates of make ci that the workflows reach without naming them in a make command: the test database through the
 # prerequisites of validate-sqlx-metadata, and the production image through the buildx step (DD-02, S5).
 indirect_targets=' setup-test-db build-prod-image '
+# Gates that may run at night instead of on every pull request (owner decision of 2026-12-26). scheduled.yml must
+# then run them on a schedule; the full mutation run stands for the run over the changed code.
+nightly_targets=' mutation-tests-diff bats '
 
 # A make command: make at the start of a command (the start of the line or after ;, &, |, (, each followed by any
 # chain of the words then, do, else, if, elif, while, until, time, ! and {, each a whole word followed by white
@@ -946,7 +960,7 @@ workflow_make_targets() {
 }
 
 rule_d_gates() {
-  local gates target ran pr_ran file
+  local gates target ran pr_ran night_ran file
   local -a pr_workflows=()
   if ! gates=$(make --no-print-directory -s -C "${root}" ci-list 2>/dev/null); then
     report d 'make ci-list failed: the gate targets cannot be read'
@@ -965,8 +979,16 @@ rule_d_gates() {
   if ((${#pr_workflows[@]} > 0)); then
     pr_ran=$(workflow_make_targets "${pr_workflows[@]}")
   fi
+  night_ran=''
+  file=.github/workflows/scheduled.yml
+  if [[ -f "${file}" ]] && has_trigger schedule "${file}"; then
+    night_ran=$(workflow_make_targets "${file}")
+  fi
   for target in ${gates}; do
     [[ "${indirect_targets}" == *" ${target} "* ]] && continue
+    if [[ "${nightly_targets}" == *" ${target} "* ]] && grep -qxF -- "${target/%-diff/}" <<<"${night_ran}"; then
+      continue
+    fi
     if ! grep -qxF -- "${target}" <<<"${pr_ran}"; then
       report d "gate target ${target} of make ci-list is run by no pull-request workflow"
     fi
@@ -983,11 +1005,12 @@ rule_d_gates() {
   return 0
 }
 
-# Groups of the matrix of the job bats-group of tests.yml, one per line; the six groups of the architecture when
-# the workflow does not exist yet.
+# Groups of the matrix of the job bats-group of tests.yml, else of scheduled.yml, one per line; the six groups of the
+# architecture when neither workflow has the job yet.
 bats_groups() {
-  local groups=''
-  if [[ -f .github/workflows/tests.yml ]]; then
+  local groups='' file
+  for file in .github/workflows/tests.yml .github/workflows/scheduled.yml; do
+    [[ -z "${groups}" && -f "${file}" ]] || continue
     groups=$(awk '
       /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { in_job = ($1 == "bats-group:") }
       in_job && /^[[:space:]-]*group:[[:space:]]*[A-Za-z0-9_-]+/ {
@@ -996,8 +1019,8 @@ bats_groups() {
         sub(/[[:space:]]*(#.*)?$/, "", v)
         print v
       }
-    ' .github/workflows/tests.yml)
-  fi
+    ' "${file}")
+  done
   if [[ -z "${groups}" ]]; then
     groups=$'surface\nquality\ntests\ncontracts\nload\nrepository'
   fi
