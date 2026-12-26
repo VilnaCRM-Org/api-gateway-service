@@ -14,7 +14,6 @@ yanked = "deny"
 unmaintained = "all"
 ignore = [
     # { id = "RUSTSEC-0000-0000", reason = "why this is acceptable, and until when" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and has no safe upgrade. It is not in the runtime dependency graph: it enters only through aws-smithy-protocol-test -> cbor-diag, a test-utility path of aws-smithy-http-client that `all-features` and the dev dependency aws-smithy-mocks enable. Accepted on 2026-11-21 until 2027-02-21, or until the AWS SDK drops cbor-diag or the SQS adapter is removed." },
     { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained and has no safe upgrade. It is a direct workspace dependency of the template code (duration parsing in crates/service/src/config.rs and one audit log line of the example context) and a dependency of cucumber. Accepted on 2026-11-21 until 2027-02-21; the replacement belongs in rust-service-template and arrives through the template sync." },
 ]
 
@@ -45,6 +44,22 @@ highlight = "all"
 deny = [
     { crate = "openssl-sys", reason = "TLS goes through rustls; no system OpenSSL in the image" },
     { crate = "native-tls", reason = "TLS goes through rustls" },
+    # The AWS SDK: the platform has no AWS account. A name cannot hold a wildcard here; every SDK client depends on
+    # aws-smithy-types. aws-lc-rs and aws-lc-sys, the crypto provider of rustls, are something else and stay allowed.
+    { crate = "aws-config", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-credential-types", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-runtime", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-sdk-s3", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-sdk-sns", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-sdk-sqs", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-sdk-sts", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-sigv4", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-smithy-async", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-smithy-http", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-smithy-runtime", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-smithy-runtime-api", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-smithy-types", reason = "no AWS SDK: messages go through Kafka" },
+    { crate = "aws-types", reason = "no AWS SDK: messages go through Kafka" },
 ]
 
 [bans.workspace-dependencies]
