@@ -17,7 +17,8 @@ const QUICK: Patience = Patience {
 
 /// No time is left for a second request.
 const ONCE: Patience = Patience {
-    pause: QUICK.total,
+    total: Duration::from_secs(1),
+    pause: Duration::from_secs(2),
     ..QUICK
 };
 

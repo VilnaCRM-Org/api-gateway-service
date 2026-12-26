@@ -95,25 +95,32 @@ fn decoded(encoded: &str) -> Result<String, BoxError> {
         .ok_or_else(|| "the value is no text".into())
 }
 
-/// One value, asked for while the patience since `started` lasts; the error is that of the last request.
+/// One value, asked for while the patience since `started` lasts; the error is that of the last
+/// request that ended.
 async fn read(
     reader: &KubernetesSecretReader,
     reference: &SecretReference,
     patience: Patience,
     started: Instant,
 ) -> Result<String, BoxError> {
-    loop {
-        let left = patience.total.saturating_sub(started.elapsed());
-        let answer = reader.read(&reference.secret, &reference.key);
-        let answer = tokio::time::timeout(left.min(patience.timeout), answer)
-            .await
-            .unwrap_or_else(|_elapsed| Err("the Kubernetes API did not answer in time".into()));
-        let left = patience.total.saturating_sub(started.elapsed());
-        if answer.is_ok() || left <= patience.pause {
-            return answer;
+    let silent = || Err("the Kubernetes API did not answer in time".into());
+    let mut last = silent();
+    let requests = async {
+        loop {
+            let answer = reader.read(&reference.secret, &reference.key);
+            last = tokio::time::timeout(patience.timeout, answer)
+                .await
+                .unwrap_or_else(|_elapsed| silent());
+            if last.is_ok() {
+                return;
+            }
+            tokio::time::sleep(patience.pause).await;
         }
-        tokio::time::sleep(patience.pause).await;
-    }
+    };
+    // The limit is around the loop, so the loop needs no end of its own.
+    let left = patience.total.saturating_sub(started.elapsed());
+    let _in_time = tokio::time::timeout(left, requests).await;
+    last
 }
 
 #[cfg(test)]
