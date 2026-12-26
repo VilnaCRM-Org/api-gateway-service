@@ -1690,7 +1690,7 @@ paths:
       tags:
       - HealthCheck
       summary: Checks the health of the service.
-      description: Returns 204 when the database, the cache and the access log store respond. Kafka is not checked: changes wait in the outbox. Returns a 500 problem document that lists every failing dependency otherwise.
+      description: 'Returns 204 when the database, the cache and the access log store respond. Kafka is not checked: changes wait in the outbox. Returns a 500 problem document that lists every failing dependency otherwise.'
       operationId: api_health_get
       responses:
         '204':
