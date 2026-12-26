@@ -68,6 +68,9 @@ function graphql() {
 
 function rateLimit() {
   // The policy admits one request a minute, so of two calls at least the second is refused, also in a second run.
+  // One call goes before them: the first one that reaches an empty store loads the script there and can take longer
+  // than RATE_LIMIT_STORE_TIMEOUT. The pod then counts it by itself, not in the store (ADR 0027).
+  http.get(`${base}/v1/limited`, { headers: reader });
   http.get(`${base}/v1/limited`, { headers: reader });
   verify(
     http.get(`${base}/v1/limited`, { headers: reader }),

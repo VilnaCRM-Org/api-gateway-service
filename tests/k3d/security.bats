@@ -64,9 +64,45 @@ registrar() {
   assert_equal "$(reach "$NAMESPACE" pod/probe "$control" 8081)" open
 }
 
-@test "only the gateway and iam-control reach the log store" {
+@test "of the gateway only iam-control has a way to the log store" {
   assert_equal "$(reach stub-test deployment/verify-stub victoria-logs.logs.svc 9428)" closed
   assert_equal "$(reach "$NAMESPACE" pod/probe victoria-logs.logs.svc 9428)" closed
+  # That iam-control reaches it shows in the test that finds a decision.
+  assert_equal "$(k get pods --selector vilna.io/egress-logs=true --output json | jq -r '[.items[].metadata.labels["app.kubernetes.io/name"]] | unique | join(",")')" iam-control
+}
+
+@test "each account reads exactly its own Secrets, and the edge none" {
+  local account secret expected allowed
+  # What the pods need, from the chart itself: every VARIABLE=secret/key of the settings.
+  expected="$(python3 - "$STATE/chart.yaml" <<'PY'
+import sys
+import yaml
+with open(sys.argv[1], encoding="utf-8") as rendered:
+    documents = [d for d in yaml.safe_load_all(rendered) if d]
+for document in documents:
+    name, listed = document["metadata"]["name"], None
+    if document["kind"] == "ConfigMap":
+        listed = document["data"].get("KUBERNETES_SECRETS")
+    if document["kind"] == "Job":
+        listed = {e["name"]: e.get("value") for e in document["spec"]["template"]["spec"]["containers"][0]["env"]}["KUBERNETES_SECRETS"]
+    for entry in listed.split(",") if listed else []:
+        print(name, entry.split("=")[1].split("/")[0])
+PY
+)"
+  allowed="$(for account in iam-gateway iam-control iam-bootstrap iam-migrate; do
+    for secret in $(kubectl --namespace api-gateway-secrets get secrets --output jsonpath='{.items[*].metadata.name}'); do
+      ! kubectl --namespace api-gateway-secrets auth can-i get "secret/$secret" --as "system:serviceaccount:$NAMESPACE:$account" >/dev/null 2>&1 || echo "$account $secret"
+    done
+  done)"
+  assert_equal "$(sort <<<"$allowed")" "$(sort -u <<<"$expected")"
+  for account in "$NAMESPACE:iam-gateway" "$NAMESPACE:iam-control" "$NAMESPACE:default" edge:traefik; do
+    run kubectl --namespace api-gateway-secrets auth can-i list secrets --as "system:serviceaccount:$account"
+    assert_output --partial no
+  done
+  run kubectl --namespace api-gateway-secrets auth can-i get secret/iam-control-database --as system:serviceaccount:edge:traefik
+  assert_output --partial no
+  # The edge can read this namespace, so it holds no Secret at all.
+  assert_equal "$(k get secrets --output name)" ''
 }
 
 @test "the gateway has no path to the database" {
@@ -133,10 +169,10 @@ EOF
   done
 }
 
-# address_of <request id>: the client address in the access record, from the log store.
+# address_of <request id>: the client address in the access record, from the log store. The collector keeps the network.
 address_of() {
-  kubectl --namespace logs exec deployment/victoria-logs -- wget -qO- \
-    "http://127.0.0.1:9428/select/logsql/query?query=request_id%3A%22${1}%22" | jq --raw-output '.client_address // empty'
+  kubectl get --raw "/api/v1/namespaces/logs/services/victoria-logs:9428/proxy/select/logsql/query?query=_msg%3A%22${1}%22" |
+    jq --raw-output --arg id "$1" '._msg | fromjson? | select(.request_id == $id) | .client_address // empty'
 }
 recorded() { [ -n "$(address_of "$1")" ]; }
 
@@ -151,14 +187,15 @@ print(urllib.request.urlopen(call, timeout=20).headers["x-request-id"])' "$reade
   }
   id="$(request_id 203.0.113.7)"
   other="$(request_id '')"
-  eventually 20 recorded "$other"
-  assert_equal "$(address_of "$id")" 203.0.113.7
+  eventually 40 recorded "$other"
+  eventually 10 recorded "$id"
+  assert_equal "$(address_of "$id")" 203.0.x.x
   # The header is believed from the edge, so nobody but the tunnel may talk to the edge.
   assert_equal "$(reach stub-test deployment/verify-stub traefik.edge.svc 80)" closed
   assert_equal "$(reach "$NAMESPACE" pod/probe traefik.edge.svc 80)" closed
   assert_equal "$(reach cloudflared deployment/tunnel traefik.edge.svc 80)" open
   # X-Forwarded-For and Forwarded of the client say nothing: without the header the address is that of the edge.
-  assert_equal "$(address_of "$other")" "$(kubectl --namespace edge get pod --selector app.kubernetes.io/name=traefik --output jsonpath='{.items[0].status.podIP}')"
+  assert_equal "$(address_of "$other")" "$(kubectl --namespace edge get pod --selector app.kubernetes.io/name=traefik --output jsonpath='{.items[0].status.podIP}' | cut -d. -f1,2).x.x"
 }
 
 @test "iam-control finds a decision of the gateway in the log store" {
@@ -172,7 +209,7 @@ print(urllib.request.urlopen(call, timeout=20).headers["x-request-id"])' "$reade
     iam GET "/api/access-decisions?from=${since}&until=${until}&subjectId=${subject}&decision=deny" | tail -n +2 |
       jq --exit-status --arg subject "$subject" '.items | length == 1 and .[0].subjectId == $subject and .[0].status == 403' >/dev/null
   }
-  run eventually 20 found
+  run eventually 40 found
   assert_success
 }
 

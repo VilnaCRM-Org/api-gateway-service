@@ -5,5 +5,3 @@ serviceAccounts:
   audience: api-gateway
   principals:
     - { name: verify, namespace: stub-test, serviceAccount: route-register, role: route-registrar }
-# The addresses of the pods of k3s. The edge is a pod, so it may name the client.
-clientAddress: { header: CF-Connecting-IP, trustedCidrs: [10.42.0.0/16] }

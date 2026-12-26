@@ -15,7 +15,7 @@ environment() {
   # A test starts several stubs in turn; the port of the one before must not be read again.
   rm -f "$BATS_TEST_TMPDIR/port"
   start_stub "$(jq -nc --argjson probe "$1" --arg first "$2" --arg second "$3" '
-    def record($id; $address): {status: 200, body: ({request_id: $id, client_address: $address} | tojson)};
+    def record($id; $address): {status: 200, body: ({_msg: ({request_id: $id, client_address: $address} | tojson)} | tojson)};
     {"GET /cdn-cgi/trace": [{status: 200, body: "fl=1\nip=2001:db8::1\nts=1\n"}], "GET /v1/items": $probe,
      "POST /select/logsql/query": [record("one"; $first), record("two"; $second)]}')"
   target "$stub_url"
@@ -28,6 +28,28 @@ DENIED='[{"status":401,"headers":{"x-request-id":"one"}},{"status":401,"headers"
   run scripts/verify/client-address.sh /v1/items
   assert_success
   assert_output --partial 'the gateway sees 2001:db8::1, also when the client sends a forged address'
+}
+
+@test "the network that the collector keeps of an address is enough, and only the right one" {
+  environment "$DENIED" 2001:db8:x 2001:db8:x
+  run scripts/verify/client-address.sh /v1/items
+  assert_success
+  local seen
+  for seen in 2001:db9:x 2001:x 20:01:x 203.0.x.x x; do
+    stop_stub
+    environment "$DENIED" "$seen" "$seen"
+    run scripts/verify/client-address.sh /v1/items
+    assert_failure 1
+    assert_output --partial "the gateway recorded ${seen}"
+  done
+  stop_stub
+  environment "$DENIED" 198.51.x.x 203.0.x.x
+  VERIFY_CLIENT_ADDRESS=198.51.100.7 run scripts/verify/client-address.sh /v1/items
+  assert_failure 1
+  assert_output --partial 'a client can choose its address'
+  # In the network of the forged address both answers would look the same.
+  VERIFY_CLIENT_ADDRESS=203.0.5.6 run scripts/verify/client-address.sh /v1/items
+  assert_failure 2
 }
 
 @test "an edge that refuses the forged request passes too" {

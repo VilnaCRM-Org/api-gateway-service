@@ -3,10 +3,12 @@
 #
 # Usage: scripts/verify/client-address.sh <path>
 # Sends two GET requests for <path> to VERIFY_BASE_URL (https://api.vilnacrm.com), without a credential:
-#   1. a plain one: the access record must hold the address that this machine has at the edge, which
+#   1. a plain one: the access record must hold the network of the address that this machine has at the edge, which
 #      <VERIFY_BASE_URL>/cdn-cgi/trace reports, or VERIFY_CLIENT_ADDRESS when it is set;
 #   2. one with forged CF-Connecting-IP, X-Forwarded-For, X-Real-IP and Forwarded headers: either the edge refuses it
-#      (403), or its record must hold the same address again and never the forged one.
+#      (403), or its record must hold the same network again and never that of the forged one.
+# The log collector of the platform keeps only the network of an address (203.0.x.x or 2001:db8:x), so that is what the
+# script compares. The networks of the machine and of the forged address differ, or the script refuses to run.
 # The records are read by request id from the log store: VERIFY_LOGS_URL is a port-forward to VictoriaLogs, because the
 # access-decision API does not return the client address. A denied request is always recorded, so <path> must be a route
 # that refuses an anonymous call with 401 or 403. VERIFY_RECORD_TIMEOUT (default 60 seconds) bounds the wait.
@@ -30,10 +32,31 @@ workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 # An address in its one canonical spelling, or nothing.
 canonical() { python3 -c 'import ipaddress, sys; print(ipaddress.ip_address(sys.argv[1]))' "$1" 2>/dev/null; }
+# is_mine <recorded address>: it is the address of this machine, or its network in the form of the collector: the first
+# two numbers of an IPv4 address, or the first two groups of an IPv6 address. A second group of zeros may be missing.
+is_mine() {
+  python3 - "$mine" "$1" <<'PY'
+import ipaddress
+import re
+import sys
+
+mine, seen = ipaddress.ip_address(sys.argv[1]), sys.argv[2].lower()
+if short := re.fullmatch(r"(\d{1,3}\.\d{1,3})\.x\.x", seen):
+    sys.exit(mine.version != 4 or not str(mine).startswith(short[1] + "."))
+if short := re.fullmatch(r"([0-9a-f]{1,4})(?::([0-9a-f]{1,4}))?:x", seen):
+    groups = [int(group, 16) for group in mine.exploded.split(":")] if mine.version == 6 else []
+    sys.exit(groups[:2] != [int(short[1], 16), int(short[2] or "0", 16)])
+try:
+    sys.exit(ipaddress.ip_address(seen) != mine)
+except ValueError:
+    sys.exit(1)
+PY
+}
 
 mine="${VERIFY_CLIENT_ADDRESS:-}"
 [ -n "$mine" ] || mine="$(curl --silent --show-error --max-time 15 "${base}/cdn-cgi/trace" | sed -n 's/^ip=//p')" || true
 mine="$(canonical "$mine")" || refuse "the edge does not report the address of this machine; set VERIFY_CLIENT_ADDRESS"
+[[ "$mine" != "${FORGED%.*.*}".* ]] || refuse "this machine is in the network of the forged address, so a record proves nothing"
 
 # ask [curl option...]: one request; its status is in $status and its id in $request.
 ask() {
@@ -47,8 +70,8 @@ recorded() {
   local deadline=$((SECONDS + wait)) found options=(--silent --show-error --fail --max-time 15 --output "$workdir/records")
   [[ "$request" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || failed "an unusual request id"
   while true; do
-    curl "${options[@]}" --data-urlencode "query=_time:15m request_id:=\"${request}\"" "${logs}/select/logsql/query" || failed "the log store cannot be read"
-    found="$(jq -nr --arg id "$request" 'first(inputs | select(.request_id == $id)) | .client_address // "none"' "$workdir/records")"
+    curl "${options[@]}" --data-urlencode "query=_time:15m _msg:\"${request}\"" "${logs}/select/logsql/query" || failed "the log store cannot be read"
+    found="$(jq -nr --arg id "$request" 'first(inputs | ._msg | fromjson? | select(.request_id? == $id)) | .client_address // "none"' "$workdir/records")"
     [ -z "$found" ] || { printf '%s' "$found"; return 0; }
     [ "$SECONDS" -lt "$deadline" ] || failed "no access record of the request ${request} after ${wait} seconds"
     sleep 2
@@ -59,7 +82,7 @@ ask
 [[ "$status" == 401 || "$status" == 403 ]] || failed "${path} answered ${status} without a credential, expected 401 or 403"
 [ -n "$request" ] || failed "the answer has no x-request-id, so it is not from the gateway"
 seen="$(recorded)"
-[ "$(canonical "$seen" || true)" = "$mine" ] || failed "the gateway recorded ${seen}, this machine is ${mine}"
+is_mine "$seen" || failed "the gateway recorded ${seen}, this machine is ${mine}"
 
 ask --header "CF-Connecting-IP: ${FORGED}" --header "X-Forwarded-For: ${FORGED}" --header "X-Real-IP: ${FORGED}" --header "Forwarded: for=${FORGED}"
 if [ -z "$request" ] && [ "$status" = 403 ]; then
@@ -68,5 +91,5 @@ if [ -z "$request" ] && [ "$status" = 403 ]; then
 fi
 [ -n "$request" ] || failed "the forged request answered ${status} without x-request-id"
 seen="$(recorded)"
-[ "$(canonical "$seen" || true)" = "$mine" ] || failed "a client can choose its address: the gateway recorded ${seen}"
+is_mine "$seen" || failed "a client can choose its address: the gateway recorded ${seen}"
 echo "client-address.sh: the gateway sees ${mine}, also when the client sends a forged address"

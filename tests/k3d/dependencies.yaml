@@ -141,10 +141,40 @@ spec:
     spec:
       containers:
         - name: victoria-logs
-          image: docker.io/victoriametrics/victoria-logs:v1.43.1@sha256:3db89651b2ffa0f4fe5a0f8805ede409701f41ca63ebdd64cfa4a3cb63976b43
-          args: [-storageDataPath=/tmp/logs]
+          image: quay.io/victoriametrics/victoria-logs:v1.55.0@sha256:7bec543b83cbff641e4b568c6f28d8e9cd779e4eab3add9f8806c32af23ea1e1
+          args: [-storageDataPath=/data]
           ports: [{ containerPort: 9428 }]
           readinessProbe: { httpGet: { path: /health, port: 9428 }, periodSeconds: 1 }
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes: [{ name: data, emptyDir: { sizeLimit: 1Gi } }]
+---
+# The collector of the platform. It reads the log files of the node, which belong to root.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: vector, namespace: logs }
+spec:
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: vector } }
+  template:
+    metadata: { labels: { app.kubernetes.io/name: vector } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: vector
+          image: ghcr.io/vectordotdev/vector:0.63.0-distroless-static@sha256:44d58adfe4f30fee3e4a565c6c196a5b51f8407790e7cd2980adc666bdd997c8
+          args: [--config-dir, /etc/vector]
+          env:
+            - { name: VECTOR_NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
+          securityContext:
+            { runAsUser: 0, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: config, mountPath: /etc/vector, readOnly: true }
+            - { name: pods, mountPath: /var/log/pods, readOnly: true }
+            - { name: data, mountPath: /vector-data-dir }
+      volumes:
+        - { name: config, configMap: { name: vector } }
+        - { name: pods, hostPath: { path: /var/log/pods, type: Directory } }
+        - { name: data, emptyDir: { sizeLimit: 512Mi } }
 ---
 # The upstream of the seeded routes, in a service namespace of the same environment.
 apiVersion: v1

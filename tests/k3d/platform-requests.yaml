@@ -6,7 +6,7 @@ metadata:
   name: egress-kube-apiserver
   namespace: api-gateway-test
 spec:
-  # EndpointSlices of the upstreams and of the fleet, and TokenReview. The Jobs are not selected.
+  # The Secrets of every pod and Job, EndpointSlices of the upstreams, the pods of the fleet, and TokenReview.
   podSelector:
     matchLabels: { vilna.io/egress-api-server: 'true' }
   policyTypes: [Egress]
@@ -16,8 +16,8 @@ spec:
         - ipBlock: { cidr: 192.168.0.0/16 }
       ports: [{ protocol: TCP, port: 6443 }]
 ---
-# The log store answers only its collector (draft 925 of bootstrap-infrastructure). iam-gateway pushes the audit lane
-# there and waits for the answer; iam-control reads it back.
+# The log store has no login, so it answers only its collector, which writes, and iam-control, which reads the access
+# decisions there. No other pod of the gateway reaches it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -38,7 +38,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: victoria-logs-from-gateway
+  name: victoria-logs
   namespace: logs
 spec:
   podSelector:
@@ -49,7 +49,9 @@ spec:
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: api-gateway-test }
           podSelector:
-            matchLabels: { vilna.io/egress-logs: 'true' }
+            matchLabels: { app.kubernetes.io/name: iam-control }
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: vector }
       ports: [{ protocol: TCP, port: 9428 }]
 ---
 apiVersion: networking.k8s.io/v1
@@ -136,3 +138,69 @@ metadata:
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: argo-rollouts-restart }
 subjects:
   - { kind: ServiceAccount, name: argo-rollouts, namespace: argo-rollouts }
+---
+# The Secrets are in a namespace of their own, because the edge can read every Secret of a namespace with a route
+# (ADR 0041). Each account reads its own by name; nobody may list them.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: read-iam-gateway, namespace: api-gateway-secrets }
+rules:
+  - apiGroups: ['']
+    resources: [secrets]
+    resourceNames: [iam-gateway, iam-gateway-bootstrap, iam-valkey]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: read-iam-gateway, namespace: api-gateway-secrets }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: read-iam-gateway }
+subjects:
+  - { kind: ServiceAccount, name: iam-gateway, namespace: api-gateway-test }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: read-iam-control, namespace: api-gateway-secrets }
+rules:
+  - apiGroups: ['']
+    resources: [secrets]
+    resourceNames: [iam-control, iam-control-access-log, iam-control-database, iam-control-probe]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: read-iam-control, namespace: api-gateway-secrets }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: read-iam-control }
+subjects:
+  - { kind: ServiceAccount, name: iam-control, namespace: api-gateway-test }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: read-iam-bootstrap, namespace: api-gateway-secrets }
+rules:
+  - apiGroups: ['']
+    resources: [secrets]
+    resourceNames: [iam-control, iam-control-access-log, iam-control-database]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: read-iam-bootstrap, namespace: api-gateway-secrets }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: read-iam-bootstrap }
+subjects:
+  - { kind: ServiceAccount, name: iam-bootstrap, namespace: api-gateway-test }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: read-iam-migrate, namespace: api-gateway-secrets }
+rules:
+  - apiGroups: ['']
+    resources: [secrets]
+    resourceNames: [iam-migrate-database]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: read-iam-migrate, namespace: api-gateway-secrets }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: read-iam-migrate }
+subjects:
+  - { kind: ServiceAccount, name: iam-migrate, namespace: api-gateway-test }

@@ -51,6 +51,8 @@ lanes() { jq -c --arg status "$1" '[.lanes[] | select(.status == $status) | .lan
 
 @test "the verification of a good release is green" {
   run deploy/verify/run.sh verify
+  # The log of a red lane, whose credentials run.sh blanked. Bats shows it when the test fails.
+  jq -r '.lanes[] | select(.status != "passed") | .lane' "$VERIFY_REPORT_DIR/summary.json" | while read -r lane; do tail -n 60 "$VERIFY_REPORT_DIR/${lane}.log"; done
   assert_success
   assert_equal "$(lanes passed)" '["guard","seed","verify-smoke","event-stream","schemathesis","load-health"]'
 }

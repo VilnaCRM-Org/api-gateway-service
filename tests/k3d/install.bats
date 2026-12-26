@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The PreSync Jobs and the loss of the database (Story 16.8).
+# The Jobs before a sync, and the loss of the database and of Kafka (Story 16.8).
 
 load helper
 
@@ -36,9 +36,9 @@ revisions() { k get rollouts --output jsonpath='{range .items[*]}{.metadata.name
 @test "a hook that fails stops the installation, and the running version serves on" {
   local before
   before="$(revisions)"
-  k create secret generic iam-migrate-database --from-literal=password=wrong --dry-run=client --output yaml | kubectl apply --server-side --force-conflicts --filename - >/dev/null
+  kubectl --namespace api-gateway-secrets create secret generic iam-migrate-database --from-literal=password=wrong --dry-run=client --output yaml | kubectl apply --server-side --force-conflicts --filename - >/dev/null
   run scripts/ci/k3d.sh install --values tests/k3d/values.yaml --set gateway.workerThreads=1
-  kubectl apply --server-side --force-conflicts --filename <(python3 - "$STATE/db-owner" "$NAMESPACE" <<'PY'
+  kubectl apply --server-side --force-conflicts --filename <(python3 - "$STATE/db-owner" api-gateway-secrets <<'PY'
 import base64, json, sys
 with open(sys.argv[1], encoding="utf-8") as secret:
     password = base64.b64encode(secret.read().strip().encode()).decode()
@@ -46,7 +46,7 @@ print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "ia
 PY
 ) >/dev/null
   assert_failure
-  assert_output --partial "the hook iam-migrate ended with 'Failed'; nothing else was applied"
+  assert_output --partial "the hook iam-migrate ended with 'Failed'; no workload was changed"
   assert_equal "$(revisions)" "$before"
   run public /v1/items "$(token verify-reader)"
   assert_line --index 0 200
@@ -68,5 +68,29 @@ PY
   # The relay took its session lock again: the write reaches the gateway.
   published() { [ "$(iam GET /api/policy-status | tail -n +2 | jq --argjson before "$before" '.publishedVersion > $before and .publishedVersion == .committedVersion')" = true ]; }
   run eventually 30 published
+  assert_success
+}
+
+# The Service loses its pod, so nobody can connect to the broker, and the broker keeps its topics.
+@test "iam-control starts, serves and accepts a change without Kafka, which is published later" {
+  local attempt
+  attempt="$(openssl rand -hex 4)"
+  kubectl --namespace kafka-test patch service kafka --patch '{"spec":{"selector":{"app":"nobody"}}}' >/dev/null
+  k delete pod --selector app.kubernetes.io/name=iam-control >/dev/null
+  ready() { k wait --for=condition=Ready pod --selector app.kubernetes.io/name=iam-control --timeout=5s 2>/dev/null; }
+  run eventually 90 ready
+  if [ "$status" = 0 ]; then
+    run iam POST /api/rate-policies "{\"name\":\"without-kafka-${attempt}\",\"key\":\"subject\",\"limit\":5,\"periodMs\":1000,\"burst\":0,\"fallback\":\"full\"}" "Idempotency-Key: kafka-${attempt}"
+  fi
+  kubectl --namespace kafka-test patch service kafka --patch '{"spec":{"selector":{"app":"kafka"}}}' >/dev/null
+  assert_success
+  # 202: stored, and not yet seen by the gateways. With Kafka the answer is 201.
+  assert_line --index 0 202
+  published() { [ "$(iam GET /api/policy-status | tail -n +2 | jq '.publishedVersion == .committedVersion')" = true ]; }
+  run eventually 90 published
+  assert_success
+  # A gateway refuses requests once its proof of a current policy is too old (ADR 0024), and serves again by itself.
+  serving() { [ "$(public /v1/items "$(token verify-reader)" | head -n 1)" = 200 ]; }
+  run eventually 60 serving
   assert_success
 }

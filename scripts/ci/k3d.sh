@@ -4,8 +4,8 @@
 # Usage: scripts/ci/k3d.sh <up|install|token|down>
 #   up                  create the cluster, install Argo Rollouts, the edge and the tenancy of bootstrap-infrastructure,
 #                       and the stand-ins of tests/k3d/dependencies.yaml
-#   install [helm args] push the image, run the PreSync Jobs in their wave order, then apply everything else. A failed
-#                       Job stops the installation before any other object changes, as Argo CD does
+#   install [helm args] push the image, then apply the chart in the order of its waves, as Argo CD does: the accounts,
+#                       each Job, and everything else. A failed Job stops it before any workload changes
 #   token <subject> [<seconds>]   print a token signed by the key of the cluster; a UUID is a user,
 #                       any other subject a service
 #   down                delete the cluster and its registry
@@ -30,6 +30,7 @@ registry_port=5112
 image="${APP_IMAGE:-api-gateway-service-app:prod}"
 repository=vilnacrm-org/api-gateway-service
 namespace=api-gateway-test
+secrets=api-gateway-secrets
 helm="${HELM:-helm}"
 export KUBECONFIG="$state/kubeconfig"
 
@@ -66,7 +67,7 @@ create_cluster() {
 platform() {
   local charts="$PLATFORM_DIR/platform" file
   local space
-  for space in edge cloudflared databases kafka-test valkey-test observability logs argo-rollouts stub-test; do
+  for space in "$secrets" edge cloudflared databases kafka-test valkey-test observability logs argo-rollouts stub-test; do
     kubectl create namespace "$space" --dry-run=client -o yaml
     echo ---
   done | apply
@@ -163,20 +164,20 @@ dependencies() {
     --from-file=ca.crt="$state/ca.crt" --from-file=users.acl="$state/users.acl"
   config stub-test verify-stub --from-file="$root/scripts/ci/gateway-load-stub.py"
 
-  # What the chart reads (docs/service-release.md).
+  # What the pods read through the Kubernetes API (docs/service-release.md).
   password kafka-iam-state-drill >/dev/null
   for user in iam-control iam-gateway iam-gateway-bootstrap iam-control-probe; do
-    secret "$namespace" "$user" --from-literal=password="$(password "kafka-$user")"
+    secret "$secrets" "$user" --from-literal=password="$(password "kafka-$user")"
   done
-  secret "$namespace" iam-control-database --from-literal=password="$(cat "$state/db-runtime")"
-  secret "$namespace" iam-migrate-database --from-literal=password="$(cat "$state/db-owner")"
+  secret "$secrets" iam-control-database --from-literal=password="$(cat "$state/db-runtime")"
+  secret "$secrets" iam-migrate-database --from-literal=password="$(cat "$state/db-owner")"
   url="rediss://api-gateway-service:$(cat "$state/valkey")@valkey-0.valkey-test.svc.cluster.local:6379/0"
-  secret "$namespace" iam-valkey --from-literal=url="$url"
-  secret "$namespace" iam-control-access-log --from-literal=cursor-key="$(password cursor-key)$(openssl rand -hex 16)"
-  secret "$namespace" iam-jwt-public-keys --from-file="$state/jwt-public-keys.pem"
+  secret "$secrets" iam-valkey --from-literal=url="$url"
+  secret "$secrets" iam-control-access-log --from-literal=cursor-key="$(password cursor-key)$(openssl rand -hex 16)"
   local ca
   for ca in kafka-ca valkey-ca iam-database-ca; do config "$namespace" "$ca" --from-file="$state/ca.crt"; done
 
+  config logs vector --from-file=collect.yaml="$root/tests/k3d/collector.yaml"
   apply "$root/tests/k3d/dependencies.yaml"
   say 'waiting for the stand-ins'
   local space
@@ -219,7 +220,8 @@ render() {
   digest="$(docker push "localhost:${registry_port}/${repository}:e2e" | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')"
   [ -n "$digest" ] || fail 'the registry returned no digest'
   "$helm" template api-gateway "$chart" --namespace "$namespace" --values "$chart/values-test.yaml" \
-    --values "$chart/values-local.yaml" --set "vilna-service.image.digest=$digest" "$@" >"$state/chart.yaml"
+    --values "$chart/values-local.yaml" --set "vilna-service.image.digest=$digest" \
+    --set-file "jwt.publicKeys=$state/jwt-public-keys.pem" "$@" >"$state/chart.yaml"
 }
 
 # hook <job>: replaces the Job, as the hook policy BeforeHookCreation does, and waits for its end.
@@ -242,12 +244,25 @@ PY
     sleep 1
   done
   kubectl -n "$namespace" logs "job/$job" --tail=20 || true
-  [ "$result" = Complete ] || fail "the hook $job ended with '${result:-no result}'; nothing else was applied"
+  [ "$result" = Complete ] || fail "the hook $job ended with '${result:-no result}'; no workload was changed"
+}
+
+# wave <early|rest>: applies the objects of wave -3, which the Jobs need, or all the others but the Jobs.
+wave() {
+  python3 - "$state/chart.yaml" "$1" <<'PY' | apply
+import sys
+import yaml
+early = lambda d: "argocd.argoproj.io/sync-wave" in d["metadata"].get("annotations", {})
+with open(sys.argv[1], encoding="utf-8") as rendered:
+    documents = [d for d in yaml.safe_load_all(rendered) if d and d["kind"] != "Job"]
+print(yaml.safe_dump_all(d for d in documents if early(d) is (sys.argv[2] == "early")))
+PY
 }
 
 install() {
   need docker kubectl "$helm" jq python3
   render "$@"
+  wave early
   hook iam-migrate
   # In a cluster an operator does this once, after the first migration (docs/operations.md, "Database roles").
   # shellcheck disable=SC2016 # the shell of the pod expands it
@@ -255,12 +270,7 @@ install() {
     'PGPASSWORD="$OWNER_PASSWORD" psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 --host 127.0.0.1 --username iam_owner --dbname gateway' \
     <"$root/deploy/database/runtime-grants.sql" || fail 'the rights of the runtime login'
   hook iam-bootstrap
-  python3 - "$state/chart.yaml" <<'PY' | apply
-import sys
-import yaml
-with open(sys.argv[1], encoding="utf-8") as rendered:
-    print(yaml.safe_dump_all(d for d in yaml.safe_load_all(rendered) if d and d["kind"] != "Job"))
-PY
+  wave rest
   local rollout generation
   for rollout in iam-control iam-gateway; do
     # The phase is that of the old specification until the controller has seen the new one.
