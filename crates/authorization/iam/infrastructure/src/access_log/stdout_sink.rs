@@ -40,6 +40,14 @@ impl<W: Write + Send + std::fmt::Debug> StdoutAccessLogSink<W> {
         }
     }
 
+    /// Writes `line` and a line break. A write that fails is logged and the line is lost.
+    pub(super) fn write_line(&self, mut line: String) {
+        line.push('\n');
+        if let Err(error) = self.append(line.as_bytes()) {
+            log_not_written(&error);
+        }
+    }
+
     /// Writes `bytes` to the writer under its lock.
     fn append(&self, bytes: &[u8]) -> std::io::Result<()> {
         self.writer
@@ -51,11 +59,7 @@ impl<W: Write + Send + std::fmt::Debug> StdoutAccessLogSink<W> {
 
 impl<W: Write + Send + std::fmt::Debug> AccessLogSink for StdoutAccessLogSink<W> {
     fn write(&self, lane: AccessLane, entry: &AccessEntry) {
-        let mut rendered = render_entry(lane, entry);
-        rendered.push('\n');
-        if let Err(error) = self.append(rendered.as_bytes()) {
-            log_not_written(&error);
-        }
+        self.write_line(render_entry(lane, entry));
     }
 }
 

@@ -201,7 +201,7 @@ fn a_slice_without_endpoints_empties_the_set() {
 #[test]
 fn null_items_addresses_and_conditions_are_empty() {
     let listing = parse_list(br#"{"metadata": {"resourceVersion": "3"}, "items": null}"#).unwrap();
-    assert!(listing.slices.is_empty());
+    assert_eq!(listing.slices.len(), 0);
 
     let object = json!({
         "metadata": {"name": "a", "resourceVersion": "4"}, "addressType": "IPv4",

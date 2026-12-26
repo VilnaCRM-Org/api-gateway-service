@@ -17,7 +17,7 @@ use iam_application::{
 };
 use iam_domain::{AccessLogSink, Rng};
 use iam_infrastructure::{
-    LaneSplitSink, LokiPushAccessLogSink, LokiSinkSettings, StdoutAccessLogSink,
+    ArchiveLineSink, LaneSplitSink, LokiPushAccessLogSink, LokiSinkSettings, StdoutAccessLogSink,
 };
 use shared_domain::Clock;
 use shared_infrastructure::id::UuidV7Generator;
@@ -102,8 +102,8 @@ impl AccessLogAdapters {
         })
     }
 
-    /// Starts the writer of production: the ordinary lane to stdout and the audit lane to Loki
-    /// through `HyperLokiTransport`, with the audit gate refusing once the oldest unacknowledged
+    /// Starts the writer of production: the ordinary lane to stdout, the audit lane to Loki
+    /// through `HyperLokiTransport` and one archive line of either lane to stdout, with the audit gate refusing once the oldest unacknowledged
     /// audit entry has waited longer than `audit.max_pending`.
     ///
     /// # Errors
@@ -124,7 +124,8 @@ impl AccessLogAdapters {
             flush_interval: audit.flush_interval,
         };
         let loki = LokiPushAccessLogSink::start(sink_settings, Arc::new(transport))?;
-        let sink = LaneSplitSink::new(Arc::new(StdoutAccessLogSink::new()), Arc::new(loki));
+        let lanes = LaneSplitSink::new(Arc::new(StdoutAccessLogSink::new()), Arc::new(loki));
+        let sink = ArchiveLineSink::new(StdoutAccessLogSink::new(), Arc::new(lanes));
         let gate = AuditGate::new(
             Arc::clone(&clock),
             audit.max_pending,

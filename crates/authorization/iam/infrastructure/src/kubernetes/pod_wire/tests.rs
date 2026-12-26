@@ -80,7 +80,7 @@ fn a_finished_pod_is_terminated_whatever_its_container_says() {
     assert_eq!(pods[0].gateway(), ContainerState::Terminated);
 }
 
-/// The chart names the container after the workload (deploy/chart/tests/invariants_test.yaml).
+/// The chart names the container after the workload (`deploy/chart/tests/invariants_test.yaml`).
 #[test]
 fn the_container_of_the_chart_is_the_gateway() {
     for (state, expected) in [
