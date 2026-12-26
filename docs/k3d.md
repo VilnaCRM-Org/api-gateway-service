@@ -1,6 +1,6 @@
 # The cluster tests
 
-`make k3d-up` builds a disposable k3d cluster with the real chart, the real image and the platform's own charts: the edge, the tenancy and Argo Rollouts of bootstrap-infrastructure, unchanged. `make k3d-test` then checks what a render cannot show. `.github/workflows/cluster-tests.yml` does the same on every pull request that touches the chart, the image or the tests.
+`make k3d-up` builds a disposable k3d cluster with the real chart, the real image and the platform's own charts: the edge, the tenancy and Argo Rollouts of bootstrap-infrastructure, unchanged. `make k3d-test` then checks what a render cannot show. `.github/workflows/cluster-tests.yml` does the same on every pull request that is ready for review and touches the chart, the image or the tests.
 
 ## Run them
 

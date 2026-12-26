@@ -23,14 +23,14 @@ The workflows of the organisation are called by a full commit SHA with the versi
 
 Publishing is off until the repository variable `API_GATEWAY_PUBLISH_ENABLED` is `true`. Until then the job is skipped.
 
-The job `checks` runs before the publish workflow. It waits until every workflow that tests the pushed commit has finished (`scripts/ci/require-green-commit.sh`), and nothing is built when one of them failed or did not finish in 43 minutes. Rerun `checks` when the runners were only slow. The gate looks at the commit on `main` and not at the pull request, so a merge that passes alone and fails together with another one is not published.
+The job `checks` runs before the publish workflow. It waits until every workflow that tests the pushed commit has finished (`scripts/ci/require-green-commit.sh`), and nothing is built when one of them failed or did not finish in 43 minutes. Rerun `checks` when the runners were only slow. The gate looks at the commit on `main` and not at the pull request, so a merge that passes alone and fails together with another one is not published. The workflows repeat their checks on a push only while the switch is on; a commit from before that has no checks of its own and is not published. The nightly mutation and Bats suites are not part of the gate.
 
 ## What an owner must do first
 
 1. Create the GitHub environment `publish`, which admits only `main`, with the secrets `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`. Never store them for the repository or the organisation.
 2. Set `API_GATEWAY_PUBLISH_ENABLED` to `true`.
 3. After the first publish, make the packages of the image and of the chart public. The clusters read them without a credential.
-4. Require the checks `release / Release shape` and `Service chart` on `main`.
+4. Require the checks `release / Release shape` and `Service chart` on `main`. Service CI fails at its start today, so require the first only after it has reported once; before that it would block every merge.
 
 ## After a release
 

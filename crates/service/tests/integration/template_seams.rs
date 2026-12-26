@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Seam files: changed away from the template, so the template sync must not overwrite them.
-const SEAM_FILES: [&str; 36] = [
+const SEAM_FILES: [&str; 43] = [
     ".github/workflows/tests.yml",
     "docs/operations.md",
     "docs/make-targets.md",
@@ -47,8 +47,17 @@ const SEAM_FILES: [&str; 36] = [
     ".env",
     ".env.test",
     "docs/environment.md",
-    // Story 16.6: the workflow, the runner and the document of the gateway load scenarios.
-    ".github/workflows/load-tests.yml",
+    // The nightly run of this service judges the changed code, and its image scan covers the router sidecar.
+    ".github/workflows/nightly-alert.yml",
+    // A push repeats these checks while publishing is switched on.
+    ".github/workflows/contracts.yml",
+    ".github/workflows/quality.yml",
+    ".github/workflows/repository.yml",
+    ".github/workflows/security.yml",
+    "scripts/ci/mutation-plan.sh",
+    "scripts/ci/nightly-plan.sh",
+    "tests/CLI/bats/nightly_scripts.bats",
+    // Story 16.6: the runner and the document of the gateway load scenarios.
     "tests/Load/execute-load-test.sh",
     "docs/load-testing.md",
 ];
@@ -56,21 +65,16 @@ const SEAM_FILES: [&str; 36] = [
 /// Jobs that run the integration tests against the compose `kafka` broker (Story 1.2), with the make targets
 /// that run those tests. Mutation testing reruns the integration tests for every infrastructure mutant, so
 /// every mutation shard needs the broker.
-const KAFKA_JOBS: [(&str, &str, &[&str]); 3] = [
+const KAFKA_JOBS: [(&str, &str, &[&str]); 2] = [
     (
         ".github/workflows/tests.yml",
         "tests",
         &["tests-with-coverage"],
     ),
     (
-        ".github/workflows/tests.yml",
-        "mutation-shard",
-        &["mutation-tests-diff"],
-    ),
-    (
         ".github/workflows/scheduled.yml",
         "mutation-shard",
-        &["mutation-tests"],
+        &["mutation-tests-diff", "mutation-tests"],
     ),
 ];
 
@@ -85,7 +89,7 @@ const GATEWAY_JOBS: [(&str, &str, &str); 2] = [
         "e2e-tests",
     ),
     (
-        ".github/workflows/load-tests.yml",
+        ".github/workflows/tests.yml",
         "gateway-smoke-load-tests",
         "smoke-load-tests",
     ),
@@ -97,15 +101,20 @@ const GATEWAY_SERVICE: &str = "iam-gateway";
 /// The compose service the spike tests read.
 const KAFKA_SERVICE: &str = "kafka";
 
-/// The mutation shard job of `tests.yml` (Story 1.8, NFR-2): its pull-request step and its push step both run
-/// `make mutation-tests-diff`, the push step against the previous commit of the pushed branch, and every shard
-/// keeps the 45-minute limit of `scripts/check-invariants.sh` rule (a).
-const MUTATION_WORKFLOW: &str = ".github/workflows/tests.yml";
+/// The mutation shard job of `scheduled.yml` (Story 1.8, NFR-2): the nightly step judges the code changed since the
+/// base of `scripts/ci/nightly-plan.sh`, the weekly step the whole workspace, and every shard keeps the 45-minute
+/// limit of `scripts/check-invariants.sh` rule (a).
+const MUTATION_WORKFLOW: &str = ".github/workflows/scheduled.yml";
 const MUTATION_JOB: &str = "mutation-shard";
-const MUTATION_TARGET: &str = "mutation-tests-diff";
-const PULL_REQUEST_CONDITION: &str = "env.EVENT_NAME == 'pull_request'";
-const PUSH_CONDITION: &str = "env.EVENT_NAME != 'pull_request'";
-const PUSH_BASE_REF: &str = "HEAD~1";
+/// The steps of the job: the condition, the one target the step calls and the base it judges against.
+const MUTATION_STEPS: [(&str, &str, Option<&str>); 2] = [
+    (
+        "env.MUTATION == 'changed'",
+        "mutation-tests-diff",
+        Some("$BASE_SHA"),
+    ),
+    ("env.MUTATION == 'all'", "mutation-tests", None),
+];
 const SHARD_TIMEOUT: &str = "45";
 
 fn repository_root() -> PathBuf {
@@ -296,42 +305,31 @@ fn job_timeout<'a>(workflow: &'a str, job: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix("    timeout-minutes:").map(str::trim))
 }
 
-/// The problems of the mutation shard job: a step that is missing or calls another target, a push step that
-/// is not judged against the previous commit, a timeout other than 45 minutes, or a call of `mutation-tests`.
+/// The problems of the mutation shard job: a step that is missing, calls another target or judges against another
+/// base, or a timeout other than 45 minutes.
 fn mutation_job_problems(workflow: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    for (event, condition) in [
-        ("pull-request", PULL_REQUEST_CONDITION),
-        ("push", PUSH_CONDITION),
-    ] {
-        match conditional_call(workflow, MUTATION_JOB, condition) {
-            None => problems.push(format!("no {event} step runs make")),
-            Some(call) if call.targets != [MUTATION_TARGET] => {
-                problems.push(format!("the {event} step calls {:?}", call.targets));
-            }
-            Some(call) if event == "push" => {
-                let base = call
-                    .variables
-                    .iter()
-                    .find(|(name, _)| name == "base_ref")
-                    .map(|(_, value)| value.as_str());
-                if base != Some(PUSH_BASE_REF) {
-                    problems.push(format!(
-                        "the push step has base_ref {base:?}, not {PUSH_BASE_REF}"
-                    ));
-                }
-            }
-            Some(_) => {}
+    for (condition, target, base) in MUTATION_STEPS {
+        let Some(call) = conditional_call(workflow, MUTATION_JOB, condition) else {
+            problems.push(format!("no step with {condition} runs make"));
+            continue;
+        };
+        if call.targets != [target] {
+            problems.push(format!(
+                "the step with {condition} calls {:?}",
+                call.targets
+            ));
         }
-    }
-    let all = jobs(workflow);
-    let calls_full_run = all
-        .iter()
-        .filter(|(name, _)| name == MUTATION_JOB)
-        .flat_map(|(_, calls)| calls)
-        .any(|call| call.targets.iter().any(|target| target == "mutation-tests"));
-    if calls_full_run {
-        problems.push("a step calls make mutation-tests over the whole workspace".to_owned());
+        let called_base = call
+            .variables
+            .iter()
+            .find(|(name, _)| name == "base_ref")
+            .map(|(_, value)| value.as_str());
+        if called_base != base {
+            problems.push(format!(
+                "the step with {condition} has base_ref {called_base:?}, not {base:?}"
+            ));
+        }
     }
     let timeout = job_timeout(workflow, MUTATION_JOB);
     if timeout != Some(SHARD_TIMEOUT) {
@@ -343,7 +341,7 @@ fn mutation_job_problems(workflow: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_mutation_shard_job_runs_mutation_tests_diff_on_pull_requests_and_pushes_within_45_minutes() {
+fn the_mutation_shard_job_judges_the_changed_code_or_the_whole_workspace_within_45_minutes() {
     let problems = mutation_job_problems(&read(MUTATION_WORKFLOW));
 
     assert!(problems.is_empty(), "{MUTATION_WORKFLOW}: {problems:#?}");
@@ -352,8 +350,8 @@ fn the_mutation_shard_job_runs_mutation_tests_diff_on_pull_requests_and_pushes_w
 }
 
 #[test]
-fn the_mutation_job_check_rejects_a_full_run_a_missing_step_another_base_and_another_timeout() {
-    let job = |push: &str, timeout: &str| {
+fn the_mutation_job_check_rejects_another_target_a_missing_step_another_base_and_another_timeout() {
+    let job = |changed: &str, timeout: &str| {
         format!(
             "\
 jobs:
@@ -361,36 +359,37 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: {timeout}
     steps:
-      - run: make start-deps DEPS=kafka
-      - if: ${{{{ env.EVENT_NAME == 'pull_request' }}}}
-        run: make mutation-tests-diff base_ref=\"origin/$BASE_REF\" MUTANTS_SHARD=\"$SHARD\"
-{push}
-  mutation-tests:
-    timeout-minutes: 5
-    steps:
-      - run: make mutation-tests
+        - run: make start-deps DEPS=kafka
+        - name: Changed
+          if: ${{{{ env.MUTATION == 'changed' }}}}
+          run: {changed}
+        - name: All
+          if: ${{{{ env.MUTATION == 'all' }}}}
+          run: make mutation-tests MUTANTS_SHARD=\"$SHARD\" 2>&1 | tee log
 "
         )
     };
-    let diff_push = "      - if: ${{ env.EVENT_NAME != 'pull_request' }}\n        run: make mutation-tests-diff base_ref=HEAD~1 MUTANTS_SHARD=\"$SHARD\"";
+    let good =
+        "make mutation-tests-diff base_ref=\"$BASE_SHA\" MUTANTS_SHARD=\"$SHARD\" 2>&1 | tee log";
 
     assert_eq!(
-        mutation_job_problems(&job(diff_push, "45")),
+        mutation_job_problems(&job(good, "45")),
         Vec::<String>::new()
     );
 
-    let full_push = "      - if: ${{ env.EVENT_NAME != 'pull_request' }}\n        run: make mutation-tests MUTANTS_SHARD=\"$SHARD\"";
-    let problems = mutation_job_problems(&job(full_push, "45"));
+    let problems = mutation_job_problems(&job("make mutation-tests", "45"));
     assert_eq!(problems.len(), 2, "{problems:#?}");
 
-    let problems = mutation_job_problems(&job("", "45"));
-    assert_eq!(problems, ["no push step runs make"]);
+    let problems = mutation_job_problems(&job("echo skipped", "45"));
+    assert_eq!(
+        problems,
+        ["no step with env.MUTATION == 'changed' runs make"]
+    );
 
-    let other_base = "      - if: ${{ env.EVENT_NAME != 'pull_request' }}\n        run: make mutation-tests-diff base_ref=origin/main";
-    let problems = mutation_job_problems(&job(other_base, "45"));
+    let problems = mutation_job_problems(&job("make mutation-tests-diff base_ref=HEAD~1", "45"));
     assert_eq!(problems.len(), 1, "{problems:#?}");
 
-    let problems = mutation_job_problems(&job(diff_push, "60"));
+    let problems = mutation_job_problems(&job(good, "60"));
     assert_eq!(problems, ["timeout-minutes is Some(\"60\"), not 45"]);
 
     assert_eq!(mutation_job_problems("jobs:\n").len(), 3);
