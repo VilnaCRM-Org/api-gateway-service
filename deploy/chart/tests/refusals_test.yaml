@@ -155,13 +155,13 @@ tests:
 
   - it: refuses a client-address header that any peer could send
     set:
-      clientAddress.header: CF-Connecting-IP
+      clientAddress: { header: CF-Connecting-IP, trustedCidrs: [] }
     asserts:
       - failedTemplate: { errorPattern: 'trustedCidrs' }
 
   - it: refuses trusted networks without a header
     set:
-      clientAddress.trustedCidrs: [10.42.0.0/16]
+      clientAddress: { header: '', trustedCidrs: [10.42.0.0/16] }
     asserts:
       - failedTemplate: { errorPattern: 'trustedCidrs' }
 
@@ -245,3 +245,15 @@ tests:
       accessLog.queryMaxRange: 168h
     asserts:
       - failedTemplate: { errorPattern: 'queryMaxRange' }
+
+  - it: refuses a private key among the public ones
+    set:
+      jwt.publicKeys: "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n"
+    asserts:
+      - failedTemplate: { errorPattern: 'publicKeys' }
+
+  - it: refuses a login of the log store without its Secret
+    set:
+      accessLog.queryLogin.username: iam-control
+    asserts:
+      - failedTemplate: { errorPattern: 'queryLogin' }

@@ -335,13 +335,33 @@ tests:
       # 2 ServiceAccounts, 3 ConfigMaps, 6 Services, 2 HTTPRoutes, 4 AnalysisTemplates, 2 Rollouts, 2 PDBs.
       - hasDocuments: { count: 21 }
 
-  - it: labels both workloads for the network ways that are no class of the library
+  - it: labels both workloads for the way to the Kubernetes API
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     documentSelector: { path: '$[?(@.kind == "Rollout")].kind', value: Rollout, matchMany: true }
     asserts:
       - equal:
           { path: 'spec.template.metadata.labels["vilna.io/egress-api-server"]', value: 'true' }
-      - equal: { path: 'spec.template.metadata.labels["vilna.io/egress-logs"]', value: 'true' }
       # The class of the metrics store, which no pod of this service asks.
       - notExists: { path: 'spec.template.metadata.labels["vilna.io/egress-observability"]' }
+      # The edge can read every Secret of this namespace, so nothing here may need one.
+      - notExists: { path: 'spec.template.spec.containers[0].env[?(@.valueFrom.secretKeyRef)]' }
+      - notExists: { path: 'spec.template.spec.volumes[?(@.secret)]' }
+
+  - it: gives iam-control the way to the log store
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal: { path: 'spec.template.metadata.labels["vilna.io/egress-logs"]', value: 'true' }
+
+  - it: gives iam-gateway no way to the log store
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - notExists: { path: 'spec.template.metadata.labels["vilna.io/egress-logs"]' }

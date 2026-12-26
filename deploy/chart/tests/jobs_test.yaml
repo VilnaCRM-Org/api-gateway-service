@@ -4,7 +4,7 @@ templates:
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
 tests:
-  - it: migrates before the sync, as the owner of the tables
+  - it: migrates before the workloads change, as the owner of the tables
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     set:
@@ -19,20 +19,24 @@ tests:
       path: '$[?(@.kind == "Job")].metadata.name'
       value: iam-migrate
     asserts:
-      - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: PreSync }
-      - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '0' }
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: Sync }
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '-2' }
       - equal: { path: 'spec.template.spec.containers[0].args', value: [migrate] }
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: DATABASE_URL
-            value: postgres://iam_owner:$(DATABASE_PASSWORD)@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
+            value: postgres://iam_owner@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: DATABASE_PASSWORD
-            valueFrom: { secretKeyRef: { name: iam-migrate-database, key: password } }
-      - equal: { path: 'spec.template.spec.automountServiceAccountToken', value: false }
+            { name: KUBERNETES_SECRETS, value: DATABASE_PASSWORD=iam-migrate-database/password }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: KUBERNETES_SECRETS_NAMESPACE, value: api-gateway-secrets }
+      - equal: { path: spec.template.spec.serviceAccountName, value: iam-migrate }
+      - equal: { path: spec.template.spec.automountServiceAccountToken, value: true }
+      - equal: { path: 'spec.template.metadata.labels["vilna.io/egress-api-server"]', value: 'true' }
       - equal: { path: 'spec.template.spec.priorityClassName', value: vilna-prod }
       - equal: { path: 'spec.template.metadata.labels["vilna.io/egress-databases"]', value: 'true' }
 
@@ -57,8 +61,8 @@ tests:
       path: '$[?(@.kind == "Job")].metadata.name'
       value: iam-bootstrap
     asserts:
-      - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: PreSync }
-      - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '1' }
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: Sync }
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '-1' }
       - equal:
           path: spec.template.spec.containers[0].args
           value:
@@ -79,10 +83,16 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: DATABASE_URL
-            value: postgres://iam_runtime:$(DATABASE_PASSWORD)@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
+            value: postgres://iam_runtime@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
       - contains:
           path: spec.template.spec.containers[0].env
           content: { name: IAM_NAMESPACE, value: api-gateway }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KUBERNETES_SECRETS
+            value: DATABASE_PASSWORD=iam-control-database/password,KAFKA_SASL_PASSWORD=iam-control/password,ACCESS_LOG_CURSOR_KEY=iam-control-access-log/cursor-key
+      - equal: { path: spec.template.spec.serviceAccountName, value: iam-bootstrap }
 
   - it: runs iam-migrate locked down
     values: [../values-prod.yaml]
@@ -148,7 +158,7 @@ tests:
             value: ghcr.io/vilnacrm-org/api-gateway-service@sha256:abababababababababababababababababababababababababababababababab,
           }
 
-  - it: adds two Jobs, and only when they are switched on
+  - it: adds two Jobs with an account each, and only when they are switched on
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     set:
@@ -160,4 +170,15 @@ tests:
           iamHost: api.vilnacrm.com,
         }
     asserts:
-      - hasDocuments: { count: 23 }
+      - hasDocuments: { count: 25 }
+
+  - it: makes the accounts of the Jobs before the Jobs
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { migrate.enabled: true }
+    documentSelector:
+      path: '$[?(@.kind == "ServiceAccount")].metadata.name'
+      value: iam-migrate
+    asserts:
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '-3' }
+      - equal: { path: automountServiceAccountToken, value: false }

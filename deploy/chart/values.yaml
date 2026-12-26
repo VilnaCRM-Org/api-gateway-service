@@ -66,7 +66,7 @@ kafka:
     iam-control-probe:
       acls: []
 
-# The shared rate counters. The URL with the password is in the Secret `iam-valkey`.
+# The shared rate counters. The URL with the password is in the Secret `iam-valkey` (`secrets`).
 valkey:
   # ConfigMap of the platform with the certificate authority of the store, key `ca.crt`.
   caConfigMap: valkey-ca
@@ -86,11 +86,26 @@ database:
     user: iam_owner
     secret: iam-migrate-database
 
-accessLog:
-  store: loki
+# The Secrets live in a namespace without a route and are read through the Kubernetes API (ADR 0041).
+secrets:
+  namespace: api-gateway-secrets
 
-# The header in which the edge passes the client address. Off until the owner of the edge has decided
-# how the address is passed on (docs/helm-chart.md, "Client address").
+# The public keys of the User service that verify its access tokens, up to three PEM blocks. They are
+# no secret. Without a value the chart renders no ConfigMap, and the pods wait for it.
+jwt:
+  publicKeys: ''
+
+# The gateway prints its access log, the log collector of the platform stores it in VictoriaLogs, and
+# iam-control reads it there (ADR 0038).
+accessLog:
+  # A login for a store behind a proxy: the user name, and the Secret with the key `password`. Both or
+  # none.
+  queryLogin:
+    username: ''
+    secret: ''
+
+# The header in which the edge passes the client address, and the only addresses that may name it. Off
+# without the values of an environment (docs/helm-chart.md, "Client address").
 clientAddress:
   header: ''
   trustedCidrs: []
@@ -102,7 +117,7 @@ serviceAccounts:
   audience: ''
   principals: []
 
-# Argo CD PreSync hooks. Off until the project of this service may write Jobs.
+# Argo CD Sync hooks before the workloads. Off until the project of this service may write Jobs.
 migrate:
   enabled: false
 bootstrap:
@@ -154,7 +169,7 @@ vilna-service:
   peerDiscovery:
     enabled: true
   egress:
-    # Two more ways have a label but no class of the library: the Kubernetes API and the log store
+    # Two more ways have a label but no class here: the Kubernetes API, and the log store for iam-control
     # (deploy/chart/templates/_workloads.tpl).
     classes: [kafka, valkey]
   canary:
