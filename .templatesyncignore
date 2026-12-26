@@ -76,6 +76,10 @@ tests/e2e/
 .github/workflows/template-sync-pat.yml
 .github/workflows/tests.yml
 .github/workflows/scheduled.yml
+.github/workflows/security.yml
+scripts/ci/mutation-plan.sh
+scripts/ci/nightly-plan.sh
+tests/CLI/bats/nightly_scripts.bats
 Dockerfile
 docker-compose.yml
 docker-compose.override.yml
