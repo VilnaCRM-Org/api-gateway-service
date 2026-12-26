@@ -62,11 +62,6 @@ kafka:
         - { type: topic, name: iam.policy.state.v1, operations: [Read, Describe, DescribeConfigs] }
       quotas:
         consumerByteRate: 33554432
-    # Reads both topics for the state drill (docs/operations.md, "The state drill"). No workload of the chart uses it.
-    iam-state-drill:
-      acls:
-        - { type: topic, name: iam.policy.state.v1, operations: [Read, Describe] }
-        - { type: topic, name: iam.events.v1, operations: [Read, Describe] }
     # Proves that a user without rights is refused, so it must never get one.
     iam-control-probe:
       acls: []

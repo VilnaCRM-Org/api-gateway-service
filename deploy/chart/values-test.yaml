@@ -9,6 +9,13 @@ kafka:
     iam.events.v1:
       replicas: 1
       config: { min.insync.replicas: '1' }
+  users:
+    # Reads both topics for the state drill (docs/operations.md, "The state drill"). No workload of the chart uses it,
+    # and prod has no such user, because the drill refuses prod.
+    iam-state-drill:
+      acls:
+        - { type: topic, name: iam.policy.state.v1, operations: [Read, Describe] }
+        - { type: topic, name: iam.events.v1, operations: [Read, Describe] }
 
 # Test and prod are clusters of their own, and the databases have one namespace name on both.
 database:
