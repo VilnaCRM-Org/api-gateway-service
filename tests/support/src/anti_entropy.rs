@@ -18,10 +18,6 @@ use shared_domain::{BoxError, Uuid};
 /// # Panics
 ///
 /// Panics when `number` is negative.
-#[expect(
-    clippy::expect_used,
-    reason = "a negative version in a test double is a defect of the test"
-)]
 fn version_of(number: i64) -> PolicyVersion {
     PolicyVersion::new(number).expect("a version of a test is not negative")
 }
@@ -29,10 +25,6 @@ fn version_of(number: i64) -> PolicyVersion {
 /// # Panics
 ///
 /// Panics when `number` is negative.
-#[expect(
-    clippy::expect_used,
-    reason = "a negative epoch in a test double is a defect of the test"
-)]
 fn epoch_of(number: i64) -> RelayEpoch {
     RelayEpoch::new(number).expect("an epoch of a test is not negative")
 }

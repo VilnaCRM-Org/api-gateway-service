@@ -1,8 +1,8 @@
 use rstest::rstest;
 
 use super::{
-    InvalidValkeyCa, InvalidValkeyUrl, ValkeyCaCertificates, ValkeyEndpoint,
-    master_connection_info, redacted,
+    InvalidValkeyCa, InvalidValkeyUrl, ValkeyCaCertificates, ValkeyEndpoint, master_credentials,
+    redacted,
 };
 
 #[rstest]
@@ -272,10 +272,9 @@ fn a_sentinel_url_carries_its_credentials_to_every_node_and_to_the_master() {
         ["redis://:s3cret@s1:26380", "redis://:s3cret@s2:26379"]
     );
     assert_eq!(service, "mymaster");
-    let info = master_connection_info(&nodes).unwrap();
-    let redis = info.redis_connection_info.unwrap();
-    assert_eq!(redis.password.as_deref(), Some("s3cret"));
-    assert_eq!(redis.db, 0);
+    let redis = master_credentials(&nodes).unwrap();
+    assert_eq!(redis.password(), Some("s3cret"));
+    assert_eq!(redis.db(), 0);
 }
 
 #[test]
@@ -285,19 +284,16 @@ fn a_sentinel_url_with_a_user_and_a_password_names_both() {
         panic!("a Sentinel endpoint was expected");
     };
 
-    let redis = master_connection_info(&nodes)
-        .unwrap()
-        .redis_connection_info
-        .unwrap();
-    assert_eq!(redis.username.as_deref(), Some("gateway"));
-    assert_eq!(redis.password.as_deref(), Some("s3cret"));
+    let redis = master_credentials(&nodes).unwrap();
+    assert_eq!(redis.username(), Some("gateway"));
+    assert_eq!(redis.password(), Some("s3cret"));
 }
 
 #[test]
 fn a_sentinel_url_without_credentials_authenticates_nowhere() {
     let nodes = vec!["redis://s1:26379".to_owned()];
 
-    assert!(master_connection_info(&nodes).is_none());
+    assert!(master_credentials(&nodes).is_none());
 }
 
 #[test]

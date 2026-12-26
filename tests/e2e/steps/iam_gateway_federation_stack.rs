@@ -388,7 +388,7 @@ fn error_identities(answer: &Value) -> Vec<ErrorIdentity> {
     answer
         .get("errors")
         .and_then(Value::as_array)
-        .map(|errors| {
+        .map_or_default(|errors| {
             errors
                 .iter()
                 .map(|error| {
@@ -400,7 +400,6 @@ fn error_identities(answer: &Value) -> Vec<ErrorIdentity> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 #[then("both answers should have the same status and errors by message, path and extensions code")]

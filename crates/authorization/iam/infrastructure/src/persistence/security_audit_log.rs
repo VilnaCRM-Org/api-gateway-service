@@ -334,11 +334,7 @@ impl Columns {
             parts.action.to_string(),
             parts.target.target_type().to_owned(),
             parts.target.target_id().to_owned(),
-            parts
-                .scope
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
+            parts.scope.as_ref().map_or_default(ToString::to_string),
             text(parts.before.as_ref().map(AuditSummary::as_str)),
             text(parts.after.as_ref().map(AuditSummary::as_str)),
             text(parts.idempotency_key.as_ref().map(IdempotencyKey::as_str)),
@@ -423,11 +419,7 @@ pub fn emit(record: &StoredSecurityAuditEvent) {
     let action = parts.action.as_str();
     let target_type = parts.target.target_type();
     let target_id = parts.target.target_id();
-    let scope = parts
-        .scope
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_default();
+    let scope = parts.scope.as_ref().map_or_default(ToString::to_string);
     let before_summary = optional(parts.before.as_ref().map(AuditSummary::as_str));
     let after_summary = optional(parts.after.as_ref().map(AuditSummary::as_str));
     let idempotency_key = optional(parts.idempotency_key.as_ref().map(IdempotencyKey::as_str));
@@ -435,8 +427,7 @@ pub fn emit(record: &StoredSecurityAuditEvent) {
     let reason = optional(parts.reason.as_ref().map(AuditReason::as_str));
     let policy_version = parts
         .policy_version
-        .map(|version| version.value().to_string())
-        .unwrap_or_default();
+        .map_or_default(|version| version.value().to_string());
     let request_id = optional(parts.request_id.as_ref().map(RequestId::as_str));
     let hash = record.hash();
     tracing::info!(target: "audit", event_name = "iam.security_audit.recorded", seq, %id, occurred_at_micros, %actor, caller_service, action, target_type, target_id, %scope, before_summary, after_summary, idempotency_key, outcome, reason, %policy_version, request_id, %hash, "{AUDIT_MESSAGE}");

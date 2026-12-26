@@ -107,7 +107,6 @@ const fn path(args: &HealthcheckArgs) -> &'static str {
 /// requests `/internal/ready` there instead of `/ping`. The exit status
 /// is 0 when the answer is 200 and 1 otherwise, including an unparsable host, port or listen
 /// address, a refused connection and a timeout. Prints nothing.
-#[must_use]
 pub fn run(args: &HealthcheckArgs) -> ExitCode {
     match target(args).map(|address| probe(address, path(args))) {
         Some(Ok(true)) => ExitCode::SUCCESS,

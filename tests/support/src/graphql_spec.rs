@@ -24,10 +24,6 @@ pub const SDL_FIXTURE: &str = "type Query {\n  invoices: [Invoice!]!\n  node: No
 /// # Panics
 ///
 /// Never in practice: the fixed names and the small graph satisfy the invariants.
-#[expect(
-    clippy::expect_used,
-    reason = "the fixed names satisfy the invariants; a failure is a defect of the fixture"
-)]
 #[must_use]
 pub fn type_graph_fixture() -> GraphQlTypeGraph {
     let name = |text: &str| GqlName::parse(text).expect("a GraphQL name");
@@ -68,10 +64,6 @@ pub fn type_graph_fixture() -> GraphQlTypeGraph {
 /// # Panics
 ///
 /// Never in practice: the generated time lies before the year 2100.
-#[expect(
-    clippy::expect_used,
-    reason = "the generated time lies before the year 2100; a failure is a defect of the fixture"
-)]
 pub fn graphql_spec(
     rng: &mut TestRng,
     service: &ServiceName,
@@ -176,8 +168,7 @@ impl FakeGraphQlSpecRepository {
     #[must_use]
     pub fn stored(&self) -> Vec<GraphQlSpecParts> {
         self.lock()
-            .map(|stored| stored.iter().map(|version| version.parts.clone()).collect())
-            .unwrap_or_default()
+            .map_or_default(|stored| stored.iter().map(|version| version.parts.clone()).collect())
     }
 
     /// The versions in the order of their identifiers.

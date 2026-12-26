@@ -72,7 +72,7 @@ impl FakeRestPermissionRepository {
     /// repository.
     #[must_use]
     pub fn stored(&self) -> Vec<RestPermissionParts> {
-        self.lock().map(|stored| stored.clone()).unwrap_or_default()
+        self.lock().map_or_default(|stored| stored.clone())
     }
 
     /// The entries that satisfy `keep`, restored.

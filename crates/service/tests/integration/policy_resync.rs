@@ -60,8 +60,7 @@ async fn seeded(pool: &PgPool, rng: &mut TestRng) {
 
 fn handler(pool: &PgPool, topic_maximum: Option<i64>) -> ResyncPolicyCommandHandler {
     let records = topic_maximum
-        .map(|version| vec![head_record(0, version, PolicyDigestValue::ZERO, 1)])
-        .unwrap_or_default();
+        .map_or_default(|version| vec![head_record(0, version, PolicyDigestValue::ZERO, 1)]);
     ResyncPolicyCommandHandler::new(ResyncPolicyPorts {
         epochs: Arc::new(PgPolicyEpochRepository::new(pool.clone())),
         inventory: Arc::new(PgPolicyStateInventory::new(pool.clone())),

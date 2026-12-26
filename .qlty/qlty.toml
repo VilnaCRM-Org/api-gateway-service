@@ -57,7 +57,7 @@ test_patterns = [
 # uses an old default runtime that cannot format edition 2024 code like cargo fmt
 # does. Keep in sync with rust-toolchain.toml.
 [runtimes.enabled]
-rust = "1.99.1"
+rust = "1.100.1"
 
 [smells]
 mode = "comment"

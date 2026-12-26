@@ -23,10 +23,6 @@ pub const DOCUMENT_FIXTURE: &str = "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\
 /// # Panics
 ///
 /// Never in practice: the fixed templates and the small set satisfy the invariants.
-#[expect(
-    clippy::expect_used,
-    reason = "the fixed templates satisfy the invariants; a failure is a defect of the fixture"
-)]
 #[must_use]
 pub fn operations_fixture() -> RestOperationSet {
     let operation = |method, path: &str, label: Option<&str>, flags| RestOperation {
@@ -67,10 +63,6 @@ pub fn operations_fixture() -> RestOperationSet {
 /// # Panics
 ///
 /// Never in practice: the generated time lies before the year 2100.
-#[expect(
-    clippy::expect_used,
-    reason = "the generated time lies before the year 2100; a failure is a defect of the fixture"
-)]
 pub fn openapi_spec(
     rng: &mut TestRng,
     service: &ServiceName,
@@ -175,8 +167,7 @@ impl FakeOpenApiSpecRepository {
     #[must_use]
     pub fn stored(&self) -> Vec<OpenApiSpecParts> {
         self.lock()
-            .map(|stored| stored.iter().map(|version| version.parts.clone()).collect())
-            .unwrap_or_default()
+            .map_or_default(|stored| stored.iter().map(|version| version.parts.clone()).collect())
     }
 
     /// The versions in the order of their identifiers.

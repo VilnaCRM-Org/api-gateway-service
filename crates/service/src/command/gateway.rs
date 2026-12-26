@@ -662,7 +662,6 @@ fn start(config: &GatewayConfig, stdout: NonBlocking) -> Result<Shutdown, BoxErr
 ///
 /// Standard output is written by a thread of its own, so no tokio worker waits for it; the entries
 /// still queued are written before this returns.
-#[must_use]
 pub fn run(config: &GatewayConfig) -> ExitCode {
     let (stdout, flushed) = telemetry::non_blocking(std::io::stdout());
     let code = match start(config, stdout) {

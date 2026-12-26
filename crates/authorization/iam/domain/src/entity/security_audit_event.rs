@@ -226,7 +226,7 @@ impl StoredSecurityAuditEvent {
 
 /// The text of an optional value, empty when it is absent.
 fn text<T: ToString>(value: Option<T>) -> String {
-    value.map(|present| present.to_string()).unwrap_or_default()
+    value.map_or_default(|present| present.to_string())
 }
 
 /// Whole microseconds since 1970.

@@ -30,6 +30,12 @@ allow = [
     "Zlib",
     "CDLA-Permissive-2.0",
 ]
+exceptions = [
+    # xxhash-rust (BSL-1.0, permissive) is a non-optional dependency of the redis crate the Valkey adapter needs.
+    { allow = [
+        "BSL-1.0",
+    ], crate = "xxhash-rust" },
+]
 confidence-threshold = 0.93
 unused-allowed-license = "allow"
 

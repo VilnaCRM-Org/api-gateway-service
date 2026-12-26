@@ -669,8 +669,7 @@ impl Harness {
     async fn sse(&self, method: &str, subject: Option<&str>, document: &str) -> TcpStream {
         let body = json!({ "query": document }).to_string();
         let authorization = subject
-            .map(|subject| format!("Authorization: Bearer {subject}.token.value\r\n"))
-            .unwrap_or_default();
+            .map_or_default(|subject| format!("Authorization: Bearer {subject}.token.value\r\n"));
         let request = format!(
             "{method} /sse HTTP/1.1\r\nHost: {HOST}\r\n{authorization}\
              Content-Type: application/json\r\nAccept: text/event-stream\r\n\
