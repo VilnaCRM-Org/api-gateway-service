@@ -1,0 +1,7 @@
+# Switches that the tests need on top of deploy/chart/values-local.yaml. Each one waits for the platform in the
+# clusters (docs/platform-requests.md).
+serviceAccounts:
+  enabled: true
+  audience: api-gateway
+  principals:
+    - { name: verify, namespace: stub-test, serviceAccount: route-register, role: route-registrar }

@@ -594,6 +594,19 @@ EOF
   assert_output ''
 }
 
+@test "(a) a job named alert may write issues and nothing else, and only when no pull request starts the workflow" {
+  put_push_workflow drill.yml alert 'issues: write'
+  check
+  refute_output --partial 'job alert'
+  replace .github/workflows/drill.yml 'issues: write' 'contents: write'
+  check
+  assert_violation a 'drill.yml: job alert grants contents: write$'
+  replace .github/workflows/drill.yml 'contents: write' 'issues: write'
+  replace .github/workflows/drill.yml $'  push:\n    branches: [main]' '  pull_request:'
+  check
+  assert_violation a 'drill.yml: job alert grants issues: write$'
+}
+
 @test "(a) the release and sync jobs of a pull-request workflow may not write" {
   append .github/workflows/quality.yml '  sync:
     runs-on: ubuntu-24.04

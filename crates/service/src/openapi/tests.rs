@@ -28,7 +28,7 @@ fn with_problem_statuses<'a>(statuses: &[&'a str]) -> Vec<&'a str> {
     "get",
     "api_health_get",
     "HealthCheck",
-    ("Checks the health of the service.", "Returns 204 when the database, the cache, Kafka and the access log store respond. Returns a 500 problem document that lists every failing dependency otherwise.", "204 500 default")
+    ("Checks the health of the service.", "Returns 204 when the database, the cache and the access log store respond. Kafka is not checked: changes wait in the outbox. Returns a 500 problem document that lists every failing dependency otherwise.", "204 500 default")
 )]
 #[case(
     "/api/example_api_resources",

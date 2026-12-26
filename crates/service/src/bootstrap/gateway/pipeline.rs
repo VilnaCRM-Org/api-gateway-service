@@ -80,9 +80,9 @@ use iam_application::{
     ReadYourWritesBarrier, RequestAuthorizer, RouteRequest, TracedAuthorization,
 };
 use iam_domain::{
-    CallerTokenRule, Decision, DecisionReason, ForwardError, HttpMethod, IamGatewaySeed,
-    NormalizedPath, PathNormalizer, PolicySnapshot, PolicyView, RouteHost, RouteState, ServiceName,
-    TokenIdentity, TokenRejection, UpstreamForwarder, UpstreamTarget,
+    Decision, DecisionReason, ForwardError, HttpMethod, IamGatewaySeed, NormalizedPath,
+    PathNormalizer, PolicySnapshot, PolicyView, RouteHost, RouteState, ServiceName, TokenIdentity,
+    TokenRejection, UpstreamForwarder, UpstreamTarget,
 };
 use iam_infrastructure::{CachingTokenRepository, SnapshotRevocationView};
 use shared_application::http::Problem;
@@ -164,7 +164,6 @@ pub struct Pipeline {
     barrier: Option<Arc<ReadYourWritesBarrier>>,
     rate_limits: Option<Arc<RateLimitGate>>,
     access_log: Option<Arc<PipelineAccessLog>>,
-    service_callers: Option<CallerTokenRule>,
     streams: Option<Arc<Streams>>,
     sockets: SocketSettings,
     docs: Option<Arc<DocsCatalog>>,
@@ -390,7 +389,6 @@ impl Pipeline {
             barrier: None,
             rate_limits: None,
             access_log: None,
-            service_callers: None,
             streams: None,
             sockets: SocketSettings::DEFAULT,
             docs: None,
@@ -471,15 +469,6 @@ impl Pipeline {
             self.authorizer.install_audit_gate(gate);
         }
         self.access_log = Some(access_log);
-        self
-    }
-
-    /// The same pipeline for the east-west listener (Story 10.13, FR-90): a `ROLE_SERVICE` token
-    /// must also carry the caller audience of `rule` and live no longer than its service lifetime,
-    /// or the request is answered 401; a user's token passes unchanged.
-    #[must_use]
-    pub fn with_service_callers(mut self, rule: CallerTokenRule) -> Self {
-        self.service_callers = Some(rule);
         self
     }
 
@@ -802,21 +791,11 @@ impl Pipeline {
         let resolved = self
             .tokens
             .resolve_with(&revocations, &credential(&parts.headers))
-            .await
-            .and_then(|identity| self.check_caller(identity));
+            .await;
         seen.token(&resolved);
         let principal = principal_of(resolved)?;
         connection_limit::claim(parts, &principal)?;
         Ok(principal)
-    }
-
-    /// The caller rule of the east-west listener over a resolved identity; the public listener has
-    /// none.
-    fn check_caller(&self, identity: TokenIdentity) -> Result<TokenIdentity, TokenRejection> {
-        match self.service_callers.as_ref() {
-            Some(rule) => rule.check(&identity).map(|()| identity),
-            None => Ok(identity),
-        }
     }
 
     async fn authorize(

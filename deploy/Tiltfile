@@ -1,30 +1,25 @@
-# Tilt fragment of the gateway for the local k3d cluster (Story 16.13, docs/local-kubernetes.md).
-# The root Tiltfile of the organisation includes it; alone it runs with: tilt up -f deploy/Tiltfile
-# Paths are relative to this file, as Tilt resolves them.
+# What the gateway adds to the local cluster of the organisation (Story 16.13, docs/local-kubernetes.md).
+# The Tiltfile of bootstrap-infrastructure builds the image, installs deploy/chart and includes this file. Here is only
+# the way from the laptop to the ports that the edge does not publish. Alone, against the cluster of `make k3d-up`:
+#   tilt up -f deploy/Tiltfile
 
-# Tilt deploys to whatever context is current, so anything but a local k3d cluster stops here.
+# A forward goes to whatever context is current, so anything but a local k3d cluster stops here.
 if not k8s_context().startswith('k3d-'):
-    fail('the gateway deploys from Tilt to a local k3d cluster only, not to the context ' + k8s_context())
+    fail('the gateway is reached from Tilt in a local k3d cluster only, not in the context ' + k8s_context())
 
-NAMESPACE = 'api-gateway-local'
-VALUES = 'chart/values-local.yaml'
-CHART = '../target/tilt/chart'
+NAMESPACE = 'api-gateway-test'
+READY = probe(http_get=http_get_action(port=9092, path='/ping'), period_secs=5)
 
-if not os.path.exists(VALUES):
-    fail('deploy/' + VALUES + ' is missing; docs/local-kubernetes.md lists what it must set')
-
-# The library chart is resolved in a copy, because deploy/chart must not hold it (scripts/ci/test-chart.sh).
-local('rm -rf ' + CHART + ' && mkdir -p ../target/tilt && cp -R chart ' + CHART + ' && helm dependency build ' + CHART, quiet=True)
-for path in ['chart/values.yaml', VALUES, 'chart/Chart.yaml', 'chart/templates']:
-    watch_file(path)
-
-# .dockerignore keeps the context to what the build reads.
-docker_build('ghcr.io/vilnacrm-org/api-gateway-service', '..', dockerfile='../Dockerfile', target='prod')
-
-k8s_yaml(helm(CHART, name='api-gateway', namespace=NAMESPACE, values=[CHART + '/values.yaml', VALUES]))
-
-# The chart renders Argo Rollouts, whose pod template Tilt must be told about.
-k8s_kind('Rollout', image_json_path='{.spec.template.spec.containers[*].image}', pod_readiness='wait')
-
-k8s_resource('iam-gateway', port_forwards=['8080:8080', '9091:9091', '9092:9092'], labels=['gateway'])
-k8s_resource('iam-control', port_forwards=['8081:8081'], labels=['gateway'])
+local_resource(
+    'iam-gateway ports',
+    serve_cmd='kubectl -n %s port-forward service/iam-gateway 9092:9092' % NAMESPACE,
+    readiness_probe=READY,
+    links=[link('http://127.0.0.1:9092/ping', 'GET /ping')],
+    labels=['gateway'],
+)
+local_resource(
+    'iam-control ports',
+    serve_cmd='kubectl -n %s port-forward service/iam-control 8081:80' % NAMESPACE,
+    links=[link('http://127.0.0.1:8081/api/health', 'management API')],
+    labels=['gateway'],
+)

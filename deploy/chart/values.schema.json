@@ -11,6 +11,8 @@
     "kafka",
     "valkey",
     "database",
+    "secrets",
+    "jwt",
     "accessLog",
     "clientAddress",
     "serviceAccounts",
@@ -346,6 +348,38 @@
                 }
               }
             },
+            "iam-state-drill": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["acls"],
+              "properties": {
+                "acls": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["type", "name", "operations"],
+                    "properties": {
+                      "type": {
+                        "const": "topic"
+                      },
+                      "name": {
+                        "enum": ["iam.events.v1", "iam.policy.state.v1"]
+                      },
+                      "operations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "enum": ["Read", "Describe"]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "iam-control-probe": {
               "type": "object",
               "additionalProperties": false,
@@ -428,25 +462,80 @@
         }
       }
     },
+    "secrets": {
+      "description": "The Secrets of this chart are never in its own namespace, which the edge can read.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace"],
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+          "maxLength": 63
+        }
+      }
+    },
+    "jwt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["publicKeys"],
+      "properties": {
+        "publicKeys": {
+          "description": "Public keys only.",
+          "type": "string",
+          "pattern": "^(-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+-----END PUBLIC KEY-----\\n?){0,3}$"
+        }
+      }
+    },
     "accessLog": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["pushUrl", "queryMaxRange", "queryUrl", "store"],
+      "required": ["queryLogin", "queryMaxRange", "queryUrl"],
       "properties": {
-        "store": {
-          "enum": ["loki", "victorialogs"]
-        },
-        "pushUrl": {
-          "type": "string",
-          "pattern": "^http://[a-z0-9.-]+(:[0-9]+)?/.+$"
-        },
         "queryUrl": {
           "type": "string",
           "pattern": "^http://[a-z0-9.-]+(:[0-9]+)?$"
         },
         "queryMaxRange": {
-          "description": "Not longer than the store keeps records.",
+          "description": "How long the store keeps records, and so the longest and the oldest range of a query.",
           "enum": ["48h", "72h"]
+        },
+        "queryLogin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["secret", "username"],
+          "properties": {
+            "username": {
+              "type": "string",
+              "pattern": "^([A-Za-z0-9._-]+)?$"
+            },
+            "secret": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$",
+              "maxLength": 63
+            }
+          },
+          "if": {
+            "properties": {
+              "username": {
+                "const": ""
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "secret": {
+                "const": ""
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "secret": {
+                "minLength": 1
+              }
+            }
+          }
         }
       }
     },

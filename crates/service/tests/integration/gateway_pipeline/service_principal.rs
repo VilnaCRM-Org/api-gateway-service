@@ -1,6 +1,5 @@
-//! The east-west listener (Story 10.13, FR-90) in process: the pipeline of the mesh listener is the
-//! pipeline of the public one plus the caller rule of `ROLE_SERVICE` tokens. A forwarder that
-//! records the headers it receives stands for the upstream.
+//! The principal that an upstream receives (FR-90) when a service or a user calls through the
+//! pipeline. A forwarder that records the headers it receives stands for the upstream.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,15 +14,14 @@ use iam_application::{FreshnessState, RequestAuthorizer};
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
     AccessToken, AccessTokenParts, AccessTokenVerifier, AssignmentScope, AssignmentState,
-    BootClock as _, BootInstant, CallerTokenRule, CompiledRoleSet, ForwardError, FreshnessRule,
-    GrantStatus, HttpMethod, PermissionGrant, PolicyVersion, PolicyView, RevocationView, RoleId,
-    RouteState, ServiceName, SubjectId, SubjectRef, TokenId, TokenMemo, TokenRepository,
-    UpstreamForwarder, UpstreamState, UpstreamTarget,
+    BootClock as _, BootInstant, CompiledRoleSet, ForwardError, FreshnessRule, GrantStatus,
+    HttpMethod, PermissionGrant, PolicyVersion, PolicyView, RevocationView, RoleId, RouteState,
+    ServiceName, SubjectId, SubjectRef, TokenId, TokenMemo, TokenRepository, UpstreamForwarder,
+    UpstreamState, UpstreamTarget,
 };
 use iam_infrastructure::{
     CachingTokenRepository, MokaTokenMemo, SnapshotRevocationView, TokenMemoSettings,
 };
-use rstest::rstest;
 use service::bootstrap::gateway::pipeline::{ClientAddress, Pipeline, UnauditedCommands, router};
 use shared_domain::{Clock, CommandBus, Uuid};
 use test_support::access_token::FakeAccessTokenVerifier;
@@ -38,46 +36,25 @@ use tower::ServiceExt as _;
 
 use super::{GOOD, HARD_BOUND, HOST, NOW, ROLE, USER, at, entry, token};
 
-const CALLER_AUDIENCE: &str = "vilnacrm-iam";
 const SERVICE: &str = "billing";
 const SERVICE_TOKEN: &str = "service.token.value";
-const SERVICE_WITHOUT_AUDIENCE: &str = "service.without.audience";
-const SERVICE_LONG_LIVED: &str = "service.long.lived";
-const MAX_SERVICE_LIFETIME: Duration = Duration::from_mins(15);
 const PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3));
 
-fn service_token(audiences: &[&str], lifetime: Duration) -> AccessToken {
+fn service_token() -> AccessToken {
     AccessToken::new(AccessTokenParts {
         subject: SubjectId::Service(ServiceName::new(SERVICE).unwrap()),
         session: None,
         token_id: TokenId::new("service-token-1").unwrap(),
         roles: vec!["ROLE_SERVICE".to_owned()],
         issued_at: at(NOW - 60),
-        expires_at: at(NOW - 60).checked_add(lifetime).unwrap(),
+        expires_at: at(NOW + 540),
     })
-    .with_audiences(
-        audiences
-            .iter()
-            .map(|audience| (*audience).to_owned())
-            .collect(),
-    )
 }
 
 fn verifier() -> FakeAccessTokenVerifier {
     FakeAccessTokenVerifier::new()
         .accepting(GOOD, token(USER, "session-1"))
-        .accepting(
-            SERVICE_TOKEN,
-            service_token(&[CALLER_AUDIENCE, "other"], Duration::from_mins(10)),
-        )
-        .accepting(
-            SERVICE_WITHOUT_AUDIENCE,
-            service_token(&["other"], Duration::from_mins(10)),
-        )
-        .accepting(
-            SERVICE_LONG_LIVED,
-            service_token(&[CALLER_AUDIENCE], Duration::from_hours(2)),
-        )
+        .accepting(SERVICE_TOKEN, service_token())
 }
 
 /// The snapshot of the upstream `users` with the route `GET /api/users/{id}`, whose key is held by
@@ -163,9 +140,8 @@ impl Listener {
     }
 }
 
-/// The pipeline over one snapshot, as the mesh listener when `mesh` and as the public one
-/// otherwise.
-fn listener(mesh: bool) -> Listener {
+/// The pipeline over one snapshot.
+fn listener() -> Listener {
     let mut rng = TestRng::from_env();
     let view = Arc::new(CountingPolicyView::serving(snapshot(&mut rng)));
     let boot = Arc::new(FakeBootClock::starting_at(BootInstant::from_elapsed(
@@ -211,14 +187,6 @@ fn listener(mesh: bool) -> Listener {
         Arc::new(authorizer),
         Arc::<Upstream>::clone(&upstream),
     );
-    let pipeline = if mesh {
-        pipeline.with_service_callers(CallerTokenRule::new(
-            CALLER_AUDIENCE.to_owned(),
-            MAX_SERVICE_LIFETIME,
-        ))
-    } else {
-        pipeline
-    };
     Listener {
         router: router(pipeline),
         upstream,
@@ -242,13 +210,15 @@ fn text<'headers>(headers: &'headers HeaderMap, name: &str) -> Option<&'headers 
 }
 
 #[tokio::test]
-async fn a_service_with_the_caller_audience_reaches_the_upstream_as_a_service_principal() {
-    let mesh = listener(true);
+async fn a_service_reaches_the_upstream_as_a_service_principal() {
+    let gateway = listener();
 
-    let response = mesh.send(call("/api/users/1", Some(SERVICE_TOKEN))).await;
+    let response = gateway
+        .send(call("/api/users/1", Some(SERVICE_TOKEN)))
+        .await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    let received = mesh.upstream.received();
+    let received = gateway.upstream.received();
     let (uri, headers) = received.first().unwrap();
     assert_eq!(uri, "/api/users/1");
     assert_eq!(text(headers, "x-iam-subject"), Some(SERVICE));
@@ -257,13 +227,13 @@ async fn a_service_with_the_caller_audience_reaches_the_upstream_as_a_service_pr
 }
 
 #[tokio::test]
-async fn a_user_token_forwarded_by_a_service_passes_the_mesh_listener_unchanged() {
-    let mesh = listener(true);
+async fn a_user_token_that_a_service_forwards_reaches_the_upstream_as_the_user() {
+    let gateway = listener();
 
-    let response = mesh.send(call("/api/users/1", Some(GOOD))).await;
+    let response = gateway.send(call("/api/users/1", Some(GOOD))).await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    let received = mesh.upstream.received();
+    let received = gateway.upstream.received();
     let (_uri, headers) = received.first().unwrap();
     assert_eq!(text(headers, "x-iam-subject"), Some(USER));
     assert_eq!(text(headers, "x-iam-subject-kind"), Some("user"));
@@ -271,7 +241,7 @@ async fn a_user_token_forwarded_by_a_service_passes_the_mesh_listener_unchanged(
 
 #[tokio::test]
 async fn a_call_without_a_token_is_401_and_a_forged_principal_header_never_reaches_the_upstream() {
-    let mesh = listener(true);
+    let gateway = listener();
     let mut forged = call("/api/users/1", None);
     forged
         .headers_mut()
@@ -280,77 +250,27 @@ async fn a_call_without_a_token_is_401_and_a_forged_principal_header_never_reach
         .headers_mut()
         .insert("x-iam-subject-kind", "service".parse().unwrap());
 
-    let without_token = mesh.send(call("/api/users/1", None)).await;
-    let forged_without_token = mesh.send(forged).await;
+    let without_token = gateway.send(call("/api/users/1", None)).await;
+    let forged_without_token = gateway.send(forged).await;
 
     assert_eq!(without_token.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(forged_without_token.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(mesh.upstream.received().len(), 0);
+    assert_eq!(gateway.upstream.received().len(), 0);
 }
 
 #[tokio::test]
 async fn a_forged_principal_header_with_a_valid_token_is_replaced_by_the_gateway() {
-    let mesh = listener(true);
+    let gateway = listener();
     let mut forged = call("/api/users/1", Some(SERVICE_TOKEN));
     forged
         .headers_mut()
         .insert("x-iam-subject", "forged-subject".parse().unwrap());
 
-    let response = mesh.send(forged).await;
+    let response = gateway.send(forged).await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    let received = mesh.upstream.received();
+    let received = gateway.upstream.received();
     let (_uri, headers) = received.first().unwrap();
     assert_eq!(headers.get_all("x-iam-subject").iter().count(), 1);
     assert_eq!(text(headers, "x-iam-subject"), Some(SERVICE));
-}
-
-#[rstest]
-#[case::lacking_the_caller_audience(SERVICE_WITHOUT_AUDIENCE)]
-#[case::living_longer_than_the_service_token_lifetime(SERVICE_LONG_LIVED)]
-#[tokio::test]
-async fn a_service_token_failing_the_caller_rule_is_401_on_the_mesh_listener(#[case] token: &str) {
-    let mesh = listener(true);
-
-    let response = mesh.send(call("/api/users/1", Some(token))).await;
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(mesh.upstream.received().len(), 0);
-}
-
-#[rstest]
-#[case::user_token("/api/users/1", Some(GOOD))]
-#[case::service_token("/api/users/1", Some(SERVICE_TOKEN))]
-#[case::no_token("/api/users/1", None)]
-#[case::no_route("/api/nothing", Some(GOOD))]
-#[tokio::test]
-async fn the_same_request_is_decided_and_forwarded_alike_by_both_listeners(
-    #[case] path: &str,
-    #[case] token: Option<&str>,
-) {
-    let public = listener(false);
-    let mesh = listener(true);
-
-    let from_public = public.send(call(path, token)).await;
-    let from_mesh = mesh.send(call(path, token)).await;
-
-    assert_eq!(from_public.status(), from_mesh.status());
-    let sent_by_public = public.upstream.received();
-    let sent_by_mesh = mesh.upstream.received();
-    assert_eq!(sent_by_public.len(), sent_by_mesh.len());
-    for ((public_uri, public_headers), (mesh_uri, mesh_headers)) in
-        sent_by_public.iter().zip(&sent_by_mesh)
-    {
-        assert_eq!(public_uri, mesh_uri);
-        let names = |headers: &HeaderMap| {
-            let mut names: Vec<_> = headers
-                .iter()
-                .filter(|(name, _)| !matches!(name.as_str(), "x-request-id"))
-                .map(|(name, value)| (name.as_str().to_owned(), value.clone()))
-                .collect();
-            names.sort_by(|left, right| left.0.cmp(&right.0));
-            names
-        };
-        assert_eq!(names(public_headers), names(mesh_headers));
-    }
 }

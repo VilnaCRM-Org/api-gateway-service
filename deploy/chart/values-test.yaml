@@ -9,17 +9,26 @@ kafka:
     iam.events.v1:
       replicas: 1
       config: { min.insync.replicas: '1' }
+  users:
+    # Reads both topics for the state drill (docs/operations.md, "The state drill"). No workload of the chart uses it,
+    # and prod has no such user, because the drill refuses prod.
+    iam-state-drill:
+      acls:
+        - { type: topic, name: iam.policy.state.v1, operations: [Read, Describe] }
+        - { type: topic, name: iam.events.v1, operations: [Read, Describe] }
 
 # Test and prod are clusters of their own, and the databases have one namespace name on both.
 database:
   host: pg-rw.databases.svc
 
 accessLog:
-  store: victorialogs
-  pushUrl: http://vlsingle-logs.observability.svc:9428/insert/loki/api/v1/push
-  queryUrl: http://vlsingle-logs.observability.svc:9428
+  queryUrl: http://victoria-logs.logs.svc:9428
   # The store keeps two days in test.
   queryMaxRange: 48h
+
+# Cloudflare sets the header, and the tunnel is the only way to the edge. The addresses are those of all pods; the
+# network policies of the platform let only the edge and the pods of this namespace reach port 8080.
+clientAddress: { header: CF-Connecting-IP, trustedCidrs: [10.42.0.0/16] }
 
 tokenMemoCapacity: 10000
 

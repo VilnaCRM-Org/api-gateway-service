@@ -199,7 +199,7 @@ fake_tools() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --dump-header) printf 'HTTP/1.1 200 OK\r\n' >"$2" ;;
-    --output) printf 'data: one\n' >"$2" ;;
+    --output) printf 'data: one\n: heartbeat\n: heartbeat\n' >"$2" ;;
   esac
   shift
 done
@@ -250,4 +250,28 @@ EOF
   assert_output --partial '--include-method GET --checks all --phases=examples,coverage,fuzzing --max-examples 200'
   assert_output --partial 'run_average=true'
   refute_output --partial 'not-a-token'
+}
+
+@test "the nightly profile is red when an idle stream lost a heartbeat, and the verify profile does not wait for one" {
+  fake_tools none
+  sed -i '/--output/s/: heartbeat//' "${BATS_TEST_TMPDIR}/tree/bin/curl"
+  run "$profile_script" verify
+  assert_success
+  run "$profile_script" nightly
+  assert_failure 1
+  assert_equal "$(jq -c '[.lanes[] | select(.status == "failed") | .lane]' "${VERIFY_REPORT_DIR}/summary.json")" \
+    '["event-stream-heartbeat"]'
+}
+
+@test "the caller of the shared verification names suites that exist, also for prod, and is no workflow before it has a commit" {
+  local caller=deploy/verify/deployed-verify.workflow.yml suite
+  for suite in $(sed -n "s/^ *suites: '\(.*\)'$/\1/p" "$caller" | jq -r '.[] | ., . + "-prod-safe"'); do
+    run make --dry-run "$suite" SITE_URL=https://api.vilnacrmtest.com/
+    assert_success
+    assert_output --partial 'VERIFY_BASE_URL="https://api.vilnacrmtest.com"'
+    assert_output --partial 'deploy/verify/run.sh smoke'
+  done
+  assert_equal "$(grep -c '^    uses: .*@<COMMIT>$' "$caller")" 2
+  run grep -rl 'uses: .*@<' .github/workflows
+  assert_failure
 }

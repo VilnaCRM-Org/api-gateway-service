@@ -89,6 +89,9 @@ serviceAccounts:
   audience: api-gateway
   principals:
     - { name: example, namespace: example, serviceAccount: route-register, role: route-registrar }
+jwt:
+  publicKeys: "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n"
+accessLog: { queryLogin: { username: iam-control, secret: iam-control-logs } }
 migrate: { enabled: true }
 bootstrap:
   enabled: true

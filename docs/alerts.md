@@ -4,7 +4,7 @@ The alerts that `deploy/chart` defines, and what to do when one fires. Every `ru
 
 `critical` needs somebody now. `warning` can wait for working hours. The label `service` names the workload. The thresholds are under `alerts` in `deploy/chart/values.yaml`; those marked provisional wait for a measurement in the cluster.
 
-Not covered yet: a failed Kafka configuration gate, which shows as a pod that is not ready, a red nightly verification and an overdue [state drill](operations.md#the-state-drill). The last two run nowhere on a schedule yet, and there is no dashboard.
+Not covered by a rule: a failed Kafka configuration gate, which shows as a gateway pod that is not ready, and on `iam-control` as changes that wait in the outbox and the log line `the Kafka topic configuration breaks a rule`, and a failed [state drill](operations.md#the-state-drill) or [verification](operations.md#after-every-release), which open an issue. A drill that never started raises nothing: look for its issue in the first week of a quarter. Alertmanager has no receiver yet, so an alert reaches nobody ([platform list](platform-requests.md#still-missing-later)).
 
 In the commands, `NS` is `api-gateway` in prod and `api-gateway-test` in test.
 
@@ -60,9 +60,12 @@ Never raise `freshnessHardBound` to silence the alert. A revoked permission woul
 
 ## IamAuditLaneClosed
 
-**Critical, 2 minutes.** The log store did not acknowledge audit records in time, so the gateway drops them and refuses the requests that need one. Records that only wait for the next flush (`access_log_audit_pending`) raise nothing.
+**Critical, 2 minutes.** The gateway drops audit records and refuses the requests that need one. On the clusters its own queue is full: its writer cannot keep up with the decisions, or its output is blocked. A stopped collector or log store does not raise this alert ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)).
 
-Follow [Loki down](operations.md#loki-down). On the clusters the store is VictoriaLogs in the namespace `observability`.
+1. Look for [IamGatewaySaturation](#iamgatewaysaturation) and for a node whose disk is full or slow.
+2. One pod only: restart it. Its queue is lost, so note the time and `access_log_dropped_total`.
+
+With Loki as the store, the store did not confirm records in time: follow [Loki down](operations.md#loki-down).
 
 ## IamRevocationSlow
 
@@ -92,3 +95,20 @@ Follow [Valkey degraded](operations.md#valkey-degraded).
 
 1. With `LOG_LEVEL=debug` the log line `a client address named by a peer was refused` names the peer and the reason in `refusal`.
 2. Check that the edge still passes the header on, and that `clientAddress.trustedCidrs` holds nothing but the edge.
+
+## The dashboard
+
+The platform owns the dashboards. Its general one shows rate, errors and latency of `iam-gateway` once the service is in its list. These panels are what a gateway needs on top. `NS` stands for the namespace.
+
+| Panel | Unit | Query |
+| --- | --- | --- |
+| Ready pods of each workload | pods | `count by (job) (up{namespace="NS",job=~"iam-(gateway(-canary)?\|control)"} == 1)` |
+| Decisions by reason | per second | `sum by (reason) (rate(gateway_decisions_total{namespace="NS"}[5m]))` |
+| Time inside the gateway, p95 | seconds | `histogram_quantile(0.95, sum by (le) (rate(gateway_residence_seconds_bucket{namespace="NS"}[5m])))` |
+| Age of the freshness proof | seconds | `max by (pod) (policy_proof_age_seconds{namespace="NS"})` |
+| Policy version of each pod | version | `max by (pod) (policy_applied_version{namespace="NS"})` |
+| Oldest change that waits for Kafka | seconds | `max(outbox_oldest_unpublished_seconds{namespace="NS"})` |
+| Revocation until it holds everywhere, p99 | seconds | `histogram_quantile(0.99, sum by (le) (rate(revocation_propagation_seconds_bucket{namespace="NS"}[15m])))` |
+| Audit records that wait, and records lost | records | `sum(access_log_audit_pending{namespace="NS"})` and `sum by (lane) (increase(access_log_dropped_total{namespace="NS"}[5m]))` |
+| Rate-limit store, p99 | seconds | `histogram_quantile(0.99, sum by (le) (rate(rate_limit_store_latency_seconds_bucket{namespace="NS"}[5m])))` |
+| Open streams | streams | `sum by (pod) (streams_open{namespace="NS"})` |

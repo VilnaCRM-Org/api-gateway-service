@@ -20,14 +20,14 @@ ADR 0028 and ADR 0031 describe EKS: three zones, six to nine gateway pods, a net
 | Termination grace | 90 s | at least 120 s |
 | In front of the gateway | an NLB, Proxy Protocol v2 | Cloudflare tunnel, then the shared edge; Proxy Protocol stays off |
 | TLS | ends in the pod | ends at Cloudflare; the pod serves plain HTTP on 8080 ([ADR 0040](0040-plain-http-behind-the-platform-edge.md)) |
-| Idle streams | `STREAM_IDLE_TIMEOUT` alone | heartbeats more often than the 100 s after which Cloudflare ends an idle response |
+| Idle streams | `STREAM_IDLE_TIMEOUT` alone, 5 min by default | a service sends a heartbeat at least every 45 s; `STREAM_IDLE_TIMEOUT` is 90 s, so the gateway ends a silent stream itself, before Cloudflare does after 100 s |
 | Kafka gates | `enforce` everywhere | `enforce` in prod, `single-broker` in test ([ADR 0037](0037-single-broker-kafka-gate-level.md)) |
 
 These invariants stay:
 
 - Every request is authenticated, authorised and rate limited in the gateway. The edge adds nothing to a decision and can take nothing away.
 - "No proxy on the hot path" now reads: no proxy decides on the hot path. Cloudflare and the edge carry the request and cost latency, which is measured below.
-- The gateway trusts a client address only from the edge. `GATEWAY_CLIENT_ADDRESS_HEADER` is off until the owner of the edge has decided how the address is passed on; then only a peer inside `GATEWAY_PROXY_TRUSTED_CIDRS` is believed.
+- The gateway takes the client address from the edge. It believes the header from every address of the pod network, so what keeps other pods away is the network policy, and a pod of the namespace of the gateway that was taken over could choose an address. It reads `CF-Connecting-IP`, and only from a peer inside `GATEWAY_PROXY_TRUSTED_CIDRS`; the owner decided that on 2026-12-26. [A check](../operations.md#the-address-of-the-client) proves it before the public name is given out.
 - The edge pools connections, so a limit per peer address would count all users as one. A peer inside `GATEWAY_PROXY_TRUSTED_CIDRS` may open 1024 connections instead of 64. In exchange one client address may have 128 requests in flight behind the edge, and one subject 64. These are fixed values of the program, not settings; the measurements below check them.
 - Readiness still depends on policy freshness, liveness still depends on no other system, and the drain still finishes before the pod is stopped.
 
@@ -45,13 +45,14 @@ Run off peak in the namespace `api-gateway-test`, and again in prod before any u
 | Heartbeat | one idle SSE and one idle WebSocket stream for five minutes through the tunnel | the heartbeat interval, below 100 s |
 | Loss of a node | stop one of the three nodes under load | the recovery time in the runbook and the decision on autoscaling (Story 16.17) |
 
-The compose figures in `docs/operations.md` are no substitute: the release gateway held 1.18 GiB with 1,000,000 users there, more than twice the budget of the whole service. The memory row is therefore measured first, with the policy size that VilnaCRM expects.
+The steps are in [the runbook](../operations.md#measure-the-capacity-of-a-cluster). The compose figures in `docs/operations.md` are no substitute: the release gateway held 1.18 GiB with 1,000,000 users there, more than twice the budget of the whole service. The memory row is therefore measured first, with the policy size that VilnaCRM expects.
 
 ## Consequences
 
 - A prod gateway pod carries half of the traffic, so a rollout and a node loss are felt more than with six pods. The canary and the disruption budget limit both.
 - A zone failure is an outage. That is the accepted price of one location.
 - Traffic from a node, or from a pod with `hostNetwork`, comes from an address inside the pod network, and the network policy does not filter it. If that network is trusted, such a source can forge a client address. It needs root on the node, which also gives it the secrets of the pods there, so the risk is accepted and not handled in code.
+- There is no HorizontalPodAutoscaler in prod. A third pod of 160 MiB fits a quiet namespace and not a rollout: that needs 1280 MiB, and the namespace has 1024. The switch and its budget test are in the chart, so a larger quota and `vilna-service.autoscaling.enabled` are enough.
 - If the measured memory exceeds the budget, an owner decides between a larger budget and a smaller documented policy size. No value is lowered to fit.
 - The manifests under `deploy/kubernetes/` and `deploy/platform/` keep describing EKS until they are deleted; the chart under `deploy/chart/` is what runs.
 
@@ -62,4 +63,4 @@ The compose figures in `docs/operations.md` are no substitute: the release gatew
 | Keep six pods | rejected | three times the memory of the plan for no more zones |
 | `DoNotSchedule` over three nodes | rejected | with one node down a replacement pod could stay pending |
 | A load balancer of its own, without the edge | rejected | the clusters have one way in, and certificates, tunnel and firewall are managed there |
-| Trust the forwarded address at once | rejected | without the decision of the edge owner any caller could choose its address |
+| Trust `X-Forwarded-For` | rejected | a caller can put its own entries there; Cloudflare always sets `CF-Connecting-IP` itself |

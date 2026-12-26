@@ -423,6 +423,7 @@ fn a_missing_key_file_is_reported_without_its_path() {
 #[test]
 fn every_variable_accepts_a_valid_value() {
     let args = ServeArgs {
+        secrets: valid().secrets,
         app_env: some("dev"),
         app_host: some("127.0.0.1"),
         app_port: some("9000"),
@@ -432,6 +433,7 @@ fn every_variable_accepts_a_valid_value() {
             max_connections: some("25"),
             acquire_timeout: some("1s"),
             statement_timeout: some("750ms"),
+            database_password: None,
         },
         health_probe_timeout: some("4s"),
         http_request_timeout: some("1m"),
@@ -459,7 +461,10 @@ fn every_variable_accepts_a_valid_value() {
             store: None,
             loki_query_url: some("http://loki:3100"),
             loki_tenant_id: some("tenant-7"),
+            query_username: None,
+            query_password: None,
             max_range: some("2h"),
+            hot_retention: some("48h"),
             timeout: some("750ms"),
             cursor_key: some("0123456789abcdef0123456789abcdef"),
         },
@@ -652,6 +657,45 @@ fn the_database_url_must_be_a_postgres_url_and_is_never_echoed(#[case] raw: &str
 }
 
 #[rstest]
+#[case::letters("postgres://app@db:5432/app", "abc", "postgres://app:abc@db:5432/app")]
+#[case::every_sign(
+    "postgresql://app@db/app?sslmode=require",
+    "p@:/?#[%é",
+    "postgresql://app:p%40%3A%2F%3F%23%5B%25%C3%A9@db/app?sslmode=require"
+)]
+#[case::an_at_sign_after_the_host("postgres://app@db/a@b", "x", "postgres://app:x@db/a@b")]
+fn the_database_password_becomes_part_of_the_url(
+    #[case] url: &str,
+    #[case] password: &str,
+    #[case] expected: &str,
+) {
+    let mut args = valid();
+    args.database.url = some(url);
+    args.database.database_password = some(password);
+
+    assert_eq!(Config::from_args(args).unwrap().database.url, expected);
+}
+
+#[rstest]
+#[case::another_password("postgres://app:one@db/app")]
+#[case::no_user("postgres://db/app")]
+#[case::an_empty_user("postgres://@db/app")]
+#[case::a_user_only_in_the_path("postgres://db/a@b")]
+fn a_database_password_needs_a_user_that_has_none(#[case] url: &str) {
+    let mut args = valid();
+    args.database.url = some(url);
+    args.database.database_password = some("hunter2");
+
+    assert_eq!(
+        problems(args),
+        [(
+            "DATABASE_URL",
+            "must name a user without a password when DATABASE_PASSWORD is set".to_owned()
+        )]
+    );
+}
+
+#[rstest]
 #[case("1", 1)]
 #[case("100", 100)]
 fn database_max_connections_accepts_its_bounds(#[case] raw: &str, #[case] expected: u32) {
@@ -732,8 +776,7 @@ fn an_unparsable_duration_names_its_variable() {
 fn the_migrate_wait_timeout_defaults_to_thirty_seconds() {
     let args = MigrateArgs {
         database: valid().database,
-        wait_timeout: None,
-        action: None,
+        ..MigrateArgs::default()
     };
 
     let settings = MigrateSettings::from_args(&args).unwrap();
@@ -934,7 +977,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 65] = [
+const FIELDS: [(&str, Mutator, &str); 69] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -949,6 +992,21 @@ const FIELDS: [(&str, Mutator, &str); 65] = [
         "DATABASE_ACQUIRE_TIMEOUT",
         |a| a.database.acquire_timeout = some("x"),
         "DATABASE_ACQUIRE_TIMEOUT",
+    ),
+    (
+        "DATABASE_PASSWORD",
+        |a| a.database.database_password = some("x"),
+        "DATABASE_URL",
+    ),
+    (
+        "ACCESS_LOG_QUERY_USERNAME",
+        |a| a.access_log_query.query_username = some("x"),
+        "ACCESS_LOG_QUERY_PASSWORD",
+    ),
+    (
+        "ACCESS_LOG_QUERY_PASSWORD",
+        |a| a.access_log_query.query_password = some("x"),
+        "ACCESS_LOG_QUERY_USERNAME",
     ),
     (
         "DATABASE_STATEMENT_TIMEOUT",
@@ -1178,6 +1236,11 @@ const FIELDS: [(&str, Mutator, &str); 65] = [
         "ACCESS_LOG_QUERY_MAX_RANGE",
     ),
     (
+        "ACCESS_LOG_HOT_RETENTION",
+        |a| a.access_log_query.hot_retention = some("x"),
+        "ACCESS_LOG_HOT_RETENTION",
+    ),
+    (
         "ACCESS_LOG_QUERY_TIMEOUT",
         |a| a.access_log_query.timeout = some("x"),
         "ACCESS_LOG_QUERY_TIMEOUT",
@@ -1252,7 +1315,13 @@ fn every_field_of_serve_args_is_consumed_by_from_args() {
         .filter_map(|argument| argument.get_env())
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    let mut tested: Vec<&str> = FIELDS.iter().map(|(variable, _, _)| *variable).collect();
+    // Read before the configuration is validated; `secret_references` has their tests.
+    let read_before = ["KUBERNETES_SECRETS", "KUBERNETES_SECRETS_NAMESPACE"];
+    let mut tested: Vec<&str> = FIELDS
+        .iter()
+        .map(|(variable, _, _)| *variable)
+        .chain(read_before)
+        .collect();
     tested.sort_unstable();
     let mut declared: Vec<&str> = declared.iter().map(String::as_str).collect();
     declared.sort_unstable();
@@ -1586,10 +1655,6 @@ fn the_gateway_defaults_are_the_documented_ones() {
         config.decision_listen,
         "0.0.0.0:9091".parse::<SocketAddr>().unwrap()
     );
-    assert_eq!(
-        config.mesh_listen,
-        "0.0.0.0:8444".parse::<SocketAddr>().unwrap()
-    );
     assert_eq!(config.tls, None);
     assert_eq!(config.pod_name, None);
     assert_eq!(config.pod_namespace, None);
@@ -1627,7 +1692,6 @@ fn the_gateway_takes_the_listeners_pod_and_grace_period_it_is_given() {
     args.internal_listen = some("[::1]:2");
     args.probe_listen = some("127.0.0.1:3");
     args.decision_listen = some("127.0.0.1:4");
-    args.mesh_listen = some("127.0.0.1:6");
     args.pod_name = some("gateway-0");
     args.pod_namespace = some("iam");
     args.service.shutdown_grace_period = some("3s");
@@ -1641,7 +1705,6 @@ fn the_gateway_takes_the_listeners_pod_and_grace_period_it_is_given() {
     );
     assert_eq!(config.probe_listen.port(), 3);
     assert_eq!(config.decision_listen.port(), 4);
-    assert_eq!(config.mesh_listen.port(), 6);
     assert_eq!(config.pod_name.as_deref(), Some("gateway-0"));
     assert_eq!(config.pod_namespace.as_deref(), Some("iam"));
     assert_eq!(config.shutdown_grace_period, Duration::from_secs(3));
@@ -1706,24 +1769,6 @@ fn equal_listener_addresses_are_refused_naming_the_variable(
     assert_eq!(gateway_variables(&args), vec![variable]);
 }
 
-#[rstest]
-#[case::public("127.0.0.1:5000")]
-#[case::internal("127.0.0.1:5001")]
-#[case::probe("127.0.0.1:5002")]
-#[case::decision("127.0.0.1:5003")]
-fn a_mesh_address_equal_to_another_listener_is_refused_naming_the_mesh_variable(
-    #[case] mesh: &str,
-) {
-    let mut args = valid_gateway();
-    args.listen = some("127.0.0.1:5000");
-    args.internal_listen = some("127.0.0.1:5001");
-    args.probe_listen = some("127.0.0.1:5002");
-    args.decision_listen = some("127.0.0.1:5003");
-    args.mesh_listen = some(mesh);
-
-    assert_eq!(gateway_variables(&args), vec!["GATEWAY_MESH_LISTEN"]);
-}
-
 #[test]
 fn port_0_never_clashes() {
     let mut args = valid_gateway();
@@ -1731,7 +1776,6 @@ fn port_0_never_clashes() {
     args.internal_listen = some("127.0.0.1:0");
     args.probe_listen = some("127.0.0.1:0");
     args.decision_listen = some("127.0.0.1:0");
-    args.mesh_listen = some("127.0.0.1:0");
 
     assert!(GatewayConfig::from_args(&args).is_ok());
 }
@@ -1741,14 +1785,12 @@ fn port_0_never_clashes() {
 #[case::internal("GATEWAY_INTERNAL_LISTEN")]
 #[case::probe("GATEWAY_PROBE_LISTEN")]
 #[case::decision("GATEWAY_DECISION_LISTEN")]
-#[case::mesh("GATEWAY_MESH_LISTEN")]
 fn an_address_without_a_port_is_refused(#[case] variable: &str) {
     let mut args = valid_gateway();
     match variable {
         "GATEWAY_LISTEN" => args.listen = some("0.0.0.0"),
         "GATEWAY_INTERNAL_LISTEN" => args.internal_listen = some("0.0.0.0"),
         "GATEWAY_DECISION_LISTEN" => args.decision_listen = some("0.0.0.0"),
-        "GATEWAY_MESH_LISTEN" => args.mesh_listen = some("0.0.0.0"),
         _ => args.probe_listen = some("0.0.0.0"),
     }
 

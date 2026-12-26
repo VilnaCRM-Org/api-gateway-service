@@ -7,7 +7,7 @@
 //!
 //! Behind the edge proxy the claims are those of one request, so the same step counts the requests
 //! in flight of a subject, and [`address`] refuses those of a client address over its limit.
-//! A request without the extension (the mesh listener in process, a unit test) is never limited.
+//! A request without the extension (a unit test) is never limited.
 
 use std::sync::Arc;
 

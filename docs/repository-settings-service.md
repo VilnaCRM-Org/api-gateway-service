@@ -29,3 +29,17 @@ None of these jobs is a required check yet: the required checks are protected co
 | Job | Check name | Gate | Required |
 | --- | --- | --- | --- |
 | `release` | release / Release shape | none (the workflow of bootstrap-infrastructure that judges a change of the release record) | no |
+
+## `cluster-tests.yml` (Cluster tests)
+
+| Job | Check name | Gate | Required |
+| --- | --- | --- | --- |
+| `scripts` | Delivery scripts | none (the Bats files of `make test-delivery-scripts`) | no |
+| `cluster` | Chart in a k3d cluster | none (`scripts/ci/k3d-test.sh`, the script of `make k3d-test`; [k3d.md](k3d.md)) | no |
+
+## Workflows that no pull request starts
+
+| Workflow | Job | Runs |
+| --- | --- | --- |
+| `publish.yml` | `checks`, `release` | on a push to `main`, when `API_GATEWAY_PUBLISH_ENABLED` is `true` ([service-release.md](service-release.md)) |
+| `kafka-state-drill.yml` | `drill`, `alert` | on the first day of each quarter ([operations.md](operations.md#the-state-drill)) |

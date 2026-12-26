@@ -67,11 +67,14 @@ function graphql() {
 }
 
 function rateLimit() {
-  // The policy admits one request a minute, so of two calls at least the second is refused, also in a second run.
-  http.get(`${base}/v1/limited`, { headers: reader });
+  // The policy admits one request a minute, and the store counts them for all pods. When one call of the store takes
+  // longer than RATE_LIMIT_STORE_TIMEOUT, at any position, the pod decides it with a count of its own (ADR 0027). So
+  // the store and each pod admit at most one, and with up to two pods one of four calls has to be refused. Without a
+  // limit all four pass, and the check is red.
+  const answers = [1, 2, 3, 4].map(() => http.get(`${base}/v1/limited`, { headers: reader }));
   verify(
-    http.get(`${base}/v1/limited`, { headers: reader }),
-    'the second call inside the window is refused with 429',
+    answers.find(res => res.status === 429) || answers[3],
+    'a caller above its limit is refused with 429',
     res => res.status === 429 && res.headers['Retry-After'] !== undefined
   );
 }

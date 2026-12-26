@@ -3,8 +3,11 @@
 use iam_domain::{ContainerState, GatewayPod};
 use serde::Deserialize;
 
-/// The name of the gateway container in a gateway pod.
-pub(super) const GATEWAY_CONTAINER: &str = "gateway";
+use super::wire::null_as_default;
+
+/// The names of the gateway container in a gateway pod: the chart names it after the workload, and
+/// the manifests under `deploy/kubernetes/` name it `gateway`.
+const GATEWAY_CONTAINERS: [&str; 2] = ["iam-gateway", "gateway"];
 
 #[derive(Debug, Default, Deserialize)]
 struct Metadata {
@@ -46,7 +49,7 @@ struct WirePod {
 
 #[derive(Debug, Deserialize)]
 struct WireList {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     items: Vec<WirePod>,
 }
 
@@ -69,8 +72,10 @@ pub(super) fn parse_list(body: &[u8], port: u16) -> Result<Vec<GatewayPod>, serd
 }
 
 /// The state of the gateway container: a pod that finished (`Succeeded`, `Failed`) has none
-/// running, a pod without a status for the container has not started it, and a Terminating pod
-/// whose container still runs stays running because it still serves keep-alive traffic.
+/// running, a pod that is not `Running` yet and has no status for the container has not started it,
+/// and a Terminating pod whose container still runs stays running because it still serves
+/// keep-alive traffic. A `Running` pod in which no container has a known name counts as running,
+/// so that a renamed container makes a revocation wait and never skip the pod.
 fn gateway_state(status: &Status) -> ContainerState {
     if matches!(status.phase.as_str(), "Succeeded" | "Failed") {
         return ContainerState::Terminated;
@@ -78,9 +83,13 @@ fn gateway_state(status: &Status) -> ContainerState {
     let Some(container) = status
         .container_statuses
         .iter()
-        .find(|container| container.name == GATEWAY_CONTAINER)
+        .find(|container| GATEWAY_CONTAINERS.contains(&container.name.as_str()))
     else {
-        return ContainerState::NotStarted;
+        return if status.phase == "Running" {
+            ContainerState::Running
+        } else {
+            ContainerState::NotStarted
+        };
     };
     if container.state.running.is_some() {
         ContainerState::Running

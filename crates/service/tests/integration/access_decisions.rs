@@ -12,6 +12,7 @@ use axum::routing::get;
 use health_check_domain::{Dependency, HealthProbe as _};
 use iam_application::{
     AccessDecisionPage, GetAccessDecisionsQuery, GetAccessDecisionsQueryHandler, IamError,
+    SearchBounds,
 };
 use iam_domain::{
     AccessDecision, AccessEntry, AccessLane, AccessLogFilter, AccessLogQuery, AccessLogSink as _,
@@ -72,7 +73,13 @@ fn handler_over(base: &str, timeout: Duration) -> GetAccessDecisionsQueryHandler
         log,
         Arc::new(SystemClock),
         Arc::new(SequenceUuidGenerator::starting_at(1)),
-        (MAX_RANGE, Arc::new(HmacCursorSeal::random())),
+        (
+            SearchBounds {
+                max_range: MAX_RANGE,
+                hot_retention: None,
+            },
+            Arc::new(HmacCursorSeal::random()),
+        ),
     )
 }
 

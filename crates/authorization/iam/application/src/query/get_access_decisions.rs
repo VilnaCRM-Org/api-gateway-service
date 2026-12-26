@@ -28,6 +28,20 @@ pub(crate) const SEARCH_TARGET_ID: &str = "query";
 /// What the summary says when the conditions of a search cannot be written down.
 const UNSUMMARISED: &str = "filter=unsummarised";
 
+/// How much earlier than the hot window a range may start: a client that asks for the whole window
+/// names its start before the request arrives, and its later pages take some time.
+const HOT_WINDOW_TOLERANCE: Duration = Duration::from_mins(5);
+
+/// The time ranges that a search may name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchBounds {
+    /// `ACCESS_LOG_QUERY_MAX_RANGE`: the longest range.
+    pub max_range: Duration,
+    /// `ACCESS_LOG_HOT_RETENTION`: how long the store keeps a decision; none when it is not known, and
+    /// then no range is refused for its age.
+    pub hot_retention: Option<Duration>,
+}
+
 /// Asks for one page of the access decisions in a time range that meet a filter, newest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GetAccessDecisionsQuery {
@@ -65,7 +79,8 @@ impl Query for GetAccessDecisionsQuery {
 
 /// Handles [`GetAccessDecisionsQuery`].
 ///
-/// It checks that the range is within `ACCESS_LOG_QUERY_MAX_RANGE`, reads one decision more than
+/// It checks that the range is within the [`SearchBounds`], so that no page silently lacks the
+/// decisions that only the archive has, reads one decision more than
 /// the page holds to know whether an older page follows, and appends the record of the search to
 /// the audit log once the page is read, so that a search that cannot be audited is not served. A
 /// query that the log store cannot answer in time returns no page.
@@ -74,13 +89,13 @@ pub struct GetAccessDecisionsQueryHandler {
     store: Arc<dyn AccessLogQuery>,
     audit: ReadAudit,
     clock: Arc<dyn Clock>,
-    max_range: Duration,
+    bounds: SearchBounds,
     seal: Arc<dyn CursorSeal>,
 }
 
 impl GetAccessDecisionsQueryHandler {
     /// A handler over the log store, with the audit log, the `Clock` and `UuidGenerator` ports
-    /// that stamp the record of the search, and the paging rules: the longest range that may be
+    /// that stamp the record of the search, and the paging rules: the ranges that may be
     /// queried and the seal that protects the cursors it issues.
     #[must_use]
     pub fn new(
@@ -88,14 +103,14 @@ impl GetAccessDecisionsQueryHandler {
         audit_log: Arc<dyn SecurityAuditLog>,
         clock: Arc<dyn Clock>,
         ids: Arc<dyn UuidGenerator>,
-        (max_range, seal): (Duration, Arc<dyn CursorSeal>),
+        (bounds, seal): (SearchBounds, Arc<dyn CursorSeal>),
     ) -> Self {
         let audit = ReadAudit::new(audit_log, Arc::clone(&clock), ids);
         Self {
             store,
             audit,
             clock,
-            max_range,
+            bounds,
             seal,
         }
     }
@@ -112,9 +127,31 @@ impl GetAccessDecisionsQueryHandler {
             .transpose()
     }
 
+    /// Refuses a range that starts before the oldest decision that the store still has.
+    fn within_the_hot_window(&self, from: SystemTime) -> Result<(), IamError> {
+        let oldest = self
+            .bounds
+            .hot_retention
+            .and_then(|kept| self.clock.now().checked_sub(kept));
+        match oldest {
+            Some(oldest) if from < oldest.checked_sub(HOT_WINDOW_TOLERANCE).unwrap_or(oldest) => {
+                let bound = humantime::format_rfc3339_seconds(oldest);
+                Err(IamError::invalid_property(
+                    "from",
+                    &format!(
+                        "Only the archive holds the decisions before {bound}. The runbook \"The archive of access decisions\" says how to read it."
+                    ),
+                    "range_archived",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn search(&self, query: GetAccessDecisionsQuery) -> Result<AccessDecisionPage, IamError> {
-        let range = AccessLogRange::new(query.from, query.until, self.max_range)
+        let range = AccessLogRange::new(query.from, query.until, self.bounds.max_range)
             .map_err(range_violation)?;
+        self.within_the_hot_window(query.from)?;
         let cursor = self.cursor_of(query.cursor.as_deref())?;
         let limit = query.limit.clamp(1, MAX_PAGE_SIZE);
         let summary = search_summary(&query, cursor, limit)?;

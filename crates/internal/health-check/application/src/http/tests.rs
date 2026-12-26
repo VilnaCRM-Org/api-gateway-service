@@ -190,7 +190,7 @@ fn the_route_documents_the_health_operation() {
     assert_eq!(operation["summary"], "Checks the health of the service.");
     assert_eq!(
         operation["description"],
-        "Returns 204 when the database, the cache, Kafka and the access log store respond. Returns a 500 problem document that lists every failing dependency otherwise."
+        "Returns 204 when the database, the cache and the access log store respond. Kafka is not checked: changes wait in the outbox. Returns a 500 problem document that lists every failing dependency otherwise."
     );
     let responses = operation["responses"].as_object().unwrap();
     assert_eq!(responses.len(), 3);

@@ -86,7 +86,6 @@ fn adapters() -> Adapters {
     let probes: Vec<Arc<dyn HealthProbe>> = vec![
         Arc::new(StubProbe::healthy(Dependency::Database)),
         Arc::new(StubProbe::healthy(Dependency::Cache)),
-        Arc::new(StubProbe::healthy(Dependency::Kafka)),
     ];
     Adapters {
         repository: Arc::new(InMemoryExampleApiResourceRepository::new()),

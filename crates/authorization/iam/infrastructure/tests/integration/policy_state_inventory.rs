@@ -129,6 +129,47 @@ async fn a_service_with_active_permissions_is_one_catalogue_entry_after_the_reco
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_global_cut_off_is_listed_before_the_policy_and_the_other_revocations_after_it(
+    pool: PgPool,
+) {
+    let mut rng = TestRng::from_env();
+    let (roles, subject) = seeded(&pool, &mut rng).await;
+    let user = "0190f2a8-7b3c-7d4e-8f10-0000000000b1";
+    for statement in [
+        "INSERT INTO iam_global_token_cutoff (id, tokens_valid_after, set_by, set_at)
+        VALUES (1, now(), 'user:' || $1, now())",
+        "INSERT INTO iam_user_token_validity
+            (user_id, tokens_valid_after, source, updated_at, prune_after)
+        VALUES ($1::uuid, now(), 'operator', now(), now())",
+        "INSERT INTO iam_revoked_sessions
+            (session_id, id, user_id, source, revoked_by, revoked_at, prune_after)
+        VALUES ('session-1', gen_random_uuid(), $1::uuid, 'operator', 'user:' || $1, now(), now())",
+    ] {
+        sqlx::query(statement)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let inventory = PgPolicyStateInventory::new(pool);
+
+    let all = inventory.page(0, 100).await.unwrap();
+
+    let key = |text: &str| StateKey::parse(text).unwrap();
+    let expected: Vec<InventoryEntry> = std::iter::once(key("revocation/global"))
+        .chain(roles)
+        .chain([
+            subject,
+            key("revocation/session/session-1"),
+            key(&format!("revocation/user/{user}")),
+        ])
+        .map(InventoryEntry::State)
+        .collect();
+    assert_eq!(inventory.count().await.unwrap(), 6);
+    assert_eq!(all, expected);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_service_with_only_an_active_openapi_document_is_a_catalogue_entry(pool: PgPool) {
     for (service, status) in [("core", "active"), ("drafts", "draft"), ("old", "retired")] {
         sqlx::query(

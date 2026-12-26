@@ -25,8 +25,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Every workflow that tests a push to `main` must be green on this exact commit before anything is signed.
+  checks:
+    name: Checks of this commit
+    if: ${{ vars.API_GATEWAY_PUBLISH_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Wait for the checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # When the checks take longer, this job is red and nothing is published. Re-run it when they are green.
+          GATE_TIMEOUT: '2580'
+        run: scripts/ci/require-green-commit.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+
   release:
     name: Build, sign and push
+    needs: checks
     if: ${{ vars.API_GATEWAY_PUBLISH_ENABLED == 'true' }}
     # A called workflow cannot exceed the permissions of its caller.
     permissions:
