@@ -53,7 +53,9 @@ PY
 }
 
 @test "the gateway serves without its database, and iam-control returns with it" {
-  local reader before
+  local reader before attempt
+  # Another name in every attempt, because the policy outlives it.
+  attempt="$(openssl rand -hex 4)"
   reader="$(token verify-reader)"
   before="$(iam GET /api/policy-status | tail -n +2 | jq .committedVersion)"
   # The container ends and the volume stays: a database that fails over keeps its data and drops every session.
@@ -61,7 +63,7 @@ PY
   run public /v1/items "$reader"
   assert_line --index 0 200
   recovered() { [ "$(iam POST /api/rate-policies "$1" "Idempotency-Key: failover-$2" 2>/dev/null | head -n 1)" = 201 ]; }
-  run eventually 60 recovered '{"name":"after-failover","key":"subject","limit":5,"periodMs":1000,"burst":0,"fallback":"full"}' "$(openssl rand -hex 4)"
+  run eventually 60 recovered "{\"name\":\"after-failover-${attempt}\",\"key\":\"subject\",\"limit\":5,\"periodMs\":1000,\"burst\":0,\"fallback\":\"full\"}" "$attempt"
   assert_success
   # The relay took its session lock again: the write reaches the gateway.
   published() { [ "$(iam GET /api/policy-status | tail -n +2 | jq --argjson before "$before" '.publishedVersion > $before and .publishedVersion == .committedVersion')" = true ]; }
