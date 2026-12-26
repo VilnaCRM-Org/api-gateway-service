@@ -28,6 +28,6 @@ curl --fail http://127.0.0.1:9092/ping
 
 ## The local values
 
-`deploy/chart/values-local.yaml` lies on top of `values-test.yaml`. It turns on what the platform does not allow in test yet (both PreSync Jobs and the right on EndpointSlices), and turns off what a laptop does not have (the analysis of a canary and the synthetic load, which read the metrics store). The names of Kafka, PostgreSQL, Valkey and the log store are those of test, so the cluster has to serve them under those names.
+`deploy/chart/values-local.yaml` lies on top of `values-test.yaml`. It turns on what the platform does not allow in test yet (both Jobs and the right on EndpointSlices), and turns off what a laptop does not have (the analysis of a canary and the synthetic load, which read the metrics store). The names of Kafka, PostgreSQL, Valkey and the log store are those of test, so the cluster has to serve them under those names.
 
 A change of the chart alone needs no cluster: `make test-chart` ([helm-chart.md](helm-chart.md#run-the-checks)).

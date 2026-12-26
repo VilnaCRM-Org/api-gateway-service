@@ -750,10 +750,10 @@ Story 16.11. Before `api.vilnacrm.com` gets its public name, prove that the gate
    VERIFY_BASE_URL=https://api.vilnacrm.com VERIFY_LOGS_URL=http://127.0.0.1:9428 scripts/verify/client-address.sh /api/users
    ```
 
-3. Exit status 0: the record of a plain request holds your address, and forged `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP` and `Forwarded` headers changed nothing. Write down the date, the release and the output.
+3. Exit status 0: the record of a plain request holds the network of your address (the collector keeps no more), and forged `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP` and `Forwarded` headers changed nothing. Write down the date, the release and the output.
 4. Check the certificate: `openssl s_client -connect api.vilnacrm.com:443 -servername api.vilnacrm.com </dev/null | openssl x509 -noout -issuer -subject -enddate`. The story asks for the certificate of the gateway, but Cloudflare ends the TLS of the client ([ADR 0040](adr/0040-plain-http-behind-the-platform-edge.md)), so it has to name this host and an issuer of Cloudflare.
 
-Exit status 1 blocks the public name. Then set `clientAddress.header` back to empty, so that the gateway believes no header, and leave the host unpublished. The way back in is the decision of the edge owner on how the address is passed on, or the PROXY protocol between edge and gateway (`GATEWAY_PROXY_PROTOCOL`), which the gateway still speaks.
+Exit status 1 blocks the public name. Then set `clientAddress` to `{header: '', trustedCidrs: []}`, so that the gateway believes no header, and leave the host unpublished. The way back in is a repair of the edge, or the PROXY protocol between edge and gateway (`GATEWAY_PROXY_PROTOCOL`), which the gateway still speaks.
 
 ### A rolling restart under load
 

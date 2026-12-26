@@ -3,7 +3,7 @@
 # docs/operations.md, "Database roles"). Run it once as the administrator of the database, on the read-write server.
 #
 # Usage: OWNER_PASSWORD=... RUNTIME_PASSWORD=... roles.sh   (psql reads PGHOST, PGUSER and the other PG variables)
-# The default privileges make every table of a later migration usable at once, because the PreSync Jobs `iam-migrate`
+# The default privileges make every table of a later migration usable at once, because the Jobs `iam-migrate`
 # and `iam-bootstrap` follow each other without a pause for a manual grant. runtime-grants.sql then takes back what the
 # runtime login must not have on the audit tables.
 set -eu

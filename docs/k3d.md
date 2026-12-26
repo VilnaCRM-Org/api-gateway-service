@@ -26,8 +26,8 @@ make k3d-down
 
 | Suite | Shows |
 | --- | --- |
-| `install` | The migration Job stops a release that cannot migrate, the bootstrap Job is repeatable, and a new database primary interrupts writes only |
-| `security` | Which flows the network admits, the Kafka rights, the database rights, the log store, the client address, the ServiceAccount tokens and their roles, and the line for the archive |
+| `install` | The migration Job stops a release that cannot migrate, the bootstrap Job is repeatable, and a new database primary interrupts writes only, and `iam-control` starts and takes a change without Kafka |
+| `security` | Which flows the network admits, which account reads which Secret, the Kafka rights, the database rights, the log store, the client address, the ServiceAccount tokens and their roles, and the line for the archive |
 | `verify` | [`deploy/verify/run.sh`](operations.md#verify-a-deployed-release) is green for a healthy release and red for a broken route policy; a stream lives through two heartbeats |
 | `tls` | A renewed certificate reaches new connections without a restart, and a broken one leaves the old in force |
 | `restart` | With two replicas a rolling restart under load loses no accepted request, and neither does the loss of a pod |
@@ -37,8 +37,10 @@ make k3d-down
 
 | In this cluster | On the platform |
 | --- | --- |
-| `tests/k3d/dependencies.yaml`: one pod each for PostgreSQL, Kafka, Valkey and VictoriaLogs, with TLS, logins and rights as the chart expects them | CloudNativePG, Strimzi, Valkey with Sentinels, the log chart |
-| `scripts/ci/k3d.sh install` runs the PreSync Jobs in their wave order and stops when one fails | Argo CD |
+| `tests/k3d/dependencies.yaml`: one pod each for PostgreSQL, Kafka, Valkey, VictoriaLogs and Vector, with TLS, logins and rights as the chart expects them | CloudNativePG, Strimzi, Valkey with Sentinels, the log chart |
+| `scripts/ci/k3d.sh install` applies the waves in their order and stops when a Job fails | Argo CD |
+| `tests/k3d/collector.yaml`: the rules of the log collector for container logs, copied from the draft | The log collector of the platform |
+| `scripts/ci/k3d.sh` writes the Secrets into `api-gateway-secrets` | Sealed Secrets |
 | A pod in the namespace `cloudflared` calls the edge and sets `CF-Connecting-IP` | Cloudflare and its tunnel |
 | The admission rules of the platform do not run; `make chart-render` checks the renders against them | They refuse several objects today |
 

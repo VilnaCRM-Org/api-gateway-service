@@ -5,7 +5,7 @@
 - `iam-gateway`, the data plane (`service gateway`), which the edge reaches;
 - `iam-control`, the control plane (`service serve`), which only the cluster reaches.
 
-Most objects come from the library chart `vilna-service` of bootstrap-infrastructure. The library renders one component per release, so this chart calls its templates twice. The values under `vilna-service` describe `iam-gateway`; `api-gateway.controlValues` in `deploy/chart/templates/_helpers.tpl` replaces the keys in which `iam-control` differs. Local templates then patch what the library has no key for: arguments, variables from Secrets, more ports, Secret and ConfigMap volumes and `minReadySeconds`.
+Most objects come from the library chart `vilna-service` of bootstrap-infrastructure. The library renders one component per release, so this chart calls its templates twice. The values under `vilna-service` describe `iam-gateway`; `api-gateway.controlValues` in `deploy/chart/templates/_helpers.tpl` replaces the keys in which `iam-control` differs. Local templates then patch what the library has no key for: arguments, more ports, ConfigMap volumes and `minReadySeconds`.
 
 | File | Holds |
 | --- | --- |
@@ -36,7 +36,7 @@ The tests under `deploy/chart/tests/` hold the retained invariants of ADR 0028 w
 - a CPU request without a limit, and a memory request equal to the limit;
 - `service drain` before the stop, and a grace period of at least 120 seconds that also covers the drain, the shutdown, 5 seconds of jitter and 30 seconds for the edge;
 - one container in each pod, not root, a read-only file system, no capability, the default seccomp profile, an image by digest;
-- Secrets and ConfigMaps mounted as directories, so that a renewed file reaches a running pod. Restart the pods after a rotation of the Kafka or Valkey authority or of a password: the authorities are read when a client is built, the passwords when the pod starts.
+- ConfigMaps mounted as directories, so that a renewed file reaches a running pod, and no Secret, neither mounted nor as a variable. Restart the pods after a rotation of the Kafka or Valkey authority or of a password: the authorities are read when a client is built, the passwords when the pod starts.
 
 ## Port and TLS
 
@@ -52,32 +52,37 @@ Some objects need a right that the tenancy of the platform does not give to this
 | --- | --- | --- |
 | `platformGrants.monitoring` | ServiceMonitor for both workloads, PrometheusRule | No metrics and no [alerts](alerts.md) |
 | `platformGrants.endpointSlices` | Role and RoleBinding of `iam-gateway` for the EndpointSlices of its own namespace | The gateway cannot find its peers |
-| `migrate.enabled` | The PreSync Job `iam-migrate` | Somebody runs `service migrate` before the sync |
-| `bootstrap.enabled` | The PreSync Job `iam-bootstrap`, after the migration | Somebody runs `service iam-bootstrap` |
+| `migrate.enabled` | The Job `iam-migrate` and its account | Somebody runs `service migrate` before the sync |
+| `bootstrap.enabled` | The Job `iam-bootstrap` and its account | Somebody runs `service iam-bootstrap` |
 
 These rights are never part of the chart, because the admission rules refuse them. The platform has to bind them to the ServiceAccounts:
 
 - `iam-gateway`: `get`, `list` and `watch` on EndpointSlices in the namespace of every upstream;
 - `iam-control`: `get` and `list` on pods in its own namespace, for the Sync-Fence;
 - `iam-control`: `create` on `tokenreviews`, once `serviceAccounts.enabled` is on;
-- both: egress to the Kubernetes API, for pods with the label `vilna.io/egress-api-server`, and to the log store, for pods with the label `vilna.io/egress-logs`. The chart sets both labels.
+- all four accounts: `get` on their own [Secrets](#secrets), by name, in the namespace `api-gateway-secrets`;
+- all pods and Jobs: egress to the Kubernetes API, for the label `vilna.io/egress-api-server`;
+- `iam-control`: egress to the log store, for the label `vilna.io/egress-logs`. The chart sets both labels.
 
 The [cluster tests](k3d.md) run with exactly these rights. Draft 910 of bootstrap-infrastructure brings most of them, the Role on EndpointSlices included; then `platformGrants.endpointSlices` stays off ([platform list](platform-requests.md)).
 
 ## Secrets
 
-The chart names Secrets and never writes one. They must exist in the namespace before the first sync. The platform refuses Secrets there today; see the [open requests](platform-requests.md):
+The edge of the platform can read every Secret of a namespace with a route, so there is none in the namespace of the gateway. The Secrets are in a namespace of their own, `secrets.namespace` (`api-gateway-secrets` on both clusters). Each pod reads its own through the Kubernetes API when it starts and keeps the values in memory ([ADR 0041](adr/0041-secrets-through-the-kubernetes-api.md)). The chart names them and never writes one; the owner seals them:
 
-| Secret | Keys | Used by |
+| Secret | Keys | Read by |
 | --- | --- | --- |
-| `iam-jwt-public-keys` | `jwt-public-keys.pem` | gateway, control, bootstrap |
-| `iam-gateway`, `iam-gateway-bootstrap` | `password` | gateway |
-| `iam-valkey` | `url` | gateway |
-| `iam-control` | `password` | control, bootstrap |
-| `iam-control-probe` | `password` | control |
-| `iam-control-access-log` | `cursor-key` | control, bootstrap |
-| `iam-control-database` | `password` | control, bootstrap |
-| `iam-migrate-database` | `password` | migration |
+| `iam-gateway`, `iam-gateway-bootstrap` | `password` | `iam-gateway` |
+| `iam-valkey` | `url` | `iam-gateway` |
+| `iam-control` | `password` | `iam-control`, `iam-bootstrap` |
+| `iam-control-probe` | `password` | `iam-control` |
+| `iam-control-access-log` | `cursor-key` | `iam-control`, `iam-bootstrap` |
+| `iam-control-database` | `password` | `iam-control`, `iam-bootstrap` |
+| `iam-migrate-database` | `password` | `iam-migrate` |
+
+A pod asks again for half a minute when a value cannot be read, and then stops with the exit status 2. So while the Kubernetes API is down no new pod starts, and the running ones go on. **A new password needs a restart of the pods that read it.**
+
+The public keys of the User service are no secret. Set them as `jwt.publicKeys`, up to three PEM blocks; the schema refuses a private key. Without them the pods wait for the ConfigMap `iam-jwt-public-keys`.
 
 `iam-valkey` holds the whole URL, `<scheme>://<user>:<password>@<host>:<port>`. The platform serves Valkey only over TLS, with the user `api-gateway-service`, and lets this service use database 0 and only keys that begin with `rl:`.
 
@@ -90,13 +95,24 @@ The certificate authorities are public, so they are ConfigMaps with the key `ca.
 
 | ConfigMap | Value | Used by | Comes from |
 | --- | --- | --- | --- |
-| `kafka-ca` | `kafka.caConfigMap` | gateway, control, bootstrap | the platform (draft pull request 902 of bootstrap-infrastructure), once its `authorities.kafka` holds the certificate |
-| `valkey-ca` | `valkey.caConfigMap` | gateway | the platform (the same draft), once its `authorities.valkey` holds the certificate |
+| `kafka-ca` | `kafka.caConfigMap` | gateway, control, bootstrap | the tenancy of the platform, once its `authorities.kafka` holds the certificate |
+| `valkey-ca` | `valkey.caConfigMap` | gateway | the tenancy of the platform, once its `authorities.valkey` holds the certificate |
 | `iam-database-ca` | `database.caConfigMap` | control, both Jobs | nobody yet: the platform publishes no authority of the database cluster |
 
 These volumes are not optional: a pod does not start before its ConfigMaps exist.
 
-The chart builds `DATABASE_URL` from the values and the password, so **a database password may hold only letters, digits, `-`, `_`, `.` and `~`**. Any other character would change the URL.
+`DATABASE_URL` holds the user and no password. The service adds the password itself and encodes it, so it may hold any character.
+
+## Order of a sync
+
+| Wave | Objects |
+| --- | --- |
+| -3 | The accounts of the two Jobs and the ConfigMap with the public keys |
+| -2 | The Job `iam-migrate` |
+| -1 | The Job `iam-bootstrap` |
+| 0 | Everything else |
+
+The Jobs are Sync hooks and no PreSync hooks, because those run before every wave, so before their accounts exist. A Job that fails stops the sync before a workload changes.
 
 ## The first administrator
 
@@ -105,6 +121,8 @@ The bootstrap Job accepts only the administrator that holds the platform role. W
 ## Access log
 
 The store is VictoriaLogs at `victoria-logs.logs.svc:9428`. Each cluster is to have one of its own under this name (the platform [does not install it yet](platform-requests.md)), so test and prod do not share decisions although both run with `APP_ENV=prod`. Give each environment its own `LOKI_TENANT_ID` before two of them ever share one store.
+
+`iam-gateway` only prints its decisions. The log collector of the platform stores them and shortens the client address to its network, and `iam-control` reads them ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)). So the gateway has no way to the store and does not depend on it. `accessLog.queryLogin` names a user and a Secret with the key `password`, for a store behind a proxy with a login. It is empty until that proxy exists.
 
 ## Database
 
@@ -124,7 +142,9 @@ A silent stream ends after 90 seconds (`STREAM_IDLE_TIMEOUT`), before Cloudflare
 
 The gateway sees the address of the edge pod as its peer. `clientAddress.header` names the header with the real address, and `clientAddress.trustedCidrs` the networks from which it is believed.
 
-**Both are empty.** The owner of the edge has not decided how the address is passed on, and no backend may trust `CF-Connecting-IP` before that. Until then every per-address limit counts all clients of one edge pod together. Each gateway pod takes at most 64 connections from one edge pod, so a single client can use up that number on every pod and lock out all others. The host must not be published before the decision. The schema refuses a header without networks and a network that covers every address.
+Test and prod believe `CF-Connecting-IP` from the pods of the cluster, `10.42.0.0/16`. The address of an edge pod changes, so the chart cannot name it. That only the edge reaches port 8080 is the work of the network policy of the platform, and that nobody but the tunnel reaches the edge as well: whoever got to the port could choose an address. [An operator proves it](operations.md#the-address-of-the-client) before the host is published.
+
+Without the header every per-address limit would count all clients of one edge pod together. The schema refuses a header without networks and a network that covers every address.
 
 ## Service accounts
 

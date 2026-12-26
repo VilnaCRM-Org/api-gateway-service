@@ -33,7 +33,7 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
             valkey = container "Valkey" "Rate-limit counters; never on the authorization path." "Valkey" {
                 tags "Database"
             }
-            accessLog = container "Access log store" "Access-decision log: the audit lane that the gateway pushes and the access lane that the log collector of the platform ships. VictoriaLogs in the clusters, Loki in the development stack." "VictoriaLogs, Loki"
+            accessLog = container "Access log store" "Access-decision log. In the clusters VictoriaLogs, which the log collector of the platform fills from the output of the gateway; in the development stack Loki, to which the gateway pushes the audit lane." "VictoriaLogs, Loki"
             kubernetesApi = container "Kubernetes API" "EndpointSlices for upstream discovery and the pod list for Sync-Fence." "Kubernetes" {
                 tags "External"
             }
@@ -151,7 +151,7 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
             control -> kafka "Produces iam.policy.state.v1 and iam.events.v1; consumes user.events.v1" "Kafka, SASL SCRAM over TLS"
             control -> database "Reads and writes iam_* tables" "SQL over TCP"
             gateway -> valkey "Rate-limit counters" "RESP"
-            gateway -> accessLog "Pushes the audit lane; the platform ships stdout" "HTTP"
+            gateway -> accessLog "Decisions: through the log collector in the clusters, pushed in the development stack" "stdout, HTTP"
             control -> accessLog "Queries access decisions" "LogQL or LogsQL over HTTP"
             gateway -> kubernetesApi "Watches EndpointSlices" "HTTPS"
             control -> kubernetesApi "Lists gateway pods" "HTTPS"
