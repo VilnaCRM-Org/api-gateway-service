@@ -129,7 +129,9 @@ async fn a_service_with_active_permissions_is_one_catalogue_entry_after_the_reco
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
-async fn revocations_are_listed_after_the_policy(pool: PgPool) {
+async fn the_global_cut_off_is_listed_before_the_policy_and_the_other_revocations_after_it(
+    pool: PgPool,
+) {
     let mut rng = TestRng::from_env();
     let (roles, subject) = seeded(&pool, &mut rng).await;
     let user = "0190f2a8-7b3c-7d4e-8f10-0000000000b1";
@@ -153,17 +155,15 @@ async fn revocations_are_listed_after_the_policy(pool: PgPool) {
 
     let all = inventory.page(0, 100).await.unwrap();
 
-    let expected: Vec<InventoryEntry> = roles
+    let key = |text: &str| StateKey::parse(text).unwrap();
+    let expected: Vec<InventoryEntry> = [key("revocation/global")]
         .into_iter()
-        .chain([subject])
-        .chain(
-            [
-                "revocation/session/session-1".to_owned(),
-                format!("revocation/user/{user}"),
-                "revocation/global".to_owned(),
-            ]
-            .map(|key| StateKey::parse(&key).unwrap()),
-        )
+        .chain(roles)
+        .chain([
+            subject,
+            key("revocation/session/session-1"),
+            key(&format!("revocation/user/{user}")),
+        ])
         .map(InventoryEntry::State)
         .collect();
     assert_eq!(inventory.count().await.unwrap(), 6);

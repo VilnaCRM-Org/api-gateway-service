@@ -5,9 +5,9 @@ use crate::resync::InventoryEntry;
 
 /// Lists the entities of the policy that the system of record holds.
 ///
-/// The order is stable: the roles, the subjects, the upstreams, the routes, the rate policies, the
+/// The order is stable: the global token cut-off, the roles, the subjects, the upstreams, the routes, the rate policies, the
 /// catalogues of the services, the trusted documents, the active supergraph and the revocations
-/// that have no tombstone yet, each kind in the order of its key. Without the revocations a topic
+/// of sessions and users that have no tombstone yet, each kind in the order of its key. Without the revocations a topic
 /// that was lost would never match the digest of its head again.
 #[async_trait::async_trait]
 pub trait PolicyStateInventory: std::fmt::Debug + Send + Sync {
