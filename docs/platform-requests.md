@@ -48,7 +48,7 @@ With `api-gateway-access` the platform writes the Role on EndpointSlices, so `pl
 | Dashboard | The entry `{name: iam-gateway, namespace: api-gateway[-test]}` in `services`, and the panels of [the gateway dashboard](alerts.md#the-dashboard) | Story 16.16 |
 | Alert delivery | A receiver in Alertmanager. Today an alert reaches nobody | Every alert |
 | Promotion | It asks the host for its commit at `/version.json`. This service has no such address | Promotion to prod |
-| Verification from outside | Cloudflare answers GitHub runners with 403, and the workflow accepts only the hosts in `scripts/_site_probe.py` | The automatic check after a release (Story 16.14) |
+| Verification from outside | Cloudflare answers GitHub runners with 403, and the workflow accepts only the hosts that its site probe lists | The automatic check after a release (Story 16.14) |
 | Port 9091 | In the tenant, for services that ask the decision API | The first such service |
 
 ## Local cluster
