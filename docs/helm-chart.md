@@ -142,7 +142,7 @@ A silent stream ends after 90 seconds (`STREAM_IDLE_TIMEOUT`), before Cloudflare
 
 The gateway sees the address of the edge pod as its peer. `clientAddress.header` names the header with the real address, and `clientAddress.trustedCidrs` the networks from which it is believed.
 
-Test and prod believe `CF-Connecting-IP` from the pods of the cluster, `10.42.0.0/16`. The address of an edge pod changes, so the chart cannot name it. That only the edge reaches port 8080 is the work of the network policy of the platform, and that nobody but the tunnel reaches the edge as well: whoever got to the port could choose an address. [An operator proves it](operations.md#the-address-of-the-client) before the host is published.
+Test and prod believe `CF-Connecting-IP` from the pods of the cluster, `10.42.0.0/16`. The address of an edge pod changes, so the chart cannot name it. The network policies of the platform let the edge and the pods of this namespace reach port 8080, and only the tunnel reach the edge. Whoever gets to the port can choose an address, so a pod of this namespace that was taken over could do that too. [An operator proves it](operations.md#the-address-of-the-client) before the host is published.
 
 Without the header every per-address limit would count all clients of one edge pod together. The schema refuses a header without networks and a network that covers every address.
 

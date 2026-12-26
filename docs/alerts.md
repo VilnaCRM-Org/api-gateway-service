@@ -4,7 +4,7 @@ The alerts that `deploy/chart` defines, and what to do when one fires. Every `ru
 
 `critical` needs somebody now. `warning` can wait for working hours. The label `service` names the workload. The thresholds are under `alerts` in `deploy/chart/values.yaml`; those marked provisional wait for a measurement in the cluster.
 
-Not covered by a rule: a failed Kafka configuration gate, which shows as a pod that is not ready, and a failed [state drill](operations.md#the-state-drill) or [verification](operations.md#after-every-release), which open an issue. Alertmanager has no receiver yet, so an alert reaches nobody ([platform list](platform-requests.md#still-missing-later)).
+Not covered by a rule: a failed Kafka configuration gate, which shows as a gateway pod that is not ready, and on `iam-control` as changes that wait in the outbox and the log line `the Kafka topic configuration breaks a rule`, and a failed [state drill](operations.md#the-state-drill) or [verification](operations.md#after-every-release), which open an issue. A drill that never started raises nothing: look for its issue in the first week of a quarter. Alertmanager has no receiver yet, so an alert reaches nobody ([platform list](platform-requests.md#still-missing-later)).
 
 In the commands, `NS` is `api-gateway` in prod and `api-gateway-test` in test.
 

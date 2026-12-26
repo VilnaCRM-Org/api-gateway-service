@@ -27,11 +27,10 @@ The job `checks` runs before the publish workflow. It waits until every workflow
 
 ## What an owner must do first
 
-1. Settle PC-6, PC-7 and PC-8 of the [protected-change requests](operations.md#protected-change-requests). Until then `repository.yml` and `security.yml` are red on `main`, and the gate rightly publishes nothing from a red commit.
-2. Create the GitHub environment `publish`, which admits only `main`, with the secrets `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`. Never store them for the repository or the organisation.
-3. Set `API_GATEWAY_PUBLISH_ENABLED` to `true`.
-4. After the first publish, make the packages of the image and of the chart public. The clusters read them without a credential.
-5. Require the checks `release / Release shape` and `Service chart` on `main`.
+1. Create the GitHub environment `publish`, which admits only `main`, with the secrets `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`. Never store them for the repository or the organisation.
+2. Set `API_GATEWAY_PUBLISH_ENABLED` to `true`.
+3. After the first publish, make the packages of the image and of the chart public. The clusters read them without a credential.
+4. Require the checks `release / Release shape` and `Service chart` on `main`.
 
 ## After a release
 
@@ -43,6 +42,5 @@ What bootstrap-infrastructure has to provide is one list: [What the platform has
 
 To the maintainers of this repository:
 
-- Two rules of `make validate-invariants` do not fit these workflows ([protected-change requests](operations.md#protected-change-requests), PC-6 and PC-7). Until they are changed, that check is red.
 - The arm64 image is built under emulation with a limit of 60 minutes. That was never timed for this service. If it is too slow, the build needs a native arm64 runner.
-- The chart targets should join `make ci`. That needs a change of protected files and pinned versions of Helm and helm-unittest (PC-2 and PC-4).
+- The chart targets should join `make ci`. That needs a change of protected files and pinned versions of Helm and helm-unittest ([PC-2 and PC-4](operations.md#protected-change-requests)).

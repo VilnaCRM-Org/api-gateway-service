@@ -10,10 +10,10 @@ Merging and switching on is enough. The gateway already fits what these drafts s
 
 | Draft of bootstrap-infrastructure | Gives |
 | --- | --- |
-| 910 | Tenant `api-gateway` apart from the repository name, port 8080 from the edge and 9092 for the metrics, the way to other services and to the log store (class `logs`), the listener `api`, the synthetic load, the recording rules, Jobs and monitoring in the project, `api-gateway-access` with every right at the Kubernetes API and the network way for the label `vilna.io/egress-api-server`, and `api-gateway-secrets` with the namespace of the Secrets and the right of each account to read its own. The chart reads them there ([helm-chart.md](helm-chart.md#secrets)) |
+| 910 | Tenant `api-gateway` apart from the repository name, port 8080 from the edge and 9092 for the metrics, the way to other services and to the log store (class `logs`; the chart sets its label on `iam-control` only), the listener `api`, the synthetic load, the recording rules, Jobs and monitoring in the project, `api-gateway-access` with every right at the Kubernetes API and the network way for the label `vilna.io/egress-api-server`, and `api-gateway-secrets` with the namespace of the Secrets and the right of each account to read its own. The chart reads them there ([helm-chart.md](helm-chart.md#secrets)) |
 | 905 | The database `gateway` |
 | 924 | A comment with the rendered difference of a chart change (Story 16.3), through `service-diff.yml` |
-| 925 | VictoriaLogs at `victoria-logs.logs.svc:9428` and the collector that writes the archive |
+| 925 | VictoriaLogs at `victoria-logs.logs.svc:9428`, the collector that writes the archive, and the alerts `LogCollectorDown`, `LogStoreDown` and `LogLinesDropped`. The gateway no longer notices that a decision is not stored ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)), so these alerts have to be on before it serves real users |
 | 926 | The verification of a deployed release, through `deployed-verify.yml` |
 
 Kafka, and Valkey with TLS and a user for `rl:*`, are on `main` since draft 902 was merged, switched off.
@@ -24,10 +24,8 @@ With `api-gateway-access` the platform writes the Role on EndpointSlices, so `pl
 
 | Subject | Exactly |
 | --- | --- |
-| Way to the log store, out | The class `logs` of draft 910 in the tenant of the gateway. The chart sets its label `vilna.io/egress-logs: "true"` on `iam-control` only |
 | Way to the log store, in | Draft 925 has the rule, off, and lets both workloads in. Only `iam-control` needs it, so `iam-gateway` has to leave its list. In prod the store is to get a proxy with a login that answers `/select/` only, because the store itself has none and holds the lines of every program. The chart has the values for it, `accessLog.queryUrl` and `accessLog.queryLogin` |
 | Collector | Draft 925 with the namespaces of the gateway. `iam-control` finds a decision by the fields `kind`, `namespace` and `container` of the stream and the JSON of the message, so a change of these rules needs a change here. [`tests/k3d/collector.yaml`](k3d.md#what-is-not-real) is the tested copy |
-| Alert on the collector | The gateway no longer notices that a decision is not stored ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)). An alert must say when the collector stands still or drops lines |
 | Order | The store has to run before `iam-control`, which does not become ready without it. The gateway does not need it |
 | Database logins | Two and not one: `iam_owner` for the migration, `iam_runtime` for the service, made by `deploy/database/roles.sh`, and `deploy/database/runtime-grants.sql` after the first migration. Draft 905 has one login that owns the tables, so the service could rewrite its own audit log. Run the second script before the service gets its first request: until then the default rights of the runtime login cover the audit tables too |
 | Database connections | At least 40 for `iam_runtime`: three `iam-control` pods of a rollout hold up to 34, and the Job `iam-bootstrap` comes on top. Draft 905 allows 30 |
@@ -38,6 +36,7 @@ With `api-gateway-access` the platform writes the Role on EndpointSlices, so `pl
 | Secrets | The eight sealed values in `api-gateway-secrets`, by the owner. The chart needs nothing else for them |
 | Restart from Argo CD | A Role `argo-rollouts-restart` with `create` on `pods/eviction` for the controller of the gateway, in its namespace. Without it a restart never starts and the Rollout stays in `Progressing` |
 | Release origin | An entry for `api-gateway-service` in `BASELINES` and `MERGERS`, or no release pull request opens |
+| Routes | The Job `route-register` (S7.7), which applies the routes of a service. It is in no pull request. Until then the gateway serves no service, or an administrator creates the routes by hand. With the Job, `serviceAccounts` of the chart has to be switched on |
 
 ## Still missing, later
 
@@ -52,6 +51,7 @@ With `api-gateway-access` the platform writes the Role on EndpointSlices, so `pl
 | Alert delivery | A receiver in Alertmanager. Today an alert reaches nobody | Every alert |
 | Promotion | It asks the host for its commit at `/version.json`. This service has no such address | Promotion to prod |
 | Verification from outside | Cloudflare answers GitHub runners with 403, and the workflow accepts only the hosts that its site probe lists. The smoke suite asks for two routes that do not exist, so it does not see a broken route or policy; the profile `verify` does, and needs a runner that reaches `iam-control` and the decision port of the test namespace | The automatic check after a release (Story 16.14) |
+| Host for the verification | `verify.vilnacrmtest.com` at the edge and on the route of the gateway, the stub upstream `verify-stub`, and a way to issue the three tokens | The profile `verify` (Story 16.14) |
 | Port 9091 | In the tenant, for services that ask the decision API | The first such service |
 
 ## Local cluster

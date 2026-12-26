@@ -1,6 +1,6 @@
 # 0040. Plain HTTP behind the platform edge
 
-Status: proposed. The owner of the platform edge accepts it together with the port of the edge.
+Status: accepted on 2026-12-26, as the owner decisions in draft 910 of bootstrap-infrastructure record.
 
 Planning decisions: Stories 16.3 and 16.5 of `specs/29-k8s-migration/epics.md`. It amends [ADR 0028](0028-kubernetes-on-eks-nlb-with-tls-in-the-pod.md) and decision 5 of [ADR 0022](0022-security-controls-of-iam-and-the-gateway-edge.md) for the VilnaCRM clusters.
 

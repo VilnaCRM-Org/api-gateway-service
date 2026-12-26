@@ -2,7 +2,7 @@
 
 Status: accepted. Story 2.2 recorded the security audit log, Story 14.2 the access-log part (the two lanes, their guarantees and audit-or-deny) and Story 14.5 the chain verification, the threat model and the retention basis. The tamper-evidence of the chain against a database owner depends on the separate database roles of `docs/operations.md`, an operational prerequisite that is not part of the image.
 
-Amended by [ADR 0038](0038-victorialogs-as-the-access-log-store.md) (proposed): the VilnaCRM clusters read the access decisions from VictoriaLogs instead of Loki, keep them there for days and not months, and archive a short line of each.
+Amended by [ADR 0038](0038-victorialogs-as-the-access-log-store.md) (accepted): on the VilnaCRM clusters the gateway writes the access decisions to its output, a collector brings them to VictoriaLogs, and no request waits for the store. The clusters keep them there for days and not months, and archive a short line of each.
 
 Planning decisions: sections 12.4 and 13 of `specs/8-iam-scaffolding-and-spikes/architecture.md` (security audit log, data model), section 12 (access log) and requirements FR-49, FR-50, FR-52 and NFR-24 of its `prd.md`.
 
@@ -41,7 +41,7 @@ Every gateway decision produces one access record (Story 14.1), which goes to ex
 | Option | Outcome | Reason |
 | --- | --- | --- |
 | Push the audit lane to Loki and refuse audited operations while unacknowledged records are too old | Chosen | The guarantee is stated and bounded, and the request path never waits for Loki |
-| Write the audit lane to stdout and let a collector ship it | Rejected for the audit lane | Nothing tells the gateway that the record arrived, so an audited operation could run without a record |
+| Write the audit lane to stdout and let a collector ship it | Rejected for the audit lane | Nothing tells the gateway that the record arrived, so an audited operation could run without a record. ADR 0038 accepts that for the VilnaCRM clusters |
 | Wait for Loki on the request path | Rejected | A slow Loki would slow every audited request and break the latency budget |
 
 ## Verifying the chain

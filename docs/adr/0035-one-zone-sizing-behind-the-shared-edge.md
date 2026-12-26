@@ -27,7 +27,7 @@ These invariants stay:
 
 - Every request is authenticated, authorised and rate limited in the gateway. The edge adds nothing to a decision and can take nothing away.
 - "No proxy on the hot path" now reads: no proxy decides on the hot path. Cloudflare and the edge carry the request and cost latency, which is measured below.
-- The gateway trusts a client address only from the edge. `GATEWAY_CLIENT_ADDRESS_HEADER` is off until the owner of the edge has decided how the address is passed on; then only a peer inside `GATEWAY_PROXY_TRUSTED_CIDRS` is believed.
+- The gateway trusts a client address only from the edge. It reads `CF-Connecting-IP`, and only from a peer inside `GATEWAY_PROXY_TRUSTED_CIDRS`; the owner decided that on 2026-12-26. [A check](../operations.md#the-address-of-the-client) proves it before the public name is given out.
 - The edge pools connections, so a limit per peer address would count all users as one. A peer inside `GATEWAY_PROXY_TRUSTED_CIDRS` may open 1024 connections instead of 64. In exchange one client address may have 128 requests in flight behind the edge, and one subject 64. These are fixed values of the program, not settings; the measurements below check them.
 - Readiness still depends on policy freshness, liveness still depends on no other system, and the drain still finishes before the pod is stopped.
 
@@ -63,4 +63,4 @@ The steps are in [the runbook](../operations.md#measure-the-capacity-of-a-cluste
 | Keep six pods | rejected | three times the memory of the plan for no more zones |
 | `DoNotSchedule` over three nodes | rejected | with one node down a replacement pod could stay pending |
 | A load balancer of its own, without the edge | rejected | the clusters have one way in, and certificates, tunnel and firewall are managed there |
-| Trust the forwarded address at once | rejected | without the decision of the edge owner any caller could choose its address |
+| Trust `X-Forwarded-For` | rejected | a caller can put its own entries there; Cloudflare always sets `CF-Connecting-IP` itself |

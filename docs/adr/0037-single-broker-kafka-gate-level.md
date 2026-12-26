@@ -25,7 +25,7 @@ The gates compare the state topic with the settings that the design needs, among
 ## Consequences
 
 - Test checks the same access rules as prod, so a wrong ACL is found before prod.
-- With one replica an acknowledged write is lost when the disk of the broker is lost. PostgreSQL stays the source of truth and a resync rebuilds the topic, which the weekly drill rehearses.
+- With one replica an acknowledged write is lost when the disk of the broker is lost. PostgreSQL stays the source of truth and a resync rebuilds the topic, which the quarterly drill rehearses.
 - The epoch check of the freshness contract ([ADR 0024](0024-freshness-contract.md)) has one replica to ask, so test says nothing about a failover. That remains a prod drill.
 
 ## Alternatives considered

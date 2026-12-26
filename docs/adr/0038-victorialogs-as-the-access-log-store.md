@@ -27,23 +27,34 @@ The gateway pushes the audit lane of the access log to Loki, and `iam-control` r
   | the locked archive of the platform | one short line for each record of both lanes | at least 400 days |
   | the security audit log in PostgreSQL (ADR 0019) | every change of the policy and every refused attempt | at least 400 days; the service deletes none |
 
-  A query may span 72 hours in prod and 48 in test (`ACCESS_LOG_QUERY_MAX_RANGE`), because no store holds more.
+  A query may span 72 hours in prod and 48 in test (`ACCESS_LOG_QUERY_MAX_RANGE`), because no store holds more. A range that starts before that window is refused with 422 and points to the archive (`ACCESS_LOG_HOT_RETENTION`), so no answer silently lacks records.
 - `iam-gateway` writes the archive line to standard output, beside the full line. The collector of the platform finds it by the field `audit_event` and keeps the fields of its contract only. The line names the lane, and holds no path, no host and no part of a credential.
 - A value of a query filter reaches the store only as a quoted literal. The adapter builds the query; no caller text is part of its syntax.
 
 ### What changes for audit-or-deny
 
-With Loki the gateway refuses an audited or sensitive request while the store has not confirmed the last records. Nothing confirms a line on standard output, so on the clusters the gateway refuses such a request only when its own queue is full or its writer stands still. It no longer notices when the collector or the store is down. What protects a record instead: the line is on the disk of the node before anybody reads it, and the collector goes on from where it stopped, so an outage delays records and loses none until the kubelet rotates the files away. A record is lost when the node or its disk is lost first, or when a pod is killed with records in its queue. The platform has to raise an alert when its collector stops.
+With Loki the gateway refuses an audited or sensitive request while the store has not confirmed the last records. Nothing confirms a line on standard output, so on the clusters the gateway refuses such a request only when its own queue is full or its writer stands still. It no longer notices when the collector or the store is down, and a write to standard output that fails is only logged. What protects a record instead is that the line is on the disk of the node before anybody reads it:
+
+| Failure | Effect on the records |
+| --- | --- |
+| The collector stands still | They arrive late. The collector goes on from where it stopped, until the kubelet rotates the files away |
+| The store stands still | They wait in a queue of 256 MiB that the collector shares between all programs of the node. When it is full, new lines never reach the store; the short archive line still goes to the archive |
+| The node or its disk is lost, or a pod is killed with records in its queue | They are lost |
+
+The alerts `LogCollectorDown`, `LogStoreDown` and `LogLinesDropped` of the platform tell the first two.
 
 ## Consequences
 
 - One store runs in the clusters, and the development stack keeps Loki.
 - The API answers for the last days only. An older decision is found in the archive by hand ([runbook](../operations.md#the-archive-of-access-decisions)), with fewer fields. That replaces the 90 and 400 days that ADR 0019 gives the two lanes in Loki.
+- The plan had an export job with alerts for lost days and a script that fetches a record. The collector of the platform writes the archive as the lines come, so there is no export that could miss a day, and its alerts take their place. Reading the archive is a runbook and not a script; nobody has tried it yet, because no archive is live.
 - The ordinary lane is archived for as long as the audit lane, although 365 days were planned for it, because the platform keeps one directory for both.
 - A full client address stands in the container log of the node until the kubelet rotates it. The store and the archive keep only its network, so `clientAddress` of a decision is empty on the clusters.
 - The collector delivers at least once. After a restart of it a decision can stand twice in an answer of the API, with the same `decisionId`.
 - A decision shows in the API a few seconds after the request, when the collector has read it.
 - The namespace of the store is `logs`, and its network policy has to admit `iam-control` for reading ([platform list](../platform-requests.md)).
+- **That only the collector writes is not enforced while the store has no login.** Its one port takes queries and writes, so whoever takes over `iam-control` could forge or read lines of every program. A proxy that answers `/select/` only closes that; it is decided for prod and on the [platform list](../platform-requests.md).
+- The login of a query goes over plain HTTP, as every call between pods of the cluster does. Whoever can record the traffic of a node could read it. So the login has to be good for reading this store and nothing else.
 - The variable names keep the word Loki, because renaming them would break every environment for no change in behaviour.
 
 ## Alternatives considered
