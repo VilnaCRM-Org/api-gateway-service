@@ -40,7 +40,13 @@ macro_rules! entries {
     UNION ALL
     SELECT 7, 'trusted-document', hash, '' FROM iam_trusted_documents
     UNION ALL
-    SELECT 8, 'supergraph', 'manifest', '' FROM iam_supergraphs WHERE active"
+    SELECT 8, 'supergraph', 'manifest', '' FROM iam_supergraphs WHERE active
+    UNION ALL
+    SELECT 9, 'revocation/session', session_id, '' FROM iam_revoked_sessions
+    UNION ALL
+    SELECT 10, 'revocation/user', user_id::text, '' FROM iam_user_token_validity
+    UNION ALL
+    SELECT 11, 'revocation', 'global', '' FROM iam_global_token_cutoff"
     };
 }
 
