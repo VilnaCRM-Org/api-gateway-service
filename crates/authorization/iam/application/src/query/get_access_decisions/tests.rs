@@ -19,7 +19,7 @@ use crate::access_decision_fixtures::{
     FakeAccessLogQuery, NamedSeal, decision_id, entry, sealed, test_seal,
 };
 use crate::error::IamError;
-use crate::security_audit_fixtures::{actor, at};
+use crate::security_audit_fixtures::actor;
 
 const DAY: Duration = Duration::from_hours(24);
 
@@ -64,7 +64,7 @@ fn handler_at(
 async fn answer_at(now: u64) -> Result<AccessDecisionPage, IamError> {
     let store = Arc::new(FakeAccessLogQuery::holding(Vec::new()));
     let log = Arc::new(FakeSecurityAuditLog::new());
-    let kept = Option::from(DAY * 2);
+    let kept = Option::from(Duration::from_hours(48));
     handler_at(now, kept, &store, &log).handle(query(1)).await
 }
 

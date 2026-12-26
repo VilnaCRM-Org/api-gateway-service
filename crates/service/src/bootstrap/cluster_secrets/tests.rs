@@ -178,13 +178,15 @@ fn without_a_list_the_api_is_not_asked_and_a_malformed_one_is_refused_first() {
 
 #[test]
 fn all_values_share_the_time() {
-    // The first value uses up the time, so the second is asked for once although it could be retried.
-    let api = api(vec![("200 OK", r#"{"data":{"b":"b25l"}}"#), FORBIDDEN]);
+    const FOUND: (&str, &str) = ("200 OK", r#"{"data":{"b":"b25l"}}"#);
+    // The second try of the first value leaves no time for a second try of the other.
+    let api = api(vec![FORBIDDEN, FOUND, FORBIDDEN, FOUND]);
     let patience = Patience {
-        pause: Duration::from_secs(4),
+        total: Duration::from_secs(2),
+        pause: Duration::from_millis(1_200),
         ..QUICK
     };
-    let mut args = args("DATABASE_PASSWORD=a/b,KAFKA_SASL_PASSWORD=c/d");
+    let mut args = args("DATABASE_PASSWORD=a/b,KAFKA_SASL_PASSWORD=c/b");
 
     let errors = resolve(&mut args, &api, patience).unwrap_err();
 

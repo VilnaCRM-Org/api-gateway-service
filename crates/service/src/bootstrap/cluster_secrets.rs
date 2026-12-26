@@ -72,10 +72,10 @@ fn read_all(
     let reader =
         KubernetesSecretReader::new(api, &found.namespace).map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let deadline = Instant::now() + patience.total;
+        let started = Instant::now();
         let mut values = Vec::with_capacity(found.references.len());
         for reference in &found.references {
-            let encoded = read(&reader, reference, patience, deadline).await;
+            let encoded = read(&reader, reference, patience, started).await;
             let value = encoded.and_then(|text| decoded(&text)).map_err(|error| {
                 format!(
                     "the key {} of the Secret {}/{} cannot be read: {error}",
@@ -97,20 +97,21 @@ fn decoded(encoded: &str) -> Result<String, BoxError> {
         .ok_or_else(|| "the value is no text".into())
 }
 
-/// One value, asked for until `deadline`; the error is that of the last request.
+/// One value, asked for while the patience since `started` lasts; the error is that of the last request.
 async fn read(
     reader: &KubernetesSecretReader,
     reference: &SecretReference,
     patience: Patience,
-    deadline: Instant,
+    started: Instant,
 ) -> Result<String, BoxError> {
     loop {
-        let limit = deadline.min(Instant::now() + patience.timeout);
+        let left = patience.total.saturating_sub(started.elapsed());
         let answer = reader.read(&reference.secret, &reference.key);
-        let answer = tokio::time::timeout_at(limit, answer)
+        let answer = tokio::time::timeout(left.min(patience.timeout), answer)
             .await
             .unwrap_or_else(|_elapsed| Err("the Kubernetes API did not answer in time".into()));
-        if answer.is_ok() || Instant::now() + patience.pause >= deadline {
+        let left = patience.total.saturating_sub(started.elapsed());
+        if answer.is_ok() || left <= patience.pause {
             return answer;
         }
         tokio::time::sleep(patience.pause).await;
