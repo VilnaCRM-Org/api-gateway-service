@@ -17,10 +17,6 @@ use crate::unit_of_work::uuid_v7;
 /// # Panics
 ///
 /// Panics when `name` is not a valid rate policy name.
-#[expect(
-    clippy::expect_used,
-    reason = "a fixture with an invalid name is a defect of the test"
-)]
 pub fn rate_policy(rng: &mut TestRng, name: &str) -> RatePolicy {
     let at = random_time(rng);
     RatePolicy::restore(RatePolicyParts {
@@ -47,10 +43,6 @@ pub fn rate_policy(rng: &mut TestRng, name: &str) -> RatePolicy {
 /// # Panics
 ///
 /// Panics when the numbers are not a valid rate policy.
-#[expect(
-    clippy::expect_used,
-    reason = "a fixture with invalid numbers is a defect of the test"
-)]
 #[must_use]
 pub fn rate_policy_state(
     id: RatePolicyId,

@@ -23,7 +23,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 # The same full version as `rust-toolchain.toml` and the builder image tag (NFR13, G31 rule (c)).
-rust-version = "1.99.1"
+rust-version = "1.100.1"
 license = "CC0-1.0"
 publish = false
 # Service identity: the OpenAPI title is "<description> API" and the contact URL is `repository`.
@@ -87,7 +87,7 @@ mimalloc = { version = "0.1.52", default-features = false }
 moka = { version = "0.12.16", features = ["future", "sync"] }
 rand = "0.10.3"
 # The shared rate counters of the gateway (Story 12.2): Valkey over plain TCP or Sentinel, scripts through EVALSHA.
-redis = { version = "0.32.0", default-features = false, features = [
+redis = { version = "1.8.5", default-features = false, features = [
     "tokio-rustls-comp",
     "script",
     "sentinel",

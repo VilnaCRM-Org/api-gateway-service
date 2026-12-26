@@ -20,10 +20,6 @@ use crate::unit_of_work::{iam_change, rebuilt, uuid_v7};
 /// # Panics
 ///
 /// Never in practice: the generated time lies before the year 2100.
-#[expect(
-    clippy::expect_used,
-    reason = "the generated time lies before the year 2100; a failure is a defect of the fixture"
-)]
 pub fn user_role(
     rng: &mut TestRng,
     role_id: RoleId,
@@ -117,7 +113,7 @@ impl FakeUserRoleRepository {
     /// failing repository.
     #[must_use]
     pub fn stored(&self) -> Vec<UserRoleParts> {
-        self.lock().map(|stored| stored.clone()).unwrap_or_default()
+        self.lock().map_or_default(|stored| stored.clone())
     }
 
     /// The assignments that are not revoked, in the order of their identifiers.

@@ -50,8 +50,7 @@ impl Operation {
             template: request
                 .extensions()
                 .get::<MatchedPath>()
-                .map(|matched| matched.as_str().to_owned())
-                .unwrap_or_default(),
+                .map_or_default(|matched| matched.as_str().to_owned()),
             path: request.uri().path().to_owned(),
             request_id: request
                 .headers()
@@ -129,8 +128,7 @@ async fn named_services(
 /// names none, and the handler refuses it.
 fn body_services(body: &[u8]) -> Vec<String> {
     serde_json::from_slice::<async_graphql::Value>(body)
-        .map(|value| target_services(&value))
-        .unwrap_or_default()
+        .map_or_default(|value| target_services(&value))
 }
 
 #[cfg(test)]

@@ -7,9 +7,9 @@ project:
   default_branch: 'main'
   description: 'VilnaCRM API Gateway'
 rust:
-  toolchain: '1.99.1'
+  toolchain: '1.100.1'
   edition: '2024'
-  msrv: '1.99.1'
+  msrv: '1.100.1'
 template:
   repository: 'VilnaCRM-Org/rust-service-template'
   sync_flavour: app

@@ -55,8 +55,7 @@ async fn send(if_match: Option<&str>) -> (StatusCode, String, String) {
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)
-        .map(|value| value.to_str().unwrap().to_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_str().unwrap().to_owned());
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (
         status,

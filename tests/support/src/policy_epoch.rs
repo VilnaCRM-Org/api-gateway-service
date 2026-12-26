@@ -33,10 +33,6 @@ pub fn policy_epoch(rng: &mut TestRng) -> PolicyEpoch {
     epoch_of(version, digest, log_epoch, relay_epoch, catalog_epoch)
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "the callers pass values that satisfy the invariants; a failure is a defect of the fixture"
-)]
 fn epoch_of(
     version: i64,
     digest: [u8; PolicyDigestValue::LENGTH],

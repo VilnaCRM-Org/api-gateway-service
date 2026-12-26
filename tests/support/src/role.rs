@@ -21,10 +21,6 @@ use crate::unit_of_work::{iam_change, rebuilt, uuid_v7};
 /// # Panics
 ///
 /// Panics when `name` is not a valid role name.
-#[expect(
-    clippy::expect_used,
-    reason = "a fixture with an invalid name is a defect of the test"
-)]
 pub fn role(rng: &mut TestRng, name: &str, kind: RoleKind) -> Role {
     let micros = rng
         .rng()
@@ -197,7 +193,7 @@ impl RoleRepository for FakeRoleRepository {
             .live()?
             .into_iter()
             .find(|role| role.id == id)
-            .map(|role| {
+            .map_or_default(|role| {
                 let mut grants: Vec<RoleGrant> = role
                     .grants
                     .iter()
@@ -209,8 +205,7 @@ impl RoleRepository for FakeRoleRepository {
                 // The port answers in key order, as the database adapter does.
                 grants.sort_by_cached_key(|grant| grant.grant.to_string());
                 grants
-            })
-            .unwrap_or_default())
+            }))
     }
 
     async fn find_catalogue_grants(

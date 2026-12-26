@@ -18,10 +18,6 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// # Panics
 ///
 /// Panics when `text` is not a state key.
-#[expect(
-    clippy::expect_used,
-    reason = "a malformed key in a test double is a defect of the test"
-)]
 fn key_of(text: &str) -> StateKey {
     StateKey::parse(text).expect("a key of a test is a state key")
 }
@@ -29,10 +25,6 @@ fn key_of(text: &str) -> StateKey {
 /// # Panics
 ///
 /// Panics when `number` is negative.
-#[expect(
-    clippy::expect_used,
-    reason = "a negative version in a test double is a defect of the test"
-)]
 fn version_of(number: i64) -> PolicyVersion {
     PolicyVersion::new(number).expect("a version of a test is not negative")
 }
@@ -93,10 +85,6 @@ pub fn by_relay(mut framed: FramedRecord, number: i64) -> FramedRecord {
     framed
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "a negative epoch in a test double is a defect of the test"
-)]
 fn epoch(number: i64) -> RelayEpoch {
     RelayEpoch::new(number).expect("an epoch of a test is not negative")
 }

@@ -129,8 +129,7 @@ impl Working {
     pub(super) fn subjects_of_role(&self, role: RoleId) -> Vec<SubjectRef> {
         self.role_subjects
             .get(&role)
-            .map(|subjects| subjects.iter().cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|subjects| subjects.iter().cloned().collect())
     }
 
     pub(super) fn rate_policy(&self, id: RatePolicyId) -> Option<&RatePolicyState> {

@@ -16,10 +16,6 @@ use iam_domain::{
 /// # Panics
 ///
 /// Panics when `fill` is not a lower-case hexadecimal digit or `client_name` breaks its pattern.
-#[expect(
-    clippy::expect_used,
-    reason = "a fixture with an invalid hash or client name is a defect of the test"
-)]
 #[must_use]
 pub fn trusted_document(fill: char, client_name: &str, document: &str) -> TrustedDocument {
     TrustedDocument::restore(TrustedDocumentParts {

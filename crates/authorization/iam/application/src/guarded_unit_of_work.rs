@@ -195,9 +195,7 @@ impl GuardedUnitOfWork {
                 role_id,
                 version: role.as_ref().map(|role| role.parts().version),
             },
-            grants: role
-                .map(|role| role.parts().grants.iter().cloned().collect())
-                .unwrap_or_default(),
+            grants: role.map_or_default(|role| role.parts().grants.iter().cloned().collect()),
         }))
     }
 

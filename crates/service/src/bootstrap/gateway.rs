@@ -135,20 +135,16 @@ const UPSTREAM_DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
 /// The Services of the upstreams of the policy that is published now, none before the first
 /// snapshot.
 fn policy_upstream_targets(policy: &PolicyAdapters) -> Vec<WatchTarget> {
-    policy
-        .cell
-        .current()
-        .map(|snapshot| {
-            snapshot
-                .upstreams()
-                .into_iter()
-                .map(|upstream| WatchTarget {
-                    namespace: upstream.settings.namespace().to_owned(),
-                    service: upstream.settings.service_name().to_owned(),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    policy.cell.current().map_or_default(|snapshot| {
+        snapshot
+            .upstreams()
+            .into_iter()
+            .map(|upstream| WatchTarget {
+                namespace: upstream.settings.namespace().to_owned(),
+                service: upstream.settings.service_name().to_owned(),
+            })
+            .collect()
+    })
 }
 
 /// The per-replica tasks of the gateway.

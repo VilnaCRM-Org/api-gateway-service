@@ -22,10 +22,6 @@ pub fn upstream(rng: &mut TestRng, name: &str, catalog_service: &str) -> Upstrea
 /// # Panics
 ///
 /// Panics when `name` is not a valid upstream name or `catalog_service` is not a valid service name.
-#[expect(
-    clippy::expect_used,
-    reason = "a fixture with an invalid name is a defect of the test"
-)]
 pub fn upstream_forwarding(
     rng: &mut TestRng,
     name: &str,
