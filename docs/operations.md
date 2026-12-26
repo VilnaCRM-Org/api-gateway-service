@@ -20,6 +20,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [The state drill](#the-state-drill)
 - [Measure the capacity of a cluster](#measure-the-capacity-of-a-cluster)
 - [Database roles](#database-roles)
+- [The archive of access decisions](#the-archive-of-access-decisions)
 - [Rebuildability of a gateway pod](#rebuildability-of-a-gateway-pod)
 - [Results of the benchmark and fault runs](#results-of-the-benchmark-and-fault-runs)
 - [Performance baselines (issue #23)](#performance-baselines-issue-23)
@@ -225,7 +226,7 @@ Only a holder of `iam:route:anonymous` can make a route anonymous or change one 
 
 Only a holder of `iam:upstream:credentials` can create an upstream with `forwardCredentials` true or turn the flag on (403, recorded as a rejected attempt with the reason `forward_credentials_forbidden`); turning it off, or changing a tuning setting (timeouts, limits) of an upstream that already forwards, needs only the route key, while moving the destination (namespace, service name, port, protocol or catalogue service) of an upstream that forwards needs the credentials key too. A role that an earlier run of `iam-bootstrap` seeded does not hold the key: a re-run for the permanent administrator, or a break-glass run, replaces the grants of `iam-platform-admin` with the seeded ones. Every active holder gets the added keys, and each raises the privileged-role alert.
 
-The reference route configuration for User service is `deploy/kubernetes/routes/user-service.json`, in the request format of `PUT /api/route-configurations/{host}` (the body is `{"routes": [...]}`). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
+The reference route configuration for User service is `deploy/routes/user-service.json`, in the request format of `PUT /api/route-configurations/{host}` (the body is `{"routes": [...]}`). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
 
 | Route | Methods |
 | --- | --- |
@@ -569,6 +570,8 @@ Steps:
 3. Tell the callers of audit-required operations that they may retry: the 503 carries `Retry-After: 1`.
 4. After recovery, list the dropped counts and decide whether the ordinary lane loss needs a note in the incident record. The audit lane loses no acknowledged record.
 
+On the clusters the store is VictoriaLogs, `victoria-logs.logs.svc:9428`. Check its pod and its volume in the namespace `logs`, and that the network policies still admit pods with the label `vilna.io/egress-logs` ([the platform list](platform-requests.md)). The decisions of the outage are in [the archive](#the-archive-of-access-decisions), because each one is written to standard output too.
+
 Recovery check: `access_log_audit_pending` returns to 0, `access_log_dropped_total` stops growing, audit-required requests no longer answer 503 `audit_unavailable`, and `GET /api/access-decisions` answers with the records that were written after the recovery.
 
 ### Planned JWT key rotation
@@ -680,7 +683,7 @@ The alerts below are the thresholds of this guide; each threshold is a target th
 
 ## Verify a deployed release
 
-`make ci` proves an image on a stack that is thrown away. The suite in `deploy/verify/` checks the release where it runs ([ADR 0039](adr/0039-verification-of-a-deployed-release.md)). It is meant for the shared verification workflow of the organisation, which does not exist yet, so no release is blocked by it today.
+`make ci` proves an image on a stack that is thrown away. The suite in `deploy/verify/` checks the release where it runs ([ADR 0039](adr/0039-verification-of-a-deployed-release.md)). The [cluster tests](k3d.md) run it against the chart, once green and once with a broken route policy.
 
 `deploy/verify/run.sh <profile>` runs the lanes and writes `reports/summary.json`:
 
@@ -705,7 +708,42 @@ Two scripts keep the suite away from prod. `scripts/verify/guard.sh` runs before
 
 The contract test covers read operations only. With the token of an administrator, a generated `POST /api/global-token-cutoffs` would end every session of the environment.
 
+The profile `nightly` also holds an event stream open for 100 seconds and wants two heartbeats of the stub in it. Cloudflare ends an answer that is silent for 100 seconds.
+
 The test environment must provide the stub upstream `verify-stub` (`scripts/ci/gateway-load-stub.py`, which the image contains), the verify host on the route of the edge and the three tokens.
+
+### After every release
+
+The shared workflow `deployed-verify.yml` of the organisation starts a suite after a release, waits for the result and opens an issue when it fails. It is a draft (926 of bootstrap-infrastructure), so nothing starts by itself yet. To turn it on, when it is on `main` there:
+
+1. Copy `deploy/verify/deployed-verify.workflow.yml` into `.github/workflows/` as `deployed-verify.yml`. The file name matters: the promotion to prod asks for the runs of this file.
+2. Replace `<COMMIT>` in both calls by one full commit of `main` of bootstrap-infrastructure.
+3. Set the repository variable `DEPLOYED_VERIFY_ENABLED` to `true` when a runner can reach the host ([what is missing](platform-requests.md#still-missing-later)).
+
+It runs `make test-deployed-smoke`, and in prod `make test-deployed-smoke-prod-safe`. Both only read: they send the requests of `deploy/verify/probes.json`, which two routes that do not exist answer with the headers of the gateway. No credential is needed.
+
+The profile `verify` writes and needs the management API, which no runner outside the cluster reaches. Until the platform offers a way, an operator runs it in test after a release that changes routing, policy or the edge:
+
+1. Forward the ports: `kubectl -n api-gateway-test port-forward service/iam-control 18083:80`, and the same for `service/iam-gateway-decision 19091:9091`.
+2. Put the three tokens into files that only you can read. A token may live for 15 minutes at most (`MAX_TOKEN_LIFETIME`), and the profile takes less.
+3. Set the variables of the table above, with `VERIFY_BASE_URL=https://verify.vilnacrmtest.com` and `VERIFY_IAM_URL=http://127.0.0.1:18083`, and run `deploy/verify/run.sh verify`.
+4. Record the exit status and `reports/summary.json` in the release. Red means: do not promote.
+
+### The address of the client
+
+Story 16.11. Before `api.vilnacrm.com` gets its public name, prove that the gateway sees the real client and that nobody can choose an address. Otherwise all clients share one limit, or a client escapes its own.
+
+1. Forward the log store: `kubectl -n logs port-forward service/victoria-logs 9428:9428`.
+2. Choose a path that refuses an anonymous request, and run from a machine outside the cluster:
+
+   ```bash
+   VERIFY_BASE_URL=https://api.vilnacrm.com VERIFY_LOGS_URL=http://127.0.0.1:9428 scripts/verify/client-address.sh /api/users
+   ```
+
+3. Exit status 0: the record of a plain request holds your address, and forged `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP` and `Forwarded` headers changed nothing. Write down the date, the release and the output.
+4. Check the certificate: `openssl s_client -connect api.vilnacrm.com:443 -servername api.vilnacrm.com </dev/null | openssl x509 -noout -issuer -subject -enddate`. The story asks for the certificate of the gateway, but Cloudflare ends the TLS of the client ([ADR 0040](adr/0040-plain-http-behind-the-platform-edge.md)), so it has to name this host and an issuer of Cloudflare.
+
+Exit status 1 blocks the public name. Then set `clientAddress.header` back to empty, so that the gateway believes no header, and leave the host unpublished. The way back in is the decision of the edge owner on how the address is passed on, or the PROXY protocol between edge and gateway (`GATEWAY_PROXY_PROTOCOL`), which the gateway still speaks.
 
 ### A rolling restart under load
 
@@ -719,7 +757,7 @@ A run is red when a request that reached the gateway got no answer, when more re
 
 After the restart, compare the connections per pod on the metrics of the edge: a long difference means that the edge keeps its old connections. The gateway ends each one after about 10 minutes.
 
-An operator with access to the restart runs this. It was never run against a cluster yet.
+The [cluster tests](k3d.md) run it with two replicas on one node: no accepted request was lost in 280 seconds. Against a deployed gateway, an operator with access to the restart runs it. That has not been done yet.
 
 ## The state drill
 
@@ -731,7 +769,20 @@ DRILL_IAM_URL=http://127.0.0.1:8081 DRILL_TOKEN_FILE=/run/secrets/token scripts/
 
 With `--scheduled` it rehearses the repair, in `api-gateway-test` only. It starts one resync, waits for it, compares the version in Kafka with the committed one, checks every gateway pod and waits for a fresh audit anchor. It refuses prod: `DRILL_ENVIRONMENT` must be `test` or `local`, and the host must belong to that environment.
 
-The schedule is weekly, Sunday at 03:17 UTC, from the stage `drill` of the verify image. The organisation's plan says quarterly; until an owner decides, the more frequent one is documented. The CronJob belongs to the chart and is not there yet, because the platform must first allow that kind for a service.
+There are two drills:
+
+| Drill | Where | When |
+| --- | --- | --- |
+| Loss of the topic: delete `iam.policy.state.v1`, create it again, rebuild it from PostgreSQL | a k3d cluster that is thrown away (`make k3d-drill`) | the first day of every quarter at 03:17 UTC, by `.github/workflows/kafka-state-drill.yml` |
+| Rebuild with `--scheduled`, without a loss | the test cluster | by hand, after a change of the brokers and once a quarter |
+
+The workflow adds each result to the issue `Kafka state drill: record`. A drill that fails or does not finish also opens the issue `Nightly failed: Kafka state drill`. A revoked session has to stay revoked through the loss.
+
+For the drill in the test cluster, the principal needs the role `policy-drill`, and the Kafka user is `iam-state-drill`, which may only read. The platform refuses a CronJob in the namespace of a service, so nothing starts it there:
+
+1. Forward `iam-control` as above, and put a token of the principal into a file that only you can read.
+2. Run the script from a pod that reaches the brokers, or with a reader of your own in `DRILL_KAFKA_READER`, and set `DRILL_ENVIRONMENT=test`.
+3. Add the report to the issue `Kafka state drill: record`.
 
 The report is one JSON line on standard output:
 
@@ -747,16 +798,34 @@ The report is one JSON line on standard output:
 
 `windowSeconds` is the length of the drill. Copy it and the versions to the availability record of the organisation. A fresh anchor says that anchors are being published, not that one was verified: compare them through `GET /api/security-audit-events/chain-verification`.
 
-The drill that deletes the topic and compares anchors kept outside the database stays a human one. No script here does it.
+The drill never deletes a topic of a deployed cluster. Comparing anchors that are kept outside the database stays a human task.
 
 ## Measure the capacity of a cluster
 
 The sizes in the chart are provisional. [ADR 0035](adr/0035-one-zone-sizing-behind-the-shared-edge.md#measurement-plan) holds the plan: what to measure and which value each figure sets. Nothing has been measured in a cluster yet.
 
-1. Run off peak. Test and prod may share nodes, and a load test takes CPU from both.
-2. Measure memory first. In the compose stack a gateway pod with 1,000,000 users held 1.18 GiB, and the budget of the whole service is 0.50 GB.
-3. Write down the node type, the date, the image digest, the command and the result, in [Results of the benchmark and fault runs](#results-of-the-benchmark-and-fault-runs).
-4. Change the values of the chart in one pull request together with the record, and set the ADR to accepted.
+The measurement needs the live clusters, so it is this runbook and not a test. Do it once in test, and again in prod before the host gets its public name.
+
+1. Run off peak. Test and prod may share nodes, and a load test takes CPU from both. Stop when an alert of another service fires.
+2. Measure memory first. In the compose stack a gateway pod with 1,000,000 users held 1.18 GiB, and the budget of the whole service is 0.50 GB. Load the policy size that VilnaCRM expects, then read the memory of the pods (`kubectl top pod`, or `container_memory_working_set_bytes` when the platform collects it) for an hour, through one bulk change and one restart.
+3. Seed the verify route (`scripts/verify/seed.sh`), then run the `average` profile against it in steps of 25 requests per second, five minutes each, until a gateway pod uses 70 % of a core or the p95 of `gateway_residence_seconds` leaves the budget.
+4. Read the results from the metrics store and not from k6, which also measures the way to the cluster:
+
+   ```promql
+   histogram_quantile(0.95, sum by (le) (rate(gateway_residence_seconds_bucket{namespace="api-gateway-test"}[5m])))
+   ```
+
+5. Run the same scenario to the ClusterIP and through the tunnel. The difference is the cost of the edge.
+6. Leave one event stream idle for five minutes through the tunnel. It has to live, because the service behind it sends a heartbeat.
+7. Write down the node type, the date, the image digest, the command and the result, in [Results of the benchmark and fault runs](#results-of-the-benchmark-and-fault-runs).
+8. Change the chart in one pull request together with the record, and set the ADR to accepted:
+
+   | Figure | Value of the chart |
+   | --- | --- |
+   | CPU at the expected rate, plus 30 % | `vilna-service.resources.requests.cpu` |
+   | Highest memory, plus 20 % | `vilna-service.resources.requests.memory` and `limits.memory`, which stay equal |
+   | p95 at the expected rate, rounded up to the next bucket of the histogram | `alerts.p95BudgetSeconds` |
+   | Sum of all pods in a rollout | `capacity`, together with the quota of the namespace |
 
 ## Database roles
 
@@ -769,15 +838,66 @@ Story 16.9 (NFR-23, NFR-30). The security audit chain ([ADR 0019](adr/0019-secur
 
 The gateway pods hold no database Secret and no database network path ([ADR 0015](adr/0015-iam-is-the-api-gateway-split-planes-one-image-two-run-modes.md)).
 
-Neither the migrations nor the manifests create the roles or grant the rights: they are an operational prerequisite of the production database, set up by the operator before the first migration. The migrations create the tables, so the grants for the runtime role are applied after each migration that adds a table, by the operator, as a step of the same change.
+Neither the migrations nor the chart create the roles or grant the rights: they are an operational prerequisite of the production database. Two scripts hold them. [`roles.sh`](../deploy/database/roles.sh) runs before the first migration and gives the runtime role default privileges on every table that the owner creates later, because the Jobs `iam-migrate` and `iam-bootstrap` follow each other without a pause for a grant by hand. [`runtime-grants.sql`](../deploy/database/runtime-grants.sql) runs after the first migration and takes back what the runtime role must not have. A migration that adds a table which only grows needs a line there, and the operator runs the file again.
 
-1. Create the two roles and make the owner own the database objects: connect as the database administrator, create `iam_owner` and `iam_runtime` with `LOGIN` and a password each from the secret store, and run `service migrate` with the owner's URL in `iam-migrate-database`.
-2. Grant the runtime role `USAGE` on the schema, the rights of the table above on every `iam_*` table, and the rights on any sequence a table uses. Revoke everything else from `PUBLIC`.
+1. As the database administrator run `deploy/database/roles.sh` with a password for each role from the secret store, then let `iam-migrate` run with the owner's credential in `iam-migrate-database`.
+2. As `iam_owner` run `deploy/database/runtime-grants.sql`.
 3. Put the runtime role's URL in `iam-control-database` and restart `iam-control`.
-4. Check the separation: as the runtime role, `UPDATE iam_security_audit_events SET summary = summary` and `ALTER TABLE iam_security_audit_events DISABLE TRIGGER ALL` must both fail with `permission denied` (or with the message of the trigger for the update), and an audited change through the API must still succeed. Record the result in the ticket.
+4. Check the separation: as the runtime role, `UPDATE iam_security_audit_events SET outcome = outcome` and `ALTER TABLE iam_security_audit_events DISABLE TRIGGER ALL` must both fail with `permission denied` (or with the message of the trigger for the update), and an audited change through the API must still succeed. Record the result in the ticket.
 5. Keep the chain anchors outside the database owner's control: an external pipeline stores the `seq` and `hash` of every `iam.security_audit.anchored` event of `iam.events.v1` and passes them to the chain verification (`GET /api/security-audit-events/chain-verification`).
 
-A grant that the service needs and the runtime role lacks shows as an `iam-control` log line with `permission denied for table <name>` and a 500 on the operation that touched it; add the grant, never the owner role. The exact grant list follows from the migrations and is not generated by this repository, so the check of step 4 and a run of the end-to-end flows against a staging database with the two roles are the proof; neither has been run yet, because the staging environment of Story 16.7 does not exist.
+A grant that the service needs and the runtime role lacks shows as an `iam-control` log line with `permission denied for table <name>` and a 500 on the operation that touched it; add the grant, never the owner role. The [cluster tests](k3d.md) install the chart with these two scripts, repeat the check of step 4 and write through the API with the runtime role. No deployed database has been checked yet.
+
+## The archive of access decisions
+
+Story 16.15. The log store keeps decisions for three days in prod and two in test. What is older is in the locked archive of the platform, which keeps a line for at least 400 days ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)). `GET /api/access-decisions` does not read it: for an older time it finds nothing.
+
+The gateway writes one line of JSON for each record of both lanes to standard output. The collector of the platform finds it by `audit_event`, keeps the fields below and writes it to `logs/gateway/<year>/<month>/<day>/` in the bucket, within 15 minutes.
+
+| Field | Holds |
+| --- | --- |
+| `audit_event` | the lane and the kind: `audit.decision`, `access.decision`, `audit.aggregate`, `access.aggregate` |
+| `outcome`, `reason` | `allow`, `deny` or `error`, and the reason code |
+| `operation` | the HTTP method, never a path |
+| `user_id` | the user; a service has none |
+| `trace_id` | the request id without dashes, when it is a UUID |
+| `source_address` | the address of the client; the archive keeps only its network |
+| `decision_id`, `route_id`, `status`, `count` | written by the gateway and dropped by the collector until [the platform](platform-requests.md#still-missing-later) keeps them |
+
+The ordinary lane is sampled (`LOG_ALLOW_SAMPLE_RATE`), so the archive holds every audit record and only a part of the plain allows. A burst above the budget of a class is one `aggregate` line for each second, route, status and reason. A record that the gateway drops, which `access_log_dropped_total` counts, is in neither place. The security audit log in PostgreSQL, which holds every change of a policy, does not depend on this archive.
+
+Find a decision that is no longer in the store:
+
+1. Note the day in UTC, the user or the request id (`x-request-id` of the answer).
+2. With a read-only token of the bucket copy that day, and the next one when it was near midnight:
+
+   ```bash
+   rclone copy archive:log-archive/logs/gateway/2026/12/01 logs/gateway/2026/12/01
+   ```
+
+3. Search it. A request id is written here without its dashes:
+
+   ```bash
+   find logs/gateway -name '*.gz' -exec zcat {} + | jq -c 'select(.trace_id == "0190f2a87b3c4d4e8f101234567890ab")'
+   ```
+
+   ```bash
+   find logs/gateway -name '*.gz' -exec zcat {} + | jq -c 'select(.user_id == "<uuid>" and .outcome == "deny")'
+   ```
+
+4. Delete the copy. It holds the ids of people.
+
+Check the archive once after it is turned on, and after every change of the collector. Take a day that is over and still in the store, and compare the two numbers:
+
+```bash
+find logs/gateway/2026/12/25 -name '*.gz' -exec zcat {} + | wc -l
+```
+
+```bash
+curl http://127.0.0.1:9428/select/logsql/query --data-urlencode 'query=_time:2026-12-25Z kind:gateway | stats count()'
+```
+
+The bucket may hold a few lines more, because an interrupted upload is repeated. Fewer lines are a loss: look at the alerts of the collector.
 
 ## Rebuildability of a gateway pod
 
@@ -1023,7 +1143,7 @@ The gateway runs from the same image as `service gateway` ([ADR 0015](adr/0015-i
 
 A route flagged `graphql` (Story 10.8) accepts `POST` with `Content-Type: application/json` only: any other method is answered 405 with `Allow: POST`, any other content type 415, and a body above the limit of the route (64 KiB by default, 6 MiB on the seeded IAM GraphQL route) 413. The envelope may hold only `query`, `operationName`, `variables` and `extensions`; a repeated member, an empty `query`, `extensions.persistedQuery` (except on a federated route, see below), `documentId`, `queryId` or `id` is answered 400 `/problems/malformed_graphql_request`, and a JSON array is a batch of at most 10 operations. On a route flagged `federated` (Story 7.5 of issue #27) an envelope may name a trusted document with `{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"<sha256>"}}}` in place of `query`: the gateway resolves the hash from its snapshot, authorizes the registered document and forwards a body whose `query` is that document, without the extension; an unknown hash is answered 400 `/problems/persisted_query_not_found`, a `query` that differs from the registered document 400 `/problems/malformed_graphql_request`, and an inline document on a route flagged `trustedDocumentsOnly` 403 `/problems/trusted_document_required`, each before anything is forwarded. The gateway authorizes every coordinate that the documents select (introspection needs `gql:{service}:__introspection`), all or nothing, and forwards the original bytes, or the rewritten body once a persisted query was resolved. On a federated route that body goes to the router sidecar, unless the request holds one operation that one subgraph answers alone and the snapshot binds that subgraph to a gateway upstream: then, while `GATEWAY_FEDERATION_BYPASS` is `true` (the default), it goes to that upstream at the bound path with the router's header propagation, and `iam_gateway_federated_requests_total{path}` tells the two paths apart (Story 8.6 of issue #27). A GraphQL route forwards no query string to the upstream at all, whatever it holds (`query=` with a leading space, `query[]=`, `QUERY=` and every other spelling that an upstream framework may normalise into an operation parameter): operations travel in the body only, and a REST route keeps forwarding its query string unchanged. A subject may cause `GRAPHQL_PARSE_MISSES_PER_SECOND` cache misses and have `GRAPHQL_PARSE_BYTES_PER_SECOND` bytes parsed per second, otherwise it is answered 429; documents above 8 KB are parsed on the blocking pool (`max_blocking_threads` 16). The hit ratio of the document cache is the metric event `graphql_document_cache_hit_ratio`.
 
-Every decision of the gateway, on the public listener and on the decision listener, produces one access record (Story 14.1, FR-50) with the fields `decision_id`, `occurred_at`, `method`, `host`, `route_id`, `route_template`, `status`, `upstream` (for a federated operation that bypassed the router, the subgraph's bound upstream that answered it), `subgraph` (that subgraph, only on such a record), `latency_us`, `bytes_in`, `bytes_out`, `request_id`, `subject_id`, `subject_kind`, `decision`, `reason`, `permission_key` or `denied`, `project_id`, `policy_version` and `credential_digest_prefix` (the first 8 hexadecimal characters of the SHA-256 digest of the credential); a record never holds a token, a cookie, a GraphQL document or a concrete path. A record goes to exactly one lane: the audit lane takes every denial, every decision on an always-audit or sensitive key and every wildcard allow, and the ordinary lane takes the rest, where allows are sampled at `LOG_ALLOW_SAMPLE_RATE`. The request path sends the record to a bounded channel of `LOG_CHANNEL_CAPACITY` records with a send that never waits, and a dedicated writer thread writes the ordinary lane as JSON lines to stdout; a full channel drops the record and counts it in the metric event `access_log_dropped_total` by lane and class, and no decision changes. The audit lane is pushed to Loki instead of stdout (Story 14.2, FR-50, NFR-24): `LokiPushAccessLogSink` pushes batches to `LOKI_PUSH_URL` (`/loki/api/v1/push`, `X-Scope-OrgID` from `LOKI_TENANT_ID`) every `ACCESS_LOG_AUDIT_FLUSH_INTERVAL` or at 1 MiB, with the labels `app`, `env`, `lane`, `decision` and `upstream` and the structured metadata `subject_id`, `decision_id`, `request_id`, `route_id`, `status`, `reason`, `policy_version` and `subject_kind`, and the writer counts only the batches that Loki acknowledged (a 2xx answer). Audit-or-deny: while the oldest unacknowledged audit record has waited longer than `ACCESS_LOG_AUDIT_MAX_PENDING`, or the audit lane is full, a request on an always-audit or sensitive key is answered 503 `audit_unavailable` with `Retry-After: 1`, requests on other keys are still served, and their audit-lane records are dropped and counted in `access_log_dropped_total`; the metric event `access_log_audit_pending` carries the number of audit records that wait for Loki, so an alert on it that stays above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` warns before audited requests are refused ([ADR 0019](adr/0019-security-audit-log-and-access-decision-log.md)). Beyond the budget of its class in `LOG_CLASS_BUDGETS`, the writer emits one aggregate record per second, route, status and reason with the number of records it stands for. Every decision is counted in the metric event `gateway_decisions_total` by reason.
+Every decision of the gateway, on the public listener and on the decision listener, produces one access record (Story 14.1, FR-50) with the fields `decision_id`, `occurred_at`, `method`, `host`, `route_id`, `route_template`, `status`, `upstream` (for a federated operation that bypassed the router, the subgraph's bound upstream that answered it), `subgraph` (that subgraph, only on such a record), `latency_us`, `bytes_in`, `bytes_out`, `request_id`, `subject_id`, `subject_kind`, `decision`, `reason`, `permission_key` or `denied`, `project_id`, `policy_version` and `credential_digest_prefix` (the first 8 hexadecimal characters of the SHA-256 digest of the credential); a record never holds a token, a cookie, a GraphQL document or a concrete path. A record goes to exactly one lane: the audit lane takes every denial, every decision on an always-audit or sensitive key and every wildcard allow, and the ordinary lane takes the rest, where allows are sampled at `LOG_ALLOW_SAMPLE_RATE`. The request path sends the record to a bounded channel of `LOG_CHANNEL_CAPACITY` records with a send that never waits, and a dedicated writer thread writes the ordinary lane as JSON lines to stdout; a full channel drops the record and counts it in the metric event `access_log_dropped_total` by lane and class, and no decision changes. For both lanes a second, short line goes to stdout for [the archive](#the-archive-of-access-decisions) (Story 16.15). The full record of the audit lane is pushed to Loki and not written to stdout (Story 14.2, FR-50, NFR-24): `LokiPushAccessLogSink` pushes batches to `LOKI_PUSH_URL` (`/loki/api/v1/push`, `X-Scope-OrgID` from `LOKI_TENANT_ID`) every `ACCESS_LOG_AUDIT_FLUSH_INTERVAL` or at 1 MiB, with the labels `app`, `env`, `lane`, `decision` and `upstream` and the structured metadata `subject_id`, `decision_id`, `request_id`, `route_id`, `status`, `reason`, `policy_version` and `subject_kind`, and the writer counts only the batches that Loki acknowledged (a 2xx answer). Audit-or-deny: while the oldest unacknowledged audit record has waited longer than `ACCESS_LOG_AUDIT_MAX_PENDING`, or the audit lane is full, a request on an always-audit or sensitive key is answered 503 `audit_unavailable` with `Retry-After: 1`, requests on other keys are still served, and their audit-lane records are dropped and counted in `access_log_dropped_total`; the metric event `access_log_audit_pending` carries the number of audit records that wait for Loki, so an alert on it that stays above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` warns before audited requests are refused ([ADR 0019](adr/0019-security-audit-log-and-access-decision-log.md)). Beyond the budget of its class in `LOG_CLASS_BUDGETS`, the writer emits one aggregate record per second, route, status and reason with the number of records it stands for. Every decision is counted in the metric event `gateway_decisions_total` by reason.
 
 ## Docs hosts and the merged OpenAPI document
 
@@ -1559,6 +1679,8 @@ Changes that need a protected file, each with its decision. A request is applied
 | PC-3: leave the chart templates, which are no valid YAML before they are rendered, out of the formatters | `.prettierignore`, `.yamllint.yml` | 2026-12-23 (Kubernetes story 16.3) | open; needed only if a gate reads a template | this section |
 | PC-4: run `check-additive-migrations`, `test-delivery-scripts` and `test-chart` as gates | `make/gates.mk`, `scripts/check-invariants.sh` | 2026-12-23 (Kubernetes stories 16.3, 16.8 and 16.14) | open; until then `chart-testing.yml` runs the first and the last on every pull request without being required, and `test-delivery-scripts` runs by hand | [make-targets-service.md](make-targets-service.md) |
 | PC-5: remove the checks of the EKS manifests together with `deploy/kubernetes/` and `deploy/platform/`, once the chart serves prod | `tests/CLI/bats/deploy-manifests.bats`, `tests/CLI/bats/deploy-platform.bats` | 2026-12-23 (Kubernetes story 16.3) | open; must not happen before prod runs from the chart | [ADR 0035](adr/0035-one-zone-sizing-behind-the-shared-edge.md) |
+| PC-7: let a job named `alert` hold `issues: write` in a workflow that no pull request starts | `scripts/check-invariants.sh`, `tests/CLI/bats/` | 2026-12-26 (Kubernetes story 16.18) | open; until then `validate-invariants` reports `kafka-state-drill.yml` | issue #60 |
+| PC-8: accept the unfixed finding CVE-2026-146838 of the production image until 2027-02-21 | `.trivyignore` | 2026-12-26 | open; until then the image scan is red | [Accepted findings](#accepted-findings-trivyignore-and-gitleaksignore) |
 
 ## Accepted findings: `.trivyignore` and `.gitleaksignore`
 

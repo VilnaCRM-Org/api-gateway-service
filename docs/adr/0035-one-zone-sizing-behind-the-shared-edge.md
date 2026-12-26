@@ -20,7 +20,7 @@ ADR 0028 and ADR 0031 describe EKS: three zones, six to nine gateway pods, a net
 | Termination grace | 90 s | at least 120 s |
 | In front of the gateway | an NLB, Proxy Protocol v2 | Cloudflare tunnel, then the shared edge; Proxy Protocol stays off |
 | TLS | ends in the pod | ends at Cloudflare; the pod serves plain HTTP on 8080 ([ADR 0040](0040-plain-http-behind-the-platform-edge.md)) |
-| Idle streams | `STREAM_IDLE_TIMEOUT` alone | heartbeats more often than the 100 s after which Cloudflare ends an idle response |
+| Idle streams | `STREAM_IDLE_TIMEOUT` alone, 5 min by default | a service sends a heartbeat at least every 45 s; `STREAM_IDLE_TIMEOUT` is 90 s, so the gateway ends a silent stream itself, before Cloudflare does after 100 s |
 | Kafka gates | `enforce` everywhere | `enforce` in prod, `single-broker` in test ([ADR 0037](0037-single-broker-kafka-gate-level.md)) |
 
 These invariants stay:
@@ -45,13 +45,14 @@ Run off peak in the namespace `api-gateway-test`, and again in prod before any u
 | Heartbeat | one idle SSE and one idle WebSocket stream for five minutes through the tunnel | the heartbeat interval, below 100 s |
 | Loss of a node | stop one of the three nodes under load | the recovery time in the runbook and the decision on autoscaling (Story 16.17) |
 
-The compose figures in `docs/operations.md` are no substitute: the release gateway held 1.18 GiB with 1,000,000 users there, more than twice the budget of the whole service. The memory row is therefore measured first, with the policy size that VilnaCRM expects.
+The steps are in [the runbook](../operations.md#measure-the-capacity-of-a-cluster). The compose figures in `docs/operations.md` are no substitute: the release gateway held 1.18 GiB with 1,000,000 users there, more than twice the budget of the whole service. The memory row is therefore measured first, with the policy size that VilnaCRM expects.
 
 ## Consequences
 
 - A prod gateway pod carries half of the traffic, so a rollout and a node loss are felt more than with six pods. The canary and the disruption budget limit both.
 - A zone failure is an outage. That is the accepted price of one location.
 - Traffic from a node, or from a pod with `hostNetwork`, comes from an address inside the pod network, and the network policy does not filter it. If that network is trusted, such a source can forge a client address. It needs root on the node, which also gives it the secrets of the pods there, so the risk is accepted and not handled in code.
+- There is no HorizontalPodAutoscaler in prod. A third pod of 160 MiB fits a quiet namespace and not a rollout: that needs 1280 MiB, and the namespace has 1024. The switch and its budget test are in the chart, so a larger quota and `vilna-service.autoscaling.enabled` are enough.
 - If the measured memory exceeds the budget, an owner decides between a larger budget and a smaller documented policy size. No value is lowered to fit.
 - The manifests under `deploy/kubernetes/` and `deploy/platform/` keep describing EKS until they are deleted; the chart under `deploy/chart/` is what runs.
 

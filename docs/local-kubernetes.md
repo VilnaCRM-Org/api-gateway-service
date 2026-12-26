@@ -1,43 +1,33 @@
 # The gateway in a local cluster
 
-`deploy/Tiltfile` runs the gateway in a k3d cluster on a laptop, from the same chart as test and prod. It is for work on the chart, the edge and the platform. For work on the service itself, the compose stack of [getting-started.md](getting-started.md) is faster.
+For work on the service itself, the compose stack of [getting-started.md](getting-started.md) is faster. A cluster is for work on the chart, the edge, the rights and the drain. There are two:
 
-**Not run yet.** The fragment has never run in a cluster. It needs the local cluster of the organisation and a file `values-local.yaml` beside the chart values, and neither exists yet. The chart also refuses to render for it: its schema admits only the two hosts of the clusters and wants the image digest of a release. Both need a local variant first.
+| Cluster | From | For |
+| --- | --- | --- |
+| Disposable | this repository, `make k3d-up` ([k3d.md](k3d.md)) | the tests of the chart; what CI runs |
+| Of the organisation | the target `stack-tilt` of bootstrap-infrastructure | the gateway together with the other services, rebuilt on every change |
 
-## Start it
+## The cluster of the organisation
 
-You need Docker, k3d, Helm and Tilt, and access to the library chart on `ghcr.io`. Create the cluster from the repository of the organisation, then run:
+It is prepared in draft pull request 917 of bootstrap-infrastructure and lists this service as switched off. What it needs before it can start the gateway is in [the platform list](platform-requests.md#local-cluster). Its Tiltfile builds the image, installs `deploy/chart` and includes `deploy/Tiltfile`, which only opens the ports that the edge does not publish:
+
+| Port on the laptop | Listener |
+| --- | --- |
+| 9092 | probes and metrics of `iam-gateway` |
+| 8081 | management API of `iam-control` |
+
+`deploy/Tiltfile` stops when the current context is not a k3d cluster, so it never opens a port of test or prod. It also works alone against the disposable cluster:
 
 ```bash
-tilt up -f deploy/Tiltfile
+KUBECONFIG=target/k3d/kubeconfig tilt up -f deploy/Tiltfile
 ```
 
 ```bash
 curl --fail http://127.0.0.1:9092/ping
 ```
 
-The Tiltfile stops when the current context is not a k3d cluster, so it cannot deploy to test or prod by mistake. It resolves the library chart in a copy below `target/`, because `deploy/chart` must not hold it.
+## The local values
 
-| Port on the laptop | Listener |
-| --- | --- |
-| 8080 | public listener of `iam-gateway` |
-| 9091 | decision API |
-| 9092 | probes and metrics |
-| 8081 | management API of `iam-control` |
+`deploy/chart/values-local.yaml` lies on top of `values-test.yaml`. It turns on what the platform does not allow in test yet (both PreSync Jobs and the right on EndpointSlices), and turns off what a laptop does not have (the analysis of a canary and the synthetic load, which read the metrics store). The names of Kafka, PostgreSQL, Valkey and the log store are those of test, so the cluster has to serve them under those names.
 
-## What `values-local.yaml` must set
-
-| Value | Local setting | Why |
-| --- | --- | --- |
-| Replicas of both workloads | 1 | one node |
-| `kafka.configGates` | `single-broker` | one broker |
-| Host of the route | a name that resolves to the loopback address | no DNS zone |
-| `clientAddress` | empty, or the header of the local stand-in for the tunnel with the pod network as `trustedCidrs` | shows the setting without trusting the header anywhere else |
-| `serviceAccounts.enabled` | `true` when route registration is tried out | the local cluster can grant the review right |
-| Resources | small requests and no CPU limit | a laptop |
-
-The Kafka, PostgreSQL, Valkey and log store of the local cluster belong to the organisation. The chart only names them.
-
-## Check a change of the chart
-
-The chart tests need no cluster: `make test-chart` ([helm-chart.md](helm-chart.md#run-the-checks)).
+A change of the chart alone needs no cluster: `make test-chart` ([helm-chart.md](helm-chart.md#run-the-checks)).

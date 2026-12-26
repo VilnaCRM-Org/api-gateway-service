@@ -60,11 +60,13 @@ These rights are never part of the chart, because the admission rules refuse the
 - `iam-gateway`: `get`, `list` and `watch` on EndpointSlices in the namespace of every upstream;
 - `iam-control`: `get` and `list` on pods in its own namespace, for the Sync-Fence;
 - `iam-control`: `create` on `tokenreviews`, once `serviceAccounts.enabled` is on;
-- both: egress to the Kubernetes API.
+- both: egress to the Kubernetes API, for pods with the label `vilna.io/egress-api-server`, and to the log store, for pods with the label `vilna.io/egress-logs`. The chart sets both labels.
+
+The [cluster tests](k3d.md) run with exactly these rights. Draft 910 of bootstrap-infrastructure brings most of them, the Role on EndpointSlices included; then `platformGrants.endpointSlices` stays off ([platform list](platform-requests.md)).
 
 ## Secrets
 
-The chart names Secrets and never writes one. They must exist in the namespace before the first sync. The platform refuses Secrets there today; see the [open requests](service-release.md#open-requests):
+The chart names Secrets and never writes one. They must exist in the namespace before the first sync. The platform refuses Secrets there today; see the [open requests](platform-requests.md):
 
 | Secret | Keys | Used by |
 | --- | --- | --- |
@@ -102,19 +104,23 @@ The bootstrap Job accepts only the administrator that holds the platform role. W
 
 ## Access log
 
-Each cluster is to have a log store of its own under the same Service name (the platform [does not install it yet](service-release.md#open-requests)), so test and prod do not share decisions although both run with `APP_ENV=prod`. Give each environment its own `LOKI_TENANT_ID` before two of them ever share one store.
+The store is VictoriaLogs at `victoria-logs.logs.svc:9428`. Each cluster is to have one of its own under this name (the platform [does not install it yet](platform-requests.md)), so test and prod do not share decisions although both run with `APP_ENV=prod`. Give each environment its own `LOKI_TENANT_ID` before two of them ever share one store.
 
 ## Database
 
-`database.host` accepts only `pg-rw.databases.svc`. Test and prod are two clusters, and the namespace of the databases has the same name on both. The outbox relay holds a session for its lease, which a replica or a pooler cannot give it. For the same reason `iam-control` cannot get a second container. The migration uses the login that owns the tables, everything else the runtime login ([database roles](operations.md#database-roles)). The platform plans only one login so far; see the [open requests](service-release.md#open-requests).
+`database.host` accepts only `pg-rw.databases.svc`. Test and prod are two clusters, and the namespace of the databases has the same name on both. The outbox relay holds a session for its lease, which a replica or a pooler cannot give it. For the same reason `iam-control` cannot get a second container. The migration uses the login that owns the tables, everything else the runtime login ([database roles](operations.md#database-roles)). The platform plans only one login so far; see the [open requests](platform-requests.md).
 
 ## Kafka
 
-`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The platform will read them from a different place and in a different form; see the [open requests](service-release.md#open-requests). The settings equal those of `deploy/platform/strimzi/`, except for test, which has one broker.
+`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The platform will read them from a different place and in a different form; see the [open requests](platform-requests.md). The settings equal those of `deploy/platform/strimzi/`, except for test, which has one broker.
 
 The schema ties the gate level to the replication. `enforce` needs three replicas with two in sync, and prod accepts nothing else. `single-broker` needs one of each and is for test. `relaxed` is refused.
 
+The user `iam-state-drill` may only read. The [state drill](operations.md#the-state-drill) uses it, and no pod of the chart does.
+
 ## Client address
+
+A silent stream ends after 90 seconds (`STREAM_IDLE_TIMEOUT`), before Cloudflare ends it after 100. A service that streams through the gateway sends a heartbeat at least every 45 seconds.
 
 The gateway sees the address of the edge pod as its peer. `clientAddress.header` names the header with the real address, and `clientAddress.trustedCidrs` the networks from which it is believed.
 
@@ -145,7 +151,7 @@ The sizes are provisional. They follow the memory measurements in [operations.md
 
 These sizes hold for a small policy. A gateway pod then needs about 37 MiB, up to 64 MiB for analysed GraphQL documents and about 400 bytes for each remembered token, so `tokenMemoCapacity` is lower than the default of the service. A policy with 1,000,000 users needs up to 1.62 GiB in each gateway pod ([gateway pod sizing](operations.md#gateway-pod-sizing)).
 
-There is no HorizontalPodAutoscaler. `vilna-service.autoscaling.enabled` adds one for `iam-gateway`, but in prod the memory leaves no room for a third pod. To scale by hand, raise `capacity.memoryRequestsMi` together with the quota of the namespace, then `vilna-service.replicas`, in one pull request.
+There is no HorizontalPodAutoscaler ([ADR 0035](adr/0035-one-zone-sizing-behind-the-shared-edge.md#consequences)). `vilna-service.autoscaling.enabled` adds one for `iam-gateway`, but in prod the memory leaves no room for a third pod. To scale by hand, raise `capacity.memoryRequestsMi` together with the quota of the namespace, then `vilna-service.replicas`, in one pull request.
 
 ## Run the checks
 

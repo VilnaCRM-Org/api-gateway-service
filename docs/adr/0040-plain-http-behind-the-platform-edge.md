@@ -12,7 +12,7 @@ A TLS key in the pod has a cost of its own there: the edge can read every Secret
 
 ## Decision
 
-- `GATEWAY_PLAIN_HTTP=true` lets the public and the east-west listener serve plain HTTP in every environment. The default stays `false`, and without it a missing certificate pair stops the gateway in `prod` as before. The setting is refused together with a certificate or key file, so a pair is never ignored in silence.
+- `GATEWAY_PLAIN_HTTP=true` lets the public listener serve plain HTTP in every environment. The default stays `false`, and without it a missing certificate pair stops the gateway in `prod` as before. The setting is refused together with a certificate or key file, so a pair is never ignored in silence.
 - The chart sets it, listens on 8080 and mounts no certificate. The network policy of the platform decides who reaches the port.
 - Everything else that ADR 0028 and [ADR 0022](0022-security-controls-of-iam-and-the-gateway-edge.md) require of a request stays. An HTTP/1.1 request of the edge names no scheme, so the cross-site rule compares its origin with `https://` and the host, which is what the browser sent. An HTTP/2 request names `http`, so the rule would refuse unsafe requests and WebSocket upgrades that ride on the cookie, except from an origin of the CORS policy. The edge must therefore keep speaking HTTP/1.1 to the pod.
 
