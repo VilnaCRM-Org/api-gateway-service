@@ -354,13 +354,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: {timeout}
     steps:
-      - run: make start-deps DEPS=kafka
-      - name: Changed
-        if: ${{{{ env.MUTATION == 'changed' }}}}
-        run: {changed}
-      - name: All
-        if: ${{{{ env.MUTATION == 'all' }}}}
-        run: make mutation-tests MUTANTS_SHARD=\"$SHARD\" 2>&1 | tee log
+        - run: make start-deps DEPS=kafka
+        - name: Changed
+          if: ${{{{ env.MUTATION == 'changed' }}}}
+          run: {changed}
+        - name: All
+          if: ${{{{ env.MUTATION == 'all' }}}}
+          run: make mutation-tests MUTANTS_SHARD=\"$SHARD\" 2>&1 | tee log
 "
         )
     };
