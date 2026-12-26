@@ -6,13 +6,14 @@ use std::process::ExitCode;
 
 use crate::cli::{CheckConfigArgs, Mode};
 use crate::command::{self, REJECTED};
-use crate::config::{Config, ConfigErrors, GatewayConfig};
+use crate::config::{Config, ConfigErrors, GatewayConfig, stand_in_for_secrets};
 
 /// Prints `configuration OK` and returns 0, or prints one line `<VARIABLE>: <reason>` per problem
 /// on standard error and returns 2. A failed write is reported as `error: <message>` with status 1.
 ///
 /// `--mode control` (the default) validates the configuration of `serve`; `--mode gateway` the
-/// configuration of `gateway`, which has no database settings.
+/// configuration of `gateway`, which has no database settings. A setting that `KUBERNETES_SECRETS`
+/// names is not read, so its value is not checked.
 pub fn run(args: CheckConfigArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     match report(args, stdout, stderr) {
         Ok(status) => status,
@@ -20,10 +21,16 @@ pub fn run(args: CheckConfigArgs, stdout: &mut dyn Write, stderr: &mut dyn Write
     }
 }
 
-fn validate(args: CheckConfigArgs) -> Result<(), ConfigErrors> {
+fn validate(mut args: CheckConfigArgs) -> Result<(), ConfigErrors> {
     match args.mode {
-        Mode::Control => Config::from_args(args.gateway.service).map(|_config| ()),
-        Mode::Gateway => GatewayConfig::from_args(&args.gateway).map(|_config| ()),
+        Mode::Control => {
+            stand_in_for_secrets(&mut args.gateway.service)?;
+            Config::from_args(args.gateway.service).map(|_config| ())
+        }
+        Mode::Gateway => {
+            stand_in_for_secrets(&mut args.gateway)?;
+            GatewayConfig::from_args(&args.gateway).map(|_config| ())
+        }
     }
 }
 

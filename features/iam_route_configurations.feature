@@ -206,9 +206,9 @@ Feature: IAM route configurations
     And a credential-forwarding upstream exists with name "user" of the catalogue service "user-service"
     When GET request is sent to "/api/route-configurations/app.example.test"
     Given the If-Match header is the ETag of the last response
-    When the reference route configuration "deploy/kubernetes/routes/user-service.json" is put in a dry run to "/api/route-configurations/app.example.test" for the upstream "user"
+    When the reference route configuration "deploy/routes/user-service.json" is put in a dry run to "/api/route-configurations/app.example.test" for the upstream "user"
     Then the response status code should be 200
     And the JSON boolean at "/dryRun" should be true
-    And the dry run should list exactly the routes of the reference route configuration "deploy/kubernetes/routes/user-service.json" as added
-    And every route of the reference route configuration "deploy/kubernetes/routes/user-service.json" should be anonymous
+    And the dry run should list exactly the routes of the reference route configuration "deploy/routes/user-service.json" as added
+    And every route of the reference route configuration "deploy/routes/user-service.json" should be anonymous
     And the routes of the host "app.example.test" should number 0

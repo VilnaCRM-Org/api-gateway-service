@@ -7,7 +7,7 @@ use rstest::rstest;
 
 use super::{problems, some, valid, variables};
 use crate::config::{
-    AccessLogStore, AppEnv, Config, DEFAULT_LOKI_QUERY_URL, DEFAULT_MAX_RANGE, DEFAULT_TIMEOUT,
+    AppEnv, Config, DEFAULT_LOKI_QUERY_URL, DEFAULT_MAX_RANGE, DEFAULT_TIMEOUT, DecisionSource,
 };
 
 #[test]
@@ -16,6 +16,7 @@ fn the_values_that_are_set_are_taken_as_given() {
     args.access_log_query.loki_query_url = some("http://loki:3100");
     args.access_log_query.loki_tenant_id = some("tenant-7");
     args.access_log_query.max_range = some("2h");
+    args.access_log_query.hot_retention = some("400days");
     args.access_log_query.timeout = some("750ms");
 
     let settings = Config::from_args(args).unwrap().access_log_query;
@@ -23,6 +24,7 @@ fn the_values_that_are_set_are_taken_as_given() {
     assert_eq!(settings.query_url.to_string(), "http://loki:3100/");
     assert_eq!(settings.tenant_id, "tenant-7");
     assert_eq!(settings.max_range, Duration::from_hours(2));
+    assert_eq!(settings.hot_retention, Some(Duration::from_hours(9_600)));
     assert_eq!(settings.timeout, Duration::from_millis(750));
 }
 
@@ -32,6 +34,7 @@ fn the_defaults_are_a_day_and_five_seconds_with_the_tenant_iam() {
 
     assert_eq!(settings.max_range, DEFAULT_MAX_RANGE);
     assert_eq!(settings.max_range, Duration::from_hours(24));
+    assert_eq!(settings.hot_retention, None);
     assert_eq!(settings.timeout, DEFAULT_TIMEOUT);
     assert_eq!(settings.timeout, Duration::from_secs(5));
     assert_eq!(settings.tenant_id, "iam");
@@ -89,6 +92,36 @@ fn a_range_out_of_bounds_names_its_variable(#[case] raw: &str) {
     args.access_log_query.max_range = some(raw);
 
     assert_eq!(variables(args), ["ACCESS_LOG_QUERY_MAX_RANGE"]);
+}
+
+#[rstest]
+#[case::zero("0s")]
+#[case::above_400_days("9601h")]
+#[case::not_a_duration("soon")]
+fn a_retention_out_of_bounds_names_its_variable(#[case] raw: &str) {
+    let mut args = valid();
+    args.access_log_query.hot_retention = some(raw);
+
+    assert_eq!(variables(args), ["ACCESS_LOG_HOT_RETENTION"]);
+}
+
+#[test]
+fn a_store_that_keeps_less_than_the_longest_range_is_a_problem() {
+    let kept = |raw| {
+        let mut args = valid();
+        args.access_log_query.max_range = some("72h");
+        args.access_log_query.hot_retention = some(raw);
+        args
+    };
+
+    assert!(Config::from_args(kept("72h")).is_ok());
+    assert_eq!(
+        problems(kept("71h")),
+        [(
+            "ACCESS_LOG_HOT_RETENTION",
+            "must be at least ACCESS_LOG_QUERY_MAX_RANGE".to_owned()
+        )]
+    );
 }
 
 #[rstest]
@@ -155,24 +188,25 @@ fn a_cursor_key_of_the_wrong_length_names_its_variable(#[case] raw: &str) {
 }
 
 #[rstest]
-#[case::by_default(None, None, AccessLogStore::Loki, "iam")]
-#[case::loki(Some("loki"), Some("tenant-7"), AccessLogStore::Loki, "tenant-7")]
-#[case::victoria_logs(Some("victorialogs"), None, AccessLogStore::VictoriaLogs, "0")]
-#[case::an_account(Some("victorialogs"), Some("7"), AccessLogStore::VictoriaLogs, "7")]
-#[case::a_project(Some("victorialogs"), Some("7:3"), AccessLogStore::VictoriaLogs, "7:3")]
+#[case::by_default(None, None, DecisionSource::Loki, "iam")]
+#[case::loki(Some("loki"), Some("tenant-7"), DecisionSource::Loki, "tenant-7")]
+#[case::victoria_logs(Some("victorialogs"), None, gateway_lines(), "0")]
+#[case::an_account(Some("victorialogs"), Some("7"), gateway_lines(), "7")]
+#[case::a_project(Some("victorialogs"), Some("7:3"), gateway_lines(), "7:3")]
 fn the_store_decides_which_tenants_it_takes(
     #[case] store: Option<&str>,
     #[case] tenant: Option<&str>,
-    #[case] expected: AccessLogStore,
+    #[case] expected: DecisionSource,
     #[case] expected_tenant: &str,
 ) {
     let mut args = valid();
+    args.iam_namespace = some("api-gateway");
     args.access_log_query.store = store.map(str::to_owned);
     args.access_log_query.loki_tenant_id = tenant.map(str::to_owned);
 
     let settings = Config::from_args(args).unwrap().access_log_query;
 
-    assert_eq!(settings.store, expected);
+    assert_eq!(settings.source, expected);
     assert_eq!(settings.tenant_id, expected_tenant);
 }
 
@@ -190,6 +224,84 @@ fn victoria_logs_takes_no_tenant_that_is_not_a_number(#[case] tenant: &str) {
     args.access_log_query.loki_tenant_id = some(tenant);
 
     assert_eq!(variables(args), ["LOKI_TENANT_ID"]);
+}
+
+fn gateway_lines() -> DecisionSource {
+    DecisionSource::VictoriaLogs {
+        namespace: "api-gateway".to_owned(),
+    }
+}
+
+#[test]
+fn victoria_logs_needs_the_namespace_whose_lines_it_reads() {
+    let mut args = valid();
+    args.access_log_query.store = some("victorialogs");
+
+    assert_eq!(
+        problems(args),
+        [(
+            "IAM_NAMESPACE",
+            "is required when ACCESS_LOG_STORE is victorialogs".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_login_becomes_a_header_that_no_debug_form_shows() {
+    let mut args = valid();
+    args.access_log_query.query_username = some("iam-control");
+    args.access_log_query.query_password = some("a:b");
+
+    let settings = Config::from_args(args).unwrap().access_log_query;
+
+    let header = settings.authorization.clone().unwrap();
+    assert_eq!(header, "Basic aWFtLWNvbnRyb2w6YTpi");
+    assert!(!format!("{settings:?}").contains("aWFt"));
+}
+
+#[test]
+fn no_login_is_sent_when_none_is_set() {
+    let settings = Config::from_args(valid()).unwrap().access_log_query;
+
+    assert_eq!(settings.authorization, None);
+}
+
+#[rstest]
+#[case::no_password(Some("reader"), None, "ACCESS_LOG_QUERY_PASSWORD", "is required with")]
+#[case::no_name(
+    None,
+    Some("secret-word"),
+    "ACCESS_LOG_QUERY_USERNAME",
+    "is required with"
+)]
+#[case::an_empty_name(
+    Some(""),
+    Some("secret-word"),
+    "ACCESS_LOG_QUERY_USERNAME",
+    "must not be"
+)]
+#[case::a_colon(
+    Some("a:b"),
+    Some("secret-word"),
+    "ACCESS_LOG_QUERY_USERNAME",
+    "must not be"
+)]
+fn half_a_login_or_an_unusable_name_is_a_problem(
+    #[case] name: Option<&str>,
+    #[case] password: Option<&str>,
+    #[case] variable: &str,
+    #[case] reason: &str,
+) {
+    let mut args = valid();
+    args.access_log_query.query_username = name.map(str::to_owned);
+    args.access_log_query.query_password = password.map(str::to_owned);
+
+    let problems = problems(args);
+
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, variable);
+    assert!(problems[0].1.starts_with(reason));
+    assert!(!problems[0].1.contains("secret-word"));
 }
 
 #[test]

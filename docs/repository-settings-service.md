@@ -26,7 +26,7 @@ The `image-scan` job runs on drafts too. It scans the production image, then bui
 
 | Job | Check name | Gate | Required |
 | --- | --- | --- | --- |
-| `chart` | Service chart | none (`scripts/ci/test-chart.sh`, the script of `make test-chart`) | no |
+| `chart` | Service chart | none (`scripts/ci/test-chart.sh`, the script of `make test-chart`, and the Bats files of `make test-delivery-scripts`) | no |
 | `migrations` | Additive migrations | none (`scripts/ci/check-additive-migrations.sh`, the script of `make check-additive-migrations`) | no |
 
 ## `service-ci.yml` (Service CI)
@@ -34,3 +34,16 @@ The `image-scan` job runs on drafts too. It scans the production image, then bui
 | Job | Check name | Gate | Required |
 | --- | --- | --- | --- |
 | `release` | release / Release shape | none (the workflow of bootstrap-infrastructure that judges a change of the release record) | no |
+
+## `cluster-tests.yml` (Cluster tests)
+
+| Job | Check name | Gate | Required |
+| --- | --- | --- | --- |
+| `cluster` | Chart in a k3d cluster | none (`scripts/ci/k3d-test.sh`, the script of `make k3d-test`; [k3d.md](k3d.md)) | no |
+
+## Workflows that no pull request starts
+
+| Workflow | Job | Runs |
+| --- | --- | --- |
+| `publish.yml` | `checks`, `release` | on a push to `main`, when `API_GATEWAY_PUBLISH_ENABLED` is `true` ([service-release.md](service-release.md)) |
+| `kafka-state-drill.yml` | `drill`, `alert` | on the first day of each quarter ([operations.md](operations.md#the-state-drill)) |

@@ -1,0 +1,11 @@
+# The tenant entry of the gateway, in the form of platform/tenancy/tenants/ of bootstrap-infrastructure.
+tenant:
+  name: api-gateway
+  team: platform
+  ingress: { from: edge, ports: [8080] }
+  scrapePorts: []
+  egress: [databases, kafka, valkey]
+  kafka: false
+  gateway: true
+  size: small
+  deploy: { test: true, prod: false }

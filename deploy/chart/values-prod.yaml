@@ -13,11 +13,13 @@ database:
   host: pg-rw.databases.svc
 
 accessLog:
-  store: victorialogs
-  pushUrl: http://vlsingle-logs.observability.svc:9428/insert/loki/api/v1/push
-  queryUrl: http://vlsingle-logs.observability.svc:9428
+  queryUrl: http://victoria-logs.logs.svc:9428
   # The store keeps three days in prod.
   queryMaxRange: 72h
+
+# Cloudflare sets the header, and the tunnel is the only way to the edge. The addresses are those of all pods; the
+# network policies of the platform let only the edge and the pods of this namespace reach port 8080.
+clientAddress: { header: CF-Connecting-IP, trustedCidrs: [10.42.0.0/16] }
 
 tokenMemoCapacity: 50000
 

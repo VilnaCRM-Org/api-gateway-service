@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::header::InvalidHeaderValue;
+use axum::http::header::{AUTHORIZATION, InvalidHeaderValue};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri};
 use http_body_util::{BodyExt as _, Empty, Limited};
 use hyper::body::Bytes;
@@ -21,7 +21,7 @@ use iam_infrastructure::{
 };
 
 use super::gateway::access_log::LOKI_APP_LABEL;
-use crate::config::{AccessLogQuerySettings, AccessLogStore, AppEnv, env_label};
+use crate::config::{AccessLogQuerySettings, AppEnv, DecisionSource, env_label};
 
 /// The header that names the tenant of a query of Loki.
 const TENANT_HEADER: HeaderName = HeaderName::from_static("x-scope-orgid");
@@ -40,7 +40,7 @@ const MAX_ANSWER: usize = 32 * 1_024 * 1_024;
 /// Gets URLs from one Loki or `VictoriaLogs` for one tenant.
 pub struct HyperLokiQueryTransport {
     client: Client<HttpConnector, Empty<Bytes>>,
-    tenant: HeaderMap,
+    headers: HeaderMap,
     timeout: Duration,
 }
 
@@ -89,9 +89,17 @@ impl HyperLokiQueryTransport {
         connector.set_nodelay(true);
         Self {
             client: Client::builder(TokioExecutor::new()).build(connector),
-            tenant: HeaderMap::from_iter(tenant),
+            headers: HeaderMap::from_iter(tenant),
             timeout,
         }
+    }
+
+    /// The transport with `authorization` on every call, when there is one.
+    #[must_use]
+    pub fn with_login(mut self, authorization: Option<HeaderValue>) -> Self {
+        self.headers
+            .extend(authorization.map(|value| (AUTHORIZATION, value)));
+        self
     }
 
     /// One GET of `url` and the read of its answer, without the time bound.
@@ -102,7 +110,7 @@ impl HyperLokiQueryTransport {
         let mut request = Request::new(Empty::<Bytes>::new());
         *request.method_mut() = Method::GET;
         *request.uri_mut() = uri;
-        *request.headers_mut() = self.tenant.clone();
+        *request.headers_mut() = self.headers.clone();
         let response = self
             .client
             .request(request)
@@ -130,8 +138,11 @@ impl LokiQueryTransport for HyperLokiQueryTransport {
     }
 }
 
-/// The adapter that reads access decisions from the store of `settings`, for the entries that the
-/// gateways of `app_env` labelled.
+/// The name of the container of the gateway in the chart; the log collector labels its lines with it.
+const GATEWAY_CONTAINER: &str = "iam-gateway";
+
+/// The adapter that reads access decisions from the store of `settings`: from Loki the entries that
+/// the gateways of `app_env` labelled, from `VictoriaLogs` the lines of the gateway.
 ///
 /// Nothing here touches the network; the first connection is made by the first query.
 ///
@@ -143,28 +154,27 @@ pub fn access_log_query(
     app_env: AppEnv,
 ) -> Result<Arc<dyn AccessLogQuery>, InvalidHeaderValue> {
     let tenant = settings.tenant_id.as_str();
-    let transport = match settings.store {
-        AccessLogStore::Loki => HyperLokiQueryTransport::new(tenant, settings.timeout)?,
-        AccessLogStore::VictoriaLogs => {
-            HyperLokiQueryTransport::for_account(tenant, settings.timeout)?
-        }
-    };
-    let transport: Arc<dyn LokiQueryTransport> = Arc::new(transport);
     let base = settings.query_url.to_string();
-    let env = env_label(app_env);
-    Ok(match settings.store {
-        AccessLogStore::Loki => Arc::new(LokiAccessLogQuery::new(
-            transport,
-            &base,
-            LOKI_APP_LABEL,
-            env,
-        )),
-        AccessLogStore::VictoriaLogs => Arc::new(VictoriaLogsAccessLogQuery::new(
-            transport,
-            &base,
-            LOKI_APP_LABEL,
-            env,
-        )),
+    let login = settings.authorization.clone();
+    Ok(match &settings.source {
+        DecisionSource::Loki => {
+            let transport = HyperLokiQueryTransport::new(tenant, settings.timeout)?;
+            Arc::new(LokiAccessLogQuery::new(
+                Arc::new(transport.with_login(login)),
+                &base,
+                LOKI_APP_LABEL,
+                env_label(app_env),
+            ))
+        }
+        DecisionSource::VictoriaLogs { namespace } => {
+            let transport = HyperLokiQueryTransport::for_account(tenant, settings.timeout)?;
+            Arc::new(VictoriaLogsAccessLogQuery::new(
+                Arc::new(transport.with_login(login)),
+                &base,
+                namespace,
+                GATEWAY_CONTAINER,
+            ))
+        }
     })
 }
 

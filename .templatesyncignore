@@ -75,6 +75,7 @@ tests/support/
 tests/e2e/
 .github/workflows/template-sync-pat.yml
 .github/workflows/tests.yml
+.github/workflows/nightly-alert.yml
 .github/workflows/scheduled.yml
 .github/workflows/security.yml
 scripts/ci/mutation-plan.sh

@@ -16,7 +16,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  nightly-alert:
+  # The name `alert` is the one that rule (a) of check-invariants.sh lets write issues.
+  alert:
     name: Open or close the failure issue
     if: ${{ github.event.workflow_run.event == 'schedule' }}
     runs-on: ubuntu-24.04

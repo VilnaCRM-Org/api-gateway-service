@@ -869,7 +869,7 @@ impl IamQuery {
             .map_err(iam_problem_to_graphql_error)
     }
 
-    /// Retrieves one page of the access decisions of the gateway from the log store, newest first, and records the search in the audit log. The filter needs a time range (`from` and `until`, at most `ACCESS_LOG_QUERY_MAX_RANGE` long) and keeps the decisions that match every other field given. A query that exceeds `ACCESS_LOG_QUERY_TIMEOUT` fails with `QUERY_TIMEOUT` and no partial page; a log store that cannot be reached fails with `SERVICE_UNAVAILABLE`. Needs `iam:audit:read`.
+    /// Retrieves one page of the access decisions of the gateway from the log store, newest first, and records the search in the audit log. The filter needs a time range (`from` and `until`, at most `ACCESS_LOG_QUERY_MAX_RANGE` long, not from before the time that `ACCESS_LOG_HOT_RETENTION` leaves in the log store) and keeps the decisions that match every other field given. A query that exceeds `ACCESS_LOG_QUERY_TIMEOUT` fails with `QUERY_TIMEOUT` and no partial page; a log store that cannot be reached fails with `SERVICE_UNAVAILABLE`. Needs `iam:audit:read`.
     #[graphql(complexity = "access_page_complexity(first, child_complexity)")]
     async fn access_decisions(
         &self,

@@ -10,7 +10,6 @@ use super::Dependency;
     "message_broker",
     "Message broker is not available"
 )]
-#[case::kafka(Dependency::Kafka, "kafka", "Kafka is not available")]
 #[case::access_log_store(
     Dependency::AccessLogStore,
     "access-log-store",

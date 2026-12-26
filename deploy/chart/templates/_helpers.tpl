@@ -32,7 +32,7 @@ lifecycle: { preStop: { seconds: 10 } }
 drainSeconds: 10
 terminationGracePeriodSeconds: 60
 egress:
-  classes: [databases, kafka, observability]
+  classes: [databases, kafka]
   external: false
 autoscaling:
   enabled: false

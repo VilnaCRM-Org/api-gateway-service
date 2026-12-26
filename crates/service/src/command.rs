@@ -7,8 +7,11 @@ use std::convert::Infallible;
 use std::io::Write;
 use std::process::ExitCode;
 
+use iam_infrastructure::KubernetesSettings;
+
+use crate::bootstrap::cluster_secrets::{STARTING_POD, resolve};
 use crate::cli::{Command, GatewayArgs, ServeArgs};
-use crate::config::{Config, GatewayConfig};
+use crate::config::{Config, ConfigErrors, GatewayConfig, SecretSettings};
 use crate::graphql::schema;
 use crate::openapi;
 
@@ -32,8 +35,8 @@ pub fn run(command: Command, stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
     match command {
         Command::CheckConfig(args) => check_config::run(args, stdout, stderr),
         Command::Serve(args) => start_service(args),
-        Command::Gateway(args) => start_gateway(&args),
-        Command::Migrate(args) => migrate::run(&args, stdout, stderr),
+        Command::Gateway(args) => start_gateway(args),
+        Command::Migrate(args) => migrate::run(args, stdout, stderr),
         Command::OpenapiExport(args) => export::run(openapi::yaml, &args, stdout, stderr),
         Command::GraphqlExport(args) => {
             export::run(|| Ok::<_, Infallible>(schema::sdl()), &args, stdout, stderr)
@@ -71,17 +74,23 @@ pub(crate) fn failure(error: &dyn std::error::Error, stderr: &mut dyn Write) -> 
     ExitCode::from(FAILURE)
 }
 
+/// `args` with the settings that they take from Secrets of the cluster.
+fn with_secrets<A: SecretSettings>(mut args: A) -> Result<A, ConfigErrors> {
+    resolve(&mut args, &KubernetesSettings::in_cluster(), STARTING_POD)?;
+    Ok(args)
+}
+
 /// Starts the service, or reports the invalid configuration as JSON log entries.
 fn start_service(args: ServeArgs) -> ExitCode {
-    match Config::from_args(args) {
+    match with_secrets(args).and_then(Config::from_args) {
         Ok(config) => serve::run(&config),
         Err(errors) => serve::reject(&errors),
     }
 }
 
 /// Starts the gateway, or reports the invalid configuration as JSON log entries.
-fn start_gateway(args: &GatewayArgs) -> ExitCode {
-    match GatewayConfig::from_args(args) {
+fn start_gateway(args: GatewayArgs) -> ExitCode {
+    match with_secrets(args).and_then(|args| GatewayConfig::from_args(&args)) {
         Ok(config) => gateway::run(&config),
         Err(errors) => serve::reject(&errors),
     }

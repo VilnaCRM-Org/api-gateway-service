@@ -52,6 +52,7 @@ arc-swap = "1.9.5"
 async-graphql = { version = "7.2.1", default-features = false, features = ["uuid"] }
 async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["macros", "http2"] }
+base64 = "0.22.1"
 # The br encoding of the merged OpenAPI document, built once per document off the request path (Story 2.8 of #27).
 brotli = "9.1.3"
 bytes = "1.12.1"
@@ -85,6 +86,7 @@ matchit = "0.8.4"
 # The global allocator of the service binary (Story 2.2 of #23, FR-12).
 mimalloc = { version = "0.1.52", default-features = false }
 moka = { version = "0.12.16", features = ["future", "sync"] }
+percent-encoding = "2.3.2"
 rand = "0.10.3"
 # The shared rate counters of the gateway (Story 12.2): Valkey over plain TCP or Sentinel, scripts through EVALSHA.
 redis = { version = "0.32.0", default-features = false, features = [

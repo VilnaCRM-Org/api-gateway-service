@@ -322,7 +322,7 @@ fn an_invalid_variable_is_one_json_entry_per_problem_and_exit_status_2() {
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
-async fn an_unreachable_kafka_does_not_stop_ping_and_health_names_it(pool: PgPool) {
+async fn an_unreachable_kafka_leaves_the_api_alive_and_ready(pool: PgPool) {
     let scratch = Scratch::new();
     let started = Instant::now();
     let server = live_server(
@@ -341,11 +341,8 @@ async fn an_unreachable_kafka_does_not_stop_ping_and_health_names_it(pool: PgPoo
 
     assert_eq!(ping.status, 200);
     assert!(ping_after < Duration::from_secs(5), "{ping_after:?}");
-    assert_eq!(health.status, 500);
+    assert_eq!(health.status, 204, "{}", health.body);
     assert!(probe_took < Duration::from_secs(4), "{probe_took:?}");
-    assert!(!health.body.contains("Database"), "{}", health.body);
-    assert!(health.body.contains("Kafka"), "{}", health.body);
-    assert!(!health.body.contains("Cache"), "{}", health.body);
     assert_eq!(finished.code, Some(0));
 }
 

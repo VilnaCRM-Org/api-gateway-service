@@ -97,6 +97,13 @@ Feature: IAM access decision log
     Then the response status code should be 200
     And the GraphQL error code should be "VALIDATION_FAILED"
 
+  Scenario: A range from before the log store keeps decisions points to the archive
+    Given a caller authenticated as the bootstrapped administrator
+    When the access decisions are searched over REST from "2026-01-01T00:00:00Z" until "2026-01-01T01:00:00Z"
+    Then the response status code should be 422
+    And the JSON pointer "/violations/0/propertyPath" should equal "from"
+    And the JSON pointer "/violations/0/code" should equal "range_archived"
+
   Scenario: A caller without iam:audit:read is refused over REST and GraphQL
     Given a caller authenticated with a valid service token that holds no IAM key
     When GET request is sent to "/api/access-decisions?from=2026-11-25T08:00:00Z&until=2026-11-25T09:00:00Z"

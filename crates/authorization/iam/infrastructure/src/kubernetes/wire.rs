@@ -7,7 +7,7 @@ use iam_domain::{
     EndpointConditions, EndpointListing, EndpointParts, EndpointSlice, SliceChange,
     UpstreamEndpoint, WatchBatch, Zone,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// The HTTP status the API answers when the resource version is too old.
 pub(super) const GONE: i64 = 410;
@@ -18,13 +18,22 @@ pub(super) const MANAGED_BY_LABEL: &str = "endpointslice.kubernetes.io/managed-b
 /// The only controller whose slices are trusted: the one of the cluster, not a tenant's.
 pub(super) const MANAGED_BY_VALUE: &str = "endpointslice-controller.k8s.io";
 
+/// A `null` is the default value: the API server writes a list without entries as `null`.
+pub(super) fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Metadata {
     #[serde(default)]
     name: String,
     #[serde(default, rename = "resourceVersion")]
     resource_version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     labels: HashMap<String, String>,
 }
 
@@ -43,9 +52,9 @@ struct TargetRef {
 
 #[derive(Debug, Deserialize)]
 struct WireEndpoint {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     addresses: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     conditions: Conditions,
     #[serde(default)]
     zone: Option<String>,
@@ -65,9 +74,9 @@ struct WireSlice {
     metadata: Metadata,
     #[serde(default, rename = "addressType")]
     address_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     endpoints: Vec<WireEndpoint>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     ports: Vec<WirePort>,
 }
 
@@ -75,7 +84,7 @@ struct WireSlice {
 struct WireList {
     #[serde(default)]
     metadata: Metadata,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     items: Vec<WireSlice>,
 }
 

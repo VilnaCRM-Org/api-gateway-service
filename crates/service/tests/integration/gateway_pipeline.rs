@@ -48,8 +48,8 @@ mod faults;
 mod federated;
 mod graphql;
 mod headers;
-mod mesh;
 mod proxy;
+mod service_principal;
 mod smuggling;
 pub(crate) mod tracing;
 

@@ -79,7 +79,7 @@ activate() {
   call POST "/api/$1/${id}/permissions" '{}' --header "Idempotency-Key: ${run}-$1-activation"
 }
 activate openapi-specs "$(jq -nc '{service: "verify", document: ({openapi: "3.1.0", info: {title: "Verify stub",
-  version: "1"}, paths: (["/v1/items", "/v1/limited", "/stream/sse"] | map({key: ., value: {get: {responses:
+  version: "1"}, paths: (["/v1/items", "/v1/limited", "/stream/sse", "/stream/heartbeat"] | map({key: ., value: {get: {responses:
   {"200": {description: "ok"}}}}}) | from_entries)} | tojson)}')"
 activate graphql-specs '{"service":"verify","sdl":"type Query { items: [String!]! }"}'
 
@@ -98,7 +98,8 @@ status="$(send POST /api/user-roles "$(jq -nc --arg role "$role_id" '{subject: {
 jq -n --arg host "$VERIFY_HOST" --arg upstream "$upstream_id" --arg policy "$policy_id" '
   def route(method; path; extra): {methods: [method], pathPattern: path, service: "verify", upstreamId: $upstream} + extra;
   {host: $host, routes: [route("GET"; "/v1/items"; {}), route("POST"; "/graphql"; {graphql: true}),
-    route("GET"; "/v1/limited"; {ratePolicyIds: [$policy]}), route("GET"; "/stream/sse"; {streaming: true})]}' >"$workdir/routes.json"
+    route("GET"; "/v1/limited"; {ratePolicyIds: [$policy]}), route("GET"; "/stream/sse"; {streaming: true}),
+    route("GET"; "/stream/heartbeat"; {streaming: true})]}' >"$workdir/routes.json"
 "$here/guard.sh" "$workdir/routes.json" || exit 2
 call GET "/api/route-configurations/${VERIFY_HOST}" ""
 etag="$(sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' "$workdir/headers" | tr -d '\r\n')"

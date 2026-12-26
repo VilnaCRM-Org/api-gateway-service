@@ -23,7 +23,7 @@ The workflows of the organisation are called by a full commit SHA with the versi
 
 Publishing is off until the repository variable `API_GATEWAY_PUBLISH_ENABLED` is `true`. Until then the job is skipped.
 
-`main` is only as good as the checks that a pull request must pass, because the publish workflow does not run `make ci` again. That deviates from Story 16.2: the publish workflow of the organisation has no step for it, so those checks must be required on `main` before the switch goes on.
+The job `checks` runs before the publish workflow. A push to `main` repeats no check, so it reads those of the merged pull request (`scripts/ci/require-green-commit.sh`). They count only when the commit on `main` has exactly the files of the tested head, so a merge that passes alone and fails together with another one is not published. Nothing is built when a check failed or did not finish in 43 minutes; rerun `checks` when the runners were only slow. A commit that was pushed directly, or whose pull request was behind `main`, is refused: the next pull request that is up to date publishes the change. The nightly mutation and Bats suites are not part of this gate.
 
 ## What an owner must do first
 
@@ -32,27 +32,15 @@ Publishing is off until the repository variable `API_GATEWAY_PUBLISH_ENABLED` is
 3. After the first publish, make the packages of the image and of the chart public. The clusters read them without a credential.
 4. Require the checks `release / Release shape` and `Service chart` on `main`.
 
+## After a release
+
+`deploy/verify/deployed-verify.workflow.yml` is the caller of the shared verification workflow of the organisation. It is a template and not a workflow yet, because that workflow is not on `main` of bootstrap-infrastructure and a call needs a full commit. [Verify a deployed release](operations.md#verify-a-deployed-release) says how to turn it on and what an operator runs until then.
+
 ## Open requests
 
-To bootstrap-infrastructure:
-
-- **Name.** The tenant is `api-gateway`; the repository, the chart and the image are `api-gateway-service`. The draft pull request 910 of bootstrap-infrastructure tells the two apart. Until it is merged, nothing can be deployed.
-- **Tenant.** The same draft adds the tenant with port 8080 for the edge, port 8081 for other services, egress to Kafka, Valkey, databases and observability, and the quota `small`. Still missing: the ports 9092 of the gateway and 8081 of `iam-control` in `scrapePorts`, a published certificate authority of the database cluster, the ConfigMaps `kafka-ca` and `valkey-ca` and port 26379 of the Sentinels (draft 902), the way from test to the namespace `databases` (draft 905), and the rights under [platform grants](helm-chart.md#platform-grants).
-- **Decision listener.** The chart has a Service `iam-gateway-decision` on port 9091 for services that check their own actions. The platform admits other namespaces only to 8080 (the edge) and 8081, and has no egress class for 9091, so nothing outside the namespace reaches it. That is fine until the first service needs it; then the tenant needs the port.
-- **Upstreams.** The network policy lets the gateway reach other services only on port 8080, so every upstream of a route file must listen there.
-- **Release origin.** The list `BASELINES` of bootstrap-infrastructure holds only the website and the CRM. Until it and the list `MERGERS` have an entry for `api-gateway-service`, no release pull request can open.
-- **Build time.** The arm64 image is built under emulation with a limit of 60 minutes. That was never timed for this service. If it is too slow, the build needs a native arm64 runner.
-- **Secrets.** The chart needs nine Secrets in the namespace. The platform refuses every Secret in a namespace with a route of the edge, so nothing can be deployed until the owner decides where they live.
-- **Database logins.** The chart uses `iam_runtime` for the service and `iam_owner` for the migration. Draft 905 creates one login, `gateway`, that owns the database, with at most 30 connections and `sslmode=require`. Two logins, a published certificate authority and more connections are needed: three `iam-control` pods of a rollout hold up to 34 (a pool of 10 and the relay lease each, and the `LISTEN` connection of the leader), and the Jobs come on top. The chart keeps `sslmode=verify-full`.
-- **Kafka declaration.** With draft 902 the chart of a service declares its topics and users under `vilna-service.kafka`, which needs the library chart 0.9.0 or later. This chart uses 0.8.0 and a map of its own; until it moves, the tenant keeps `kafka: false`. When it moves, it drops `min.insync.replicas` and `unclean.leader.election.enable`, which the broker sets there, and `replicas` of a topic, and gives every user a producer and a consumer rate. Three more points need a change on one of the two sides: the grants of the platform belong to `api-gateway-service`, but `vilna-service.name` of this chart is `iam-gateway`; the platform has one Secret `kafka-user-<service>` with a key per user and passwords of 24 to 128 letters and digits, this chart reads four Secrets with the key `password`; and the platform installs the chart a second time in its Kafka namespace, where this chart would render its workloads.
-- **Log store.** The chart sends its access decisions to `vlsingle-logs.observability.svc:9428`. The platform opens the port but installs no VictoriaLogs yet. Without it `iam-control` does not become ready, and the gateway refuses requests that need an audit record.
-- **Synthetic load.** The admission rule `vilna-tenancy-load-jobs` expects load pods named after the namespace, `api-gateway-load`. This chart has two workloads and calls them `iam-gateway-load`, so the rule would refuse them, and with them every canary analysis.
-- **Edge.** There is no listener for `api.vilnacrm.com` and `api.vilnacrmtest.com`, and the synthetic load does not admit this service.
-- **Recording rules.** The canary analysis reads them, and they exist only for listed services.
-- **Version commit.** The draft lets the release check accept a version commit that changes `Cargo.toml` and `Cargo.lock`, which ours does. On `main` every later release would be refused.
-- **Promotion.** It asks a host for its commit at `/version.json`. This service has no such address.
+What bootstrap-infrastructure has to provide is one list: [What the platform has to provide](platform-requests.md).
 
 To the maintainers of this repository:
 
-- `make validate-invariants` wants a `timeout-minutes` in every job. GitHub refuses that key in a job that calls another workflow, so `publish.yml` and `service-ci.yml` are reported until the rule makes an exception for such jobs.
-- The chart targets should join `make ci`. That needs a change of protected files and pinned versions of Helm and helm-unittest.
+- The arm64 image is built under emulation with a limit of 60 minutes. That was never timed for this service. If it is too slow, the build needs a native arm64 runner.
+- The chart targets should join `make ci`. That needs a change of protected files and pinned versions of Helm and helm-unittest ([PC-2 and PC-4](operations.md#protected-change-requests)).

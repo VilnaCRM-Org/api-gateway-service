@@ -8,51 +8,27 @@ tests:
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     documentSelector:
-      path: '$[?(@.kind == "Rollout")].metadata.name'
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
       value: iam-control
     asserts:
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: DATABASE_URL
-            value: postgres://iam_runtime:$(DATABASE_PASSWORD)@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: DATABASE_PASSWORD
-            valueFrom: { secretKeyRef: { name: iam-control-database, key: password } }
+      - equal:
+          path: data.DATABASE_URL
+          value: postgres://iam_runtime@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
       # Unset, so that LISTEN uses the same instance as DATABASE_URL.
-      - notContains:
-          {
-            path: 'spec.template.spec.containers[0].env',
-            content: { name: DATABASE_LISTEN_URL },
-            any: true,
-          }
+      - notExists: { path: data.DATABASE_LISTEN_URL }
 
   - it: connects iam-control to the read-write database of test as the runtime login
     values: [../values-test.yaml]
     release: { name: api-gateway, namespace: api-gateway-test }
     documentSelector:
-      path: '$[?(@.kind == "Rollout")].metadata.name'
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
       value: iam-control
     asserts:
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: DATABASE_URL
-            value: postgres://iam_runtime:$(DATABASE_PASSWORD)@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: DATABASE_PASSWORD
-            valueFrom: { secretKeyRef: { name: iam-control-database, key: password } }
+      - equal:
+          path: data.DATABASE_URL
+          value: postgres://iam_runtime@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
       # Unset, so that LISTEN uses the same instance as DATABASE_URL.
-      - notContains:
-          {
-            path: 'spec.template.spec.containers[0].env',
-            content: { name: DATABASE_LISTEN_URL },
-            any: true,
-          }
+      - notExists: { path: data.DATABASE_LISTEN_URL }
 
   - it: takes the namespace of prod from the release and caps the log queries
     values: [../values-prod.yaml]
@@ -66,6 +42,7 @@ tests:
       - equal: { path: data.GATEWAY_FLEET_LABEL, value: app.kubernetes.io/name=iam-gateway }
       - equal: { path: data.ACCESS_LOG_STORE, value: victorialogs }
       - equal: { path: data.ACCESS_LOG_QUERY_MAX_RANGE, value: 72h }
+      - equal: { path: data.ACCESS_LOG_HOT_RETENTION, value: 72h }
 
   - it: holds no AWS setting and no password in the settings of iam-gateway in prod
     values: [../values-prod.yaml]
@@ -88,7 +65,8 @@ tests:
     asserts:
       - notExists: { path: data.AWS_REGION }
       - notExists: { path: data.KAFKA_SASL_PASSWORD }
-      - notExists: { path: data.DATABASE_URL }
+      - matchRegex: { path: data.DATABASE_URL, pattern: '^postgres://iam_runtime@' }
+      - notExists: { path: data.DATABASE_PASSWORD }
       - notExists: { path: data.ACCESS_LOG_CURSOR_KEY }
 
   - it: takes the namespace of test from the release and caps the log queries
@@ -103,6 +81,7 @@ tests:
       - equal: { path: data.GATEWAY_FLEET_LABEL, value: app.kubernetes.io/name=iam-gateway }
       - equal: { path: data.ACCESS_LOG_STORE, value: victorialogs }
       - equal: { path: data.ACCESS_LOG_QUERY_MAX_RANGE, value: 48h }
+      - equal: { path: data.ACCESS_LOG_HOT_RETENTION, value: 48h }
 
   - it: holds no AWS setting and no password in the settings of iam-gateway in test
     values: [../values-test.yaml]
@@ -125,7 +104,8 @@ tests:
     asserts:
       - notExists: { path: data.AWS_REGION }
       - notExists: { path: data.KAFKA_SASL_PASSWORD }
-      - notExists: { path: data.DATABASE_URL }
+      - matchRegex: { path: data.DATABASE_URL, pattern: '^postgres://iam_runtime@' }
+      - notExists: { path: data.DATABASE_PASSWORD }
       - notExists: { path: data.ACCESS_LOG_CURSOR_KEY }
 
   - it: serves the edge over plain HTTP by choice and holds no certificate pair
@@ -155,7 +135,7 @@ tests:
           content: { name: valkey-ca, configMap: { name: valkey-ca } }
       - contains:
           path: spec.template.spec.volumes
-          content: { name: jwt-public-keys, secret: { secretName: iam-jwt-public-keys } }
+          content: { name: jwt-public-keys, configMap: { name: iam-jwt-public-keys } }
       - notContains: { path: spec.template.spec.volumes, content: { name: tls }, any: true }
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
@@ -188,9 +168,10 @@ tests:
           path: spec.template.spec.volumes
           content: { name: database-ca, configMap: { name: iam-database-ca } }
 
-  - it: trusts no client-address header by default
+  - it: trusts no client-address header without an edge
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
+    set: { clientAddress: { header: '', trustedCidrs: [] } }
     documentSelector:
       path: '$[?(@.kind == "ConfigMap")].metadata.name'
       value: iam-gateway
@@ -198,6 +179,24 @@ tests:
       - notExists: { path: data.GATEWAY_CLIENT_ADDRESS_HEADER }
       - notExists: { path: data.GATEWAY_PROXY_TRUSTED_CIDRS }
       - notExists: { path: data.GATEWAY_PROXY_PROTOCOL }
+
+  - it: takes the client address from Cloudflare in prod, and only from a pod
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts: &trusted
+      - equal: { path: data.GATEWAY_CLIENT_ADDRESS_HEADER, value: CF-Connecting-IP }
+      - equal: { path: data.GATEWAY_PROXY_TRUSTED_CIDRS, value: 10.42.0.0/16 }
+
+  - it: takes the client address from Cloudflare in test, and only from a pod
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts: *trusted
 
   - it: trusts the client-address header only together with its senders
     values: [../values-prod.yaml]
@@ -240,7 +239,7 @@ tests:
           path: data.SERVICE_ACCOUNT_ALLOWLIST
           value: users=system:serviceaccount:user-service:routes,drill=system:serviceaccount:api-gateway-test:drill
 
-  - it: tells iam-gateway which store it pushes to, because the store decides the tenant
+  - it: lets iam-gateway print its access log and push it nowhere
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     documentSelector:
@@ -250,3 +249,63 @@ tests:
       - equal: { path: data.ACCESS_LOG_STORE, value: victorialogs }
       - equal: { path: data.TOKEN_MEMO_CAPACITY, value: '50000' }
       - notExists: { path: data.LOKI_TENANT_ID }
+      - notExists: { path: data.LOKI_PUSH_URL }
+
+  - it: ends a silent stream before Cloudflare cuts it after 100 seconds
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: data.STREAM_IDLE_TIMEOUT, value: 90s }
+
+  - it: names the Secrets of iam-gateway in the namespace that the edge cannot read
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: data.KUBERNETES_SECRETS_NAMESPACE, value: api-gateway-secrets }
+      - equal:
+          path: data.KUBERNETES_SECRETS
+          value: KAFKA_SASL_PASSWORD=iam-gateway/password,KAFKA_BOOTSTRAP_SASL_PASSWORD=iam-gateway-bootstrap/password,RATE_LIMIT_STORE_URL=iam-valkey/url
+
+  - it: names the Secrets of iam-control in the namespace that the edge cannot read
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector: &control
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal: { path: data.KUBERNETES_SECRETS_NAMESPACE, value: api-gateway-secrets }
+      - equal:
+          path: data.KUBERNETES_SECRETS
+          value: DATABASE_PASSWORD=iam-control-database/password,KAFKA_SASL_PASSWORD=iam-control/password,ACCESS_LOG_CURSOR_KEY=iam-control-access-log/cursor-key,KAFKA_PROBE_SASL_PASSWORD=iam-control-probe/password
+      - notExists: { path: data.ACCESS_LOG_QUERY_USERNAME }
+
+  - it: logs in to a log store behind a proxy
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { accessLog.queryLogin: { username: iam-control, secret: iam-control-logs } }
+    documentSelector: *control
+    asserts:
+      - equal: { path: data.ACCESS_LOG_QUERY_USERNAME, value: iam-control }
+      - matchRegex:
+          path: data.KUBERNETES_SECRETS
+          pattern: ',ACCESS_LOG_QUERY_PASSWORD=iam-control-logs/password$'
+
+  - it: publishes the public keys of the tokens before anything needs them
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set:
+      jwt.publicKeys: "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n"
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-jwt-public-keys
+    asserts:
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '-3' }
+      - equal:
+          path: 'data["jwt-public-keys.pem"]'
+          value: "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n"

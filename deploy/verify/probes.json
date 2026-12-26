@@ -1,0 +1,4 @@
+[
+  { "path": "/verify/no-such-route", "status": 404, "marker": "header:x-iam-policy-version" },
+  { "path": "/api/verify-no-such-route", "status": 404, "marker": "header:x-request-id" }
+]

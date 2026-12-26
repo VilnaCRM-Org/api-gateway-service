@@ -3,7 +3,7 @@
 # make verify-image. Every base is an image that this repository pins already (make/tool-versions.mk and
 # docker-compose.yml).
 #   verify  k6, Schemathesis and the verify scripts; deploy/verify/run.sh is the entry point
-#   drill   verify, the Kafka command-line tools and scripts/drill/: the weekly state check
+#   drill   verify, the Kafka command-line tools and scripts/drill/: the quarterly drill
 FROM grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8 AS k6
 
 FROM apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7 AS kafka
