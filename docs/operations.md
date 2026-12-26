@@ -408,7 +408,7 @@ How to resync:
 
 Notes:
 
-- A change that commits while the resync runs is published under the new epoch by its own transaction. A resync of a policy that is changing fast can miss an entity that moved in the order of the listing between two chunks; the anti-entropy task republishes such a key, or run the resync again.
+- A change that commits while the resync runs is published under the new epoch by its own transaction. A resync of a policy that is changing fast, or during which sessions are revoked or pruned, can miss an entity that moved in the order of the listing between two chunks; the anti-entropy task republishes such a key, or run the resync again.
 - A resync is refused with 409 when the policy holds no entity, when the log epoch changed while it started, and when the highest version of the topic is at the end of the range of a policy version.
 - Revocation records (`revocation/...`) are republished with the policy, so a topic that was lost gets them back. Their tombstones come from the prune task, not from the resync.
 
@@ -417,8 +417,8 @@ Notes:
 A gateway pod accepts no proof from a topic that is shorter than the one it has read (the watermark rule of [ADR 0024](adr/0024-freshness-contract.md)), because it cannot tell a new topic from an old copy that lacks revocations. So it answers 503 `iam_stale` and logs `the watermark went back`, also after the resync. A new pod has read nothing and trusts what it finds.
 
 1. Create the topic again, empty and with its settings. Never put an old copy of it in place: a copy is consistent with its own `__head`, so a pod that starts before the resync would accept it and let sessions in that were revoked after the copy was made. If a copy was restored already, delete that topic and create an empty one.
-2. Replace the gateway pods: `kubectl -n api-gateway delete pod --selector app.kubernetes.io/name=iam-gateway`. The old pods serve nobody any more, so there is nothing to keep for them. The new ones find no `__head` in the empty topic and wait.
-3. Run the resync and wait until it is `completed`. It publishes the policy and the revocations, and the pods start when all of it has arrived.
+2. Replace the gateway pods: `kubectl -n api-gateway delete pod --selector app.kubernetes.io/name=iam-gateway`. The old pods serve nobody any more, so there is nothing to keep for them. The new ones start with an empty policy from the empty topic, so they have no route and refuse every request.
+3. Run the resync and wait until it is `completed`. It publishes the policy and the revocations, and the pods serve again when all of it has arrived. When a pod still logs `the digest at version ... is ..., the head carries ...` a minute after that, a session was revoked or a record was pruned between two chunks: run the resync again.
 4. Run `scripts/drill/kafka-restore-check.sh`: every pod is at the committed version and fresh. Check that a token of a revoked session gets 401.
 
 The [state drill](#the-state-drill) does this every quarter.
@@ -795,7 +795,7 @@ The workflow adds each result to the issue `Kafka state drill: record`. A drill 
 For the drill in the test cluster, the principal needs the role `policy-drill`, and the Kafka user is `iam-state-drill`, which may only read. The platform refuses a CronJob in the namespace of a service, so nothing starts it there:
 
 1. Forward `iam-control` with its name in `/etc/hosts` [as above](#after-every-release), set `DRILL_IAM_URL=http://iam-control.api-gateway-test.svc:18083`, and put a token of the principal into a file that only you can read.
-2. Run the script from a pod that reaches the brokers, or with a reader of your own in `DRILL_KAFKA_READER`, and set `DRILL_ENVIRONMENT=test`.
+2. Run the script from a pod that reaches the brokers, or with a reader of your own in `DRILL_KAFKA_READER` (in a pod the URL has no port 18083), and set `DRILL_ENVIRONMENT=test`.
 3. Add the report to the issue `Kafka state drill: record`.
 
 The report is one JSON line on standard output:
