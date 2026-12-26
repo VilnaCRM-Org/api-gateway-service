@@ -25,7 +25,7 @@ EOF
 drill() {
   printf '{"drill":"kafka-state-check","result":"%s","windowSeconds":61,"committedVersion":9,"headVersion":9,"pods":[{}],"anchor":{"freshness":"fresh"}}' "$1" \
     >"$BATS_TEST_TMPDIR/drill.json"
-  run scripts/ci/report-drill.sh "$BATS_TEST_TMPDIR/drill.json" "$RUN"
+  run scripts/ci/report-drill.sh "$BATS_TEST_TMPDIR/drill.json" "$RUN" "${2:-success}"
 }
 
 @test "a passed drill opens the record once and then comments on it" {
@@ -52,12 +52,21 @@ drill() {
   assert_line --index 1 --partial 'title=Nightly failed: Kafka state drill'
 }
 
+@test "a report that says passed does not hide a job that failed afterwards" {
+  drill passed failure
+  assert_success
+  assert_output --partial "recorded 'job_failure'"
+  run cat "$BATS_TEST_TMPDIR/writes"
+  assert_equal "${#lines[@]}" 2
+  assert_line --index 1 --partial 'title=Nightly failed: Kafka state drill'
+}
+
 @test "a drill without a report, or with an unreadable one, counts as failed" {
-  run scripts/ci/report-drill.sh "$BATS_TEST_TMPDIR/absent" "$RUN"
+  run scripts/ci/report-drill.sh "$BATS_TEST_TMPDIR/absent" "$RUN" failure
   assert_success
   assert_output --partial "recorded 'missing'"
   echo 'no json' >"$BATS_TEST_TMPDIR/drill.json"
-  run scripts/ci/report-drill.sh "$BATS_TEST_TMPDIR/drill.json" "$RUN"
+  run scripts/ci/report-drill.sh "$BATS_TEST_TMPDIR/drill.json" "$RUN" success
   assert_output --partial "recorded 'missing'"
   run grep -c 'title=Nightly failed' "$BATS_TEST_TMPDIR/writes"
   assert_output 2

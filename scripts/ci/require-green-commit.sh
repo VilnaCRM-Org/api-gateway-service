@@ -6,6 +6,7 @@
 # .github/workflows, separated by spaces; the default is every one that tests a push to `main`). A run that is missing,
 # cancelled, skipped or red refuses the commit; a run that still works is waited for, GATE_TIMEOUT seconds at most
 # (default 5400), with GATE_INTERVAL seconds (default 30) between two looks.
+# An answer that cannot be read is asked for again, three looks in a row at most.
 # Reads GH_TOKEN through `gh`; the right `actions: read` is enough.
 # Exit status: 0; 1 a run is missing, red or late; 2 usage or tool error.
 set -euo pipefail
@@ -26,19 +27,23 @@ state() {
 }
 
 repository="$1" commit="$2"
-deadline=$((SECONDS + timeout))
+deadline=$((SECONDS + timeout)) unread=0
 while true; do
-  open=()
+  # A green workflow is not asked again, so a long wait stays far below the request limit.
+  open=() pending=() failed=no
   for workflow in "${required[@]}"; do
-    result="$(state "$workflow")" || { echo "require-green-commit.sh: the runs of ${workflow} cannot be read" >&2; exit 1; }
+    result="$(state "$workflow")" || { result=unread failed=yes; }
     case "$result" in
-      success) ;;
+      success) continue ;;
       # GitHub starts the runs of one push one after the other, so a missing run is waited for too.
-      waiting | missing) open+=("${workflow} (${result})") ;;
+      waiting | missing | unread) open+=("${workflow} (${result})") pending+=("$workflow") ;;
       *) echo "require-green-commit.sh: ${workflow} ended with '${result}' on ${commit}" >&2; exit 1 ;;
     esac
   done
+  if [ "$failed" = yes ]; then unread=$((unread + 1)); else unread=0; fi
+  [ "$unread" -lt 3 ] || { echo "require-green-commit.sh: the runs cannot be read: ${open[*]}" >&2; exit 1; }
   [ "${#open[@]}" -gt 0 ] || { echo "require-green-commit.sh: every check of ${commit} is green"; exit 0; }
   [ "$SECONDS" -lt "$deadline" ] || { echo "require-green-commit.sh: too late: ${open[*]}" >&2; exit 1; }
+  required=("${pending[@]}")
   sleep "$interval"
 done

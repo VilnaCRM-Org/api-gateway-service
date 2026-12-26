@@ -85,4 +85,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: scripts/ci/report-drill.sh target/drill/drill.json "$RUN_URL"
+          DRILL_RESULT: ${{ needs.drill.result }}
+        run: scripts/ci/report-drill.sh target/drill/drill.json "$RUN_URL" "$DRILL_RESULT"

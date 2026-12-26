@@ -64,8 +64,12 @@ gate() { run scripts/ci/require-green-commit.sh acme/gateway "${1:-$COMMIT}"; }
 
 @test "an unreadable answer and a short commit are errors" {
   rm "$BATS_TEST_TMPDIR/runs/tests.yml"
-  gate
+  GATE_TIMEOUT=20 gate
   assert_failure 1
+  assert_output --partial 'the runs cannot be read: tests.yml (unread)'
+  # Three looks at the workflow that cannot be read, one at the green one.
+  assert_equal "$(grep -c 'tests.yml' "$BATS_TEST_TMPDIR/calls")" 3
+  assert_equal "$(grep -c 'quality.yml' "$BATS_TEST_TMPDIR/calls")" 1
   gate 0123abc
   assert_failure 2
 }

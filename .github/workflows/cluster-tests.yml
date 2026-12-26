@@ -9,11 +9,13 @@ on:
     paths:
       - .github/workflows/cluster-tests.yml
       - Cargo.lock
+      - Cargo.toml
       - Dockerfile
       - crates/**
       - deploy/chart/**
       - deploy/database/**
       - deploy/verify/**
+      - migrations/**
       - scripts/ci/**
       - scripts/drill/**
       - scripts/verify/**
