@@ -50,7 +50,7 @@ registrar() {
   assert_equal "$(kubectl get clusterrole api-gateway-token-review --output json | jq -c '[.rules[] | [.resources, .verbs]]')" '[[["tokenreviews"],["create"]]]'
 }
 
-@test "only the edge reaches the gateway, and only a labelled pod of a service reaches iam-control" {
+@test "from outside its namespace only the edge reaches the gateway, and only a labelled pod of a service reaches iam-control" {
   local address control
   address="$(k get pod --selector app.kubernetes.io/name=iam-gateway --output jsonpath='{.items[0].status.podIP}')"
   control="$(k get pod --selector app.kubernetes.io/name=iam-control --output jsonpath='{.items[0].status.podIP}')"

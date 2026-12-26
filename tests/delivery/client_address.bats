@@ -47,6 +47,11 @@ DENIED='[{"status":401,"headers":{"x-request-id":"one"}},{"status":401,"headers"
   VERIFY_CLIENT_ADDRESS=198.51.100.7 run scripts/verify/client-address.sh /v1/items
   assert_failure 1
   assert_output --partial 'a client can choose its address'
+  stop_stub
+  # What the two rules of the collector leave of this address.
+  environment "$DENIED" 2a01:4f8:xx 2a01:4f8:xx
+  VERIFY_CLIENT_ADDRESS=2a01:4f8:c0c:1234::1 run scripts/verify/client-address.sh /v1/items
+  assert_success
   # In the network of the forged address both answers would look the same.
   VERIFY_CLIENT_ADDRESS=203.0.5.6 run scripts/verify/client-address.sh /v1/items
   assert_failure 2

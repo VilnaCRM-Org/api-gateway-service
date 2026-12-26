@@ -33,7 +33,7 @@ trap 'rm -rf "$workdir"' EXIT
 # An address in its one canonical spelling, or nothing.
 canonical() { python3 -c 'import ipaddress, sys; print(ipaddress.ip_address(sys.argv[1]))' "$1" 2>/dev/null; }
 # is_mine <recorded address>: it is the address of this machine, or its network in the form of the collector: the first
-# two numbers of an IPv4 address, or the first two groups of an IPv6 address. A second group of zeros may be missing.
+# two numbers of an IPv4 address, or the first two groups of an IPv6 address, with an x or two. A second group of zeros may be missing.
 is_mine() {
   python3 - "$mine" "$1" <<'PY'
 import ipaddress
@@ -43,7 +43,7 @@ import sys
 mine, seen = ipaddress.ip_address(sys.argv[1]), sys.argv[2].lower()
 if short := re.fullmatch(r"(\d{1,3}\.\d{1,3})\.x\.x", seen):
     sys.exit(mine.version != 4 or not str(mine).startswith(short[1] + "."))
-if short := re.fullmatch(r"([0-9a-f]{1,4})(?::([0-9a-f]{1,4}))?:x", seen):
+if short := re.fullmatch(r"([0-9a-f]{1,4})(?::([0-9a-f]{1,4}))?:xx?", seen):
     groups = [int(group, 16) for group in mine.exploded.split(":")] if mine.version == 6 else []
     sys.exit(groups[:2] != [int(short[1], 16), int(short[2] or "0", 16)])
 try:

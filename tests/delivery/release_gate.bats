@@ -88,3 +88,19 @@ PY
   run sed -n 's/.*REQUIRED_WORKFLOWS:-\([^}]*\)}.*/\1/p' scripts/ci/require-green-commit.sh
   assert_output "${expected% }"
 }
+
+@test "nothing is published before the gate, and the called workflow gets exactly the two named secrets" {
+  run python3 - .github/workflows/publish.yml <<'PY'
+import sys
+import yaml
+with open(sys.argv[1], encoding="utf-8") as workflow:
+    jobs = yaml.safe_load(workflow)["jobs"]
+assert any("require-green-commit.sh" in step.get("run", "") for step in jobs["checks"]["steps"])
+callers = {name: job for name, job in jobs.items() if "service-publish.yml@" in job.get("uses", "")}
+assert list(callers) == ["release"]
+assert callers["release"]["needs"] == "checks"
+assert "always()" not in str(callers["release"].get("if"))
+assert set(callers["release"]["secrets"]) == {"COSIGN_PRIVATE_KEY", "COSIGN_PASSWORD"}
+PY
+  assert_success
+}
