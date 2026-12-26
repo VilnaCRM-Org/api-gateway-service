@@ -27,7 +27,7 @@ accessLog:
   queryMaxRange: 48h
 
 # Cloudflare sets the header, and the tunnel is the only way to the edge. The addresses are those of all pods; the
-# network policy of the platform lets only the edge reach port 8080.
+# network policies of the platform let only the edge and the pods of this namespace reach port 8080.
 clientAddress: { header: CF-Connecting-IP, trustedCidrs: [10.42.0.0/16] }
 
 tokenMemoCapacity: 10000

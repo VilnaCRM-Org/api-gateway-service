@@ -16,6 +16,7 @@ fn the_values_that_are_set_are_taken_as_given() {
     args.access_log_query.loki_query_url = some("http://loki:3100");
     args.access_log_query.loki_tenant_id = some("tenant-7");
     args.access_log_query.max_range = some("2h");
+    args.access_log_query.hot_retention = some("400days");
     args.access_log_query.timeout = some("750ms");
 
     let settings = Config::from_args(args).unwrap().access_log_query;
@@ -23,6 +24,7 @@ fn the_values_that_are_set_are_taken_as_given() {
     assert_eq!(settings.query_url.to_string(), "http://loki:3100/");
     assert_eq!(settings.tenant_id, "tenant-7");
     assert_eq!(settings.max_range, Duration::from_hours(2));
+    assert_eq!(settings.hot_retention, Some(Duration::from_hours(9_600)));
     assert_eq!(settings.timeout, Duration::from_millis(750));
 }
 
@@ -32,6 +34,7 @@ fn the_defaults_are_a_day_and_five_seconds_with_the_tenant_iam() {
 
     assert_eq!(settings.max_range, DEFAULT_MAX_RANGE);
     assert_eq!(settings.max_range, Duration::from_hours(24));
+    assert_eq!(settings.hot_retention, None);
     assert_eq!(settings.timeout, DEFAULT_TIMEOUT);
     assert_eq!(settings.timeout, Duration::from_secs(5));
     assert_eq!(settings.tenant_id, "iam");
@@ -89,6 +92,17 @@ fn a_range_out_of_bounds_names_its_variable(#[case] raw: &str) {
     args.access_log_query.max_range = some(raw);
 
     assert_eq!(variables(args), ["ACCESS_LOG_QUERY_MAX_RANGE"]);
+}
+
+#[rstest]
+#[case::zero("0s")]
+#[case::above_400_days("9601h")]
+#[case::not_a_duration("soon")]
+fn a_retention_out_of_bounds_names_its_variable(#[case] raw: &str) {
+    let mut args = valid();
+    args.access_log_query.hot_retention = some(raw);
+
+    assert_eq!(variables(args), ["ACCESS_LOG_HOT_RETENTION"]);
 }
 
 #[rstest]

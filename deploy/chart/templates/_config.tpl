@@ -62,6 +62,8 @@ DATABASE_URL: {{ include "api-gateway.databaseUrl" (dict "root" . "login" .Value
 APP_PORT: "8081"
 FRESHNESS_HARD_BOUND: {{ .Values.freshnessHardBound | quote }}
 ACCESS_LOG_QUERY_MAX_RANGE: {{ .Values.accessLog.queryMaxRange | quote }}
+{{- /* A query may span all that the store keeps, and an older time is refused. */}}
+ACCESS_LOG_HOT_RETENTION: {{ .Values.accessLog.queryMaxRange | quote }}
 KAFKA_PROBE_SASL_USERNAME: iam-control-probe
 {{- $secrets := append (include "api-gateway.controlSecrets" . | fromYamlArray) "KAFKA_PROBE_SASL_PASSWORD=iam-control-probe/password" }}
 {{- with .Values.accessLog.queryLogin }}

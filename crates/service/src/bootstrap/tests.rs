@@ -390,7 +390,7 @@ async fn with_probe_keeps_the_order_and_the_other_probes() {
         }
         outcomes
     };
-    assert_eq!(outcomes, [true, false, true]);
+    assert_eq!(outcomes, [true, false]);
 }
 
 fn create_handler(

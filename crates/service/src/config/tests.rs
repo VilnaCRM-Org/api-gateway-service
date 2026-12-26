@@ -464,6 +464,7 @@ fn every_variable_accepts_a_valid_value() {
             query_username: None,
             query_password: None,
             max_range: some("2h"),
+            hot_retention: some("48h"),
             timeout: some("750ms"),
             cursor_key: some("0123456789abcdef0123456789abcdef"),
         },
@@ -976,7 +977,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 68] = [
+const FIELDS: [(&str, Mutator, &str); 69] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -1233,6 +1234,11 @@ const FIELDS: [(&str, Mutator, &str); 68] = [
         "ACCESS_LOG_QUERY_MAX_RANGE",
         |a| a.access_log_query.max_range = some("x"),
         "ACCESS_LOG_QUERY_MAX_RANGE",
+    ),
+    (
+        "ACCESS_LOG_HOT_RETENTION",
+        |a| a.access_log_query.hot_retention = some("x"),
+        "ACCESS_LOG_HOT_RETENTION",
     ),
     (
         "ACCESS_LOG_QUERY_TIMEOUT",

@@ -497,7 +497,7 @@
           "pattern": "^http://[a-z0-9.-]+(:[0-9]+)?$"
         },
         "queryMaxRange": {
-          "description": "Not longer than the store keeps records.",
+          "description": "How long the store keeps records, and so the longest and the oldest range of a query.",
           "enum": ["48h", "72h"]
         },
         "queryLogin": {

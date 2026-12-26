@@ -42,6 +42,7 @@ tests:
       - equal: { path: data.GATEWAY_FLEET_LABEL, value: app.kubernetes.io/name=iam-gateway }
       - equal: { path: data.ACCESS_LOG_STORE, value: victorialogs }
       - equal: { path: data.ACCESS_LOG_QUERY_MAX_RANGE, value: 72h }
+      - equal: { path: data.ACCESS_LOG_HOT_RETENTION, value: 72h }
 
   - it: holds no AWS setting and no password in the settings of iam-gateway in prod
     values: [../values-prod.yaml]
@@ -80,6 +81,7 @@ tests:
       - equal: { path: data.GATEWAY_FLEET_LABEL, value: app.kubernetes.io/name=iam-gateway }
       - equal: { path: data.ACCESS_LOG_STORE, value: victorialogs }
       - equal: { path: data.ACCESS_LOG_QUERY_MAX_RANGE, value: 48h }
+      - equal: { path: data.ACCESS_LOG_HOT_RETENTION, value: 48h }
 
   - it: holds no AWS setting and no password in the settings of iam-gateway in test
     values: [../values-test.yaml]

@@ -341,6 +341,14 @@ pub struct AccessLogQueryArgs {
         hide_env_values = true
     )]
     pub max_range: Option<String>,
+    /// How long the store keeps a decision, a positive duration of at most 400 days (default: not
+    /// known, and no query is refused for its age).
+    #[arg(
+        long = "access-log-hot-retention",
+        env = "ACCESS_LOG_HOT_RETENTION",
+        hide_env_values = true
+    )]
+    pub hot_retention: Option<String>,
     /// How long an access decision query may take before it fails with 504, a positive duration of
     /// at most 2 minutes (default `5s`).
     #[arg(

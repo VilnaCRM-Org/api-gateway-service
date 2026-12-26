@@ -1,6 +1,7 @@
 //! The settings of the access decision queries (Story 14.3, FR-51, FR-54, NFR-44):
 //! `LOKI_QUERY_URL`, `LOKI_TENANT_ID`, `ACCESS_LOG_STORE`, `ACCESS_LOG_QUERY_USERNAME`,
-//! `ACCESS_LOG_QUERY_PASSWORD`, `ACCESS_LOG_QUERY_MAX_RANGE`, `ACCESS_LOG_QUERY_TIMEOUT` and
+//! `ACCESS_LOG_QUERY_PASSWORD`, `ACCESS_LOG_QUERY_MAX_RANGE`,
+//! `ACCESS_LOG_HOT_RETENTION`, `ACCESS_LOG_QUERY_TIMEOUT` and
 //! `ACCESS_LOG_CURSOR_KEY`.
 
 use std::time::Duration;
@@ -19,6 +20,9 @@ pub const DEFAULT_LOKI_QUERY_URL: &str = "http://localhost:3100";
 
 /// The `ACCESS_LOG_QUERY_MAX_RANGE` of a configuration that does not set it.
 pub const DEFAULT_MAX_RANGE: Duration = Duration::from_hours(24);
+
+/// The longest accepted `ACCESS_LOG_HOT_RETENTION`: 400 days.
+const MAX_HOT_RETENTION: Duration = Duration::from_hours(400 * 24);
 
 /// The longest accepted `ACCESS_LOG_QUERY_MAX_RANGE`.
 const MAX_MAX_RANGE: Duration = Duration::from_hours(168);
@@ -130,6 +134,8 @@ pub struct AccessLogQuerySettings {
     pub authorization: Option<HeaderValue>,
     /// `ACCESS_LOG_QUERY_MAX_RANGE`: the longest time range of one query.
     pub max_range: Duration,
+    /// `ACCESS_LOG_HOT_RETENTION`: how long the store keeps a decision, when that is known.
+    pub hot_retention: Option<Duration>,
     /// `ACCESS_LOG_QUERY_TIMEOUT`: how long a query may take before it fails with 504.
     pub timeout: Duration,
     /// `ACCESS_LOG_CURSOR_KEY`: the key that seals the cursors; none means a random key that lives
@@ -139,7 +145,8 @@ pub struct AccessLogQuerySettings {
 
 /// `LOKI_QUERY_URL` (required outside `dev` and `test`), `ACCESS_LOG_STORE` (default `loki`),
 /// `LOKI_TENANT_ID` (default `iam`, or `0` for `victorialogs`), the optional login,
-/// `ACCESS_LOG_QUERY_MAX_RANGE` (default `24h`, at most 7 days), `ACCESS_LOG_QUERY_TIMEOUT`
+/// `ACCESS_LOG_QUERY_MAX_RANGE` (default `24h`, at most 7 days), `ACCESS_LOG_HOT_RETENTION`
+/// (optional, at most 400 days), `ACCESS_LOG_QUERY_TIMEOUT`
 /// (default `5s`, at most 2 minutes) and `ACCESS_LOG_CURSOR_KEY` (optional, 32 to 256 characters).
 ///
 /// `None` when a problem was reported.
@@ -154,6 +161,13 @@ pub(super) fn access_log_query_settings(
     let max_range = collector.collect(
         "ACCESS_LOG_QUERY_MAX_RANGE",
         bounded_duration(raw.max_range.as_deref(), DEFAULT_MAX_RANGE, MAX_MAX_RANGE),
+    );
+    let hot_retention = collector.collect(
+        "ACCESS_LOG_HOT_RETENTION",
+        raw.hot_retention
+            .as_deref()
+            .map(|kept| bounded_duration(Some(kept), MAX_HOT_RETENTION, MAX_HOT_RETENTION))
+            .transpose(),
     );
     let timeout = collector.collect(
         "ACCESS_LOG_QUERY_TIMEOUT",
@@ -174,6 +188,7 @@ pub(super) fn access_log_query_settings(
         tenant_id,
         authorization: login?,
         max_range: max_range?,
+        hot_retention: hot_retention?,
         timeout: timeout?,
         cursor_key: cursor_key?,
     })

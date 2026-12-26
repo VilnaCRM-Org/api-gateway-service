@@ -171,6 +171,7 @@ async fn the_adapter_of_a_store_is_ready_when_its_ready_endpoint_answers(
         tenant_id: tenant.to_owned(),
         authorization: login.map(HeaderValue::from_static),
         max_range: Duration::from_hours(24),
+        hot_retention: None,
         timeout: TIMEOUT,
         cursor_key: None,
     };

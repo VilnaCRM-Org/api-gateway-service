@@ -66,7 +66,9 @@ use iam_application::{
     FindOpenApiSpecQueryHandler, GetOpenApiSpecDiffQueryHandler, GetOpenApiSpecQueryHandler,
     GetOpenApiSpecsQueryHandler, LoadOpenApiSpecCommandHandler,
 };
-use iam_application::{GetAccessDecisionQueryHandler, GetAccessDecisionsQueryHandler};
+use iam_application::{
+    GetAccessDecisionQueryHandler, GetAccessDecisionsQueryHandler, SearchBounds,
+};
 use iam_application::{GetBulkOperationQueryHandler, ListBulkOperationsQueryHandler};
 use iam_application::{
     GetChangeReceiptQueryHandler, GetIdempotentReplayQueryHandler, GetPolicyEpochQueryHandler,
@@ -871,7 +873,10 @@ fn register_access_decision_queries(
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),
         (
-            config.access_log_query.max_range,
+            SearchBounds {
+                max_range: config.access_log_query.max_range,
+                hot_retention: config.access_log_query.hot_retention,
+            },
             cursor_seal(&config.access_log_query),
         ),
     );
