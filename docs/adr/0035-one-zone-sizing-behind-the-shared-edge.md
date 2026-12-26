@@ -27,7 +27,7 @@ These invariants stay:
 
 - Every request is authenticated, authorised and rate limited in the gateway. The edge adds nothing to a decision and can take nothing away.
 - "No proxy on the hot path" now reads: no proxy decides on the hot path. Cloudflare and the edge carry the request and cost latency, which is measured below.
-- The gateway trusts a client address only from the edge. It reads `CF-Connecting-IP`, and only from a peer inside `GATEWAY_PROXY_TRUSTED_CIDRS`; the owner decided that on 2026-12-26. [A check](../operations.md#the-address-of-the-client) proves it before the public name is given out.
+- The gateway takes the client address from the edge. It believes the header from every address of the pod network, so what keeps other pods away is the network policy, and a pod of the namespace of the gateway that was taken over could choose an address. It reads `CF-Connecting-IP`, and only from a peer inside `GATEWAY_PROXY_TRUSTED_CIDRS`; the owner decided that on 2026-12-26. [A check](../operations.md#the-address-of-the-client) proves it before the public name is given out.
 - The edge pools connections, so a limit per peer address would count all users as one. A peer inside `GATEWAY_PROXY_TRUSTED_CIDRS` may open 1024 connections instead of 64. In exchange one client address may have 128 requests in flight behind the edge, and one subject 64. These are fixed values of the program, not settings; the measurements below check them.
 - Readiness still depends on policy freshness, liveness still depends on no other system, and the drain still finishes before the pod is stopped.
 

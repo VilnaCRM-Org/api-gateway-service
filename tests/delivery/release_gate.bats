@@ -99,7 +99,8 @@ assert any("require-green-commit.sh" in step.get("run", "") for step in jobs["ch
 callers = {name: job for name, job in jobs.items() if "service-publish.yml@" in job.get("uses", "")}
 assert list(callers) == ["release"]
 assert callers["release"]["needs"] == "checks"
-assert "always()" not in str(callers["release"].get("if"))
+assert callers["release"]["if"] == "${{ vars.API_GATEWAY_PUBLISH_ENABLED == 'true' }}"
+assert [name for name, job in jobs.items() if job.get("permissions", {}).get("packages") == "write"] == ["release"]
 assert set(callers["release"]["secrets"]) == {"COSIGN_PRIVATE_KEY", "COSIGN_PASSWORD"}
 PY
   assert_success

@@ -27,7 +27,7 @@ The gateway pushes the audit lane of the access log to Loki, and `iam-control` r
   | the locked archive of the platform | one short line for each record of both lanes | at least 400 days |
   | the security audit log in PostgreSQL (ADR 0019) | every change of the policy and every refused attempt | at least 400 days; the service deletes none |
 
-  A query may span 72 hours in prod and 48 in test (`ACCESS_LOG_QUERY_MAX_RANGE`), because no store holds more. A range that starts before that window is refused with 422 and points to the archive (`ACCESS_LOG_HOT_RETENTION`), so no answer silently lacks records.
+  A query may span 72 hours in prod and 48 in test (`ACCESS_LOG_QUERY_MAX_RANGE`), because no store holds more. A range that starts before that window is refused with 422 and points to the archive (`ACCESS_LOG_HOT_RETENTION`), so no answer silently lacks records. A range may start up to five minutes too early, because a query for the whole window takes a moment to arrive and to page through; at worst those minutes are missing.
 - `iam-gateway` writes the archive line to standard output, beside the full line. The collector of the platform finds it by the field `audit_event` and keeps the fields of its contract only. The line names the lane, and holds no path, no host and no part of a credential.
 - A value of a query filter reaches the store only as a quoted literal. The adapter builds the query; no caller text is part of its syntax.
 
