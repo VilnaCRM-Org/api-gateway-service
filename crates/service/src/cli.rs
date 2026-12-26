@@ -76,6 +76,13 @@ pub struct DatabaseArgs {
     /// `postgres://` or `postgresql://` URL of the database (required).
     #[arg(long = "database-url", env = "DATABASE_URL", hide_env_values = true)]
     pub url: Option<String>,
+    /// The password of the user in `DATABASE_URL`, which must then hold none.
+    #[arg(
+        long = "database-password",
+        env = "DATABASE_PASSWORD",
+        hide_env_values = true
+    )]
+    pub database_password: Option<String>,
     /// Upper bound of open connections, 1 to 100 (default 10).
     #[arg(
         long = "database-max-connections",
@@ -99,9 +106,32 @@ pub struct DatabaseArgs {
     pub statement_timeout: Option<String>,
 }
 
+/// Which settings are read from Secrets through the Kubernetes API.
+#[derive(Debug, Clone, Default, Args)]
+pub struct SecretArgs {
+    /// Settings to read from Secrets through the Kubernetes API before the start, as a list
+    /// `VARIABLE=secret/key,...`; such a variable must not be set as well (default none).
+    #[arg(
+        long = "kubernetes-secrets",
+        env = "KUBERNETES_SECRETS",
+        hide_env_values = true
+    )]
+    pub kubernetes_secrets: Option<String>,
+    /// The namespace of those Secrets (required with `KUBERNETES_SECRETS`).
+    #[arg(
+        long = "kubernetes-secrets-namespace",
+        env = "KUBERNETES_SECRETS_NAMESPACE",
+        hide_env_values = true
+    )]
+    pub kubernetes_secrets_namespace: Option<String>,
+}
+
 /// Settings of `serve` and `check-config`: every service variable.
 #[derive(Debug, Clone, Default, Args)]
 pub struct ServeArgs {
+    /// The settings that come from Secrets.
+    #[command(flatten)]
+    pub secrets: SecretArgs,
     /// Deployment environment: `dev`, `test` or `prod` (default `prod`).
     #[arg(long = "app-env", env = "APP_ENV", hide_env_values = true)]
     pub app_env: Option<String>,
@@ -289,6 +319,20 @@ pub struct AccessLogQueryArgs {
         hide_env_values = true
     )]
     pub store: Option<String>,
+    /// The user name of the store, when something in front of it asks for a Basic login.
+    #[arg(
+        long = "access-log-query-username",
+        env = "ACCESS_LOG_QUERY_USERNAME",
+        hide_env_values = true
+    )]
+    pub query_username: Option<String>,
+    /// The password that belongs to the user name.
+    #[arg(
+        long = "access-log-query-password",
+        env = "ACCESS_LOG_QUERY_PASSWORD",
+        hide_env_values = true
+    )]
+    pub query_password: Option<String>,
     /// The longest time range of one access decision query, a positive duration of at most 7 days
     /// (default `24h`).
     #[arg(
@@ -823,7 +867,8 @@ pub struct GatewayArgs {
     )]
     pub log_channel_capacity: Option<String>,
     /// The push endpoint of Loki for the audit lane of the access log, a plain `http://` URL
-    /// (required outside `dev` and `test`; default the compose Loki there).
+    /// (required outside `dev` and `test`; default the compose Loki there; must be unset with the
+    /// store `victorialogs`).
     #[arg(long = "loki-push-url", env = "LOKI_PUSH_URL", hide_env_values = true)]
     pub loki_push_url: Option<String>,
     /// How often the audit lane is pushed to Loki (default `1s`).
@@ -1041,8 +1086,11 @@ pub struct ServiceAccountArgs {
 }
 
 /// Settings of `migrate` and `migrate revert`.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Default, Args)]
 pub struct MigrateArgs {
+    /// The settings that come from Secrets.
+    #[command(flatten)]
+    pub secrets: SecretArgs,
     /// Settings of the PostgreSQL pool.
     #[command(flatten)]
     pub database: DatabaseArgs,

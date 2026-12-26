@@ -60,9 +60,12 @@ Never raise `freshnessHardBound` to silence the alert. A revoked permission woul
 
 ## IamAuditLaneClosed
 
-**Critical, 2 minutes.** The log store did not acknowledge audit records in time, so the gateway drops them and refuses the requests that need one. Records that only wait for the next flush (`access_log_audit_pending`) raise nothing.
+**Critical, 2 minutes.** The gateway drops audit records and refuses the requests that need one. On the clusters its own queue is full: its writer cannot keep up with the decisions, or its output is blocked. A stopped collector or log store does not raise this alert ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)).
 
-Follow [Loki down](operations.md#loki-down). On the clusters the store is VictoriaLogs in the namespace `logs`.
+1. Look for [IamGatewaySaturation](#iamgatewaysaturation) and for a node whose disk is full or slow.
+2. One pod only: restart it. Its queue is lost, so note the time and `access_log_dropped_total`.
+
+With Loki as the store, the store did not confirm records in time: follow [Loki down](operations.md#loki-down).
 
 ## IamRevocationSlow
 

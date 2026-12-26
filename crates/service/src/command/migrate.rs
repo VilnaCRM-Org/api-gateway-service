@@ -25,9 +25,11 @@ const ATTEMPT_INTERVAL: Duration = Duration::from_secs(1);
 /// Returns 0 on success, 1 when the database stays unreachable or a migration fails (the error is
 /// printed as `error: <message>`) and 2 for an invalid configuration, which is reported as one
 /// line `<VARIABLE>: <reason>` per problem.
-pub fn run(args: &MigrateArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
-    let outcome = match MigrateSettings::from_args(args) {
-        Ok(settings) => execute(&settings, args.action, stdout, stderr).map_err(Failure::Run),
+pub fn run(args: MigrateArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
+    let action = args.action;
+    let settings = command::with_secrets(args).and_then(|args| MigrateSettings::from_args(&args));
+    let outcome = match settings {
+        Ok(settings) => execute(&settings, action, stdout, stderr).map_err(Failure::Run),
         Err(errors) => Err(Failure::Rejected(errors)),
     };
     match outcome {

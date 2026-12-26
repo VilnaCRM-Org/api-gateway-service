@@ -15,7 +15,7 @@ fn the_defaults_are_the_compose_loki_and_the_documented_bounds() {
     let config = GatewayConfig::from_args(&valid_gateway()).unwrap();
 
     assert_eq!(
-        config.audit_lane.push_url.to_string(),
+        config.audit_lane.push_url.unwrap().to_string(),
         DEFAULT_LOKI_PUSH_URL
     );
     assert_eq!(config.audit_lane.tenant_id, DEFAULT_LOKI_TENANT_ID);
@@ -34,7 +34,7 @@ fn the_values_that_are_set_are_taken_as_given() {
     let config = GatewayConfig::from_args(&args).unwrap();
 
     assert_eq!(
-        config.audit_lane.push_url.to_string(),
+        config.audit_lane.push_url.unwrap().to_string(),
         "http://loki:3100/loki/api/v1/push"
     );
     assert_eq!(config.audit_lane.tenant_id, "tenant-7");
@@ -57,6 +57,25 @@ fn a_missing_push_url_outside_dev_and_test_names_its_variable() {
             .iter()
             .any(|(variable, reason)| *variable == "LOKI_PUSH_URL"
                 && reason.as_str() == "is required outside APP_ENV dev and test")
+    );
+}
+
+#[test]
+fn victoria_logs_is_filled_by_the_collector_and_takes_no_push_url() {
+    let mut args = valid_gateway();
+    args.service.access_log_query.store = some("victorialogs");
+
+    let config = GatewayConfig::from_args(&args).unwrap();
+    args.loki_push_url = some("http://logs:9428/insert/loki/api/v1/push");
+    let problems = gateway_problems(&args);
+
+    assert_eq!(config.audit_lane.push_url, None);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, "LOKI_PUSH_URL");
+    assert!(
+        problems[0]
+            .1
+            .starts_with("must be unset when ACCESS_LOG_STORE is victorialogs")
     );
 }
 

@@ -1,13 +1,16 @@
 //! The settings of the access decision queries (Story 14.3, FR-51, FR-54, NFR-44):
-//! `LOKI_QUERY_URL`, `LOKI_TENANT_ID`, `ACCESS_LOG_STORE`, `ACCESS_LOG_QUERY_MAX_RANGE`,
-//! `ACCESS_LOG_QUERY_TIMEOUT` and `ACCESS_LOG_CURSOR_KEY`.
+//! `LOKI_QUERY_URL`, `LOKI_TENANT_ID`, `ACCESS_LOG_STORE`, `ACCESS_LOG_QUERY_USERNAME`,
+//! `ACCESS_LOG_QUERY_PASSWORD`, `ACCESS_LOG_QUERY_MAX_RANGE`, `ACCESS_LOG_QUERY_TIMEOUT` and
+//! `ACCESS_LOG_CURSOR_KEY`.
 
 use std::time::Duration;
 
-use axum::http::Uri;
+use axum::http::{HeaderValue, Uri};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 
 use super::audit_lane::{bounded_duration, tenant_id};
-use super::{AppEnv, Collector, Parsed, ServeArgs};
+use super::{AppEnv, Collector, ConfigProblem, Parsed, ServeArgs};
 use crate::cli::AccessLogQueryArgs;
 
 /// The query URL of a `dev` or `test` configuration that does not set `LOKI_QUERY_URL`: the Loki
@@ -55,7 +58,7 @@ impl std::fmt::Debug for CursorKey {
 pub enum AccessLogStore {
     /// Loki.
     Loki,
-    /// `VictoriaLogs`, which takes the pushes of Loki and answers `LogsQL`.
+    /// `VictoriaLogs`, which the log collector of the cluster fills and which answers `LogsQL`.
     VictoriaLogs,
 }
 
@@ -101,15 +104,30 @@ fn is_account_number(number: &str) -> bool {
     number.bytes().all(|byte| byte.is_ascii_digit()) && number.parse::<u32>().is_ok()
 }
 
-/// How the control plane reaches Loki to read access decisions and what bounds a query.
+/// Which entries of which store the control plane reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecisionSource {
+    /// The entries of a Loki that the gateway labelled.
+    Loki,
+    /// The lines that a `VictoriaLogs` has from the gateway in one namespace.
+    VictoriaLogs {
+        /// `IAM_NAMESPACE`: the namespace of the gateway, which is that of the control plane.
+        namespace: String,
+    },
+}
+
+/// How the control plane reaches the store to read access decisions and what bounds a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessLogQuerySettings {
-    /// `ACCESS_LOG_STORE`: the kind of the store at `query_url`.
-    pub store: AccessLogStore,
-    /// `LOKI_QUERY_URL`: the base URL of Loki, a plain `http://` URL.
+    /// `ACCESS_LOG_STORE`: the store at `query_url`.
+    pub source: DecisionSource,
+    /// `LOKI_QUERY_URL`: the base URL of the store, a plain `http://` URL.
     pub query_url: Uri,
     /// `LOKI_TENANT_ID`: the tenant of a query.
     pub tenant_id: String,
+    /// `ACCESS_LOG_QUERY_USERNAME` and `ACCESS_LOG_QUERY_PASSWORD`: the `Authorization` of a query,
+    /// marked sensitive so that its debug form shows nothing.
+    pub authorization: Option<HeaderValue>,
     /// `ACCESS_LOG_QUERY_MAX_RANGE`: the longest time range of one query.
     pub max_range: Duration,
     /// `ACCESS_LOG_QUERY_TIMEOUT`: how long a query may take before it fails with 504.
@@ -120,7 +138,7 @@ pub struct AccessLogQuerySettings {
 }
 
 /// `LOKI_QUERY_URL` (required outside `dev` and `test`), `ACCESS_LOG_STORE` (default `loki`),
-/// `LOKI_TENANT_ID` (default `iam`, or `0` for `victorialogs`),
+/// `LOKI_TENANT_ID` (default `iam`, or `0` for `victorialogs`), the optional login,
 /// `ACCESS_LOG_QUERY_MAX_RANGE` (default `24h`, at most 7 days), `ACCESS_LOG_QUERY_TIMEOUT`
 /// (default `5s`, at most 2 minutes) and `ACCESS_LOG_CURSOR_KEY` (optional, 32 to 256 characters).
 ///
@@ -145,15 +163,72 @@ pub(super) fn access_log_query_settings(
         "ACCESS_LOG_CURSOR_KEY",
         cursor_key(raw.cursor_key.as_deref()),
     );
+    let login = login(raw)
+        .map_err(|problem| collector.problems.push(problem))
+        .ok();
     let (store, tenant_id) = store_and_tenant?;
+    let source = source(collector, store, args.iam_namespace.as_deref());
     Some(AccessLogQuerySettings {
-        store,
+        source: source?,
         query_url: query_url?,
         tenant_id,
+        authorization: login?,
         max_range: max_range?,
         timeout: timeout?,
         cursor_key: cursor_key?,
     })
+}
+
+/// What `store` is read by; the lines in a `VictoriaLogs` are known by the namespace.
+fn source(
+    collector: &mut Collector,
+    store: AccessLogStore,
+    namespace: Option<&str>,
+) -> Option<DecisionSource> {
+    match (store, namespace) {
+        (AccessLogStore::Loki, _) => Some(DecisionSource::Loki),
+        (AccessLogStore::VictoriaLogs, Some(namespace)) => Some(DecisionSource::VictoriaLogs {
+            namespace: namespace.to_owned(),
+        }),
+        (AccessLogStore::VictoriaLogs, None) => collector.reject(
+            "IAM_NAMESPACE",
+            "is required when ACCESS_LOG_STORE is victorialogs",
+        ),
+    }
+}
+
+/// The `Authorization` of the login; the name and the password are set together or not at all.
+fn login(raw: &AccessLogQueryArgs) -> Result<Option<HeaderValue>, ConfigProblem> {
+    let problem = |variable, reason: &str| ConfigProblem {
+        variable,
+        reason: reason.to_owned(),
+    };
+    match (raw.query_username.as_deref(), raw.query_password.as_deref()) {
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(problem(
+            "ACCESS_LOG_QUERY_PASSWORD",
+            "is required with ACCESS_LOG_QUERY_USERNAME",
+        )),
+        (None, Some(_)) => Err(problem(
+            "ACCESS_LOG_QUERY_USERNAME",
+            "is required with ACCESS_LOG_QUERY_PASSWORD",
+        )),
+        (Some(name), Some(password)) => basic_login(name, password)
+            .map(Some)
+            .map_err(|reason| problem("ACCESS_LOG_QUERY_USERNAME", &reason)),
+    }
+}
+
+/// The header of a Basic login, in which a colon ends the name.
+fn basic_login(name: &str, password: &str) -> Parsed<HeaderValue> {
+    let reason = "must not be empty and must hold no colon";
+    if name.is_empty() || name.contains(':') {
+        return Err(reason.to_owned());
+    }
+    let value = format!("Basic {}", STANDARD.encode(format!("{name}:{password}")));
+    let mut header = HeaderValue::from_str(&value).map_err(|_error| reason.to_owned())?;
+    header.set_sensitive(true);
+    Ok(header)
 }
 
 /// `ACCESS_LOG_CURSOR_KEY`: unset it is none; set it must be 32 to 256 characters.

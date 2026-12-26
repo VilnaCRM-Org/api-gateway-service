@@ -1470,6 +1470,7 @@ mod access_log_query;
 mod access_log_store_probe;
 mod administrator;
 mod anti_entropy;
+pub mod cluster_secrets;
 mod outbox_relay;
 mod propagation;
 mod service_accounts;

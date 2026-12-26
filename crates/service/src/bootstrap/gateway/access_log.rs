@@ -5,7 +5,9 @@
 //! waits; this module owns the other end, a dedicated thread that applies the per-class budgets and
 //! writes the ordinary lane as JSON lines to stdout and the audit lane to Loki, which acknowledges
 //! it. The writer publishes the audit entries that Loki has not acknowledged to the [`AuditGate`],
-//! which the authorizer reads for audit-or-deny.
+//! which the authorizer reads for audit-or-deny. With a `VictoriaLogs` both lanes go to stdout, and
+//! the log collector of the cluster carries them to the store. Nothing acknowledges them then, so
+//! the gate closes only when the writer itself falls behind (ADR 0038).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,7 +19,8 @@ use iam_application::{
 };
 use iam_domain::{AccessLogSink, Rng};
 use iam_infrastructure::{
-    ArchiveLineSink, LaneSplitSink, LokiPushAccessLogSink, LokiSinkSettings, StdoutAccessLogSink,
+    ArchiveLineSink, CollectedLineSink, LaneSplitSink, LokiPushAccessLogSink, LokiSinkSettings,
+    StdoutAccessLogSink,
 };
 use shared_domain::Clock;
 use shared_infrastructure::id::UuidV7Generator;
@@ -103,9 +106,9 @@ impl AccessLogAdapters {
     }
 
     /// Starts the writer of production: the ordinary lane to stdout, the audit lane to Loki
-    /// through `HyperLokiTransport` and one archive line of either lane to stdout, with the audit
-    /// gate refusing once the oldest unacknowledged audit entry has waited longer than
-    /// `audit.max_pending`.
+    /// through `HyperLokiTransport`, or to stdout as well when `audit` has no push URL, and one
+    /// archive line of either lane to stdout. The audit gate refuses once the oldest
+    /// unacknowledged audit entry has waited longer than `audit.max_pending`.
     ///
     /// # Errors
     ///
@@ -118,15 +121,23 @@ impl AccessLogAdapters {
         rng: Arc<dyn Rng>,
         clock: Arc<dyn Clock>,
     ) -> std::io::Result<Self> {
-        let transport = HyperLokiTransport::new(audit.push_url.clone(), &audit.tenant_id)?;
-        let sink_settings = LokiSinkSettings {
-            app: LOKI_APP_LABEL.to_owned(),
-            env: env_label(app_env).to_owned(),
-            flush_interval: audit.flush_interval,
+        let lanes: Arc<dyn AccessLogSink> = match &audit.push_url {
+            Some(push_url) => {
+                let transport = HyperLokiTransport::new(push_url.clone(), &audit.tenant_id)?;
+                let sink_settings = LokiSinkSettings {
+                    app: LOKI_APP_LABEL.to_owned(),
+                    env: env_label(app_env).to_owned(),
+                    flush_interval: audit.flush_interval,
+                };
+                let loki = LokiPushAccessLogSink::start(sink_settings, Arc::new(transport))?;
+                Arc::new(LaneSplitSink::new(
+                    Arc::new(StdoutAccessLogSink::new()),
+                    Arc::new(loki),
+                ))
+            }
+            None => Arc::new(CollectedLineSink::new(StdoutAccessLogSink::new())),
         };
-        let loki = LokiPushAccessLogSink::start(sink_settings, Arc::new(transport))?;
-        let lanes = LaneSplitSink::new(Arc::new(StdoutAccessLogSink::new()), Arc::new(loki));
-        let sink = ArchiveLineSink::new(StdoutAccessLogSink::new(), Arc::new(lanes));
+        let sink = ArchiveLineSink::new(StdoutAccessLogSink::new(), lanes);
         let gate = AuditGate::new(
             Arc::clone(&clock),
             audit.max_pending,

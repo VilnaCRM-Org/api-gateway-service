@@ -27,8 +27,9 @@ pub mod token;
 pub mod valkey_rate_limit_store;
 
 pub use access_log::{
-    ArchiveLineSink, BATCH_BYTES, LaneSplitSink, LokiPushAccessLogSink, LokiSinkSettings,
-    LokiTransport, StdoutAccessLogSink, archive_line, credential_digest_prefix, render_entry,
+    ArchiveLineSink, BATCH_BYTES, CollectedLineSink, LaneSplitSink, LokiPushAccessLogSink,
+    LokiSinkSettings, LokiTransport, StdoutAccessLogSink, archive_line, collected_line,
+    credential_digest_prefix, render_entry,
 };
 pub use access_log_query::{
     LokiAccessLogQuery, LokiQueryTransport, LokiResponse, VictoriaLogsAccessLogQuery,
@@ -45,8 +46,8 @@ pub use kafka::{
     KrafkaUserEventSource, ProbeCredentials, RelayMode, SaslMechanism, UserEventSettings,
 };
 pub use kubernetes::{
-    KubernetesEndpointWatch, KubernetesPodLister, KubernetesSettings, KubernetesSetupError,
-    KubernetesTokenReviewer, StaticEndpointWatch, StaticEndpointsError,
+    KubernetesEndpointWatch, KubernetesPodLister, KubernetesSecretReader, KubernetesSettings,
+    KubernetesSetupError, KubernetesTokenReviewer, StaticEndpointWatch, StaticEndpointsError,
 };
 pub use peer_freshness::{EmptyPeerFreshnessClient, HyperPeerFreshnessClient};
 pub use persistence::PgPolicyEpochRepository;

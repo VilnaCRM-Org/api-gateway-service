@@ -34,10 +34,13 @@ const REMOVED_VARIABLES: [&str; 14] = [
 /// certificates that only `SASL_SSL` and TLS deployments (outside `dev` and `test`) carry. Each has a
 /// documented default or requirement all the same.
 const WITHOUT_LOCAL_VALUE: &[&str] = &[
+    "ACCESS_LOG_QUERY_PASSWORD",
+    "ACCESS_LOG_QUERY_USERNAME",
     "ACCESS_LOG_STORE",
     "APP_HOST",
     "DATABASE_ACQUIRE_TIMEOUT",
     "DATABASE_MAX_CONNECTIONS",
+    "DATABASE_PASSWORD",
     "DATABASE_STATEMENT_TIMEOUT",
     "DATABASE_WAIT_TIMEOUT",
     "GATEWAY_TLS_CERT_FILE",
@@ -59,6 +62,8 @@ const WITHOUT_LOCAL_VALUE: &[&str] = &[
     "KAFKA_SASL_MECHANISM",
     "KAFKA_SASL_PASSWORD",
     "KAFKA_SASL_USERNAME",
+    "KUBERNETES_SECRETS",
+    "KUBERNETES_SECRETS_NAMESPACE",
     "POD_IP",
     "RATE_LIMIT_STORE_CA_FILE",
     "SERVICE_ACCOUNT_ALLOWLIST",

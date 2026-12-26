@@ -9,9 +9,9 @@ use serde_json::{Map, Value, json};
 
 /// Writes every entry as one line of JSON to its writer, stdout by default.
 ///
-/// In production it takes the ordinary lane only: the audit lane goes to the Loki push sink of
-/// Story 14.2, so no audit-lane entry is written to stdout. A write that fails is logged and the
-/// entry is lost: the access log never delays or changes a decision.
+/// With a Loki it takes the ordinary lane only: the audit lane goes to the push sink of Story 14.2.
+/// A write that fails is logged and the entry is lost: the access log never delays or changes a
+/// decision.
 #[derive(Debug)]
 pub struct StdoutAccessLogSink<W: Write + Send + std::fmt::Debug = Stdout> {
     writer: Mutex<W>,
@@ -70,11 +70,15 @@ fn log_not_written(error: &std::io::Error) {
 /// The JSON line of `entry`, without the line break.
 #[must_use]
 pub fn render_entry(lane: AccessLane, entry: &AccessEntry) -> String {
-    let value = match entry {
+    entry_value(lane, entry).to_string()
+}
+
+/// The JSON object of `entry`.
+pub(super) fn entry_value(lane: AccessLane, entry: &AccessEntry) -> Value {
+    match entry {
         AccessEntry::Record(record) => record_json(lane, record),
         AccessEntry::Aggregate(aggregate) => aggregate_json(lane, aggregate),
-    };
-    value.to_string()
+    }
 }
 
 fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
