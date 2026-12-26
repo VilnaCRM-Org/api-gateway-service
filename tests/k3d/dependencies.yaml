@@ -166,7 +166,12 @@ spec:
           env:
             - { name: VECTOR_NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
           securityContext:
-            { runAsUser: 0, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+            {
+              runAsUser: 0,
+              allowPrivilegeEscalation: false,
+              readOnlyRootFilesystem: true,
+              capabilities: { drop: [ALL] },
+            }
           volumeMounts:
             - { name: config, mountPath: /etc/vector, readOnly: true }
             - { name: pods, mountPath: /var/log/pods, readOnly: true }

@@ -36,7 +36,8 @@ tests:
           content: { name: KUBERNETES_SECRETS_NAMESPACE, value: api-gateway-secrets }
       - equal: { path: spec.template.spec.serviceAccountName, value: iam-migrate }
       - equal: { path: spec.template.spec.automountServiceAccountToken, value: true }
-      - equal: { path: 'spec.template.metadata.labels["vilna.io/egress-api-server"]', value: 'true' }
+      - equal:
+          { path: 'spec.template.metadata.labels["vilna.io/egress-api-server"]', value: 'true' }
       - equal: { path: 'spec.template.spec.priorityClassName', value: vilna-prod }
       - equal: { path: 'spec.template.metadata.labels["vilna.io/egress-databases"]', value: 'true' }
 

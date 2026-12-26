@@ -9,8 +9,9 @@ sources:
     # log, which would feed itself. The namespace is in the pattern, so that no other
     # program can hide behind the name of the container.
     # The rotated files count too: a collector that comes back reads what it missed.
-    include: [/var/log/pods/*/*/*.log, "/var/log/pods/*/*/*.log.*"]
-    exclude: ["/var/log/pods/logs_vector-*/vector/*", "/var/log/pods/*/*/*.gz", "/var/log/pods/*/*/*.tmp"]
+    include: [/var/log/pods/*/*/*.log, '/var/log/pods/*/*/*.log.*']
+    exclude:
+      ['/var/log/pods/logs_vector-*/vector/*', '/var/log/pods/*/*/*.gz', '/var/log/pods/*/*/*.tmp']
     fingerprint:
       strategy: checksum
     glob_minimum_cooldown_ms: 10000

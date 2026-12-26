@@ -86,8 +86,8 @@ PY
   assert_success
   # 202: stored, and not yet seen by the gateways. With Kafka the answer is 201.
   assert_line --index 0 202
-  published() { [ "$(iam GET /api/policy-status | tail -n +2 | jq '.publishedVersion == .committedVersion')" = true ]; }
-  run eventually 90 published
+  delivered() { [ "$(iam GET /api/policy-status | tail -n +2 | jq '.publishedVersion == .committedVersion')" = true ]; }
+  run eventually 90 delivered
   assert_success
   # A gateway refuses requests once its proof of a current policy is too old (ADR 0024), and serves again by itself.
   serving() { [ "$(public /v1/items "$(token verify-reader)" | head -n 1)" = 200 ]; }
