@@ -156,8 +156,7 @@ async fn the_global_cut_off_is_listed_before_the_policy_and_the_other_revocation
     let all = inventory.page(0, 100).await.unwrap();
 
     let key = |text: &str| StateKey::parse(text).unwrap();
-    let expected: Vec<InventoryEntry> = [key("revocation/global")]
-        .into_iter()
+    let expected: Vec<InventoryEntry> = std::iter::once(key("revocation/global"))
         .chain(roles)
         .chain([
             subject,
