@@ -10,7 +10,7 @@ Every must-pass capability (1 to 6 and 9) passed, and so did capabilities 7, 8 a
 
 | Item | Value |
 | --- | --- |
-| Client | `krafka` 0.32.0, during the spikes a dev-dependency of `crates/service` only, with the `test-broker` feature and without default features; removed from the workspace in Story 1.7 until Epic 7 adds it to the infrastructure layer (ADR 0023, ADR 0026) |
+| Client | `krafka` 0.32.0 at the time of the spikes (now 0.41.0, re-run recorded in ADR 0026), during the spikes a dev-dependency of `crates/service` only, with the `test-broker` feature and without default features; removed from the workspace in Story 1.7 until Epic 7 adds it to the infrastructure layer (ADR 0023, ADR 0026) |
 | Compose broker | `apache/kafka` 4.3.2, the single-node KRaft service `kafka` of `docker-compose.yml`, PLAINTEXT, development and test only |
 | How to run | the spike tests no longer exist in the working tree; restored from commit 136aa9e they ran with `make start-deps DEPS=kafka`, then `make integration-tests`, and read `KAFKA_BOOTSTRAP_SERVERS` from `.env.test` |
 

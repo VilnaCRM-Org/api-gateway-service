@@ -168,7 +168,7 @@ fn a_header_with_another_algorithm_is_invalid(#[case] header: Value) {
 #[case(Algorithm::HS512)]
 fn an_hmac_token_is_invalid_even_when_the_secret_is_the_public_key(#[case] algorithm: Algorithm) {
     let key = TestKey::generate();
-    let secret = EncodingKey::from_secret(key.public_pem().as_bytes());
+    let secret = EncodingKey::from_secret(key.public_pem().as_bytes()).unwrap();
 
     let token = encode(&Header::new(algorithm), &user_claims(), &secret).unwrap();
 
