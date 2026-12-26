@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use iam_domain::PolicyLogTailError;
+use krafka::Headers;
 use krafka::consumer::ConsumerRecord;
 
 use std::time::Duration;
@@ -19,10 +20,10 @@ fn consumed(offset: i64, key: Option<&str>, value: Option<&str>) -> ConsumerReco
         key.map(|key| Bytes::from(key.to_owned())),
         value.map(|value| Bytes::from(value.to_owned())),
     );
-    record.headers = vec![
+    record.headers = Headers::from_iter([
         ("iam-version".to_owned(), Some(Bytes::from_static(b"7"))),
         ("iam-relay-epoch".to_owned(), Some(Bytes::from_static(b"3"))),
-    ];
+    ]);
     record
 }
 
@@ -68,7 +69,7 @@ fn a_value_that_is_not_text_is_malformed() {
 #[test]
 fn a_record_without_its_framing_headers_is_malformed() {
     let mut record = consumed(6, Some("role/1"), Some("{}"));
-    record.headers.clear();
+    record.headers = Headers::default();
 
     assert!(matches!(
         record_of(&record),
@@ -80,18 +81,18 @@ fn a_record_without_its_framing_headers_is_malformed() {
 fn a_negative_or_unreadable_header_is_malformed() {
     for bad in [&b"-1"[..], b"x"] {
         let mut record = consumed(7, Some("role/1"), None);
-        record.headers = vec![
+        record.headers = Headers::from_iter([
             ("iam-version".to_owned(), Some(Bytes::copy_from_slice(bad))),
             ("iam-relay-epoch".to_owned(), Some(Bytes::from_static(b"1"))),
-        ];
+        ]);
         assert!(record_of(&record).is_err());
-        record.headers = vec![
+        record.headers = Headers::from_iter([
             ("iam-version".to_owned(), Some(Bytes::from_static(b"1"))),
             (
                 "iam-relay-epoch".to_owned(),
                 Some(Bytes::copy_from_slice(bad)),
             ),
-        ];
+        ]);
         assert!(record_of(&record).is_err());
     }
 }
@@ -245,7 +246,7 @@ fn a_key_that_is_not_a_state_key_is_malformed() {
 fn a_record_that_lacks_a_framing_header_is_malformed() {
     for missing in ["iam-seq", "iam-count", "iam-digest-after", "iam-log-epoch"] {
         let mut record = framed(8, ROLE_KEY);
-        record.headers.retain(|(name, _)| name != missing);
+        assert!(record.headers.remove(missing));
 
         assert!(
             matches!(
@@ -260,11 +261,10 @@ fn a_record_that_lacks_a_framing_header_is_malformed() {
 #[test]
 fn a_framing_header_that_does_not_parse_is_malformed() {
     let mut record = framed(3, ROLE_KEY);
+    assert!(record.headers.remove("iam-count"));
     record
         .headers
-        .iter_mut()
-        .filter(|(name, _)| name == "iam-count")
-        .for_each(|(_, value)| *value = Some(Bytes::from_static(b"many")));
+        .append("iam-count", Some(Bytes::from_static(b"many")));
 
     assert!(matches!(
         framed_of(&record),

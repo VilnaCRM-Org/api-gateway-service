@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use iam_domain::{PolicyLogError, PolicyLogRecord};
+use krafka::Headers;
 use krafka::KrafkaError;
 use krafka::error::ErrorCode;
 
@@ -49,10 +50,10 @@ fn a_state_record_becomes_a_keyed_record_on_its_partition_with_its_headers() {
     assert_eq!(built.partition, Some(0));
     assert_eq!(
         built.headers,
-        [
-            ("iam-version".to_owned(), Some(Bytes::from("5"))),
-            ("iam-relay-epoch".to_owned(), Some(Bytes::from("2"))),
-        ]
+        Headers::from_iter([
+            ("iam-version", Some(Bytes::from("5"))),
+            ("iam-relay-epoch", Some(Bytes::from("2"))),
+        ])
     );
 }
 

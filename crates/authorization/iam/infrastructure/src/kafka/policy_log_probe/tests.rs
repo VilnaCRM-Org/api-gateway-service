@@ -1,15 +1,90 @@
 use std::io;
+use std::time::Duration;
 
-use iam_domain::ProbeError;
+use iam_domain::{ConfigGates, ProbeError};
 use krafka::consumer::FetchMetadataResult;
-use krafka::testing::FakeBroker;
+use krafka::error::ErrorCode;
+use krafka::testing::{ApiKey, Control, FakeBroker, Fault};
 use krafka::{KrafkaError, PartitionInfo};
 use test_support::log::LogRecorder;
 use tracing::Level;
 
-use super::{layout_of, leadership_of, report_close};
+use super::join::{Pending, join_all};
+use super::judge::Leadership;
+use super::{ask_broker, layout_of, leadership_of, report_close};
+use crate::kafka::settings::{KafkaSecurity, KafkaSettings};
 
 const TOPIC: &str = "iam-state-unit";
+
+/// The brokers of the cluster. krafka races up to three connections of the brokers it knows in a
+/// random order, and the open one to the seed wins when it is among them, so only a cluster of
+/// more than three brokers shows a client that asks a broker other than its seed.
+const BROKERS: i32 = 9;
+
+/// How often one broker is asked: a client that knew all the brokers would be answered by its
+/// seed every time with a chance of one in 3^12.
+const ASKS: usize = 12;
+
+/// The settings of a client that is seeded with the broker `node` only.
+fn seeded_with(broker: &FakeBroker, node: i32) -> KafkaSettings {
+    KafkaSettings {
+        bootstrap_servers: broker.broker_addr(node).unwrap().to_string(),
+        security: KafkaSecurity::Plaintext,
+        client_id: "iam-gateway-probe-unit".to_owned(),
+        connect_timeout: Duration::from_secs(2),
+        request_timeout: Duration::from_secs(5),
+        retry_delay: Duration::from_millis(100),
+        gates: ConfigGates::Relaxed,
+        policy_topic: TOPIC.to_owned(),
+        events_topic: "unused-events-topic".to_owned(),
+    }
+}
+
+/// The views of [`ASKS`] clients, asked at once, that are all seeded with the broker `node`.
+async fn asked(broker: &FakeBroker, node: i32) -> Vec<Option<Leadership>> {
+    let mut asks: Vec<Pending<'_, Option<Leadership>>> = Vec::new();
+    for _ in 0..ASKS {
+        asks.push(Box::pin(ask_broker(seeded_with(broker, node))));
+    }
+    join_all(asks).await
+}
+
+/// Makes the broker `node` answer a request for the state topic with an error, so that its view
+/// differs from that of the other brokers. A request that names no topic, as the one of `connect`,
+/// is answered as usual.
+fn hide_topic_on(broker: &FakeBroker, node: i32) {
+    let _handle = broker.inject(
+        Fault::new(ApiKey::Metadata)
+            .topic(TOPIC)
+            .node(node)
+            .then(Control::Error(ErrorCode::TopicAuthorizationFailed)),
+    );
+}
+
+#[tokio::test]
+async fn the_view_of_a_seeded_client_comes_from_its_seed_and_from_no_other_broker() {
+    let broker = FakeBroker::start_cluster(usize::try_from(BROKERS).unwrap())
+        .await
+        .unwrap();
+    assert!(broker.create_topic(TOPIC, 1));
+    for seed in 0..3 {
+        broker.clear_faults();
+        for other in (0..BROKERS).filter(|node| *node != seed) {
+            hide_topic_on(&broker, other);
+        }
+        let only_the_seed_sees_it = asked(&broker, seed).await;
+        broker.clear_faults();
+        hide_topic_on(&broker, seed);
+        let only_the_seed_does_not = asked(&broker, seed).await;
+
+        assert_eq!(only_the_seed_sees_it.len(), ASKS);
+        assert!(
+            only_the_seed_sees_it.iter().all(Option::is_some),
+            "seed {seed}: {only_the_seed_sees_it:?}"
+        );
+        assert_eq!(only_the_seed_does_not, vec![None; ASKS], "seed {seed}");
+    }
+}
 
 /// The metadata of a topic of one partition on a broker of its own.
 async fn metadata() -> FetchMetadataResult {

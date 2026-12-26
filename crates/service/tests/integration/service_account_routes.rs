@@ -209,7 +209,7 @@ fn claims(account: &str) -> Value {
 
 /// The claims as a token of a key that only the cluster knows.
 fn projected(claims: &Value) -> String {
-    let key = jsonwebtoken::EncodingKey::from_secret(b"the cluster key");
+    let key = jsonwebtoken::EncodingKey::from_secret(b"the cluster key").unwrap();
     jsonwebtoken::encode(&jsonwebtoken::Header::default(), claims, &key).unwrap()
 }
 

@@ -10,7 +10,7 @@ The replication design of IAM (the fenced relay of ADR 0017, the tail without a 
 
 ## Decision
 
-`krafka` 0.32.0, pinned exactly, without default features and with `rustls-aws-lc-rs`, is the Kafka client of IAM. The spike stories carried it as a dev-dependency of `crates/service` only; Story 1.7 removed it from the workspace together with the spike modules, and the first story of Epic 7 that needs it adds it again to the infrastructure layer, where ADR 0023 already allows it.
+`krafka` 0.41.0 (0.32.0 until 2026-12-26, see the re-run below), pinned exactly, without default features and with `rustls-aws-lc-rs`, is the Kafka client of IAM. The spike stories carried it as a dev-dependency of `crates/service` only; Story 1.7 removed it from the workspace together with the spike modules, and the first story of Epic 7 that needs it adds it again to the infrastructure layer, where ADR 0023 already allows it.
 
 | Capability | Story | Must pass | Outcome |
 | --- | --- | --- | --- |
@@ -49,10 +49,29 @@ The rule of section 20.4 stays the decision rule for any later change of the cli
 
 | Option | Outcome | Reason |
 | --- | --- | --- |
-| `krafka` 0.32.0 with rustls | Chosen | Every must-pass capability passed; pure Rust, no `openssl-sys`, typed errors and an in-process test broker |
+| `krafka` with rustls | Chosen | Every must-pass capability passed; pure Rust, no `openssl-sys`, typed errors and an in-process test broker |
 | `rdkafka` | Fallback | Needs a C toolchain build change and an `openssl-sys` exception from the owner; not needed while krafka passes |
 | Value framing with strict mode | Fallback | Only if headers on null values or the freshness capabilities fail |
 
+## Re-run for krafka 0.41.0 (2026-12-26)
+
+The capability table above records the phase-0 run on 0.32.0. For 0.41.0 the spike module of commit 136aa9e was restored temporarily, ported to the new API (record headers, `max_poll_records`, the `create_topics` result, `clear_faults`, and the per-broker request of capability 3) and run on the development host against the `test-broker` and a single-node `apache/kafka` 4.4.0 compose broker; it is not committed.
+
+| Capability | Result on 0.41.0 |
+| --- | --- |
+| (1), (2), (4), (5), (6), (9) | pass |
+| (3) | pass only with `Kafka::rebootstrap` (below), on the `test-broker` and the single compose broker; the 3-broker compose observation was not run |
+| (7), (8), (10) | pass |
+| (11) | 552.5 MB/s on one loaded development host; not a gate value |
+| (12) | not exercised |
+
+Behaviour changes that the gateway code depends on:
+
+- **Per-broker Metadata request.** `connect` now fetches the brokers only and `fetch_metadata(None)` returns cached topics only, so the 0.32.0 way of reading the seed's answer returns nothing. A named Metadata request may go to any broker the client knows. The probe therefore calls `Kafka::rebootstrap` on each fresh per-replica client, which drops the learned brokers, and then asks for the topic: only the seed can receive it. A unit test of the probe on a nine-broker `test-broker` cluster fails without that call.
+- **Cost of `rebootstrap`.** It waits a random delay of up to 500 ms, which the handle builder cannot change. The replicas are asked concurrently, so one probe takes up to 500 ms longer. `t_s` is read before the probe sends anything, so the bound stays safe, but a proof is that much older when it arrives.
+- **Crashed brokers.** A probe that picks a pooled connection whose closing the client has not seen yet fails as unavailable instead of reporting a short quorum. It yields no proof either way and the next probe opens a new client. The quorum integration test waits 200 ms after it crashes the brokers for this reason.
+- **Headers.** `Headers::get_str` returns the last value of a repeated key; 0.32.0 returned the first. The relay writes each framing header once.
+
 ## Consequences
 
-The findings of the phase-0 spikes bind the Kafka stories: the tail treats `KrafkaError::NoOffset` as the rebootstrap signal, the freshness probe uses the consumer path for `ListOffsets` and a client per broker for the quorum check, the relay sets `acks=all` and idempotence explicitly and stops on a fatal fencing error, and `iam-control` sets `GroupProtocol::Consumer` and polls again on retriable errors. A krafka upgrade is a new decision: it re-runs the phase-0 capabilities (the spike modules can be restored from the history of Story 1.6, commit 136aa9e) and amends this record. The spike modules no longer run in the `crates/service` integration suite, so they no longer run for every `crates/service` mutant.
+The findings of the phase-0 spikes bind the Kafka stories: the tail treats `KrafkaError::NoOffset` as the rebootstrap signal, the freshness probe uses the consumer path for `ListOffsets` and a rebootstrapped client per broker for the quorum check, the relay sets `acks=all` and idempotence explicitly and stops on a fatal fencing error, and `iam-control` sets `GroupProtocol::Consumer` and polls again on retriable errors. A krafka upgrade is a new decision: it re-runs the phase-0 capabilities (the spike modules can be restored from the history of Story 1.6, commit 136aa9e) and amends this record. The spike modules no longer run in the `crates/service` integration suite, so they no longer run for every `crates/service` mutant.

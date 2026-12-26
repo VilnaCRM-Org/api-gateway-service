@@ -105,7 +105,7 @@ pub(crate) async fn create_topic(topic: &str) {
         .await
         .unwrap();
     drop(kafka);
-    assert!(matches!(results.get(topic), Some(Ok(()))), "{results:?}");
+    assert!(matches!(results.get(topic), Some(Ok(_))), "{results:?}");
 }
 
 /// Creates the topic and publishes the rows in one relay transaction, within [`BOUND`].
