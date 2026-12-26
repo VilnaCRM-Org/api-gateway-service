@@ -668,6 +668,7 @@ impl Harness {
     )]
     async fn sse(&self, method: &str, subject: Option<&str>, document: &str) -> TcpStream {
         let body = json!({ "query": document }).to_string();
+        // Without a subject the request carries no credentials.
         let authorization = subject
             .map_or_default(|subject| format!("Authorization: Bearer {subject}.token.value\r\n"));
         let request = format!(
