@@ -391,7 +391,7 @@ A resync republishes the complete current policy as a new log epoch (Story 7.10)
 When to resync:
 
 - the anti-entropy task raised the `resync` alert: a digest mismatch, a loss older than the 7-day outbox retention, an unreadable record, or a topic that stays behind PostgreSQL with nothing left to publish (see [Anti-entropy alerts](#anti-entropy-alerts));
-- the topic was deleted, recreated or compacted by hand, or restored from a backup that lags the database;
+- the topic was deleted, recreated or compacted by hand, or restored from a backup that lags the database. After it was deleted or restored, replace every gateway pod too ([below](#after-the-topic-was-deleted-or-restored));
 - PostgreSQL was restored and the `topic-ahead` alert stands: restore the database first, then resync, so the new versions continue above the highest `__head` of the topic.
 
 Do not resync to refresh one pod or to apply a change that is already committed: committed changes reach the topic through the outbox relay on their own.
@@ -408,6 +408,17 @@ Notes:
 - A change that commits while the resync runs is published under the new epoch by its own transaction. A resync of a policy that is changing fast can miss an entity that moved in the order of the listing between two chunks; the anti-entropy task republishes such a key, or run the resync again.
 - A resync is refused with 409 when the policy holds no entity, when the log epoch changed while it started, and when the highest version of the topic is at the end of the range of a policy version.
 - Revocation records (`revocation/...`) are not part of a resync; the revocation story owns their republication and tombstones.
+
+### After the topic was deleted or restored
+
+A gateway pod accepts no proof from a topic that is shorter than the one it has read (the watermark rule of [ADR 0024](adr/0024-freshness-contract.md)), because it cannot tell a new topic from an old copy that lacks revocations. So it answers 503 `iam_stale` and logs `the watermark went back`, also after the resync. A new pod has read nothing and trusts what it finds.
+
+1. Create the topic with its settings again, or let the platform restore it.
+2. Run the resync and wait until it is `completed`. The revocations come back from the outbox with the anti-entropy task. A pod that starts before they are back refuses the topic, because the digest of `__head` covers them, and tries again.
+3. Replace the gateway pods: `kubectl argo rollouts -n api-gateway restart iam-gateway`. The old pods serve nobody any more, so there is nothing to keep for them.
+4. Run `scripts/drill/kafka-restore-check.sh`: every pod is at the committed version and fresh. Check that a token of a revoked session gets 401.
+
+The [state drill](#the-state-drill) does this every quarter.
 
 ## Revoke sessions and cut off tokens
 

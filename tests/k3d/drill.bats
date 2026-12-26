@@ -6,7 +6,6 @@
 load helper
 
 TOPIC=iam.policy.state.v1
-REVOKED=00000000-0000-4000-8000-0000000000dd
 
 setup() { cluster_setup; }
 
@@ -34,10 +33,12 @@ EOF
 }
 
 @test "a lost policy topic is restored from PostgreSQL, and no revoked token comes back" {
-  local settings reader=verify-reader revoked="$REVOKED"
+  local settings reader=verify-reader revoked
+  # Another user in every run, because a revocation outlives the run.
+  revoked="$(cat /proc/sys/kernel/random/uuid)"
   answers "$reader" 200
   answers "$revoked" 403
-  run iam POST /api/session-revocations "{\"userId\":\"${REVOKED}\",\"sessionIds\":[\"${REVOKED}-session\"]}"
+  run iam POST /api/session-revocations "{\"userId\":\"${revoked}\",\"sessionIds\":[\"${revoked}-session\"]}"
   assert_line --index 0 201
   answers "$revoked" 401
 
@@ -49,6 +50,8 @@ EOF
   assert_success
   # shellcheck disable=SC2086 # a list of options
   kafka kafka-topics.sh --create --topic "$TOPIC" --partitions 1 --replication-factor 1 $settings
+  # A pod trusts no topic that is shorter than the one it has read (ADR 0024), so the runbook replaces the pods.
+  k delete pod --selector app.kubernetes.io/name=iam-gateway --wait=true
 
   drill_reader
   k port-forward service/iam-control 18082:80 >/dev/null 2>&1 3>&- 4>&- &
