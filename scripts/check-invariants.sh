@@ -8,7 +8,9 @@
 #       a quoted key ('jobs':, "pull-requests":) is read as the key it names, a permissions value is read-all,
 #       write-all or a mapping whose every value is read, write or none (a tag, anchor or alias is reported), and a
 #       job is a block mapping under a plain key at two spaces with its keys at four (a flow mapping, an anchor, an
-#       alias, a merge key, a tag or another indentation is reported)
+#       alias, a merge key, a tag or another indentation is reported). One exception: GitHub refuses timeout-minutes in a
+#       job that calls a workflow, so a job may leave it out when it calls a workflow of called_list, pinned to a
+#       40-character commit SHA, has one uses: line, and has neither steps nor runs-on
 #   (b) pinned images, tools, features and downloads (Dockerfile, make files, workflows and every shell script): no
 #       file has more downloads by URL than checksum verifications (sha256sum, sha512sum or shasum run as a command,
 #       or a call of a shell function whose body runs one; comments and image digests are no evidence), and an ADD
@@ -183,9 +185,9 @@ runs_on_pull_requests() {
 # (a) Workflows
 # ---------------------------------------------------------------------------------------------------------------
 # Job-level write scopes (NFR14): `security-events: write` only in the code-scanning jobs, any other write scope
-# only in the release and sync jobs of a workflow that no pull request starts; `write-all` names no scope and is
-# refused in every job. Job timeouts (NFR39): an integer literal of at most 45 minutes, 75 for the clean-clone job
-# clean-bootstrap-ci of scheduled.yml. A quoted key at the start of a line ('jobs':, "lint":, 'timeout-minutes':,
+# only in the release and sync jobs of a workflow that no pull request starts, and `issues: write` also in the jobs of
+# reporting_list there; `write-all` names no scope and is refused in every job. Job timeouts (NFR39): an integer
+# literal of at most 45 minutes, 75 for the clean-clone job clean-bootstrap-ci of scheduled.yml. A quoted key at the start of a line ('jobs':, "lint":, 'timeout-minutes':,
 # - 'uses':, 'pull-requests':) is read as the key it names, so quoting a key hides nothing; YAML and prettier both
 # accept that form. A permissions value, of the workflow or of a job, is read in full and fails closed (see
 # perm_start below). So does a job: only a block mapping under a plain key at two spaces (  <id>:) with its keys at
@@ -196,6 +198,8 @@ check_workflow_hygiene() {
   local file=$1 pull_requests=0
   runs_on_pull_requests "${file}" && pull_requests=1
   awk -v exempt_list='release sync' -v scanning_list='codeql clippy-sarif-upload code-scanning' \
+    -v reporting_list='alert' \
+    -v called_list='service-ci.yml service-publish.yml' \
     -v pull_requests="${pull_requests}" '
     function out(msg) { print "(a) " FILENAME ": " msg }
     # The line with the quotes (single or double) of a key at its start removed: "lint": reads as lint:.
@@ -217,7 +221,8 @@ check_workflow_hygiene() {
     }
     function flush_job() {
       if (job != "") {
-        if (!has_timeout) out("job " job " has no timeout-minutes")
+        if (!has_timeout && !calls_listed) out("job " job " has no timeout-minutes")
+        if (calls_listed && has_body) out("job " job " calls a workflow and has steps or runs-on")
         if (has_perm && !perm_ok && !(job in exempt)) out("job " job " has a permissions block without contents: read")
       }
       job = ""
@@ -230,10 +235,11 @@ check_workflow_hygiene() {
       out("line " NR ": a job is not a block mapping under a plain key at two spaces (a flow mapping, an anchor, an alias, a tag or another indentation), so its permissions and timeout cannot be read")
     }
     # One write scope of the job: allowed for security-events in a code-scanning job and for any scope in the
-    # release and sync jobs of a workflow that no pull request starts.
+    # release and sync jobs of a workflow that no pull request starts, where a job of reporting_list may write issues.
     function grant(scope) {
       if (scope == "security-events" && (job in scanning)) return
       if (!pull_requests && (job in exempt)) return
+      if (scope == "issues" && !pull_requests && (job in reporting)) return
       out("job " job " grants " scope ": write")
     }
     # The value of a permissions key, read in full and failing closed: read-all, write-all, or a mapping (a block or
@@ -289,6 +295,19 @@ check_workflow_hygiene() {
       else if (value != "read" && value != "write" && value != "none")
         out(subject() " gives " scope " the value " value "; a scope takes read, write or none")
     }
+    # True for the call of a listed workflow of bootstrap-infrastructure at a full commit SHA. Any other text, such as
+    # another repository, a path outside the list, a branch or a tag, is no such call.
+    function listed_call(text,   at, file) {
+      sub(/^    uses:[[:space:]]*/, "", text)
+      text = unquoted(bare(text))
+      if (index(text, called_prefix) != 1) return 0
+      text = substr(text, length(called_prefix) + 1)
+      at = index(text, "@")
+      if (!at) return 0
+      file = substr(text, 1, at - 1)
+      text = substr(text, at + 1)
+      return (file in called) && length(text) == 40 && text ~ /^[0-9a-f]+$/
+    }
     # The timeout of the job: an integer literal of at most 45 minutes, 75 for the clean-clone job.
     function timeout_value(text,   limit) {
       sub(/^    timeout-minutes:[[:space:]]*/, "", text)
@@ -299,10 +318,15 @@ check_workflow_hygiene() {
       else if (text + 0 > limit) out("job " job " has timeout-minutes " text ", above the limit of " limit " of NFR39")
     }
     BEGIN {
+      n = split(reporting_list, r, " ")
+      for (i = 1; i <= n; i++) reporting[r[i]] = 1
       n = split(exempt_list, e, " ")
       for (i = 1; i <= n; i++) exempt[e[i]] = 1
       n = split(scanning_list, e, " ")
       for (i = 1; i <= n; i++) scanning[e[i]] = 1
+      n = split(called_list, e, " ")
+      for (i = 1; i <= n; i++) called[e[i]] = 1
+      called_prefix = "VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/"
     }
     { $0 = plain_key($0) }
     /^[[:space:]]*#/ { next }
@@ -353,7 +377,7 @@ check_workflow_hygiene() {
       flush_job()
       job = $1
       sub(/:$/, "", job)
-      has_timeout = 0; has_perm = 0; perm_ok = 0; body = 0
+      has_timeout = 0; has_perm = 0; perm_ok = 0; body = 0; calls_listed = 0; calls = 0; has_body = 0
       next
     }
     in_jobs && job == "" && !skip && $0 ~ /[^[:space:]]/ { refuse_job(); next }
@@ -366,6 +390,10 @@ check_workflow_hygiene() {
     }
     in_jobs && job != "" {
       if ($0 ~ /[^[:space:]]/) body = 1
+      # A second line of this form is a repeated key or text inside a value that goes on (a flow mapping, a quoted
+      # scalar), so the call that GitHub reads may be another one: no exception.
+      if ($0 ~ /^    uses:/) calls_listed = (++calls == 1 && listed_call($0))
+      if ($0 ~ /^    (steps|runs-on):/) has_body = 1
       if ($0 ~ /^    timeout-minutes:/) { has_timeout = 1; timeout_value($0) }
       # The value of the key ends at the next line of the indentation of the key (the next key of the job, such as
       # steps:), so the `with:` inputs of a step, such as permission-contents: write of create-github-app-token,
