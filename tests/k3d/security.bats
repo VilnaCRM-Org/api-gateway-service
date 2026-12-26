@@ -79,12 +79,14 @@ registrar() {
 
 @test "the broker holds exactly the Kafka rights of the chart" {
   local expected actual
-  expected="$(python3 - deploy/chart/values.yaml <<'PY'
+  expected="$(python3 - deploy/chart/values.yaml deploy/chart/values-test.yaml <<'PY'
 import sys
 import yaml
 kinds = {"topic": "TOPIC", "group": "GROUP", "transactionalId": "TRANSACTIONAL_ID", "cluster": "CLUSTER"}
-with open(sys.argv[1], encoding="utf-8") as values:
-    users = yaml.safe_load(values)["kafka"]["users"]
+users = {}
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8") as values:
+        users |= yaml.safe_load(values)["kafka"].get("users", {})
 for line in sorted(f"{user} {kinds[acl['type']]} {acl.get('name', 'kafka-cluster')} {operation}".replace("_", "").upper()
                    for user, entry in users.items() for acl in entry["acls"] for operation in acl["operations"]):
     print(line)
