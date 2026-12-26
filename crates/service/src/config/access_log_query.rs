@@ -250,7 +250,7 @@ fn basic_login(name: &str, password: &str) -> Parsed<HeaderValue> {
         return Err(reason.to_owned());
     }
     let value = format!("Basic {}", STANDARD.encode(format!("{name}:{password}")));
-    let mut header = HeaderValue::from_str(&value).map_err(|_error| reason.to_owned())?;
+    let mut header = HeaderValue::from_str(&value).ok().ok_or(reason)?;
     header.set_sensitive(true);
     Ok(header)
 }

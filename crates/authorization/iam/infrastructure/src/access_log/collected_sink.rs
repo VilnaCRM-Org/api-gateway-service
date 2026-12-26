@@ -10,7 +10,7 @@
 use std::io::Write;
 
 use iam_domain::{AccessEntry, AccessLane, AccessLogSink};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::stdout_sink::{StdoutAccessLogSink, entry_value};
 
@@ -56,17 +56,24 @@ impl<W: Write + Send + std::fmt::Debug> AccessLogSink for CollectedLineSink<W> {
 #[must_use]
 pub fn collected_line(lane: AccessLane, entry: &AccessEntry) -> String {
     let mut value = entry_value(lane, entry);
-    if let Value::Object(fields) = &mut value {
-        if let Some(digest) = fields.remove("credential_digest_prefix") {
-            fields.insert(DIGEST_FIELD.to_owned(), digest);
-        }
-        for (name, field) in fields.iter_mut() {
-            if name != "client_address" {
-                make_plain(field);
-            }
+    // An entry is always an object.
+    value
+        .as_object_mut()
+        .into_iter()
+        .for_each(make_fields_plain);
+    value.to_string()
+}
+
+/// Gives the digest its name in the line, and every value but the address its plain form.
+fn make_fields_plain(fields: &mut Map<String, Value>) {
+    if let Some(digest) = fields.remove("credential_digest_prefix") {
+        fields.insert(DIGEST_FIELD.to_owned(), digest);
+    }
+    for (name, field) in fields.iter_mut() {
+        if name != "client_address" {
+            make_plain(field);
         }
     }
-    value.to_string()
 }
 
 /// Replaces the text of `value`, or the texts of a list, with their plain form.

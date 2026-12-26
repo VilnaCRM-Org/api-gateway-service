@@ -49,7 +49,7 @@ pub fn resolve<A: SecretSettings>(
         return Ok(());
     };
     let values = read_all(&found, api, patience)
-        .map_err(|reason| ConfigErrors::of(SECRETS_VARIABLE, reason))?;
+        .map_err(|reason| ConfigErrors::of(SECRETS_VARIABLE, reason.to_string()))?;
     for slot in args.slots() {
         let value = values.iter().find(|(name, _)| *name == slot.variable);
         if let Some((_, value)) = value {
@@ -64,13 +64,11 @@ fn read_all(
     found: &SecretReferences,
     api: &KubernetesSettings,
     patience: Patience,
-) -> Result<Vec<(&'static str, String)>, String> {
+) -> Result<Vec<(&'static str, String)>, BoxError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()
-        .map_err(|error| error.to_string())?;
-    let reader =
-        KubernetesSecretReader::new(api, &found.namespace).map_err(|error| error.to_string())?;
+        .build()?;
+    let reader = KubernetesSecretReader::new(api, &found.namespace)?;
     runtime.block_on(async {
         let started = Instant::now();
         let mut values = Vec::with_capacity(found.references.len());
