@@ -27,10 +27,11 @@ The job `checks` runs before the publish workflow. It waits until every workflow
 
 ## What an owner must do first
 
-1. Create the GitHub environment `publish`, which admits only `main`, with the secrets `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`. Never store them for the repository or the organisation.
-2. Set `API_GATEWAY_PUBLISH_ENABLED` to `true`.
-3. After the first publish, make the packages of the image and of the chart public. The clusters read them without a credential.
-4. Require the checks `release / Release shape` and `Service chart` on `main`.
+1. Settle PC-6, PC-7 and PC-8 of the [protected-change requests](operations.md#protected-change-requests). Until then `repository.yml` and `security.yml` are red on `main`, and the gate rightly publishes nothing from a red commit.
+2. Create the GitHub environment `publish`, which admits only `main`, with the secrets `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`. Never store them for the repository or the organisation.
+3. Set `API_GATEWAY_PUBLISH_ENABLED` to `true`.
+4. After the first publish, make the packages of the image and of the chart public. The clusters read them without a credential.
+5. Require the checks `release / Release shape` and `Service chart` on `main`.
 
 ## After a release
 

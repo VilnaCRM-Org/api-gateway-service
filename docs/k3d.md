@@ -26,7 +26,7 @@ make k3d-down
 
 | Suite | Shows |
 | --- | --- |
-| `install` | The migration Job stops a release that cannot migrate, the bootstrap Job is repeatable, the runtime login owns nothing, and a new database primary interrupts writes only |
+| `install` | The migration Job stops a release that cannot migrate, the bootstrap Job is repeatable, and a new database primary interrupts writes only |
 | `security` | Which flows the network admits, the Kafka rights, the database rights, the log store, the client address, the ServiceAccount tokens and their roles, and the line for the archive |
 | `verify` | [`deploy/verify/run.sh`](operations.md#verify-a-deployed-release) is green for a healthy release and red for a broken route policy; a stream lives through two heartbeats |
 | `tls` | A renewed certificate reaches new connections without a restart, and a broken one leaves the old in force |

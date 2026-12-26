@@ -1,6 +1,6 @@
 # 0038. VictoriaLogs as a store of the access log
 
-Status: proposed. The cluster tests push to a VictoriaLogs and read it back ([k3d.md](../k3d.md)); accepted when the same has been seen in the test cluster.
+Status: proposed. The cluster tests let the gateway push to a VictoriaLogs and `iam-control` read a decision back through its API ([k3d.md](../k3d.md)); accepted when the same has been seen in the test cluster.
 
 Planning decisions: Stories 16.4 and 16.15 of `specs/29-k8s-migration/epics.md` and requirements FR-50, FR-52 and NFR-24 of the `prd.md` of `specs/8-iam-scaffolding-and-spikes/`. It amends the store of [ADR 0019](0019-security-audit-log-and-access-decision-log.md). The planning bundle calls this record 0036.
 

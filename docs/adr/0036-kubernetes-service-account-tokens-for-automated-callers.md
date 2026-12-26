@@ -6,7 +6,7 @@ Planning decisions: Story 16.7 of `specs/29-k8s-migration/epics.md` and requirem
 
 ## Context
 
-Each service registers its own routes when it is deployed, and the weekly state drill starts a resync. Both run as Kubernetes Jobs and need a credential for the management API. That API accepts tokens of the User service only, and a service token lives 15 minutes at most, so a Job would need a signing key or a long-lived secret. A Job already has an identity: the token that the cluster mounts for its service account, bound to the pod and to one audience.
+Each service registers its own routes when it is deployed, and the state drill starts a resync. Both run as Kubernetes Jobs and need a credential for the management API. That API accepts tokens of the User service only, and a service token lives 15 minutes at most, so a Job would need a signing key or a long-lived secret. A Job already has an identity: the token that the cluster mounts for its service account, bound to the pod and to one audience.
 
 ## Decision
 
@@ -18,7 +18,7 @@ Each service registers its own routes when it is deployed, and the weekly state 
 - An accepted review is remembered for at most 30 seconds. Revocations are checked on every request, so a cut-off takes effect at once.
 - If the API server does not answer, the caller gets 503. The same now holds when the revocation state cannot be read, which was 500. It is never admitted, and the token appears in no answer and no log.
 
-The caller mounts a projected token with the audience `iam-control` and a lifetime of 10 minutes.
+The caller mounts a projected token with the audience of `serviceAccounts.audience` in the chart, `api-gateway`, and a lifetime of 10 minutes.
 
 What the platform must grant, because the admission rules refuse it in the chart of a service:
 

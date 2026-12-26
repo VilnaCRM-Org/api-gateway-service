@@ -103,8 +103,9 @@ impl AccessLogAdapters {
     }
 
     /// Starts the writer of production: the ordinary lane to stdout, the audit lane to Loki
-    /// through `HyperLokiTransport` and one archive line of either lane to stdout, with the audit gate refusing once the oldest unacknowledged
-    /// audit entry has waited longer than `audit.max_pending`.
+    /// through `HyperLokiTransport` and one archive line of either lane to stdout, with the audit
+    /// gate refusing once the oldest unacknowledged audit entry has waited longer than
+    /// `audit.max_pending`.
     ///
     /// # Errors
     ///

@@ -24,9 +24,9 @@ With `api-gateway-access` the platform writes the Role on EndpointSlices, so `pl
 | Subject | Exactly |
 | --- | --- |
 | Way to the log store, out | A NetworkPolicy `egress-logs` in both namespaces of the gateway: pods with `vilna.io/egress-logs: "true"` to TCP 9428 of the pods `app.kubernetes.io/name: victoria-logs` in the namespace `logs`. The chart sets the label on `iam-gateway` and `iam-control` |
-| Way to the log store, in | A NetworkPolicy in `logs` that admits the same pods to the store on TCP 9428. Draft 925 admits only the collector and the metrics |
+| Way to the log store, in | A NetworkPolicy in `logs` that admits the same pods to the store on TCP 9428. Draft 925 admits only the collector and the metrics. The store has no login, so whoever reaches the port may read and write everything in it. Better is a proxy in front (vmauth) that lets `iam-gateway` only to `/insert/loki/` and `iam-control` only to `/select/`; the two URLs of the chart are separate values, so nothing here has to change for it |
 | Order | The store has to run before the gateway. Without it `iam-control` does not become ready, and the gateway refuses every request that needs an audit record |
-| Database logins | Two and not one: `iam_owner` for the migration, `iam_runtime` for the service, made by `deploy/database/roles.sh`, and `deploy/database/runtime-grants.sql` after the first migration. Draft 905 has one login that owns the tables, so the service could rewrite its own audit log |
+| Database logins | Two and not one: `iam_owner` for the migration, `iam_runtime` for the service, made by `deploy/database/roles.sh`, and `deploy/database/runtime-grants.sql` after the first migration. Draft 905 has one login that owns the tables, so the service could rewrite its own audit log. Run the second script before the service gets its first request: until then the default rights of the runtime login cover the audit tables too |
 | Database connections | At least 40 for `iam_runtime`: three `iam-control` pods of a rollout hold up to 34, and the Job `iam-bootstrap` comes on top. Draft 905 allows 30 |
 | Database authority | A ConfigMap `iam-database-ca` with the key `ca.crt`. The chart checks the name of the server (`sslmode=verify-full`) |
 | Database namespace | `databases` in both environments: `classes.databases.shared: true` in the tenancy, or the network policy of test points to `databases-test` |
@@ -48,7 +48,7 @@ With `api-gateway-access` the platform writes the Role on EndpointSlices, so `pl
 | Dashboard | The entry `{name: iam-gateway, namespace: api-gateway[-test]}` in `services`, and the panels of [the gateway dashboard](alerts.md#the-dashboard) | Story 16.16 |
 | Alert delivery | A receiver in Alertmanager. Today an alert reaches nobody | Every alert |
 | Promotion | It asks the host for its commit at `/version.json`. This service has no such address | Promotion to prod |
-| Verification from outside | Cloudflare answers GitHub runners with 403, and the workflow accepts only the hosts that its site probe lists | The automatic check after a release (Story 16.14) |
+| Verification from outside | Cloudflare answers GitHub runners with 403, and the workflow accepts only the hosts that its site probe lists. The smoke suite asks for two routes that do not exist, so it does not see a broken route or policy; the profile `verify` does, and needs a runner that reaches `iam-control` and the decision port of the test namespace | The automatic check after a release (Story 16.14) |
 | Port 9091 | In the tenant, for services that ask the decision API | The first such service |
 
 ## Local cluster

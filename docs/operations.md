@@ -130,6 +130,9 @@ metadata:
 spec:
   backoffLimit: 3
   template:
+    metadata:
+      # Without it the network policies of the platform keep the Job away from the control port of the gateway.
+      labels: { vilna.io/egress-gateway-control: "true" }
     spec:
       serviceAccountName: route-registrar
       automountServiceAccountToken: false
@@ -158,7 +161,7 @@ spec:
         - name: token
           projected:
             sources:
-              - serviceAccountToken: { audience: iam-control, expirationSeconds: 600, path: token }
+              - serviceAccountToken: { audience: api-gateway, expirationSeconds: 600, path: token }
         - name: routes
           configMap: { name: users-routes }
         - name: tmp
@@ -169,7 +172,7 @@ When such a caller is refused:
 
 | Answer | Check |
 | --- | --- |
-| 401 | The projected token has the audience `iam-control`, it belongs to a running pod, and the account is on the allow-list with the right namespace. |
+| 401 | The projected token has the audience of `serviceAccounts.audience` in the chart, it belongs to a running pod, and the account is on the allow-list with the right namespace. |
 | 403 | The bootstrap Job ran after the account was added. A route registrar may write routes of its own service only. |
 | 503 | `iam-control` cannot reach the API server or may not create a token review. Nobody is admitted in the meantime. Traffic through the gateway is not affected. |
 
@@ -400,22 +403,22 @@ How to resync:
 
 1. Call `POST /api/policy-resyncs` with `{"reason": "<why>"}` or the GraphQL mutation `resyncPolicy(input: {reason: "<why>"})`. The caller needs the reserved key `iam:policy:resync`, and `reason` is required (one line of 1 to 500 characters; a missing or blank reason is refused with 422, `VALIDATION_FAILED`). Send an `Idempotency-Key` (`idempotencyKey` in GraphQL) so that a retry returns the original operation and starts no second resync.
 2. The answer is 202 with the bulk operation (`kind` `resync`) and its `Location`. In one transaction the handler moved `iam_policy_epoch.log_epoch` on, raised the policy version above both the stored version and the highest `__head` version of the topic (read through the bounded reads of `KrafkaPolicyLogTail`), stored the pending operation and wrote the audit record `policy.resync` and the event `iam.policy.resynced` (`logEpoch`, `fromVersion`, `toVersion`, `reason`, `bulkOperationId`).
-3. The `BulkOperationRunner` then publishes the unchanged state of every entity (roles, subjects, upstreams, routes, rate policies, trusted documents, the active supergraph with its chunks and the catalogue of every service) under the new log epoch, at most `BULK_CHUNK_ENTITIES` entities per policy version and `BULK_MAX_RECORDS_PER_SECOND` records per second. Follow `GET /api/bulk-operations/{id}` until `status` is `completed`; `firstVersion` is above the previous topic maximum, and every later chunk continues above it. A chunk writes no entity, so the policy digest does not change from one chunk to the next. The digest that the transaction of step 2 stores in the `__head` record and in `iam_policy_epoch.digest` is recomputed from the tables, from exactly the state that the chunks publish (a catalogue manifest embeds the global catalogue epoch, so its payload can differ from the one the topic held), and it includes the revocation records that the topic keeps, so a pod that bootstraps after the resync verifies its digest against the head.
+3. The `BulkOperationRunner` then publishes the unchanged state of every entity (roles, subjects, upstreams, routes, rate policies, trusted documents, the active supergraph with its chunks, the catalogue of every service and the revocations that are not pruned yet) under the new log epoch, at most `BULK_CHUNK_ENTITIES` entities per policy version and `BULK_MAX_RECORDS_PER_SECOND` records per second. Follow `GET /api/bulk-operations/{id}` until `status` is `completed`; `firstVersion` is above the previous topic maximum, and every later chunk continues above it. A chunk writes no entity, so the policy digest does not change from one chunk to the next. The digest that the transaction of step 2 stores in the `__head` record and in `iam_policy_epoch.digest` is recomputed from the tables, from exactly the state that the chunks publish (a catalogue manifest embeds the global catalogue epoch, so its payload can differ from the one the topic held), and it includes the revocation records, so a pod that bootstraps after the resync verifies its digest against the head.
 4. Check that the next shadow bootstrap of the anti-entropy task raises no alert. The records of the previous epoch stay on the topic until compaction removes them; the shadow bootstrap and a pod take the highest version of every key.
 
 Notes:
 
 - A change that commits while the resync runs is published under the new epoch by its own transaction. A resync of a policy that is changing fast can miss an entity that moved in the order of the listing between two chunks; the anti-entropy task republishes such a key, or run the resync again.
 - A resync is refused with 409 when the policy holds no entity, when the log epoch changed while it started, and when the highest version of the topic is at the end of the range of a policy version.
-- Revocation records (`revocation/...`) are not part of a resync; the revocation story owns their republication and tombstones.
+- Revocation records (`revocation/...`) are republished with the policy, so a topic that was lost gets them back. Their tombstones come from the prune task, not from the resync.
 
 ### After the topic was deleted or restored
 
 A gateway pod accepts no proof from a topic that is shorter than the one it has read (the watermark rule of [ADR 0024](adr/0024-freshness-contract.md)), because it cannot tell a new topic from an old copy that lacks revocations. So it answers 503 `iam_stale` and logs `the watermark went back`, also after the resync. A new pod has read nothing and trusts what it finds.
 
-1. Create the topic with its settings again, or let the platform restore it.
-2. Run the resync and wait until it is `completed`. The revocations come back from the outbox with the anti-entropy task. A pod that starts before they are back refuses the topic, because the digest of `__head` covers them, and tries again.
-3. Replace the gateway pods: `kubectl argo rollouts -n api-gateway restart iam-gateway`. The old pods serve nobody any more, so there is nothing to keep for them.
+1. Create the topic again, empty and with its settings. Never put an old copy of it in place: a copy is consistent with its own `__head`, so a pod that starts before the resync would accept it and let sessions in that were revoked after the copy was made. If a copy was restored already, delete that topic and create an empty one.
+2. Replace the gateway pods: `kubectl -n api-gateway delete pod --selector app.kubernetes.io/name=iam-gateway`. The old pods serve nobody any more, so there is nothing to keep for them. The new ones find no `__head` in the empty topic and wait.
+3. Run the resync and wait until it is `completed`. It publishes the policy and the revocations, and the pods start when all of it has arrived.
 4. Run `scripts/drill/kafka-restore-check.sh`: every pod is at the committed version and fresh. Check that a token of a revoked session gets 401.
 
 The [state drill](#the-state-drill) does this every quarter.
@@ -581,7 +584,7 @@ Steps:
 3. Tell the callers of audit-required operations that they may retry: the 503 carries `Retry-After: 1`.
 4. After recovery, list the dropped counts and decide whether the ordinary lane loss needs a note in the incident record. The audit lane loses no acknowledged record.
 
-On the clusters the store is VictoriaLogs, `victoria-logs.logs.svc:9428`. Check its pod and its volume in the namespace `logs`, and that the network policies still admit pods with the label `vilna.io/egress-logs` ([the platform list](platform-requests.md)). The decisions of the outage are in [the archive](#the-archive-of-access-decisions), because each one is written to standard output too.
+On the clusters the store is VictoriaLogs, `victoria-logs.logs.svc:9428`. Check its pod and its volume in the namespace `logs`, and that the network policies still admit pods with the label `vilna.io/egress-logs` ([the platform list](platform-requests.md)). [The archive](#the-archive-of-access-decisions) has the decisions of the outage only until the audit lane is full or its oldest record has waited for `ACCESS_LOG_AUDIT_MAX_PENDING`. From then on a refused request is dropped before both, and only `access_log_dropped_total` counts it. So probing during a long outage can leave no trace of single requests.
 
 Recovery check: `access_log_audit_pending` returns to 0, `access_log_dropped_total` stops growing, audit-required requests no longer answer 503 `audit_unavailable`, and `GET /api/access-decisions` answers with the records that were written after the recovery.
 
@@ -735,9 +738,9 @@ It runs `make test-deployed-smoke`, and in prod `make test-deployed-smoke-prod-s
 
 The profile `verify` writes and needs the management API, which no runner outside the cluster reaches. Until the platform offers a way, an operator runs it in test after a release that changes routing, policy or the edge:
 
-1. Forward the ports: `kubectl -n api-gateway-test port-forward service/iam-control 18083:80`, and the same for `service/iam-gateway-decision 19091:9091`.
+1. Forward the ports: `kubectl -n api-gateway-test port-forward service/iam-control 18083:80`, and the same for `service/iam-gateway-decision 19091:9091`. Give both their names in the test namespace on your machine, for the time of the run: the line `127.0.0.1 iam-control.api-gateway-test.svc iam-gateway-decision.api-gateway-test.svc` in `/etc/hosts`. The guard refuses a loopback address here, because it does not say which cluster is behind it. Never answer that with `VERIFY_DOMAIN=localhost`: that is for a local cluster, and with a forward to prod the profile would write there.
 2. Put the three tokens into files that only you can read. A token may live for 15 minutes at most (`MAX_TOKEN_LIFETIME`), and the profile takes less.
-3. Set the variables of the table above, with `VERIFY_BASE_URL=https://verify.vilnacrmtest.com` and `VERIFY_IAM_URL=http://127.0.0.1:18083`, and run `deploy/verify/run.sh verify`.
+3. Set the variables of the table above, with `VERIFY_BASE_URL=https://verify.vilnacrmtest.com` and `VERIFY_IAM_URL=http://iam-control.api-gateway-test.svc:18083` and `VERIFY_DECISION_URL=http://iam-gateway-decision.api-gateway-test.svc:19091`, and run `deploy/verify/run.sh verify`.
 4. Record the exit status and `reports/summary.json` in the release. Red means: do not promote.
 
 ### The address of the client
@@ -768,7 +771,7 @@ A run is red when a request that reached the gateway got no answer, when more re
 
 After the restart, compare the connections per pod on the metrics of the edge: a long difference means that the edge keeps its old connections. The gateway ends each one after about 10 minutes.
 
-The [cluster tests](k3d.md) run it with two replicas on one node: no accepted request was lost in 280 seconds. Against a deployed gateway, an operator with access to the restart runs it. That has not been done yet.
+The [cluster tests](k3d.md) run it with two replicas on one node and `VERIFY_STRICT=true`, where every answer has to be 200: none failed in 280 seconds. Against a deployed gateway, an operator with access to the restart runs it. That has not been done yet.
 
 ## The state drill
 
@@ -787,11 +790,11 @@ There are two drills:
 | Loss of the topic: delete `iam.policy.state.v1`, create it again, rebuild it from PostgreSQL | a k3d cluster that is thrown away (`make k3d-drill`) | the first day of every quarter at 03:17 UTC, by `.github/workflows/kafka-state-drill.yml` |
 | Rebuild with `--scheduled`, without a loss | the test cluster | by hand, after a change of the brokers and once a quarter |
 
-The workflow adds each result to the issue `Kafka state drill: record`. A drill that fails or does not finish also opens the issue `Nightly failed: Kafka state drill`. A revoked session has to stay revoked through the loss.
+The workflow adds each result to the issue `Kafka state drill: record`. A drill that fails, does not finish or lets a revoked token in also opens the issue `Nightly failed: Kafka state drill`. A revoked session has to stay revoked through the loss.
 
 For the drill in the test cluster, the principal needs the role `policy-drill`, and the Kafka user is `iam-state-drill`, which may only read. The platform refuses a CronJob in the namespace of a service, so nothing starts it there:
 
-1. Forward `iam-control` as above, and put a token of the principal into a file that only you can read.
+1. Forward `iam-control` with its name in `/etc/hosts` [as above](#after-every-release), set `DRILL_IAM_URL=http://iam-control.api-gateway-test.svc:18083`, and put a token of the principal into a file that only you can read.
 2. Run the script from a pod that reaches the brokers, or with a reader of your own in `DRILL_KAFKA_READER`, and set `DRILL_ENVIRONMENT=test`.
 3. Add the report to the issue `Kafka state drill: record`.
 
@@ -1688,7 +1691,7 @@ Changes that need a protected file, each with its decision. A request is applied
 | PC-6: accept a job without `timeout-minutes` when the job calls a reusable workflow, where GitHub refuses that key; every job of the called workflow sets it | `scripts/check-invariants.sh`, `tests/CLI/bats/` | 2026-12-24 (Kubernetes story 16.7) | open; until then `validate-invariants` fails for `publish.yml` and `service-ci.yml` | pull request 71 |
 | PC-2: pin Helm, helm-unittest and Tilt with the other tools | `make/tool-versions.mk` | 2026-12-23 (Kubernetes stories 16.3 and 16.13) | open | [helm-chart.md](helm-chart.md#run-the-checks) |
 | PC-3: leave the chart templates, which are no valid YAML before they are rendered, out of the formatters | `.prettierignore`, `.yamllint.yml` | 2026-12-23 (Kubernetes story 16.3) | open; needed only if a gate reads a template | this section |
-| PC-4: run `check-additive-migrations`, `test-delivery-scripts` and `test-chart` as gates | `make/gates.mk`, `scripts/check-invariants.sh` | 2026-12-23 (Kubernetes stories 16.3, 16.8 and 16.14) | open; until then `chart-testing.yml` runs the first and the last on every pull request without being required, and `test-delivery-scripts` runs by hand | [make-targets-service.md](make-targets-service.md) |
+| PC-4: run `check-additive-migrations`, `test-delivery-scripts` and `test-chart` as gates | `make/gates.mk`, `scripts/check-invariants.sh` | 2026-12-23 (Kubernetes stories 16.3, 16.8 and 16.14) | open; until then `chart-testing.yml` runs the first and the last on every pull request without being required, and `cluster-tests.yml` runs `tests/delivery` when it concerns the change, not required either | [make-targets-service.md](make-targets-service.md) |
 | PC-5: remove the checks of the EKS manifests together with `deploy/kubernetes/` and `deploy/platform/`, once the chart serves prod | `tests/CLI/bats/deploy-manifests.bats`, `tests/CLI/bats/deploy-platform.bats` | 2026-12-23 (Kubernetes story 16.3) | open; must not happen before prod runs from the chart | [ADR 0035](adr/0035-one-zone-sizing-behind-the-shared-edge.md) |
 | PC-7: let a job named `alert` hold `issues: write` in a workflow that no pull request starts | `scripts/check-invariants.sh`, `tests/CLI/bats/` | 2026-12-26 (Kubernetes story 16.18) | open; until then `validate-invariants` reports `kafka-state-drill.yml` | issue #60 |
 | PC-8: accept the unfixed finding CVE-2026-146838 of the production image until 2027-02-21 | `.trivyignore` | 2026-12-26 | open; until then the image scan is red | [Accepted findings](#accepted-findings-trivyignore-and-gitleaksignore) |
