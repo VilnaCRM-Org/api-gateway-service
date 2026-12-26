@@ -2,7 +2,7 @@
 # the public host as an automated caller would, with the token of its ServiceAccount.
 
 setup_suite() {
-  # shellcheck source=tests/k3d/helper.bash
+  # shellcheck source=/dev/null
   source "${BATS_TEST_DIRNAME:-$(dirname "${BASH_SOURCE[0]}")}/helper.bash"
   cluster_setup || return 1
   k port-forward service/iam-control 18081:80 >/dev/null 2>&1 3>&- 4>&- &
