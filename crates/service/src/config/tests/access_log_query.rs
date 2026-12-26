@@ -105,6 +105,25 @@ fn a_retention_out_of_bounds_names_its_variable(#[case] raw: &str) {
     assert_eq!(variables(args), ["ACCESS_LOG_HOT_RETENTION"]);
 }
 
+#[test]
+fn a_store_that_keeps_less_than_the_longest_range_is_a_problem() {
+    let kept = |raw| {
+        let mut args = valid();
+        args.access_log_query.max_range = some("72h");
+        args.access_log_query.hot_retention = some(raw);
+        args
+    };
+
+    assert!(Config::from_args(kept("72h")).is_ok());
+    assert_eq!(
+        problems(kept("71h")),
+        [(
+            "ACCESS_LOG_HOT_RETENTION",
+            "must be at least ACCESS_LOG_QUERY_MAX_RANGE".to_owned()
+        )]
+    );
+}
+
 #[rstest]
 #[case::zero("0s")]
 #[case::above_two_minutes("121s")]

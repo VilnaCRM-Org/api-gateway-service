@@ -146,7 +146,7 @@ pub struct AccessLogQuerySettings {
 /// `LOKI_QUERY_URL` (required outside `dev` and `test`), `ACCESS_LOG_STORE` (default `loki`),
 /// `LOKI_TENANT_ID` (default `iam`, or `0` for `victorialogs`), the optional login,
 /// `ACCESS_LOG_QUERY_MAX_RANGE` (default `24h`, at most 7 days), `ACCESS_LOG_HOT_RETENTION`
-/// (optional, at most 400 days), `ACCESS_LOG_QUERY_TIMEOUT`
+/// (optional, from the longest range to 400 days), `ACCESS_LOG_QUERY_TIMEOUT`
 /// (default `5s`, at most 2 minutes) and `ACCESS_LOG_CURSOR_KEY` (optional, 32 to 256 characters).
 ///
 /// `None` when a problem was reported.
@@ -164,10 +164,7 @@ pub(super) fn access_log_query_settings(
     );
     let hot_retention = collector.collect(
         "ACCESS_LOG_HOT_RETENTION",
-        raw.hot_retention
-            .as_deref()
-            .map(|kept| bounded_duration(Some(kept), MAX_HOT_RETENTION, MAX_HOT_RETENTION))
-            .transpose(),
+        hot_retention(raw.hot_retention.as_deref(), max_range),
     );
     let timeout = collector.collect(
         "ACCESS_LOG_QUERY_TIMEOUT",
@@ -192,6 +189,18 @@ pub(super) fn access_log_query_settings(
         timeout: timeout?,
         cursor_key: cursor_key?,
     })
+}
+
+/// How long the store keeps a decision; not less than the longest range, or a query of an allowed
+/// length would always be refused for its age.
+fn hot_retention(raw: Option<&str>, max_range: Option<Duration>) -> Parsed<Option<Duration>> {
+    let kept = raw
+        .map(|kept| bounded_duration(Some(kept), MAX_HOT_RETENTION, MAX_HOT_RETENTION))
+        .transpose()?;
+    if kept.is_some_and(|kept| max_range.is_some_and(|longest| kept < longest)) {
+        return Err("must be at least ACCESS_LOG_QUERY_MAX_RANGE".to_owned());
+    }
+    Ok(kept)
 }
 
 /// What `store` is read by; the lines in a `VictoriaLogs` are known by the namespace.
