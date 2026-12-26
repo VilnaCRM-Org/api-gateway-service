@@ -3,7 +3,7 @@
 #
 # Usage: scripts/ci/k3d-test.sh [<suite>...]
 # A suite is the name of a file in tests/k3d without `.bats`. Without one every suite runs but `drill`, which takes a
-# quarter of an hour. The order matters: `restart` leaves two replicas behind, so it is the last.
+# quarter of an hour. The order matters: `restart` puts the most load on the cluster, so it is the last.
 # Exit status: 0; 1 a test failed; 2 usage error.
 set -euo pipefail
 

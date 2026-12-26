@@ -5,9 +5,9 @@ load helper
 
 setup() { cluster_setup; }
 
-# registrar <method> <path> <token> [<body> [<header>...]]: a call from the namespace of the service.
+# registrar <method> <path> <token> [<body> [<header>...]]: a call from the pod of the service, in its own namespace.
 registrar() {
-  request "$NAMESPACE" pod/probe "$1" "http://iam-control${2}" "${4:-}" "Authorization: Bearer $3" \
+  request stub-test pod/route-register "$1" "http://iam-control.api-gateway-test.svc${2}" "${4:-}" "Authorization: Bearer $3" \
     'Content-Type: application/json' "${@:5}"
 }
 
@@ -50,7 +50,7 @@ registrar() {
   assert_equal "$(kubectl get clusterrole api-gateway-token-review --output json | jq -c '[.rules[] | [.resources, .verbs]]')" '[[["tokenreviews"],["create"]]]'
 }
 
-@test "only the edge reaches the gateway, and nothing outside the namespace reaches iam-control" {
+@test "only the edge reaches the gateway, and only a labelled pod of a service reaches iam-control" {
   local address control
   address="$(k get pod --selector app.kubernetes.io/name=iam-gateway --output jsonpath='{.items[0].status.podIP}')"
   control="$(k get pod --selector app.kubernetes.io/name=iam-control --output jsonpath='{.items[0].status.podIP}')"
@@ -58,6 +58,7 @@ registrar() {
   assert_equal "$(reach cloudflared deployment/tunnel "$address" 8080)" closed
   assert_equal "$(reach cloudflared deployment/tunnel "$address" 9090)" closed
   assert_equal "$(reach stub-test deployment/verify-stub "$control" 8081)" closed
+  assert_equal "$(reach stub-test pod/route-register "$control" 8081)" open
   # The same probe finds an open port from inside, so `closed` above is the policy and not a dead listener.
   assert_equal "$(reach "$NAMESPACE" pod/probe "$address" 8080)" open
   assert_equal "$(reach "$NAMESPACE" pod/probe "$control" 8081)" open
@@ -150,8 +151,27 @@ print(urllib.request.urlopen(call, timeout=20).headers["x-request-id"])' "$reade
   other="$(request_id '')"
   eventually 20 recorded "$other"
   assert_equal "$(address_of "$id")" 203.0.113.7
+  # The header is believed from the edge, so nobody but the tunnel may talk to the edge.
+  assert_equal "$(reach stub-test deployment/verify-stub traefik.edge.svc 80)" closed
+  assert_equal "$(reach "$NAMESPACE" pod/probe traefik.edge.svc 80)" closed
+  assert_equal "$(reach cloudflared deployment/tunnel traefik.edge.svc 80)" open
   # X-Forwarded-For and Forwarded of the client say nothing: without the header the address is that of the edge.
   assert_equal "$(address_of "$other")" "$(kubectl --namespace edge get pod --selector app.kubernetes.io/name=traefik --output jsonpath='{.items[0].status.podIP}')"
+}
+
+@test "iam-control finds a decision of the gateway in the log store" {
+  local subject since until
+  subject="$(cat /proc/sys/kernel/random/uuid)"
+  since="$(date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)" until="$(date -u -d '+5 minutes' +%Y-%m-%dT%H:%M:%SZ)"
+  run public /v1/items "$(token "$subject")"
+  assert_line --index 0 403
+  # shellcheck disable=SC2329 # `eventually` calls it
+  found() {
+    iam GET "/api/access-decisions?from=${since}&until=${until}&subjectId=${subject}&decision=deny" | tail -n +2 |
+      jq --exit-status --arg subject "$subject" '.items | length == 1 and .[0].subjectId == $subject and .[0].status == 403' >/dev/null
+  }
+  run eventually 20 found
+  assert_success
 }
 
 # The collector of the platform copies a line with `audit_event` to the archive and keeps only fields of these forms

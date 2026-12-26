@@ -205,11 +205,16 @@ up() {
 # Render the chart to $state/chart.yaml with the values of a platform-local installation. The library comes from GHCR.
 render() {
   local chart="$state/chart" digest
-  if [ ! -d "$chart/charts" ]; then
+  # The templates of now with the library that was fetched for the same lock file.
+  mkdir -p "$chart"
+  if cmp -s "$root/deploy/chart/Chart.lock" "$chart/Chart.lock"; then
+    find "$chart" -mindepth 1 -maxdepth 1 ! -name charts -exec rm -rf {} +
+  else
     rm -rf "$chart"
-    cp -R "$root/deploy/chart" "$chart"
-    "$helm" dependency build "$chart" >/dev/null
   fi
+  mkdir -p "$chart"
+  cp -R "$root/deploy/chart/." "$chart"
+  [ -d "$chart/charts" ] || "$helm" dependency build "$chart" >/dev/null
   docker tag "$image" "localhost:${registry_port}/${repository}:e2e"
   digest="$(docker push "localhost:${registry_port}/${repository}:e2e" | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')"
   [ -n "$digest" ] || fail 'the registry returned no digest'
@@ -256,8 +261,12 @@ import yaml
 with open(sys.argv[1], encoding="utf-8") as rendered:
     print(yaml.safe_dump_all(d for d in yaml.safe_load_all(rendered) if d and d["kind"] != "Job"))
 PY
-  local rollout
+  local rollout generation
   for rollout in iam-control iam-gateway; do
+    # The phase is that of the old specification until the controller has seen the new one.
+    generation="$(kubectl -n "$namespace" get rollout "$rollout" --output jsonpath='{.metadata.generation}')"
+    kubectl -n "$namespace" wait --for=jsonpath='{.status.observedGeneration}'="$generation" "rollout/$rollout" --timeout=60s >/dev/null ||
+      fail "Argo Rollouts did not see the new $rollout"
     kubectl -n "$namespace" wait --for=jsonpath='{.status.phase}'=Healthy "rollout/$rollout" --timeout=240s >/dev/null || {
       kubectl -n "$namespace" get pods,events >&2
       fail "$rollout is not healthy"

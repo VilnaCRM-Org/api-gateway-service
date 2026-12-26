@@ -19,6 +19,10 @@ const duration = __ENV.VERIFY_DURATION || '6m';
 // The larger of 0.5 % and twice the error ratio of a run without a restart, which the caller measures first.
 const errorCeiling = Math.max(0.005, 2 * Number(__ENV.VERIFY_BASELINE_ERROR_RATIO || 0));
 
+// Behind an edge a request that a pod dropped comes back as 502, 503 or 504. A run on a cluster without other load can ask
+// for no failure at all.
+const strict = __ENV.VERIFY_STRICT === 'true';
+
 const lost = new Counter('lost_requests');
 const failed = new Rate('failed_requests');
 const connecting = new Trend('new_connection_ms', true);
@@ -37,7 +41,7 @@ export const options = {
   },
   thresholds: {
     lost_requests: ['count==0'],
-    failed_requests: [`rate<=${errorCeiling}`],
+    failed_requests: [strict ? 'rate==0' : `rate<=${errorCeiling}`],
     // A run that could not keep its rate proves nothing.
     dropped_iterations: ['count==0'],
   },

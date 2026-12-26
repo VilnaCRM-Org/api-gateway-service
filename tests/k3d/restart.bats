@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # A steady load through the tunnel and the edge while pods go away (Stories 16.9 and 16.17). The load script is the one
-# for a deployed gateway; it is red when a request that reached the gateway got no answer.
+# for a deployed gateway. The requests pass the edge, which turns a lost connection to a pod into a 5xx, so here
+# (VERIFY_STRICT) every answer has to be 200.
 
 load helper
 
@@ -21,7 +22,7 @@ load_start() {
   local duration="$1"
   shift
   kubectl --namespace cloudflared exec deployment/tunnel --container k6 -- env VERIFY_BASE_URL=http://traefik.edge.svc \
-    VERIFY_HOST=api.vilnacrmtest.com "VERIFY_TOKEN=$(token verify-reader)" VERIFY_RATE=50 "VERIFY_DURATION=${duration}s" "$@" \
+    VERIFY_HOST=api.vilnacrmtest.com "VERIFY_TOKEN=$(token verify-reader)" VERIFY_RATE=50 VERIFY_STRICT=true "VERIFY_DURATION=${duration}s" "$@" \
     k6 run --no-usage-report --quiet /tmp/verify/rolling-restart.js >"$BATS_TEST_TMPDIR/k6.log" 2>&1 3>&- 4>&- &
   load_process=$!
   sleep 3
@@ -39,7 +40,11 @@ restart() {
   before="$(k get pods --selector app.kubernetes.io/name=iam-gateway --output name)"
   k patch rollout iam-gateway --type merge --patch "{\"spec\":{\"restartAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}" >/dev/null
   # shellcheck disable=SC2329 # `eventually` calls it
-  replaced() { ! k get pods --selector app.kubernetes.io/name=iam-gateway --field-selector status.phase=Running --output name | grep -qxFf <(printf '%s\n' "$before"); }
+  replaced() {
+    local now
+    now="$(k get pods --selector app.kubernetes.io/name=iam-gateway --field-selector status.phase=Running --output name)" && [ -n "$now" ] || return 1
+    ! grep -qxFf <(printf '%s\n' "$before") <<<"$now"
+  }
   eventually 270 replaced
 }
 

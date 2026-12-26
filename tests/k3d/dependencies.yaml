@@ -19,7 +19,7 @@ spec:
       securityContext: { fsGroup: 70 }
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
           args: [-c, ssl=on, -c, ssl_cert_file=/tls/tls.crt, -c, ssl_key_file=/tls/tls.key]
           env:
             - { name: POSTGRES_DB, value: gateway }
@@ -141,7 +141,7 @@ spec:
     spec:
       containers:
         - name: victoria-logs
-          image: docker.io/victoriametrics/victoria-logs:v1.43.1
+          image: docker.io/victoriametrics/victoria-logs:v1.43.1@sha256:3db89651b2ffa0f4fe5a0f8805ede409701f41ca63ebdd64cfa4a3cb63976b43
           args: [-storageDataPath=/tmp/logs]
           ports: [{ containerPort: 9428 }]
           readinessProbe: { httpGet: { path: /health, port: 9428 }, periodSeconds: 1 }
@@ -218,7 +218,11 @@ metadata: { name: route-register, namespace: stub-test }
 ---
 apiVersion: v1
 kind: Pod
-metadata: { name: route-register, namespace: stub-test }
+metadata:
+  name: route-register
+  namespace: stub-test
+  # The class of the platform for the control port of the gateway, as the Job of a service has it.
+  labels: { vilna.io/egress-gateway-control: 'true' }
 spec:
   serviceAccountName: route-register
   terminationGracePeriodSeconds: 1

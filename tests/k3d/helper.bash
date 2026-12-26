@@ -76,11 +76,11 @@ account() {
   kubectl --namespace "$1" create token "$2" --duration 10m --audience "${3:-api-gateway}" --bound-object-kind Pod --bound-object-name "$2"
 }
 
-# register_public_host: gives the public host its one route, as the pipeline of a service does it, with the token of the
-# listed ServiceAccount. Prints the status of the write.
+# register_public_host: gives the public host its one route, as the Job of a service does it: from the namespace of the
+# service, with the token of the listed ServiceAccount. Prints the status of the write.
 register_public_host() {
-  in_pod "$NAMESPACE" pod/probe 'import json, sys, urllib.request, urllib.error
-base, token = "http://iam-control", sys.argv[1]
+  in_pod stub-test pod/route-register 'import json, sys, urllib.request, urllib.error
+base, token = "http://iam-control.api-gateway-test.svc", sys.argv[1]
 def call(method, path, body=None, **headers):
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json", **headers}
     data = json.dumps(body).encode() if body else None
