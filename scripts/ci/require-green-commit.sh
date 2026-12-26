@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Wait until every check of `main` on the exact commit is green (Story 16.2): publish.yml signs nothing before that.
+#
+# Usage: scripts/ci/require-green-commit.sh <owner/repository> <commit>
+# The checks are the runs that the push of the commit started for the workflows in REQUIRED_WORKFLOWS (file names below
+# .github/workflows, separated by spaces; the default is every one that tests a push to `main`). A run that is missing,
+# cancelled, skipped or red refuses the commit; a run that still works is waited for, GATE_TIMEOUT seconds at most
+# (default 5400), with GATE_INTERVAL seconds (default 30) between two looks.
+# Reads GH_TOKEN through `gh`; the right `actions: read` is enough.
+# Exit status: 0; 1 a run is missing, red or late; 2 usage or tool error.
+set -euo pipefail
+
+[ $# -eq 2 ] && [[ "$1" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$2" =~ ^[0-9a-f]{40}$ ]] ||
+  { echo "usage: scripts/ci/require-green-commit.sh <owner/repository> <commit>" >&2; exit 2; }
+for tool in gh jq; do command -v "$tool" >/dev/null || { echo "require-green-commit.sh: $tool is required" >&2; exit 2; }; done
+read -r -a required <<<"${REQUIRED_WORKFLOWS:-change-control.yml contracts.yml load-tests.yml quality.yml repository.yml security.yml tests.yml}"
+timeout="${GATE_TIMEOUT:-5400}" interval="${GATE_INTERVAL:-30}"
+[[ "${#required[@]}" -gt 0 && "$timeout" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] || { echo "require-green-commit.sh: a bad setting" >&2; exit 2; }
+
+# state <workflow>: `success`, `missing`, `waiting` or the red conclusion of the newest run of the push. `gh api` picks
+# the newest first; a re-run keeps its run and its place.
+state() {
+  gh api --method GET "repos/${repository}/actions/workflows/$1/runs" --raw-field head_sha="$commit" --raw-field event=push \
+    --raw-field branch=main --raw-field per_page=1 |
+    jq -er '.workflow_runs[0] // {status: "missing"} | if .status == "completed" then .conclusion elif .status == "missing" then "missing" else "waiting" end'
+}
+
+repository="$1" commit="$2"
+deadline=$((SECONDS + timeout))
+while true; do
+  open=()
+  for workflow in "${required[@]}"; do
+    result="$(state "$workflow")" || { echo "require-green-commit.sh: the runs of ${workflow} cannot be read" >&2; exit 1; }
+    case "$result" in
+      success) ;;
+      # GitHub starts the runs of one push one after the other, so a missing run is waited for too.
+      waiting | missing) open+=("${workflow} (${result})") ;;
+      *) echo "require-green-commit.sh: ${workflow} ended with '${result}' on ${commit}" >&2; exit 1 ;;
+    esac
+  done
+  [ "${#open[@]}" -gt 0 ] || { echo "require-green-commit.sh: every check of ${commit} is green"; exit 0; }
+  [ "$SECONDS" -lt "$deadline" ] || { echo "require-green-commit.sh: too late: ${open[*]}" >&2; exit 1; }
+  sleep "$interval"
+done
