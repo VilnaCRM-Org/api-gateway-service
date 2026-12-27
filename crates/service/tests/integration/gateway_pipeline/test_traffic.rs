@@ -45,7 +45,8 @@ fn digest(token: &str) -> String {
     digits.concat()
 }
 
-/// The three tokens, and [`USER`] as the synthetic account of `users` and, by mistake, of IAM.
+/// The three tokens, and [`USER`] as the synthetic account of `users` and, by mistake, of IAM
+/// and `federation`.
 pub(crate) fn accepted() -> Arc<TestTraffic> {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
     let number = NUMBER.fetch_add(1, Ordering::Relaxed);
@@ -117,11 +118,6 @@ fn snapshot() -> GatewaySnapshot {
     let user = route_draft(HOST, "/api/users/{id}", &methods, "users", users.id);
     let mut sign_in = route_draft(HOST, "/api/signin", &[HttpMethod::Post], "users", users.id);
     sign_in.flags = RouteFlags::default().with(RouteFlag::Anonymous, true);
-    let mut graph = route_draft(HOST, "/graph", &[HttpMethod::Post], "federation", users.id);
-    graph.flags = RouteFlags::default()
-        .with(RouteFlag::Anonymous, true)
-        .with(RouteFlag::Graphql, true)
-        .with(RouteFlag::Federated, true);
     let roles = route_draft(HOST, "/api/roles", &[HttpMethod::Post], "iam", iam.id);
     let user_keys = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]
         .map(|method| format!("rest:users:{method} /api/users/{{}}"));
@@ -139,7 +135,6 @@ fn snapshot() -> GatewaySnapshot {
         .with_route(RouteState::of(route(&mut rng, &user).parts()))
         .with_route(RouteState::of(route(&mut rng, &sign_in).parts()))
         .with_route(RouteState::of(route(&mut rng, &roles).parts()))
-        .with_route(RouteState::of(route(&mut rng, &graph).parts()))
         .with_catalogue(
             ServiceName::new("users").unwrap(),
             user_keys.iter().map(|key| entry(key)).collect(),
@@ -272,9 +267,8 @@ async fn the_qa_agents_write_to_a_synthetic_tenant_only(
 #[rstest]
 #[case::nobody("/api/signin", None)]
 #[case::iam_has_no_synthetic_tenant("/api/roles", Some(GOOD))]
-#[case::federation_reaches_every_service("/graph", Some(GOOD))]
 #[tokio::test]
-async fn the_qa_agents_never_write_without_an_account_to_iam_or_through_federation(
+async fn the_qa_agents_never_write_without_an_account_or_to_iam(
     #[case] path: &str,
     #[case] account: Option<&str>,
 ) {

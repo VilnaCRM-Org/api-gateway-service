@@ -264,7 +264,7 @@ fn credentials_are_forwarded_only_when_both_flags_allow_them() {
 }
 
 #[test]
-fn the_target_of_the_new_version_differs_in_its_service_only() {
+fn the_target_of_the_new_version_differs_in_its_service_and_its_mark_only() {
     let stable = forwarding(true);
 
     let canary = stable.clone().into_canary();
@@ -275,6 +275,7 @@ fn the_target_of_the_new_version_differs_in_its_service_only() {
     assert_eq!(
         UpstreamTarget {
             service: stable.service().clone(),
+            version: Version::Stable,
             ..canary
         },
         stable

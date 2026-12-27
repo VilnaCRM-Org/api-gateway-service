@@ -152,14 +152,15 @@ impl TestTraffic {
         let Some(file) = self.file.as_deref() else {
             return;
         };
-        let rules = load(file).unwrap_or_else(|problem| {
-            tracing::error!(error = %problem, "the test traffic file cannot be used; no test token is accepted");
-            Rules::default()
-        });
+        let rules = load_or_none(file);
         if *self.rules() != rules {
-            *self.rules.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(rules);
-            tracing::info!("the accepted test tokens and synthetic accounts changed");
+            self.replace(rules);
         }
+    }
+
+    fn replace(&self, rules: Rules) {
+        *self.rules.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(rules);
+        tracing::info!("the accepted test tokens and synthetic accounts changed");
     }
 
     /// Reads the two token headers. An empty header counts as none.
@@ -236,6 +237,14 @@ fn accepts(accepted: &[TokenDigest], token: &HeaderValue) -> bool {
         found |= difference == 0;
     }
     found
+}
+
+/// The rules of `file`, or none that accept a token when it cannot be used.
+fn load_or_none(file: &Path) -> Rules {
+    load(file).unwrap_or_else(|problem| {
+        tracing::error!(error = %problem, "the test traffic file cannot be used; no test token is accepted");
+        Rules::default()
+    })
 }
 
 fn load(file: &Path) -> Result<Rules, FileProblem> {
