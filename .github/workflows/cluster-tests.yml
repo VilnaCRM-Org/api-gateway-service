@@ -6,6 +6,7 @@ name: Cluster tests
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/cluster-tests.yml
       - Cargo.lock
@@ -20,7 +21,6 @@ on:
       - scripts/drill/**
       - scripts/verify/**
       - tests/Load/verify/**
-      - tests/delivery/**
       - tests/k3d/**
 
 permissions:
@@ -31,21 +31,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  scripts:
-    name: Delivery scripts
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: scripts/install-bats.sh
-      # The Bats call and not `make test-delivery-scripts`: a workflow may name only the gates of `make ci`.
-      - name: Test the scripts against local stubs
-        run: BATS_LIB_PATH="$PWD/.tools/bats/lib" .tools/bats/core/bin/bats tests/delivery
-
   cluster:
     name: Chart in a k3d cluster
+    # Not a required check, so a draft may skip it.
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

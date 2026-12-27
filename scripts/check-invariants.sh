@@ -17,7 +17,8 @@
 #       of a URL in the Dockerfile carries --checksum=
 #   (c) one toolchain version in rust-toolchain.toml, the builder image tag and rust-version
 #   (d) the gate set of `make ci-list` equals the gate set of the pull-request workflows (and every workflow runs
-#       only gate and CI-only targets); Bats groups; required checks
+#       only gate and CI-only targets), except the gates of nightly_targets, which scheduled.yml may run every night;
+#       Bats groups; required checks
 #   (e) the repository name occurs only where DD-23 allows it
 #   (f) the licence identifier is CC0-1.0 everywhere it is stated
 #   (g) no `allow` attribute, no `expect` in a crate root (by name, by place or named by a manifest), no lint group in
@@ -913,6 +914,10 @@ ci_only_targets=' ci bootstrap check-commit-message mutation-tests static-analys
 # Gates of make ci that the workflows reach without naming them in a make command: the test database through the
 # prerequisites of validate-sqlx-metadata, and the production image through the buildx step (DD-02, S5).
 indirect_targets=' setup-test-db build-prod-image '
+# Gates that may run at night instead of on every pull request (owner decision of 2026-12-26). scheduled.yml must
+# then run them and have a daily schedule.
+nightly_targets=' mutation-tests-diff bats '
+daily_cron="^[[:space:]]*-[[:space:]]*cron:[[:space:]]*['\"][0-9]+ [0-9]+ \\* \\* \\*['\"]"
 
 # A make command: make at the start of a command (the start of the line or after ;, &, |, (, each followed by any
 # chain of the words then, do, else, if, elif, while, until, time, ! and {, each a whole word followed by white
@@ -974,7 +979,7 @@ workflow_make_targets() {
 }
 
 rule_d_gates() {
-  local gates target ran pr_ran file
+  local gates target ran pr_ran night_ran file
   local -a pr_workflows=()
   if ! gates=$(make --no-print-directory -s -C "${root}" ci-list 2>/dev/null); then
     report d 'make ci-list failed: the gate targets cannot be read'
@@ -988,13 +993,21 @@ rule_d_gates() {
     has_pull_request_trigger "${file}" && pr_workflows+=("${file}")
   done
   # FR125(d) compares make ci with the pull-request workflows: a gate that only a scheduled or release workflow
-  # runs does not protect a pull request.
+  # runs does not protect a pull request. The gates of nightly_targets are the only exception.
   pr_ran=''
   if ((${#pr_workflows[@]} > 0)); then
     pr_ran=$(workflow_make_targets "${pr_workflows[@]}")
   fi
+  night_ran=''
+  file=.github/workflows/scheduled.yml
+  if [[ -f "${file}" ]] && has_trigger schedule "${file}" && grep -qE "${daily_cron}" "${file}"; then
+    night_ran=$(workflow_make_targets "${file}")
+  fi
   for target in ${gates}; do
     [[ "${indirect_targets}" == *" ${target} "* ]] && continue
+    if [[ "${nightly_targets}" == *" ${target} "* ]] && grep -qxF -- "${target}" <<<"${night_ran}"; then
+      continue
+    fi
     if ! grep -qxF -- "${target}" <<<"${pr_ran}"; then
       report d "gate target ${target} of make ci-list is run by no pull-request workflow"
     fi
@@ -1011,22 +1024,28 @@ rule_d_gates() {
   return 0
 }
 
-# Groups of the matrix of the job bats-group of tests.yml, one per line; the six groups of the architecture when
-# the workflow does not exist yet.
+# Groups of the matrix of the job bats-group of tests.yml, else of scheduled.yml, one per line; the six groups of the
+# architecture when neither workflow has the job yet. A job whose groups cannot be read has none, so every tag is
+# reported.
 bats_groups() {
-  local groups=''
-  if [[ -f .github/workflows/tests.yml ]]; then
+  local groups='' found=false file
+  for file in .github/workflows/tests.yml .github/workflows/scheduled.yml; do
+    if [[ ! -f "${file}" ]] || ! grep -qE '^  bats-group:' "${file}"; then
+      continue
+    fi
+    found=true
     groups=$(awk '
       /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { in_job = ($1 == "bats-group:") }
-      in_job && /^[[:space:]-]*group:[[:space:]]*[A-Za-z0-9_-]+/ {
-        v = $0
-        sub(/^[^:]*group:[[:space:]]*/, "", v)
-        sub(/[[:space:]]*(#.*)?$/, "", v)
+      in_job && /^[[:space:]-]*([{]([^#]*,)?[[:space:]]*)?group:[[:space:]]*[A-Za-z0-9_-]+/ {
+        match($0, /[^A-Za-z0-9_]group:[[:space:]]*/)
+        v = substr($0, RSTART + RLENGTH)
+        sub(/[^A-Za-z0-9_-].*$/, "", v)
         print v
       }
-    ' .github/workflows/tests.yml)
-  fi
-  if [[ -z "${groups}" ]]; then
+    ' "${file}")
+    break
+  done
+  if [[ "${found}" == false ]]; then
     groups=$'surface\nquality\ntests\ncontracts\nload\nrepository'
   fi
   printf '%s\n' "${groups}"

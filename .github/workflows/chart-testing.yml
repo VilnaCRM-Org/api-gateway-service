@@ -89,6 +89,15 @@ jobs:
           CHART_ADMISSION_CHECKER: .bootstrap-infrastructure/scripts/platform_chart_admission.py
         run: scripts/ci/test-chart.sh
 
+      - name: Install Bats
+        if: ${{ !cancelled() }}
+        run: scripts/install-bats.sh
+
+      # The Bats call and not `make test-delivery-scripts`, for the same reason.
+      - name: Test the delivery scripts against local stubs
+        if: ${{ !cancelled() }}
+        run: BATS_LIB_PATH="$PWD/.tools/bats/lib" .tools/bats/core/bin/bats tests/delivery
+
   # Migrations run before the new version, while the old one still serves.
   migrations:
     name: Additive migrations
