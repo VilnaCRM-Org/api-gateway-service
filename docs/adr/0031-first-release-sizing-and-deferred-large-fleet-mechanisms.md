@@ -27,7 +27,7 @@ The first release is sized for 1,000 rps and nothing larger, and it stays horizo
 | GraphQL parsing | the bounded blocking pool (16 threads) | a dedicated parse pool | ESTIMATE: a document-cache hit adds about 0.08 ms, a miss 0.3 to 1.0 ms at p99; replaced by the parser benchmark of Story 1.6 and test T3 |
 | `iam-control` | 1 CPU and 512 MiB request, 2 to 3 pods | unchanged | ESTIMATE: administrative traffic, the relay and a shadow bootstrap every 5 minutes |
 
-The manifests under `deploy/kubernetes/`, deleted on 2026-12-27, carried these values; the chart has its own ([ADR 0035](0035-one-zone-sizing-behind-the-shared-edge.md)). The per-pod gates of NFR-34 stay as designed: at least 5,000 planned requests per second per worker vCPU at 50 % CPU and a saturation knee of at least 8,000 (owner decision D6). If test T2 shows hot-pod latency above NFR-33, owner item D20 raises the CPU request again; that is a configuration change and not a design change.
+The manifests for EKS, deleted on 2026-12-27, carried these values; the chart has its own ([ADR 0035](0035-one-zone-sizing-behind-the-shared-edge.md)). The per-pod gates of NFR-34 stay as designed: at least 5,000 planned requests per second per worker vCPU at 50 % CPU and a saturation knee of at least 8,000 (owner decision D6). If test T2 shows hot-pod latency above NFR-33, owner item D20 raises the CPU request again; that is a configuration change and not a design change.
 
 ### Mechanisms deferred, with their triggers
 
