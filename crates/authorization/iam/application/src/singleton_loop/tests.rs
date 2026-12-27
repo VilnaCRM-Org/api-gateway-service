@@ -1,3 +1,4 @@
+use crate::log_fixtures::entries;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -617,5 +618,17 @@ async fn giving_the_leadership_up_is_logged_with_the_task_and_the_failures() {
     assert_eq!(
         released[0].field("failures"),
         Some(MAX_FAILED_BATCHES.to_string().as_str())
+    );
+}
+
+#[test]
+fn a_released_leadership_says_how_many_batches_failed() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::log_released("relay", 3);
+
+    assert_eq!(
+        entries(&log),
+        ["WARN the singleton leadership is given up after failed batches task=relay failures=3",]
     );
 }

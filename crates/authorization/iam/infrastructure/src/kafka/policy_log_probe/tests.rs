@@ -1,13 +1,15 @@
 use std::io;
+use std::time::Duration;
 
-use iam_domain::ProbeError;
+use iam_domain::{ConfigGates, ProbeError};
 use krafka::consumer::FetchMetadataResult;
 use krafka::testing::FakeBroker;
 use krafka::{KrafkaError, PartitionInfo};
 use test_support::log::LogRecorder;
 use tracing::Level;
 
-use super::{layout_of, leadership_of, report_close};
+use super::{ask_broker, layout_of, leadership_of, report_close};
+use crate::kafka::settings::{KafkaSecurity, KafkaSettings};
 
 const TOPIC: &str = "iam-state-unit";
 
@@ -112,4 +114,31 @@ async fn a_topic_without_the_state_partition_is_unavailable() {
     let layout = layout_of(answer.topics, answer.brokers, TOPIC);
 
     assert!(matches!(layout, Err(ProbeError::Unavailable(_))));
+}
+
+/// The settings of a client that is seeded with `broker` and reads `topic`.
+fn settings_of(broker: &FakeBroker, topic: &str) -> KafkaSettings {
+    KafkaSettings {
+        bootstrap_servers: broker.bootstrap_servers(),
+        security: KafkaSecurity::Plaintext,
+        client_id: "iam-probe-unit".to_owned(),
+        connect_timeout: Duration::from_secs(5),
+        request_timeout: Duration::from_secs(5),
+        retry_delay: Duration::from_millis(10),
+        gates: ConfigGates::Relaxed,
+        policy_topic: topic.to_owned(),
+        events_topic: "iam-events-unit".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_broker_is_asked_for_the_state_partition_of_the_state_topic_only() {
+    let broker = FakeBroker::start().await.unwrap();
+    broker.with_state(|state| assert!(state.create_topic(TOPIC, 1)));
+
+    let listed = ask_broker(settings_of(&broker, TOPIC)).await;
+    let unlisted = ask_broker(settings_of(&broker, "another-topic")).await;
+
+    assert!(listed.is_some(), "{listed:?}");
+    assert_eq!(unlisted, None);
 }

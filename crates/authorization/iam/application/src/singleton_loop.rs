@@ -326,11 +326,8 @@ fn log_unavailable(task: &str, error: &dyn std::error::Error) {
 }
 
 fn log_released(task: &str, failures: u32) {
-    tracing::warn!(
-        task,
-        failures,
-        "the singleton leadership is given up after failed batches"
-    );
+    let message = "the singleton leadership is given up after failed batches";
+    tracing::warn!(task, failures, "{message}");
 }
 
 fn log_rolled_back(task: &str, error: &BoxError) {

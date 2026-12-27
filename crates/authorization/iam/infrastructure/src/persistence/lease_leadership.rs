@@ -315,12 +315,13 @@ fn log_lease_taken(lease_key: i64) {
     tracing::info!(lease_key, "this replica took the singleton lease");
 }
 
+/// Logged when the guard refuses the session of the lease.
+const REFUSED_LEASE: &str =
+    "this replica does not take the singleton lease: it needs a direct database session";
+
 fn log_refused(lease_key: i64, refusal: &SessionRefusal) {
-    tracing::error!(
-        lease_key,
-        reason = %refusal,
-        "this replica does not take the singleton lease: it needs a direct database session"
-    );
+    let reason = refusal;
+    tracing::error!(lease_key, %reason, "{REFUSED_LEASE}");
 }
 
 fn log_lease_lost(lease_key: i64) {

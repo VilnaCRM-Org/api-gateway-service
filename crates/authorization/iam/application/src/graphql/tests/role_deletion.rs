@@ -249,8 +249,7 @@ async fn an_invalid_field_is_a_validation_failure_with_its_violation(
         .first()
         .and_then(|error| error.extensions.as_ref())
         .and_then(|extensions| extensions.get("violations"))
-        .map(ToString::to_string)
-        .unwrap_or_default();
+        .map_or_default(ToString::to_string);
     assert!(paths.contains(property), "{paths}");
     assert_eq!(commands.dispatched(), Vec::<&str>::new());
 }

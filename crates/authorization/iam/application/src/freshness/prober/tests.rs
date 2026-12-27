@@ -1,3 +1,4 @@
+use crate::log_fixtures::entries;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -227,4 +228,51 @@ async fn the_watchdog_reports_why_the_pod_is_fresh_or_stale() {
         .collect();
     reasons.dedup();
     assert_eq!(reasons, ["no_proof", "fresh", "aged", "gap"]);
+}
+
+#[test]
+fn the_probe_entries_carry_their_measures() {
+    let (log, _guard) = LogRecorder::install();
+    let millis = Duration::from_millis;
+
+    super::log_gap(millis(2_500), millis(2_000));
+    super::log_proof_age(1.5);
+    super::log_fresh(iam_domain::Freshness::Fresh(millis(1)));
+    super::log_peer_ahead(5, 6, millis(1_250));
+
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN the watchdog saw a gap above the ready bound; the proof is invalid until a new \
+             one is attached gap_ms=2500 ready_bound_ms=2000",
+            "INFO age of the freshness proof metric=policy_proof_age_seconds seconds=1.5",
+            "INFO freshness of the pod metric=policy_fresh value=1 reason=fresh",
+            "ERROR a peer applied a newer version for longer than the tolerance; the freshness \
+             proof is invalid metric=policy_peer_ahead own=5 peer=6 lag_ms=1250",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_peer_that_stays_ahead_alerts_only_once() {
+    let rig = rig(vec![], view_at(5));
+    rig.peers.report(vec![version(6)]);
+    rig.state.attach(proof(&rig.clock, 3), version(5));
+    let (log, _guard) = LogRecorder::install();
+
+    rig.prober.check_peers().await;
+    rig.clock.advance(Duration::from_millis(1_500));
+    rig.prober.check_peers().await;
+    rig.clock.advance(Duration::from_millis(250));
+    rig.state.attach(proof(&rig.clock, 4), version(5));
+    assert!(rig.state.is_fresh());
+    rig.prober.check_peers().await;
+
+    let alerts = log
+        .lines()
+        .iter()
+        .filter(|line| line.field("metric") == Some("policy_peer_ahead"))
+        .count();
+    assert_eq!(alerts, 1);
+    assert!(!rig.state.is_fresh());
 }

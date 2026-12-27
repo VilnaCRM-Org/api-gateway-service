@@ -150,12 +150,9 @@ impl AntiEntropyChecker {
         self.healthy.store(false, Ordering::SeqCst);
         self.counters.record();
         let runbook = alert.runbook();
-        tracing::error!(
-            alert = %alert,
-            runbook,
-            metric = "anti_entropy_repairs_total",
-            "anti-entropy alert: follow the runbook in docs/operations.md"
-        );
+        let metric = "anti_entropy_repairs_total";
+        let message = "anti-entropy alert: follow the runbook in docs/operations.md";
+        tracing::error!(alert = %alert, runbook, metric, "{message}");
     }
 
     /// The failure of a read of the topic; a record that cannot be read is also an alert.

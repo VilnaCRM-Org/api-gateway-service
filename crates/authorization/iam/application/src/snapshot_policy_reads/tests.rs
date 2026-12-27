@@ -1,18 +1,19 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use iam_domain::PolicySnapshot as _;
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
     AssignmentScope, AssignmentState, BootClock as _, BootInstant, CatalogueEntryState,
-    CompiledRoleSet, FreshnessRule, GraphQlCoordinate, PolicyReadRepository as _, PolicyVersion,
-    PolicyView as _, RepositoryError, RoleId, ServiceName, SubjectRef,
+    CompiledRoleSet, FreshnessRule, GraphQlCoordinate, GraphQlTypeGraph, PolicyReadRepository as _,
+    PolicyVersion, PolicyView as _, RepositoryError, RoleId, ServiceName, SubjectRef,
 };
 use shared_domain::Uuid;
 use test_support::boot_clock::FakeBootClock;
 use test_support::decision_snapshot::DecisionSnapshot;
 use test_support::policy_view::FakePolicyView;
 
-use super::{FreshPolicyView, SnapshotPolicyReads};
+use super::{FreshPolicyView, SnapshotPolicyReads, SnapshotUnavailable};
 use crate::freshness::FreshnessState;
 
 const HARD: Duration = Duration::from_secs(15);
@@ -255,4 +256,26 @@ fn the_fresh_view_has_nothing_before_a_snapshot_is_published() {
             .current()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_catalogue_that_holds_no_valid_set_of_permissions_cannot_be_read() {
+    let twice = vec![
+        entry("rest:crm:GET /api/contacts", [false, false]),
+        entry("rest:crm:GET /api/contacts", [false, false]),
+    ];
+    let too_many_types = (0..=GraphQlTypeGraph::MAX_TYPES)
+        .map(|number| entry(&format!("gql:crm:T{number}.id"), [false, false]))
+        .collect();
+    for (entries, reason) in [
+        (twice, "a duplicate operation"),
+        (too_many_types, "a type graph"),
+    ] {
+        let snapshot = DecisionSnapshot::at(version(3)).with_catalogue(service("crm"), entries);
+        let entries = snapshot.catalogue(&service("crm")).unwrap();
+
+        let outcome = super::catalog_of(&snapshot, &service("crm"), entries);
+
+        assert_eq!(outcome.err(), Some(SnapshotUnavailable::Unusable(reason)));
+    }
 }

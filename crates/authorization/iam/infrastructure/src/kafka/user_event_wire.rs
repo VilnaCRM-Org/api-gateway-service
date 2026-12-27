@@ -32,6 +32,11 @@ use shared_domain::Uuid;
 /// The most characters of an event type that a record of an unknown type keeps.
 const MAX_TYPE_CHARACTERS: usize = 128;
 
+/// The metric of a time that was clamped, and the warning that goes with it.
+const CLAMPED_METRIC: &str = "user_events_future_clamped_total";
+const CLAMPED_WARNING: &str =
+    "a user event claims a time beyond the tolerance; it is applied at the limit";
+
 /// How far beyond the current time an event may claim to have happened: the clocks of the User
 /// service pods may differ from this one, but not by more than this.
 pub(crate) const FUTURE_TOLERANCE: Duration = Duration::from_secs(300);
@@ -229,11 +234,8 @@ fn clamped(at: SystemTime, now: SystemTime, event_id: Uuid) -> Result<SystemTime
     if at <= limit {
         return Ok(at);
     }
-    tracing::warn!(
-        metric = "user_events_future_clamped_total",
-        event_id = %event_id,
-        "a user event claims a time beyond the tolerance; it is applied at the limit"
-    );
+    let metric = CLAMPED_METRIC;
+    tracing::warn!(metric, %event_id, "{CLAMPED_WARNING}");
     Ok(limit)
 }
 

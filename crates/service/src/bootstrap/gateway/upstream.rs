@@ -776,12 +776,10 @@ impl Template {
             .authority()
             .and_then(|authority| absolute(authority, &self.uri))
             .ok_or(ForwardError::NoEndpoint)?;
-        let mut request = axum::http::Request::builder()
-            .method(self.method.clone())
-            .uri(uri)
-            .version(self.version)
-            .body(body)
-            .map_err(|_invalid| ForwardError::NoEndpoint)?;
+        let mut request = axum::http::Request::new(body);
+        *request.method_mut() = self.method.clone();
+        *request.uri_mut() = uri;
+        *request.version_mut() = self.version;
         *request.headers_mut() = self.headers.clone();
         Ok(request)
     }

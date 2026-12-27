@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 use iam_domain::{
     CatalogueStatement, CatalogueStatementParts, ChangeStatement, ContentHash, DecisionEffect,
     IamUnitOfWork as _, InvalidStateRecord, LogEpoch, OpenApiSpecStatement, PermissionKeyKind,
-    PolicyDigestValue, PolicyVersion, PolicyView as _, Republication, ServiceName, SpecId,
-    SpecStatus, SpecTransition, StateKey,
+    PolicyDigestValue, PolicyVersion, PolicyView as _, RepositoryError, Republication, ServiceName,
+    SpecId, SpecStatus, SpecTransition, StateKey,
 };
 use iam_infrastructure::{
     ArcSwapPolicySnapshot, JsonStateRecordCodec, MatchitRouteTableCompiler, PUBLISH_INTERVAL,
@@ -406,4 +406,54 @@ async fn a_resync_publishes_a_document_that_was_active_before_documents_were_pub
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|(_key, payload)| payload.is_some()));
     assert_head_matches_records(&pool).await;
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn an_unreadable_published_manifest_refuses_the_change(pool: PgPool) {
+    let mut rng = TestRng::from_env();
+    let spec = draft(&pool, &mut rng, DOCUMENT_FIXTURE).await;
+    activate(&pool, &mut rng, spec, 1).await;
+
+    sqlx::query("INSERT INTO iam_catalogue_published VALUES ('billing', 'not a manifest')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let catalogue = retirement(&pool, &mut rng, spec).await;
+    sqlx::query("DELETE FROM iam_catalogue_published")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE iam_openapi_published SET published_state = 'not a manifest'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let document = retirement(&pool, &mut rng, spec).await;
+
+    assert!(
+        matches!(catalogue, Err(RepositoryError::Unavailable(_))),
+        "{catalogue:?}"
+    );
+    assert!(
+        matches!(document, Err(RepositoryError::Unavailable(_))),
+        "{document:?}"
+    );
+}
+
+/// Retires the active `spec_id` and returns how the commit went.
+async fn retirement(
+    pool: &PgPool,
+    rng: &mut TestRng,
+    spec_id: SpecId,
+) -> Result<(), RepositoryError> {
+    let statement = moved(spec_id, (SpecStatus::Active, SpecStatus::Retired), 2);
+    let ChangeStatement::ApplyCatalogue(statement) = statement else {
+        panic!("not a catalogue statement");
+    };
+    PgIamUnitOfWork::new(pool.clone())
+        .commit(
+            catalogue_change(rng, DecisionEffect::Affected, vec![*statement]),
+            iam_domain::WriteMode::Published,
+        )
+        .await
+        .map(|_committed| ())
 }

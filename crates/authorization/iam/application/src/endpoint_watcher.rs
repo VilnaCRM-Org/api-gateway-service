@@ -272,12 +272,8 @@ async fn pause(duration: Duration, shutdown: &mut watch::Receiver<bool>) -> bool
 }
 
 fn log_failure(target: &WatchTarget, call: &str, error: &EndpointWatchError) {
-    tracing::warn!(
-        target_service = %target,
-        call,
-        error = %error,
-        "endpoint discovery call failed; the last known endpoints stay in force"
-    );
+    let message = "endpoint discovery call failed; the last known endpoints stay in force";
+    tracing::warn!(target_service = %target, call, error = %error, "{message}");
 }
 
 #[cfg(test)]

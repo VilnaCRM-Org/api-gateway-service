@@ -48,6 +48,8 @@ pub mod guarded_unit_of_work;
 pub mod http;
 pub mod iam_access_guard;
 #[cfg(test)]
+mod log_fixtures;
+#[cfg(test)]
 mod openapi_spec_fixtures;
 pub mod operation_rules;
 pub mod outbox_relay;

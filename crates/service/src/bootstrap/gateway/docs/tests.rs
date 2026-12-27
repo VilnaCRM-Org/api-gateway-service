@@ -888,3 +888,83 @@ fn a_document_that_resolves_every_reference_warns_of_nothing() {
             .is_empty()
     );
 }
+
+#[test]
+fn the_events_of_the_merged_documents_name_their_metric_and_values() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    super::emit_built(12);
+    super::log_oversized(&RouteHost::new("api.example.test").unwrap(), 10);
+    super::log_compression();
+    super::log_not_json(&ServiceName::new("core").unwrap());
+
+    let lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .map(|line| (line.level, line.message, line.fields))
+        .collect();
+    let expected = [
+        (
+            Level::INFO,
+            "the merged OpenAPI documents were built".to_owned(),
+            vec![("metric".to_owned(), BUILDS_METRIC.to_owned())],
+        ),
+        (
+            Level::INFO,
+            "the merged OpenAPI documents weigh this many bytes".to_owned(),
+            vec![
+                ("metric".to_owned(), BYTES_METRIC.to_owned()),
+                ("bytes".to_owned(), "12".to_owned()),
+            ],
+        ),
+        (
+            Level::ERROR,
+            "the merged OpenAPI document is above the size cap and is not served".to_owned(),
+            vec![
+                ("metric".to_owned(), UNAVAILABLE_METRIC.to_owned()),
+                ("host".to_owned(), "api.example.test".to_owned()),
+                ("max_bytes".to_owned(), "10".to_owned()),
+            ],
+        ),
+        (
+            Level::DEBUG,
+            "an encoding of the merged OpenAPI document was compressed".to_owned(),
+            vec![("metric".to_owned(), super::COMPRESSIONS_METRIC.to_owned())],
+        ),
+        (
+            Level::WARN,
+            "the published OpenAPI document of a service is not JSON and is left out".to_owned(),
+            vec![("service".to_owned(), "core".to_owned())],
+        ),
+    ];
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn the_references_a_service_leaves_unresolved_are_named() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    let references = std::collections::BTreeSet::from(["#/x".to_owned()]);
+    super::warn_unresolved(
+        &RouteHost::new("api.example.test").unwrap(),
+        &ServiceName::new("core").unwrap(),
+        &references,
+    );
+
+    let lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .map(|line| (line.level, line.message, line.fields))
+        .collect();
+    let expected = [(
+        Level::WARN,
+        "the OpenAPI document of a service holds references the merged document leaves unresolved"
+            .to_owned(),
+        vec![
+            ("host".to_owned(), "api.example.test".to_owned()),
+            ("service".to_owned(), "core".to_owned()),
+            ("references".to_owned(), "{\"#/x\"}".to_owned()),
+        ],
+    )];
+    assert_eq!(lines, expected);
+}

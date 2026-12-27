@@ -167,6 +167,11 @@ async fn a_topic_that_breaks_a_rule_fails_and_the_offending_setting_is_logged() 
     let lines = recorder.lines();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].level, Level::WARN);
+    assert_eq!(lines[0].field("topic"), Some(TOPIC));
+    assert_eq!(
+        lines[0].message,
+        "the Kafka topic configuration breaks a rule"
+    );
     assert!(
         lines[0]
             .field("violations")
@@ -273,6 +278,7 @@ async fn relaxed_gates_pass_a_single_node_topic_and_warn_on_every_check() {
     let lines = recorder.lines();
     assert_eq!(lines.len(), 2);
     assert!(lines.iter().all(|line| line.level == Level::WARN
+        && line.field("topic") == Some(TOPIC)
         && line.field("gates") == Some("relaxed")
         && line.message.contains("KAFKA_CONFIG_GATES")));
 }
@@ -316,6 +322,8 @@ async fn an_unreachable_cluster_is_unavailable_and_the_cause_is_logged() {
     assert!(matches!(error, KafkaInspectionError::Unavailable(_)));
     let lines = recorder.lines();
     assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].message, "the Kafka cluster could not be inspected");
+    assert_eq!(lines[0].field("topic"), Some(TOPIC));
     assert_eq!(lines[0].field("cause"), Some("connection refused"));
 }
 

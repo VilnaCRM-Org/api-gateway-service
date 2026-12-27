@@ -5,6 +5,8 @@ use iam_domain::{
 };
 use rstest::rstest;
 use shared_domain::Uuid;
+use test_support::log::LogRecorder;
+use tracing::Level;
 
 use super::{FUTURE_TOLERANCE, Undecodable, decode};
 
@@ -308,4 +310,36 @@ fn an_event_within_the_future_tolerance_is_decoded() {
     let record = decode(Some(payload.as_bytes()), position(), now);
 
     assert!(matches!(record, UserEventRecord::Revocation { .. }));
+}
+
+#[test]
+fn a_clamped_time_is_warned_about_with_the_id_of_its_event() {
+    let data = format!(r#"{{"userId":"{USER}"}}"#);
+    let payload = neutral("user.deleted", &data);
+    let long_before = at()
+        .checked_sub(FUTURE_TOLERANCE)
+        .and_then(|time| time.checked_sub(Duration::from_secs(1)))
+        .unwrap();
+    let (recorder, _guard) = LogRecorder::install();
+
+    let record = decode(Some(payload.as_bytes()), position(), long_before);
+
+    let UserEventRecord::Revocation { event, .. } = record else {
+        panic!("the revocation must be applied, not dropped");
+    };
+    let lines = recorder.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, Level::WARN);
+    assert_eq!(
+        lines[0].message,
+        "a user event claims a time beyond the tolerance; it is applied at the limit"
+    );
+    assert_eq!(
+        lines[0].field("metric"),
+        Some("user_events_future_clamped_total")
+    );
+    assert_eq!(
+        lines[0].field("event_id"),
+        Some(event.event_id.to_string().as_str())
+    );
 }

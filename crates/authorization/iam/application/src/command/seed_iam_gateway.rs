@@ -520,9 +520,10 @@ impl SeedIamGatewayCommandHandler {
             idempotency: None,
         })?;
         self.commit(change).await?;
-        if let Some(slot) = table.get_mut(index) {
-            *slot = route.parts().clone();
-        }
+        table
+            .get_mut(index)
+            .into_iter()
+            .for_each(|slot| *slot = route.parts().clone());
         Ok(())
     }
 }

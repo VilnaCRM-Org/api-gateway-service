@@ -82,8 +82,7 @@ where
             let fields = span
                 .extensions()
                 .get::<SpanFields>()
-                .map(|stored| stored.0.clone())
-                .unwrap_or_default();
+                .map_or_default(|stored| stored.0.clone());
             self.closed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -98,8 +97,7 @@ where
             .0
             .iter()
             .find(|(name, _value)| name == "message")
-            .map(|(_name, value)| value.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_name, value)| value.clone());
         let span = context.event_span(event);
         let line = Line {
             message,

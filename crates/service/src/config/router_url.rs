@@ -96,8 +96,7 @@ fn loopback(
 fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
     (host, port)
         .to_socket_addrs()
-        .map(Iterator::collect)
-        .unwrap_or_default()
+        .map_or_default(Iterator::collect)
 }
 
 #[cfg(test)]

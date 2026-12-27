@@ -95,10 +95,7 @@ impl EmitRevocationTombstonesCommandHandler {
         now: SystemTime,
     ) -> Result<IamChange, IamError> {
         let own = self.audit(&first, now)?;
-        let related = rest
-            .iter()
-            .map(|record| self.audit(record, now))
-            .collect::<Result<Vec<_>, IamError>>()?;
+        let related = self.audits(&rest, now)?;
         let statements = std::iter::once(first)
             .chain(rest)
             .map(|target| ChangeStatement::from(RevocationStatement::Prune { target, now }))
@@ -113,6 +110,18 @@ impl EmitRevocationTombstonesCommandHandler {
             idempotency: None,
         })?;
         Ok(change.with_related_audits(related)?)
+    }
+
+    /// The audit records of `records`, in their order.
+    fn audits(
+        &self,
+        records: &[ExpiredRevocation],
+        now: SystemTime,
+    ) -> Result<Vec<SecurityAuditEvent>, IamError> {
+        records
+            .iter()
+            .map(|record| self.audit(record, now))
+            .collect()
     }
 
     /// The committed audit record of one tombstoned record: the instant it was kept until.
@@ -148,10 +157,8 @@ fn log_committed(count: usize) {
 }
 
 fn log_deferred(count: usize) {
-    tracing::debug!(
-        count,
-        "the policy changed during the run; the tombstones wait for the next run"
-    );
+    let message = "the policy changed during the run; the tombstones wait for the next run";
+    tracing::debug!(count, "{message}");
 }
 
 #[async_trait::async_trait]

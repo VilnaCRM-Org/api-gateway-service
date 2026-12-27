@@ -54,9 +54,7 @@ pub(crate) fn at(n: u64) -> SystemTime {
 /// A hash whose last byte is `n`.
 fn hash(n: u8) -> AuditHash {
     let mut bytes = [0; AuditHash::LENGTH];
-    if let Some(last) = bytes.last_mut() {
-        *last = n;
-    }
+    bytes[AuditHash::LENGTH - 1] = n;
     AuditHash::new(&bytes).unwrap()
 }
 

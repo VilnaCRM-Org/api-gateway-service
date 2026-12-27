@@ -191,10 +191,10 @@ impl LokiPushAccessLogSink {
         let worker = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
             .name(WORKER_THREAD.to_owned())
-            .spawn(move || worker.run(&settings, transport.as_ref()))?;
+            .spawn(move || worker.run(&settings, transport.as_ref()));
         Ok(Self {
             shared,
-            worker: Mutex::new(Some(handle)),
+            worker: Mutex::new(Some(handle?)),
         })
     }
 

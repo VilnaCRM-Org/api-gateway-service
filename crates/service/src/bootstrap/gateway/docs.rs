@@ -194,18 +194,13 @@ fn emit_built(bytes: usize) {
 }
 
 fn emit_build() {
-    tracing::info!(
-        metric = BUILDS_METRIC,
-        "the merged OpenAPI documents were built"
-    );
+    let message = "the merged OpenAPI documents were built";
+    tracing::info!(metric = BUILDS_METRIC, "{message}");
 }
 
 fn emit_bytes(bytes: usize) {
-    tracing::info!(
-        metric = BYTES_METRIC,
-        bytes,
-        "the merged OpenAPI documents weigh this many bytes"
-    );
+    let message = "the merged OpenAPI documents weigh this many bytes";
+    tracing::info!(metric = BYTES_METRIC, bytes, "{message}");
 }
 
 /// The prebuilt merged documents of the docs hosts.
@@ -312,12 +307,7 @@ impl DocsCatalog {
             .and_then(|body| self.ready(body));
         ready.map_or_else(
             || {
-                tracing::error!(
-                    metric = UNAVAILABLE_METRIC,
-                    host = %host,
-                    max_bytes = self.max_bytes,
-                    "the merged OpenAPI document is above the size cap and is not served"
-                );
+                log_oversized(host, self.max_bytes);
                 Prebuilt::Unavailable
             },
             |ready| Prebuilt::Ready(Box::new(ready)),
@@ -342,10 +332,7 @@ impl DocsCatalog {
         body: &[u8],
     ) -> Option<Representation> {
         self.compressions.fetch_add(1, Ordering::AcqRel);
-        tracing::debug!(
-            metric = COMPRESSIONS_METRIC,
-            "an encoding of the merged OpenAPI document was compressed"
-        );
+        log_compression();
         compress(body).and_then(Representation::of)
     }
 
@@ -399,6 +386,16 @@ impl DocsCatalog {
     }
 }
 
+fn log_oversized(host: &RouteHost, max_bytes: usize) {
+    let message = "the merged OpenAPI document is above the size cap and is not served";
+    tracing::error!(metric = UNAVAILABLE_METRIC, %host, max_bytes, "{message}");
+}
+
+fn log_compression() {
+    let message = "an encoding of the merged OpenAPI document was compressed";
+    tracing::debug!(metric = COMPRESSIONS_METRIC, "{message}");
+}
+
 /// Logs the references each service of the document of `host` left unresolved.
 fn log_unresolved(host: &RouteHost, unresolved: &BTreeMap<ServiceName, BTreeSet<String>>) {
     for (service, references) in unresolved {
@@ -408,12 +405,9 @@ fn log_unresolved(host: &RouteHost, unresolved: &BTreeMap<ServiceName, BTreeSet<
 
 /// Logs the references `service` left unresolved in the document of `host`.
 fn warn_unresolved(host: &RouteHost, service: &ServiceName, references: &BTreeSet<String>) {
-    tracing::warn!(
-        host = %host,
-        service = %service,
-        references = ?references,
-        "the OpenAPI document of a service holds references the merged document leaves unresolved"
-    );
+    let message = "the OpenAPI document of a service holds references the merged document leaves \
+                   unresolved";
+    tracing::warn!(%host, %service, ?references, "{message}");
 }
 
 /// How a route exposes the operations it covers.
@@ -425,6 +419,11 @@ const fn access_of(route: &RouteState) -> OperationAccess {
     }
 }
 
+fn log_not_json(service: &ServiceName) {
+    let message = "the published OpenAPI document of a service is not JSON and is left out";
+    tracing::warn!(%service, "{message}");
+}
+
 /// The published documents of `snapshot` that are JSON, in service order; a document that is not
 /// is logged and left out.
 fn service_documents(snapshot: &dyn PolicySnapshot) -> Vec<ServiceDocument> {
@@ -433,12 +432,7 @@ fn service_documents(snapshot: &dyn PolicySnapshot) -> Vec<ServiceDocument> {
         .into_iter()
         .filter_map(|(service, document)| {
             serde_json::from_str(&document.text)
-                .map_err(|_invalid| {
-                    tracing::warn!(
-                        service = %service,
-                        "the published OpenAPI document of a service is not JSON and is left out"
-                    );
-                })
+                .map_err(|_invalid| log_not_json(service))
                 .ok()
                 .map(|document| ServiceDocument {
                     service: service.clone(),

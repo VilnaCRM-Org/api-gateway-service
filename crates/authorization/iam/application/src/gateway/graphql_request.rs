@@ -444,11 +444,8 @@ impl GraphQlRequestAnalyzer {
 /// The metric event `graphql_document_cache_hit_ratio`.
 fn emit_hit_ratio(hits: u64, lookups: u64) {
     let value = ratio(hits, lookups);
-    tracing::info!(
-        target: "metrics",
-        metric = "graphql_document_cache_hit_ratio",
-        value,
-    );
+    let metric = "graphql_document_cache_hit_ratio";
+    tracing::info!(target: "metrics", metric, value);
 }
 
 fn observe(observer: Option<&Arc<dyn ParseObserver>>, site: ParseSite, bytes: usize) {

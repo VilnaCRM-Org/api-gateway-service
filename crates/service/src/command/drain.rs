@@ -92,7 +92,6 @@ fn rejected(problem: &ConfigProblem, stderr: &mut dyn std::io::Write) -> ExitCod
 /// answered 200, 2 for an invalid delay and 1 for everything else: an unparsable address, a
 /// refused connection, a timeout or any other answer, which is reported as one line
 /// `error: <message>` on standard error.
-#[must_use]
 pub fn run(args: &DrainArgs, stderr: &mut dyn std::io::Write) -> ExitCode {
     match drain_propagation_delay(args.drain_propagation_delay.as_deref()) {
         Err(problem) => rejected(&problem, stderr),

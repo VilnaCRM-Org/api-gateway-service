@@ -6,7 +6,9 @@ use redis::aio::MultiplexedConnection;
 use redis::sentinel::{
     SentinelClient, SentinelClientBuilder, SentinelNodeConnectionInfo, SentinelServerType,
 };
-use redis::{AsyncConnectionConfig, IntoConnectionInfo as _, TlsCertificates, TlsMode};
+use redis::{
+    AsyncConnectionConfig, IntoConnectionInfo as _, RedisConnectionInfo, TlsCertificates, TlsMode,
+};
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject as _;
@@ -189,8 +191,8 @@ impl ValkeyEndpoint {
         ca: Option<&ValkeyCaCertificates>,
     ) -> redis::RedisResult<MultiplexedConnection> {
         let config = AsyncConnectionConfig::new()
-            .set_connection_timeout(CONNECTION_TIMEOUT)
-            .set_response_timeout(RESPONSE_TIMEOUT);
+            .set_connection_timeout(Some(CONNECTION_TIMEOUT))
+            .set_response_timeout(Some(RESPONSE_TIMEOUT));
         match self {
             Self::Direct(url) => {
                 direct_client(url, ca)?
@@ -204,7 +206,10 @@ impl ValkeyEndpoint {
                     SentinelClient::build(
                         nodes.clone(),
                         service.clone(),
-                        master_connection_info(nodes),
+                        master_credentials(nodes).map(|credentials| {
+                            SentinelNodeConnectionInfo::default()
+                                .set_redis_connection_info(credentials)
+                        }),
                         SentinelServerType::Master,
                     )?
                 };
@@ -260,23 +265,20 @@ fn tls_sentinel_client(
         .iter()
         .map(|node| node.as_str().into_connection_info())
         .collect::<redis::RedisResult<Vec<_>>>()?;
-    let credentials = infos.first().map(|info| info.redis.clone());
-    let addresses = infos.into_iter().map(|info| info.addr);
+    let credentials = infos.first().map(|info| info.redis_settings().clone());
+    let addresses = infos.into_iter().map(|info| info.addr().clone());
     let master = SentinelServerType::Master;
-    let mut builder = SentinelClientBuilder::new(addresses, service.to_owned(), master)?
+    let mut builder = SentinelClientBuilder::new(addresses, service, master)?
         .set_client_to_sentinel_tls_mode(TlsMode::Secure)
         .set_client_to_redis_tls_mode(TlsMode::Secure);
-    if let Some(username) = credentials
-        .as_ref()
-        .and_then(|redis| redis.username.clone())
-    {
+    if let Some(username) = credentials.as_ref().and_then(RedisConnectionInfo::username) {
         builder = builder
-            .set_client_to_sentinel_username(username.clone())
+            .set_client_to_sentinel_username(username)
             .set_client_to_redis_username(username);
     }
-    if let Some(password) = credentials.and_then(|redis| redis.password) {
+    if let Some(password) = credentials.as_ref().and_then(RedisConnectionInfo::password) {
         builder = builder
-            .set_client_to_sentinel_password(password.clone())
+            .set_client_to_sentinel_password(password)
             .set_client_to_redis_password(password);
     }
     if let Some(ca) = ca {
@@ -289,17 +291,13 @@ fn tls_sentinel_client(
 
 /// How to authenticate to the master that Sentinel names: the credentials of the node URLs, which
 /// the deployment shares between the Sentinels and the servers. `None` when the URL has none.
-fn master_connection_info(nodes: &[String]) -> Option<SentinelNodeConnectionInfo> {
+fn master_credentials(nodes: &[String]) -> Option<RedisConnectionInfo> {
     let info = nodes.first()?.as_str().into_connection_info().ok()?;
-    let mut redis = info.redis;
-    if redis.username.is_none() && redis.password.is_none() {
+    let redis = info.redis_settings();
+    if redis.username().is_none() && redis.password().is_none() {
         return None;
     }
-    redis.db = 0;
-    Some(SentinelNodeConnectionInfo {
-        tls_mode: None,
-        redis_connection_info: Some(redis),
-    })
+    Some(redis.clone().set_db(0))
 }
 
 fn sentinel(rest: &str, scheme: &str) -> Result<ValkeyEndpoint, InvalidValkeyUrl> {

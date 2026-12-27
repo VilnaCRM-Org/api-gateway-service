@@ -50,11 +50,8 @@ impl Residence {
         let relaying = Instant::now().saturating_duration_since(self.first_byte);
         let total = self.before_upstream.saturating_add(relaying);
         let seconds = total.as_secs_f64();
-        tracing::debug!(
-            target: "metrics",
-            metric = "gateway_residence_seconds",
-            seconds,
-        );
+        let metric = "gateway_residence_seconds";
+        tracing::debug!(target: "metrics", metric, seconds);
     }
 }
 
@@ -83,11 +80,8 @@ impl ZoneTally {
             .fetch_add(crossing, Ordering::Relaxed)
             .saturating_add(crossing);
         let value = ratio(crossed, counted);
-        tracing::debug!(
-            target: "metrics",
-            metric = "upstream_cross_zone_ratio",
-            value,
-        );
+        let metric = "upstream_cross_zone_ratio";
+        tracing::debug!(target: "metrics", metric, value);
     }
 }
 
@@ -114,12 +108,8 @@ pub(super) fn round_trip(zone: Option<&Zone>, elapsed: Duration) {
     let zone = zone.map_or(Cow::Borrowed(NO_ZONE), |zone| label_of(zone.as_str()));
     let seconds = elapsed.as_secs_f64();
     let zone = zone.as_ref();
-    tracing::debug!(
-        target: "metrics",
-        metric = "upstream_rtt_seconds",
-        seconds,
-        zone,
-    );
+    let metric = "upstream_rtt_seconds";
+    tracing::debug!(target: "metrics", metric, seconds, zone);
 }
 
 /// The zone as a label value: copied only when it holds a dot to replace.

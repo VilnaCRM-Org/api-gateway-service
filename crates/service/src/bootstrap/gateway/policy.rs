@@ -550,18 +550,14 @@ fn report_started(installed: &Installed, elapsed: Duration) {
 }
 
 fn log_bootstrap_seconds(seconds: f64) {
-    tracing::info!(
-        metric = "policy_bootstrap_seconds",
-        seconds,
-        "gateway bootstrap finished"
-    );
+    let metric = "policy_bootstrap_seconds";
+    tracing::info!(metric, seconds, "gateway bootstrap finished");
 }
 
 fn log_incomplete(trailing: i64) {
-    tracing::warn!(
-        trailing,
-        "the state topic ends in a version that is not complete; the pod serves the version before it"
-    );
+    let message = "the state topic ends in a version that is not complete; the pod serves the \
+                   version before it";
+    tracing::warn!(trailing, "{message}");
 }
 
 fn log_not_started(error: &StartError) {
@@ -570,18 +566,14 @@ fn log_not_started(error: &StartError) {
 
 fn log_bootstrap_retry(failures: u32, delay: Duration) {
     let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
-    tracing::warn!(
-        failures,
-        delay_ms,
-        "the bootstrap failed; the pod stays not ready and tries again after the delay"
-    );
+    let message = "the bootstrap failed; the pod stays not ready and tries again after the delay";
+    tracing::warn!(failures, delay_ms, "{message}");
 }
 
 fn log_topic_broken(violations: &str) {
-    tracing::error!(
-        violations,
-        "the state topic breaks a configuration rule; the gateway does not start until it passes"
-    );
+    let message = "the state topic breaks a configuration rule; the gateway does not start until \
+                   it passes";
+    tracing::error!(violations, "{message}");
 }
 
 fn log_topic_unreadable(error: &iam_domain::KafkaInspectionError) {
@@ -589,11 +581,10 @@ fn log_topic_unreadable(error: &iam_domain::KafkaInspectionError) {
 }
 
 fn log_fenced(cause: &FenceCause) {
-    tracing::error!(
-        metric = "policy_fenced",
-        %cause,
-        "the policy tail fenced itself; the pod keeps its last verified snapshot and rebootstraps"
-    );
+    let metric = "policy_fenced";
+    let message = "the policy tail fenced itself; the pod keeps its last verified snapshot and \
+                   rebootstraps";
+    tracing::error!(metric, %cause, "{message}");
 }
 
 fn log_rebootstrap_delay(delay: Duration) {

@@ -183,9 +183,10 @@ impl<'a> Resolver<'a> {
             )?;
             self.memo.insert(name, resolved);
         }
-        if let Some(resolved) = self.memo.get(name) {
-            found.merge(resolved);
-        }
+        self.memo
+            .get(name)
+            .into_iter()
+            .for_each(|resolved| found.merge(resolved));
         Ok(())
     }
 

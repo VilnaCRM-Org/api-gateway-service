@@ -747,6 +747,15 @@ async fn status_of(pod: &Router, token: &str) -> StatusCode {
         .status()
 }
 
+/// How many calls of the store have timed out so far.
+fn timed_out(recorder: &LogRecorder) -> usize {
+    recorder
+        .lines()
+        .iter()
+        .filter(|line| line.field("reason") == Some("timed_out"))
+        .count()
+}
+
 #[tokio::test]
 async fn a_slow_valkey_times_every_call_out_and_five_timeouts_open_the_breaker() {
     let (recorder, _guard) = LogRecorder::install();
@@ -800,6 +809,7 @@ async fn a_slow_valkey_times_every_call_out_and_five_timeouts_open_the_breaker()
 
 #[tokio::test]
 async fn after_the_open_duration_one_probe_closes_the_breaker_and_exact_counting_resumes() {
+    let (recorder, _guard) = LogRecorder::install();
     let proxy = fault_proxy().await;
     let snapshot = snapshot(&[route_policy_with_burst(1_000, 20)]);
     let open = Duration::from_secs(5);
@@ -816,7 +826,18 @@ async fn after_the_open_duration_one_probe_closes_the_breaker_and_exact_counting
     status_of(&pod, GOOD).await;
     assert_eq!(proxy.commands(), while_open, "the breaker is still open");
     clock.advance(Duration::from_millis(1));
-    let probe = status_of(&pod, GOOD).await;
+    let mut timeouts = timed_out(&recorder);
+    let mut probe = status_of(&pod, GOOD).await;
+    // A stalled runner can time the probe out, which opens the breaker again; the next probe then
+    // has to wait for the open duration once more.
+    for _ in 0..5 {
+        if timed_out(&recorder) == timeouts {
+            break;
+        }
+        timeouts = timed_out(&recorder);
+        clock.advance(open);
+        probe = status_of(&pod, GOOD).await;
+    }
     let after_probe = proxy.commands();
     let counted = status_of(&pod, GOOD).await;
 

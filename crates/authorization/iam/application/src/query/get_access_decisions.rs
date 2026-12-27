@@ -262,13 +262,9 @@ pub(crate) fn log_seconds(
         .duration_since(started)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64());
     let outcome = outcome_of(failure);
-    tracing::info!(
-        metric = "access_log_query_seconds",
-        seconds,
-        kind,
-        outcome,
-        "duration of a query of the access log store"
-    );
+    let metric = "access_log_query_seconds";
+    let message = "duration of a query of the access log store";
+    tracing::info!(metric, seconds, kind, outcome, "{message}");
 }
 
 /// The word that says how a query ended.
