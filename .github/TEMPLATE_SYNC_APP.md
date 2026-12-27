@@ -48,7 +48,7 @@ The template ships the file without comments and with two groups: the files that
 
 ## The label for protected configuration
 
-The sync pull request is a pull request like any other: the check `validate-configuration` of the workflow `Change control` runs on it. When the sync changes a protected item (the lint policy, a gate threshold, a protected value in `make/gates.mk` or `make/tool-versions.mk`, the load-test budgets, the toolchain files, among others), the check fails until a maintainer adds the label `approved-config-change` to the pull request. Read the diff of the protected items before you add the label: it approves exactly what the diff shows. The title check skips pull requests with the label `template_sync`.
+The sync pull request is a pull request like any other: the step "Protected configuration" of the check `Change control` runs on it. When the sync changes a protected item (the lint policy, a gate threshold, a protected value in `make/gates.mk` or `make/tool-versions.mk`, the load-test budgets, the toolchain files, among others), the check fails until a maintainer adds the label `approved-config-change` to the pull request. Read the diff of the protected items before you add the label: it approves exactly what the diff shows. The title check skips pull requests with the label `template_sync`.
 
 ## Keep only one flavour
 

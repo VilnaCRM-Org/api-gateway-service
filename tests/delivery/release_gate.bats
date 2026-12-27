@@ -89,6 +89,23 @@ PY
   assert_output "${expected% }"
 }
 
+@test "a push tests main only while publishing is switched on, and then every root job runs" {
+  run python3 - scripts/ci/require-green-commit.sh <<'PY'
+import pathlib
+import re
+import sys
+import yaml
+listed = re.search(r"REQUIRED_WORKFLOWS:-([^}]*)}", pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).group(1).split()
+assert listed
+for name in listed:
+    jobs = yaml.safe_load((pathlib.Path(".github/workflows") / name).read_text(encoding="utf-8"))["jobs"]
+    roots = {job: body.get("if") for job, body in jobs.items() if "needs" not in body}
+    assert roots
+    assert set(roots.values()) == {"${{ github.event_name != 'push' || vars.API_GATEWAY_PUBLISH_ENABLED == 'true' }}"}, (name, roots)
+PY
+  assert_success
+}
+
 @test "nothing is published before the gate, and the called workflow gets exactly the two named secrets" {
   run python3 - .github/workflows/publish.yml <<'PY'
 import sys

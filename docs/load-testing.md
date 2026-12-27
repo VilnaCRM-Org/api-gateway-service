@@ -8,7 +8,7 @@ Each scenario runs up to four profiles. The settings of every profile are declar
 
 | Profile | Shape | Requests per second | Virtual users | Duration | Where it runs |
 | --- | --- | --- | --- | --- | --- |
-| `smoke` | constant arrival rate | 10 | 5 | 10 seconds | every pull request and every push to `main` (`make smoke-load-tests`) |
+| `smoke` | constant arrival rate | 10 | 5 | 10 seconds | every pull request that is ready for review, and every night on `main` (`make smoke-load-tests`) |
 | `average` | ramp up, plateau, ramp down | peak 25 | 25 | 3 seconds rise, 10 seconds plateau, 3 seconds fall | on demand (`make average-load-tests`) |
 | `stress` | ramp up, plateau, ramp down | peak 150 | 150 | 3 seconds rise, 10 seconds plateau, 3 seconds fall | on demand (`make stress-load-tests`) |
 | `spike` | ramp up, ramp down | peak 200 | 200 | 5 seconds rise, 5 seconds fall | on demand (`make spike-load-tests`) |
@@ -159,7 +159,7 @@ Count the responses of 500 or above in the logs of both gateways and of `app`; t
 
 ### Environment
 
-The runner `execute-load-test.sh` passes these variables to K6 when they are set, and skips a gateway scenario (with a notice and status 0) when its required variables are unset, because the isolated environment alone has neither a gateway nor an administrator token. The gateway jobs of the workflows (`gateway-smoke-load-tests` in `load-tests.yml`, `gateway-e2e-tests` in `tests.yml`) set them: they call only `make smoke-load-tests` and `make e2e-tests`, with the data plane started from the compose profile `gateway` and the credentials made by `scripts/ci/gateway-load-env.sh`.
+The runner `execute-load-test.sh` passes these variables to K6 when they are set, and skips a gateway scenario (with a notice and status 0) when its required variables are unset, because the isolated environment alone has neither a gateway nor an administrator token. The gateway jobs of the workflows (`gateway-smoke-load-tests` and `gateway-e2e-tests` in `tests.yml`) set them: they call only `make smoke-load-tests` and `make e2e-tests`, with the data plane started from the compose profile `gateway` and the credentials made by `scripts/ci/gateway-load-env.sh`.
 
 The `gateway-smoke-load-tests` job also starts the stub upstream `gateway-stub` of the profile `gateway` (`scripts/ci/gateway-load-stub.py`: the REST, GraphQL, anonymous, rate-limited, WebSocket and SSE paths of `gateway-proxy.js`, answered over HTTP/1.1; it never closes a stream, so the gateway closes it with 1001 after `STREAM_IDLE_TIMEOUT`) and lists it for the gateway in `config/upstream/gateway-load-endpoints.json` (`UPSTREAM_ENDPOINTS_HOST_FILE`). After `iam-bootstrap --iam-host iam.load.test` (the seeded IAM host is reserved for IAM's own routes) the step `scripts/ci/gateway-load-seed.sh` writes, through the management API with the administrator token, the rate policy, the upstream `load-stub`, the catalogue of the service `load`, the routes of the host `localhost` and the role of the service principal `load-reader`. The job sets `COMPOSE_FILE=docker-compose.yml`, so that the development override does not replace the image under test. The tokens live 900 s, the largest lifetime that IAM's own API accepts for a service token by default. The data plane admits at most 64 connections per client address and 32 per subject, which bounds the virtual users of a profile that reuses one token.
 
