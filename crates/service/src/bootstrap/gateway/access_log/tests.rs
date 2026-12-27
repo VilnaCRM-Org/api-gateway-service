@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use iam_application::{AccessFacts, RequestFacts, ResponseFacts, VerdictFacts};
 use iam_domain::{AccessLane, ClassBudgets, Decision, DecisionReason, SampleRate};
+use rstest::rstest;
 use test_support::access_log_sink::RecordingAccessLogSink;
 use test_support::clock::FixedClock;
 use test_support::log::LogRecorder;
@@ -139,8 +140,10 @@ fn eventually(condition: impl Fn() -> bool) -> bool {
     condition()
 }
 
-#[test]
-fn the_production_wiring_pushes_the_audit_lane_to_loki_and_starts_with_an_open_gate() {
+#[rstest]
+#[case::pushed_to_loki(None)]
+#[case::printed_for_the_collector(Some("victorialogs"))]
+fn the_production_wiring_starts_with_an_open_gate(#[case] store: Option<&str>) {
     let audit = crate::config::GatewayConfig::from_args(&{
         let mut args = crate::cli::GatewayArgs::default();
         args.service.app_env = Some("test".to_owned());
@@ -148,6 +151,7 @@ fn the_production_wiring_pushes_the_audit_lane_to_loki_and_starts_with_an_open_g
             Some(test_support::access_token::DEVELOPMENT_PUBLIC_KEYS_FILE.to_owned());
         args.service.kafka.bootstrap_servers = Some("localhost:9092".to_owned());
         args.service.kafka.security_protocol = Some("PLAINTEXT".to_owned());
+        args.service.access_log_query.store = store.map(str::to_owned);
         args
     })
     .unwrap()

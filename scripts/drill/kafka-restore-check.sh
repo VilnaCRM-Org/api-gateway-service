@@ -4,7 +4,7 @@
 # Usage: scripts/drill/kafka-restore-check.sh [--scheduled]
 # Without an option it only reads: it waits until `GET /api/policy-status` reports a published version equal to the
 # committed one and every gateway pod at that version, with a freshness proof inside the hard bound.
-# --scheduled is the weekly drill of the test cluster. It writes: it starts one policy resync, so it runs only with
+# --scheduled is the drill of the test cluster. It writes: it starts one policy resync, so it runs only with
 # DRILL_ENVIRONMENT `test` or `local`, and never against a host outside those environments. In order it
 #   1. records the end offset of every partition of EVENTS_TOPIC and starts one resync (POST /api/policy-resyncs);
 #   2. waits for its bulk operation to reach `completed`, else it ends before it reads any version;

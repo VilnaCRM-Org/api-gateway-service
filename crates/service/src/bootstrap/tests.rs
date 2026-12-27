@@ -115,7 +115,6 @@ fn healthy_probes() -> Vec<Arc<dyn HealthProbe>> {
     vec![
         Arc::new(StubProbe::healthy(Dependency::Database)),
         Arc::new(StubProbe::healthy(Dependency::Cache)),
-        Arc::new(StubProbe::healthy(Dependency::Kafka)),
     ]
 }
 
@@ -383,10 +382,7 @@ async fn with_probe_keeps_the_order_and_the_other_probes() {
         .iter()
         .map(|probe| probe.dependency())
         .collect();
-    assert_eq!(
-        dependencies,
-        [Dependency::Database, Dependency::Cache, Dependency::Kafka]
-    );
+    assert_eq!(dependencies, [Dependency::Database, Dependency::Cache]);
     let outcomes: Vec<_> = {
         let mut outcomes = Vec::new();
         for probe in &adapters.probes {
@@ -394,7 +390,7 @@ async fn with_probe_keeps_the_order_and_the_other_probes() {
         }
         outcomes
     };
-    assert_eq!(outcomes, [true, false, true]);
+    assert_eq!(outcomes, [true, false]);
 }
 
 fn create_handler(

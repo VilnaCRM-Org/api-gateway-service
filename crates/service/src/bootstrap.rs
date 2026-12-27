@@ -66,7 +66,9 @@ use iam_application::{
     FindOpenApiSpecQueryHandler, GetOpenApiSpecDiffQueryHandler, GetOpenApiSpecQueryHandler,
     GetOpenApiSpecsQueryHandler, LoadOpenApiSpecCommandHandler,
 };
-use iam_application::{GetAccessDecisionQueryHandler, GetAccessDecisionsQueryHandler};
+use iam_application::{
+    GetAccessDecisionQueryHandler, GetAccessDecisionsQueryHandler, SearchBounds,
+};
 use iam_application::{GetBulkOperationQueryHandler, ListBulkOperationsQueryHandler};
 use iam_application::{
     GetChangeReceiptQueryHandler, GetIdempotentReplayQueryHandler, GetPolicyEpochQueryHandler,
@@ -121,7 +123,6 @@ use iam_domain::{PolicyLogTail, PolicyStateInventory};
 use iam_domain::{RevocationRepository, RevocationView, TokenMemo, TokenRepository};
 use iam_infrastructure::BufferedRejectedAttemptLog;
 use iam_infrastructure::HmacCursorSeal;
-use iam_infrastructure::KrafkaTopicInspector;
 use iam_infrastructure::KubernetesSettings;
 use iam_infrastructure::MatchitRouteTableCompiler;
 use iam_infrastructure::PgGraphQlPermissionRepository;
@@ -181,7 +182,6 @@ pub use administrator::{
     bootstrap_with_routes, repair_gateway_routes, seed_principals,
 };
 pub use anti_entropy::AntiEntropyAdapters;
-pub use kafka_probe::KafkaProbe;
 pub use outbox_relay::{OutboxRelayAdapters, forward_notifications};
 pub use propagation::PropagationAdapters;
 pub use service_accounts::ServiceAccountAdapters;
@@ -390,7 +390,7 @@ impl Adapters {
             token_lifetime_floor: Arc::new(PgTokenLifetimeFloor::new(pool.clone())),
             max_token_lifetime: config.tokens.jwt.lifetime.max_lifetime(),
             access_tokens: wired.access_tokens,
-            probes: probes(config, pool, Arc::clone(&wired.access_log_query)),
+            probes: probes(pool, Arc::clone(&wired.access_log_query)),
             access_log_query: wired.access_log_query,
             event_bus: event_bus(),
             clock: wired.clock,
@@ -492,10 +492,11 @@ fn units_of_work(
     (unit_of_work, write_unit_of_work)
 }
 
-/// The production probes: PostgreSQL over `pool`, an in-process cache, the Kafka
-/// topic inspector and the ready endpoint of the access log store.
+/// The production probes: PostgreSQL over `pool`, an in-process cache and the ready endpoint of the
+/// access log store. Kafka is not one of them: a request only writes to the outbox, so an outage of
+/// the brokers must not take the API out of rotation; the relay judges the state topic itself
+/// (ADR 0006).
 fn probes(
-    config: &Config,
     pool: sqlx::PgPool,
     access_log_query: Arc<dyn AccessLogQuery>,
 ) -> Vec<Arc<dyn HealthProbe>> {
@@ -503,9 +504,6 @@ fn probes(
     vec![
         Arc::new(PostgresProbe::new(pool)),
         Arc::new(CacheProbe::new(cache)),
-        Arc::new(KafkaProbe::new(Arc::new(KrafkaTopicInspector::new(
-            &config.kafka,
-        )))),
         Arc::new(AccessLogStoreProbe::new(access_log_query)),
     ]
 }
@@ -875,7 +873,10 @@ fn register_access_decision_queries(
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),
         (
-            config.access_log_query.max_range,
+            SearchBounds {
+                max_range: config.access_log_query.max_range,
+                hot_retention: config.access_log_query.hot_retention,
+            },
             cursor_seal(&config.access_log_query),
         ),
     );
@@ -1474,7 +1475,7 @@ mod access_log_query;
 mod access_log_store_probe;
 mod administrator;
 mod anti_entropy;
-mod kafka_probe;
+pub mod cluster_secrets;
 mod outbox_relay;
 mod propagation;
 mod service_accounts;

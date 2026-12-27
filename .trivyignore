@@ -7,3 +7,6 @@
 # 2026-11-21: libssl3t64 3.5.7-1~deb13u3 in the Debian 13 base image (OpenSSL QUIC stream memory leak, denial of
 # service) has no fixed package yet, and the service does not use QUIC. Review by 2027-02-21.
 CVE-2026-124709
+# 2026-12-26: glibc (libc6 of the distroless base) has no fix in Debian 13, which rates it a minor issue; it needs the
+# CP1255 character set (locale yi_US), and the service sets no locale. Review by 2027-01-22.
+CVE-2026-146838 exp:2027-01-22

@@ -14,30 +14,28 @@ use super::VictoriaLogsAccessLogQuery;
 
 fn adapter(transport: &Arc<ScriptedTransport>) -> VictoriaLogsAccessLogQuery {
     let transport: Arc<dyn LokiQueryTransport> = Arc::<ScriptedTransport>::clone(transport);
-    VictoriaLogsAccessLogQuery::new(transport, "http://logs:9428/", "iam-gateway", "test")
+    VictoriaLogsAccessLogQuery::new(transport, "http://logs:9428/", "api-gateway", "iam-gateway")
 }
 
-/// The fields of the decision `n` as `VictoriaLogs` answers them, `nanos` after its second.
-fn fields(n: u64, nanos: u64) -> Map<String, Value> {
+/// The second of the decisions, in microseconds.
+const SECOND: u64 = 1_798_060_120_000_000;
+
+/// The fields of the decision `n` as the query answers them, `micros` after its second.
+fn fields(n: u64, micros: u64) -> Map<String, Value> {
     let fields = json!({
-        "_time": format!("2026-12-23T21:08:40.{nanos:09}Z"),
-        "_msg": "missing _msg field",
-        "_stream": "{app=\"iam-gateway\"}",
-        "app": "iam-gateway",
-        "lane": "audit",
-        "kind": "record",
-        "decision_id": id(n).to_string(),
-        "occurred_at": "1798060120000000",
-        "method": "GET",
-        "host": "api.example.test",
-        "status": "403",
-        "upstream": "none",
-        "latency_us": "10",
-        "bytes_in": "0",
-        "bytes_out": "7",
-        "decision": "deny",
-        "reason": "permission_missing",
-        "denied": "[]",
+        "r.lane": "audit",
+        "r.kind": "record",
+        "r.decision_id": id(n).to_string(),
+        "r.occurred_at": SECOND.checked_add(micros).unwrap().to_string(),
+        "r.method": "GET",
+        "r.host": "api.example.test|8443",
+        "r.status": "403",
+        "r.latency_us": "10",
+        "r.bytes_in": "0",
+        "r.bytes_out": "7",
+        "r.decision": "deny",
+        "r.reason": "permission_missing",
+        "r.denied": "[]",
     });
     serde_json::from_value(fields).unwrap()
 }
@@ -56,8 +54,8 @@ fn answer(entries: &[Map<String, Value>]) -> LokiResponse {
 fn changed(name: &str, value: Option<&str>) -> Map<String, Value> {
     let mut fields = fields(1, 0);
     match value {
-        Some(value) => fields.insert(name.to_owned(), json!(value)),
-        None => fields.remove(name),
+        Some(value) => fields.insert(format!("r.{name}"), json!(value)),
+        None => fields.remove(&format!("r.{name}")),
     };
     fields
 }
@@ -69,7 +67,7 @@ async fn a_search_asks_for_the_range_the_filters_and_the_order_of_a_page() {
         filter: AccessLogFilter {
             decision: Some(AccessDecision::Deny),
             upstream: Some("user-service".to_owned()),
-            subject_id: Some("a\" or *".to_owned()),
+            subject_id: Some("a\" or :*".to_owned()),
             status: Some(403),
             ..AccessLogFilter::default()
         },
@@ -78,20 +76,18 @@ async fn a_search_asks_for_the_range_the_filters_and_the_order_of_a_page() {
 
     adapter(&transport).search(&filtered).await.unwrap();
 
-    let query = "{app=\"iam-gateway\",env=\"test\",lane=\"audit\",decision=\"deny\",\
-                 upstream=\"user-service\"} subject_id:=\"a\\\" or *\" status:=\"403\" \
-                 | sort by (_time desc, decision_id desc) limit 3";
+    let query = r#"{kind="app",namespace="api-gateway",container="iam-gateway"} _msg:"\"lane\":\"audit\"" | unpack_json from _msg result_prefix "r." | filter r.kind:="record" r.lane:="audit" r.decision:="deny" r.upstream:="user-service" r.subject_id:="a_~or~|_" r.status:="403" r.occurred_at:>=0 r.occurred_at:<1000000000 | sort by (r.occurred_at desc, r.decision_id desc) limit 3 | fields r.*"#;
     assert_eq!(
         transport.urls(),
         [format!(
-            "http://logs:9428/select/logsql/query?query={}&start=0&end=1000000000000",
+            "http://logs:9428/select/logsql/query?query={}&start=0&end=1060000000000",
             super::super::logql::percent_encode(query)
         )]
     );
 }
 
 #[tokio::test]
-async fn an_entry_is_the_record_that_the_gateway_pushed() {
+async fn an_entry_is_the_record_that_the_gateway_printed() {
     let mut full = fields(1, 7);
     for (name, value) in [
         ("route_id", id(8).to_string()),
@@ -101,21 +97,21 @@ async fn an_entry_is_the_record_that_the_gateway_pushed() {
         ("request_id", "r-1".to_owned()),
         ("subject_id", "user-1".to_owned()),
         ("subject_kind", "user".to_owned()),
-        ("permission_key", "rest:users:GET /users/{}".to_owned()),
-        ("denied", "[\"a\",\"b\"]".to_owned()),
+        ("permission_key", "rest|users|GET~/users/{}".to_owned()),
+        ("denied", "[\"a|b\",\"c\"]".to_owned()),
         ("project_id", id(9).to_string()),
         ("policy_version", "12".to_owned()),
-        ("credential_digest_prefix", "0a1b".to_owned()),
-        ("client_address", "203.0.113.9".to_owned()),
+        ("caller_digest", "0a1b".to_owned()),
+        ("client_address", "203.0.x.x".to_owned()),
     ] {
-        full.insert(name.to_owned(), json!(value));
+        full.insert(format!("r.{name}"), json!(value));
     }
     let transport = ScriptedTransport::answering(vec![Ok(answer(&[full, fields(2, 0)]))]);
 
     let found = adapter(&transport).search(&search(None, 5)).await.unwrap();
 
     let second = 1_798_060_120;
-    assert_eq!(found[0].timestamp_nanos, second * 1_000_000_000 + 7);
+    assert_eq!(found[0].timestamp_nanos, second * 1_000_000_000 + 7_000);
     assert_eq!(found[1].timestamp_nanos, second * 1_000_000_000);
     let bare = AccessRecord {
         decision_id: id(2),
@@ -123,7 +119,7 @@ async fn an_entry_is_the_record_that_the_gateway_pushed() {
             .checked_add(Duration::from_secs(second))
             .unwrap(),
         method: "GET".to_owned(),
-        host: "api.example.test".to_owned(),
+        host: "api.example.test:8443".to_owned(),
         route_id: None,
         route_template: None,
         status: 403,
@@ -149,6 +145,10 @@ async fn an_entry_is_the_record_that_the_gateway_pushed() {
         found[0].record,
         AccessRecord {
             decision_id: id(1),
+            occurred_at: bare
+                .occurred_at
+                .checked_add(Duration::from_micros(7))
+                .unwrap(),
             route_id: Some(id(8)),
             route_template: Some("/users/{id}".to_owned()),
             upstream: Some("user-service".to_owned()),
@@ -157,11 +157,10 @@ async fn an_entry_is_the_record_that_the_gateway_pushed() {
             subject_id: Some("user-1".to_owned()),
             subject_kind: Some(SubjectKind::User),
             permission_key: Some("rest:users:GET /users/{}".to_owned()),
-            denied: vec!["a".to_owned(), "b".to_owned()],
+            denied: vec!["a:b".to_owned(), "c".to_owned()],
             project_id: Some(id(9)),
             policy_version: Some(12),
             credential_digest_prefix: Some("0a1b".to_owned()),
-            client_address: Some("203.0.113.9".parse().unwrap()),
             ..bare
         }
     );
@@ -176,7 +175,7 @@ async fn a_cursor_skips_the_entries_of_its_timestamp_that_earlier_pages_returned
         fields(2, 30),
     ]))]);
     let cursor = AccessLogCursor {
-        timestamp_nanos: 1_798_060_120_000_000_040,
+        timestamp_nanos: 1_798_060_120_000_040_000,
         returned: 2,
     };
 
@@ -187,34 +186,18 @@ async fn a_cursor_skips_the_entries_of_its_timestamp_that_earlier_pages_returned
 
     let ids: Vec<_> = found.iter().map(|entry| entry.record.decision_id).collect();
     assert_eq!(ids, [id(3)]);
-    assert!(transport.urls()[0].contains("limit%203&start=0&"));
-}
-
-/// A `_time` without a fraction, and the shorter fraction of a round number of milliseconds.
-#[rstest]
-#[case("2026-12-23T21:08:40Z", 0)]
-#[case("2026-12-23T21:08:40.25Z", 250_000_000)]
-#[tokio::test]
-async fn a_time_may_have_a_short_fraction(#[case] time: &str, #[case] nanos: u64) {
-    let transport = ScriptedTransport::answering(vec![Ok(answer(&[changed("_time", Some(time))]))]);
-
-    let found = adapter(&transport).search(&search(None, 1)).await.unwrap();
-
-    let expected = 1_798_060_120_000_000_000_u64.checked_add(nanos);
-    assert_eq!(Some(found[0].timestamp_nanos), expected);
+    assert!(transport.urls()[0].contains("limit%203%20%7C%20fields%20r.%2A&start=0&"));
 }
 
 #[rstest]
 #[case::an_aggregate("kind", Some("aggregate"))]
 #[case::no_kind("kind", None)]
 #[case::no_id("decision_id", None)]
-#[case::no_time("_time", None)]
-#[case::a_local_time("_time", Some("2026-12-23T21:08:40+01:00"))]
-#[case::a_broken_fraction("_time", Some("2026-12-23T21:08:40.xZ"))]
 #[case::no_instant("occurred_at", None)]
+#[case::a_word_for_an_instant("occurred_at", Some("now"))]
+#[case::an_instant_beyond_the_range("occurred_at", Some("18446744073709551615"))]
 #[case::a_word_for_a_number("status", Some("many"))]
 #[case::a_word_for_an_optional_number("policy_version", Some("many"))]
-#[case::a_word_for_an_address("client_address", Some("here"))]
 #[case::a_word_for_a_list("denied", Some("some"))]
 #[case::an_unknown_decision("decision", Some("perhaps"))]
 #[tokio::test]
@@ -267,8 +250,9 @@ async fn a_decision_is_looked_up_by_its_id_in_the_window_around_it() {
     assert_eq!(found.map(|entry| entry.record.decision_id), Some(id(7)));
     assert_eq!((other, none), (None, None));
     let url = &transport.urls()[0];
-    assert!(url.contains("decision_id%3A%3D%220190f2a8-7b3c-7d4e-8f10-000000000007%22"));
-    assert!(url.contains("limit%201&start="));
+    assert!(url.contains("r.decision_id%3A%3D%220190f2a8-7b3c-7d4e-8f10-000000000007%22"));
+    assert!(url.contains("%20_msg%3A%220190f2a8-7b3c-7d4e-8f10-000000000007%22%20%7C%20unpack"));
+    assert!(url.contains("limit%201%20"));
     assert!(!url.contains(&format!("start={}", range().start_nanos())));
 }
 

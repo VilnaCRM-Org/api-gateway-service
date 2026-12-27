@@ -1,0 +1,15 @@
+# A local cluster (docs/k3d.md), on top of values-test.yaml. The cluster has the same Service names as test, but no
+# metric store, so a new version goes live without an analysis.
+migrate: { enabled: true }
+bootstrap:
+  enabled: true
+  adminUserId: 00000000-0000-4000-8000-000000000001
+  iamHost: iam.localhost
+platformGrants: { endpointSlices: true }
+
+vilna-service:
+  canary:
+    steps:
+      - setWeight: 100
+  analysis: { enabled: false }
+  syntheticLoad: { enabled: false }

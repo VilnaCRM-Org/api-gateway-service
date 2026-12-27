@@ -1,14 +1,20 @@
 {{/*
-Argo CD PreSync hooks: `migrate`, then `iam-bootstrap`. On a first install they run before any other
-object exists, so they use the default ServiceAccount without a token, and literal settings.
+Argo CD Sync hooks: `iam-migrate`, then `iam-bootstrap`, and then the workloads in wave 0. Each has an
+account of its own, which may read its own Secrets only. The accounts and the ConfigMap with the public
+keys must exist before the Jobs, so they are in an earlier wave, and the Jobs are no PreSync hooks,
+which would run before any wave. The settings are literal, because the ConfigMaps come with wave 0.
 */}}
 {{- define "api-gateway.jobs" -}}
 {{- $values := .root.Values -}}
 {{- $docs := list -}}
+{{- if $values.jwt.publicKeys -}}
+{{- $docs = append $docs (include "api-gateway.early" (dict "ctx" . "kind" "ConfigMap" "name" "iam-jwt-public-keys" "fields" (dict "data" (dict "jwt-public-keys.pem" $values.jwt.publicKeys)))) -}}
+{{- end -}}
 {{- if $values.migrate.enabled -}}
-{{- $database := list (list "database-ca" "configMap" $values.database.caConfigMap "/etc/service/database-ca") -}}
-{{- $env := include "api-gateway.databaseEnv" (dict "root" .root "login" $values.database.owner) -}}
-{{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-migrate" "wave" "0" "args" (list "migrate") "config" (dict "APP_ENV" "prod") "env" $env "files" $database "egress" (list "databases"))) -}}
+{{- $database := list (list "database-ca" $values.database.caConfigMap "/etc/service/database-ca") -}}
+{{- $secrets := include "api-gateway.secretConfig" (dict "root" .root "entries" (list (printf "DATABASE_PASSWORD=%s/password" $values.database.owner.secret))) | fromYaml -}}
+{{- $config := merge (dict "APP_ENV" "prod" "DATABASE_URL" (include "api-gateway.databaseUrl" (dict "root" .root "login" $values.database.owner))) $secrets -}}
+{{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-migrate" "wave" "-2" "args" (list "migrate") "config" $config "files" $database)) -}}
 {{- end -}}
 {{- if $values.bootstrap.enabled -}}
 {{- $args := list "iam-bootstrap" "--admin-user" $values.bootstrap.adminUserId "--iam-host" $values.bootstrap.iamHost -}}
@@ -20,24 +26,34 @@ object exists, so they use the default ServiceAccount without a token, and liter
 {{- /* The command writes to PostgreSQL only. The Kafka, log store and fence settings are checked at
 the start and never dialled, so the Job has no egress to them. */ -}}
 {{- $config := include "api-gateway.controlCommon" .root | fromYaml -}}
+{{- $config = merge $config (include "api-gateway.secretConfig" (dict "root" .root "entries" (include "api-gateway.controlSecrets" .root | fromYamlArray)) | fromYaml) -}}
 {{- $_ := set $config "SYNC_FENCE_POD_DISCOVERY" "static" -}}
 {{- $_ := set $config "SYNC_FENCE_STATIC_PODS" "iam-gateway=iam-gateway-internal:9090" -}}
-{{- $env := printf "%s\n%s\n%s"
-  (include "api-gateway.databaseEnv" (dict "root" .root "login" $values.database.runtime))
-  (include "api-gateway.secretEnv" (list "KAFKA_SASL_PASSWORD" "iam-control" "password"))
-  (include "api-gateway.secretEnv" (list "ACCESS_LOG_CURSOR_KEY" "iam-control-access-log" "cursor-key")) -}}
-{{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-bootstrap" "wave" "1" "args" $args "config" $config "env" $env "files" (include "api-gateway.controlFiles" . | fromYamlArray) "egress" (list "databases"))) -}}
+{{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-bootstrap" "wave" "-1" "args" $args "config" $config "files" (include "api-gateway.controlFiles" . | fromYamlArray))) -}}
 {{- end -}}
 {{- join "\n---\n" $docs -}}
 {{- end -}}
 
+{{/* An object that a Job needs. Args: dict "ctx" "kind" "name" "fields". */}}
+{{- define "api-gateway.early" -}}
+{{- $metadata := dict "name" .name "namespace" .ctx.root.Release.Namespace
+  "labels" (include "api-gateway.jobLabels" . | fromYaml)
+  "annotations" (dict "argocd.argoproj.io/sync-wave" "-3") -}}
+{{- toYaml (merge (dict "apiVersion" "v1" "kind" .kind "metadata" $metadata) .fields) -}}
+{{- end -}}
+
+{{- define "api-gateway.jobLabels" -}}
+app.kubernetes.io/name: {{ .name }}
+app.kubernetes.io/instance: {{ .ctx.root.Release.Name }}
+app.kubernetes.io/managed-by: {{ .ctx.root.Release.Service }}
+app.kubernetes.io/part-of: vilnacrm
+{{- end -}}
+
 {{- define "api-gateway.job" -}}
 {{- $v := .ctx.v -}}
-{{- $labels := dict
-  "app.kubernetes.io/name" .name
-  "app.kubernetes.io/instance" .ctx.root.Release.Name
-  "app.kubernetes.io/managed-by" .ctx.root.Release.Service
-  "app.kubernetes.io/part-of" "vilnacrm" -}}
+{{- $labels := include "api-gateway.jobLabels" . | fromYaml -}}
+{{ include "api-gateway.early" (dict "ctx" .ctx "kind" "ServiceAccount" "name" .name "fields" (dict "automountServiceAccountToken" false)) }}
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -46,7 +62,7 @@ metadata:
   labels:
     {{- toYaml $labels | nindent 4 }}
   annotations:
-    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook: Sync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     argocd.argoproj.io/sync-wave: {{ .wave | quote }}
 spec:
@@ -56,13 +72,13 @@ spec:
     metadata:
       labels:
         {{- toYaml $labels | nindent 8 }}
-        {{- range .egress }}
-        vilna.io/egress-{{ . }}: "true"
-        {{- end }}
+        vilna.io/egress-api-server: "true"
+        vilna.io/egress-databases: "true"
     spec:
       restartPolicy: Never
       priorityClassName: {{ $v.priorityClassName | quote }}
-      automountServiceAccountToken: false
+      serviceAccountName: {{ .name }}
+      automountServiceAccountToken: true
       enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
@@ -79,7 +95,6 @@ spec:
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}
-            {{- .env | nindent 12 }}
           resources:
             requests:
               cpu: 50m

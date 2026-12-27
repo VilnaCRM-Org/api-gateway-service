@@ -56,7 +56,7 @@ fn execute(
         Ok(plan) => plan,
         Err(refusal) => return refusal.report(stderr),
     };
-    let config = match Config::from_args(args.service) {
+    let config = match command::with_secrets(args.service).and_then(Config::from_args) {
         Ok(config) => config,
         Err(errors) => {
             for problem in errors.problems() {
@@ -68,7 +68,7 @@ fn execute(
     if let Err(refusal) = listed(&plan, config.service_accounts.as_ref()) {
         return refusal.report(stderr);
     }
-    // The command reviews no token, and its Job mounts none of its own to ask the cluster with.
+    // The command reviews no token, and the account of its Job may not ask the cluster to.
     let config = Config {
         service_accounts: None,
         ..config

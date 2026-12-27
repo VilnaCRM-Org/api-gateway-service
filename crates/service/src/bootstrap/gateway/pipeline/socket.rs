@@ -161,9 +161,9 @@ fn fresh_snapshot(pipeline: &Pipeline) -> Option<Arc<dyn PolicySnapshot>> {
     pipeline.freshness.is_fresh().then_some(snapshot)
 }
 
-/// The principal a credential proves on `snapshot`: its token is verified, checked against the
-/// revocation sets of the snapshot and, on the east-west listener, against the caller rule. What
-/// the check learned is noted in `seen`, as on an HTTP request.
+/// The principal a credential proves on `snapshot`: its token is verified and checked against the
+/// revocation sets of the snapshot. What the check learned is noted in `seen`, as on an HTTP
+/// request.
 async fn resolve_credential(
     pipeline: &Pipeline,
     snapshot: &Arc<dyn PolicySnapshot>,
@@ -171,11 +171,7 @@ async fn resolve_credential(
     seen: &mut Observed,
 ) -> Result<Principal, Refusal> {
     let revocations = SnapshotRevocationView::over(Arc::clone(snapshot));
-    let resolved = pipeline
-        .tokens
-        .resolve_with(&revocations, credential)
-        .await
-        .and_then(|identity| pipeline.check_caller(identity));
+    let resolved = pipeline.tokens.resolve_with(&revocations, credential).await;
     seen.token(&resolved);
     principal_of(resolved)
 }

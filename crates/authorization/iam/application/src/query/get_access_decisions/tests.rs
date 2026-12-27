@@ -13,13 +13,13 @@ use test_support::security_audit::FakeSecurityAuditLog;
 
 use super::{
     AUDIT_ACTION, AccessDecisionPage, GetAccessDecisionsQuery, GetAccessDecisionsQueryHandler,
-    MAX_PAGE_SIZE, SEARCH_TARGET_ID, TARGET_TYPE,
+    MAX_PAGE_SIZE, SEARCH_TARGET_ID, SearchBounds, TARGET_TYPE,
 };
 use crate::access_decision_fixtures::{
     FakeAccessLogQuery, NamedSeal, decision_id, entry, sealed, test_seal,
 };
 use crate::error::IamError;
-use crate::security_audit_fixtures::{actor, at};
+use crate::security_audit_fixtures::actor;
 
 const DAY: Duration = Duration::from_hours(24);
 
@@ -33,15 +33,64 @@ fn handler_over(
     store: &Arc<FakeAccessLogQuery>,
     log: &Arc<FakeSecurityAuditLog>,
 ) -> GetAccessDecisionsQueryHandler {
+    handler_at(900, None, store, log)
+}
+
+/// A handler at second `now` whose store keeps a decision for `hot_retention`.
+fn handler_at(
+    now: u64,
+    hot_retention: Option<Duration>,
+    store: &Arc<FakeAccessLogQuery>,
+    log: &Arc<FakeSecurityAuditLog>,
+) -> GetAccessDecisionsQueryHandler {
     let store: Arc<dyn AccessLogQuery> = Arc::<FakeAccessLogQuery>::clone(store);
     let log: Arc<dyn SecurityAuditLog> = Arc::<FakeSecurityAuditLog>::clone(log);
     GetAccessDecisionsQueryHandler::new(
         store,
         log,
-        Arc::new(FixedClock::at(at(900))),
+        Arc::new(FixedClock::at(instant(now))),
         Arc::new(SequenceUuidGenerator::starting_at(1_000)),
-        (DAY, test_seal()),
+        (
+            SearchBounds {
+                max_range: DAY,
+                hot_retention,
+            },
+            test_seal(),
+        ),
     )
+}
+
+/// The answer at second `now` to a query from second `0` on, when the store keeps two days.
+async fn answer_at(now: u64) -> Result<AccessDecisionPage, IamError> {
+    let store = Arc::new(FakeAccessLogQuery::holding(Vec::new()));
+    let log = Arc::new(FakeSecurityAuditLog::new());
+    let kept = Option::from(Duration::from_hours(48));
+    handler_at(now, kept, &store, &log).handle(query(1)).await
+}
+
+#[tokio::test]
+async fn a_range_that_starts_before_the_hot_window_names_the_bound_and_the_runbook() {
+    // Two days and the tolerance of five minutes after the start of the range, and one second.
+    let refused = answer_at(2 * 86_400 + 301).await.unwrap_err();
+
+    let IamError::Invalid(violations) = refused else {
+        panic!("expected a violation");
+    };
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].property_path, "from");
+    assert_eq!(violations[0].code, "range_archived");
+    assert_eq!(
+        violations[0].message,
+        "Only the archive holds the decisions before 1970-01-01T00:05:01Z. The runbook \"The archive of access decisions\" says how to read it."
+    );
+}
+
+#[rstest]
+#[case::the_last_second_of_the_tolerance(2 * 86_400 + 300)]
+#[case::a_store_younger_than_its_retention(900)]
+#[tokio::test]
+async fn a_range_inside_the_hot_window_is_answered(#[case] now: u64) {
+    assert!(answer_at(now).await.is_ok());
 }
 
 fn query(limit: u32) -> GetAccessDecisionsQuery {

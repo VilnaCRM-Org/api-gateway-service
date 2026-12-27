@@ -13,6 +13,7 @@ use iam_domain::{AccessAggregate, AccessEntry, AccessLane, AccessLogSink, Access
 pub struct RecordingAccessLogSink {
     written: Mutex<Vec<(AccessLane, AccessEntry)>>,
     acknowledged: Option<AtomicU64>,
+    flushes: AtomicU64,
 }
 
 impl RecordingAccessLogSink {
@@ -28,6 +29,7 @@ impl RecordingAccessLogSink {
         Self {
             written: Mutex::new(Vec::new()),
             acknowledged: Some(AtomicU64::new(0)),
+            flushes: AtomicU64::new(0),
         }
     }
 
@@ -37,6 +39,12 @@ impl RecordingAccessLogSink {
         if let Some(acknowledged) = self.acknowledged.as_ref() {
             acknowledged.fetch_add(count, Ordering::AcqRel);
         }
+    }
+
+    /// How often the sink was asked to flush.
+    #[must_use]
+    pub fn flushes(&self) -> u64 {
+        self.flushes.load(Ordering::Acquire)
     }
 
     /// Every entry written so far, with its lane.
@@ -86,6 +94,10 @@ impl AccessLogSink for RecordingAccessLogSink {
         self.acknowledged
             .as_ref()
             .map(|acknowledged| acknowledged.load(Ordering::Acquire))
+    }
+
+    fn flush(&self) {
+        self.flushes.fetch_add(1, Ordering::AcqRel);
     }
 }
 

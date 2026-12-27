@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::http::Uri;
 
-use super::access_log_query::store_and_tenant;
+use super::access_log_query::{AccessLogStore, store_and_tenant};
 use super::{
     AccessLogSettings, AppEnv, Collector, GatewayArgs, Parsed, RateLimitSettings,
     access_log_settings, positive_duration, rate_limit_settings,
@@ -41,11 +41,13 @@ pub const fn env_label(app_env: AppEnv) -> &'static str {
     }
 }
 
-/// How the audit lane of the access log reaches Loki and when it stops admitting audited requests.
+/// How the audit lane of the access log reaches its store and when it stops admitting audited
+/// requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditLaneSettings {
-    /// `LOKI_PUSH_URL`: the push endpoint of Loki, a plain `http://` URL.
-    pub push_url: Uri,
+    /// `LOKI_PUSH_URL`: the push endpoint of Loki, a plain `http://` URL. None with a
+    /// `VictoriaLogs`: the log collector of the cluster carries the lines there.
+    pub push_url: Option<Uri>,
     /// `LOKI_TENANT_ID`: the value of the `X-Scope-OrgID` header of a push.
     pub tenant_id: String,
     /// `ACCESS_LOG_AUDIT_FLUSH_INTERVAL`: how often the queued audit entries are pushed.
@@ -72,7 +74,7 @@ pub(super) fn lane_bounds(
     (access_log, rate_limit, audit_lane)
 }
 
-/// `LOKI_PUSH_URL` (required outside `dev` and `test`), `LOKI_TENANT_ID` (default `iam`),
+/// `LOKI_PUSH_URL` (required outside `dev` and `test`, refused with `victorialogs`), `LOKI_TENANT_ID` (default `iam`),
 /// `ACCESS_LOG_AUDIT_FLUSH_INTERVAL` (default `1s`) and `ACCESS_LOG_AUDIT_MAX_PENDING` (default
 /// `5s`, longer than the flush interval).
 ///
@@ -82,8 +84,14 @@ pub(super) fn audit_lane_settings(
     args: &GatewayArgs,
     app_env: Option<AppEnv>,
 ) -> Option<AuditLaneSettings> {
-    let push_url = push_url(collector, args.loki_push_url.as_deref(), app_env);
-    let tenant = store_and_tenant(collector, &args.service.access_log_query);
+    let store = store_and_tenant(collector, &args.service.access_log_query);
+    let raw = args.loki_push_url.as_deref();
+    let push_url = match &store {
+        Some((AccessLogStore::VictoriaLogs, _)) => {
+            collector.collect("LOKI_PUSH_URL", no_push_url(raw))
+        }
+        Some((AccessLogStore::Loki, _)) | None => push_url(collector, raw, app_env).map(Some),
+    };
     let flush = collector.collect(
         "ACCESS_LOG_AUDIT_FLUSH_INTERVAL",
         bounded_duration(
@@ -109,10 +117,21 @@ pub(super) fn audit_lane_settings(
     }
     Some(AuditLaneSettings {
         push_url: push_url?,
-        tenant_id: tenant?.1,
+        tenant_id: store?.1,
         flush_interval,
         max_pending,
     })
+}
+
+/// `LOKI_PUSH_URL` with a `VictoriaLogs`: a problem when it is set, because nothing would use it.
+fn no_push_url(raw: Option<&str>) -> Parsed<Option<Uri>> {
+    match raw {
+        None => Ok(None),
+        Some(_) => Err(
+            "must be unset when ACCESS_LOG_STORE is victorialogs, which the log collector fills"
+                .to_owned(),
+        ),
+    }
 }
 
 /// `LOKI_PUSH_URL`: a plain `http://` URL with a host; unset it is the compose Loki in `dev` and

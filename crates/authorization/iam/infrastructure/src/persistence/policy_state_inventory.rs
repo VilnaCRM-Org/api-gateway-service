@@ -12,11 +12,15 @@ use sqlx::postgres::PgRow;
 use crate::persistence::role::translate;
 
 /// The entities of the policy as `(kind_rank, key_a, key_b)` rows: the rank orders the kinds, the
-/// two text columns hold the key. A macro, so that the statements built from it are `'static`.
+/// two text columns hold the key. The revocations of sessions and users come and go while a resync
+/// runs, so they are last and shift no other entry; the global cut-off, which stays, is first. A macro, so that the statements built from it are `'static`.
 macro_rules! entries {
     () => {
         "
-    SELECT 1 AS kind_rank, 'role' AS kind, id::text AS key_a, '' AS key_b
+    SELECT 0 AS kind_rank, 'revocation' AS kind, 'global' AS key_a, '' AS key_b
+        FROM iam_global_token_cutoff
+    UNION ALL
+    SELECT 1, 'role', id::text, ''
         FROM iam_roles WHERE deleted_at IS NULL
     UNION ALL
     SELECT 2, 'subject', subject_kind, subject_id
@@ -40,7 +44,11 @@ macro_rules! entries {
     UNION ALL
     SELECT 7, 'trusted-document', hash, '' FROM iam_trusted_documents
     UNION ALL
-    SELECT 8, 'supergraph', 'manifest', '' FROM iam_supergraphs WHERE active"
+    SELECT 8, 'supergraph', 'manifest', '' FROM iam_supergraphs WHERE active
+    UNION ALL
+    SELECT 9, 'revocation/session', session_id, '' FROM iam_revoked_sessions
+    UNION ALL
+    SELECT 10, 'revocation/user', user_id::text, '' FROM iam_user_token_validity"
     };
 }
 

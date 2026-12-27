@@ -41,7 +41,7 @@ external = [
     "validator",
 ]
 dev_external = ["criterion", "http-body-util", "proptest", "rstest", "serde_json", "tokio", "tower"]
-forbidden_transitive = ["aws-config", "aws-sdk-sqs", "moka", "sqlx"]
+forbidden_transitive = ["moka", "sqlx"]
 
 [[layer]]
 name = "infrastructure"
@@ -52,8 +52,6 @@ dev_depends_on = ["test-support"]
 external = [
     "arc-swap",
     "async-trait",
-    "aws-config",
-    "aws-sdk-sqs",
     "bytes",
     "http",
     "http-body-util",
@@ -77,7 +75,7 @@ external = [
     "tracing",
     "uuid",
 ]
-dev_external = ["aws-lc-rs", "aws-smithy-mocks", "criterion", "krafka", "rstest", "tokio"]
+dev_external = ["aws-lc-rs", "criterion", "krafka", "rstest", "tokio"]
 forbidden_transitive = ["async-graphql", "axum", "utoipa"]
 
 [[layer]]

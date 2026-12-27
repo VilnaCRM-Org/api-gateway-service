@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::routing::get;
 use iam_domain::AccessLogQueryError;
 use iam_infrastructure::LokiQueryTransport as _;
@@ -11,7 +11,7 @@ use rstest::rstest;
 use tokio::net::TcpListener;
 
 use super::{HyperLokiQueryTransport, access_log_query};
-use crate::config::{AccessLogQuerySettings, AccessLogStore, AppEnv};
+use crate::config::{AccessLogQuerySettings, AppEnv, DecisionSource};
 
 type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
@@ -23,7 +23,7 @@ struct Stub {
 }
 
 async fn answer(State(stub): State<Stub>, headers: HeaderMap, uri: Uri) -> (StatusCode, String) {
-    let tenant = ["x-scope-orgid", "accountid", "projectid"]
+    let tenant = ["x-scope-orgid", "accountid", "projectid", "authorization"]
         .iter()
         .filter_map(|name| headers.get(*name)?.to_str().ok())
         .collect::<Vec<_>>()
@@ -144,23 +144,34 @@ fn the_debug_form_does_not_show_the_tenant() {
     assert!(!format!("{transport:?}").contains("tenant-7"));
 }
 
+fn gateway_lines() -> DecisionSource {
+    DecisionSource::VictoriaLogs {
+        namespace: "api-gateway".to_owned(),
+    }
+}
+
 #[rstest]
-#[case::loki(AccessLogStore::Loki, "tenant-7", "tenant-7", "/ready")]
-#[case::victoria_logs(AccessLogStore::VictoriaLogs, "7:3", "7:3", "/health")]
-#[case::victoria_logs_account(AccessLogStore::VictoriaLogs, "7", "7:0", "/health")]
+#[case::loki(DecisionSource::Loki, "tenant-7", None, "tenant-7", "/ready")]
+#[case::loki_login(DecisionSource::Loki, "t", Some("Basic eA"), "t:Basic eA", "/ready")]
+#[case::victoria_logs(gateway_lines(), "7:3", None, "7:3", "/health")]
+#[case::victoria_logs_account(gateway_lines(), "7", None, "7:0", "/health")]
+#[case::victoria_logs_login(gateway_lines(), "7", Some("Basic eA"), "7:0:Basic eA", "/health")]
 #[tokio::test]
 async fn the_adapter_of_a_store_is_ready_when_its_ready_endpoint_answers(
-    #[case] store: AccessLogStore,
+    #[case] source: DecisionSource,
     #[case] tenant: &str,
+    #[case] login: Option<&'static str>,
     #[case] sent: &str,
     #[case] endpoint: &str,
 ) {
     let (base, seen) = serve(StatusCode::OK, Duration::ZERO).await;
     let settings = AccessLogQuerySettings {
-        store,
+        source,
         query_url: base.parse().unwrap(),
         tenant_id: tenant.to_owned(),
+        authorization: login.map(HeaderValue::from_static),
         max_range: Duration::from_hours(24),
+        hot_retention: None,
         timeout: TIMEOUT,
         cursor_key: None,
     };

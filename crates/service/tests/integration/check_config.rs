@@ -73,6 +73,36 @@ fn a_production_environment_without_any_aws_variable_is_valid() {
     assert_eq!(output.status.code(), Some(0));
 }
 
+/// The API of the cluster is not asked: there is none here, and the answer comes at once.
+#[test]
+fn a_setting_from_a_secret_counts_as_set_and_is_not_read() {
+    let scratch = Scratch::new();
+    let variables = |list| {
+        [
+            ("APP_ENV", "prod"),
+            ("DATABASE_URL", "postgres://app@127.0.0.1:5432/app"),
+            ("JWT_PUBLIC_KEYS_FILE", DEVELOPMENT_PUBLIC_KEYS_FILE),
+            ("KAFKA_BOOTSTRAP_SERVERS", "kafka-1:9094"),
+            ("KAFKA_PROBE_SASL_USERNAME", "iam-control-probe"),
+            ("KAFKA_CONFIG_GATES", "single-broker"),
+            ("LOKI_QUERY_URL", "http://logs:9428"),
+            ("KUBERNETES_SECRETS_NAMESPACE", "keys"),
+            ("KUBERNETES_SECRETS", list),
+        ]
+    };
+
+    let accepted = scratch.run(
+        &["check-config"],
+        &variables("DATABASE_PASSWORD=db/password,KAFKA_PROBE_SASL_PASSWORD=probe/password"),
+    );
+    let refused = scratch.run(&["check-config"], &variables("DATABASE_PASSWORD"));
+
+    assert_eq!(stderr(&accepted), "");
+    assert_eq!(accepted.status.code(), Some(0));
+    assert!(stderr(&refused).starts_with("KUBERNETES_SECRETS: must be a list such as"));
+    assert_eq!(refused.status.code(), Some(2));
+}
+
 #[test]
 fn every_variable_of_the_table_is_accepted_together() {
     let scratch = Scratch::new();
@@ -849,10 +879,6 @@ fn a_freshness_or_fetch_setting_out_of_range_exits_2_naming_the_variable(
 #[case::decision_equals_public(
     ("GATEWAY_DECISION_LISTEN", "127.0.0.1:9100"),
     "GATEWAY_DECISION_LISTEN: must differ from GATEWAY_LISTEN\n"
-)]
-#[case::mesh_equals_public(
-    ("GATEWAY_MESH_LISTEN", "127.0.0.1:9100"),
-    "GATEWAY_MESH_LISTEN: must differ from GATEWAY_LISTEN\n"
 )]
 fn equal_listener_addresses_exit_2_naming_the_variable(
     #[case] other: (&str, &str),
