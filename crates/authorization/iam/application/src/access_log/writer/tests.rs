@@ -209,6 +209,20 @@ fn the_loop_stops_at_the_flag_and_still_drains_the_queue() {
 }
 
 #[test]
+fn the_gate_learns_that_the_channel_has_room_when_the_writer_takes_a_record_from_it() {
+    let Tracked { writer, gate, .. } = tracked(16);
+    let (channel, receiver) = access_log_channel(16, Arc::new(AccessLogCounters::new()));
+    channel.offer(error_item(1, 100, 503));
+    drop(channel);
+    gate.mark_channel_full();
+    assert!(!gate.admits());
+
+    writer.run(&receiver, &AtomicBool::new(false));
+
+    assert!(gate.admits());
+}
+
+#[test]
 fn an_unbudgeted_class_has_never_used_any_of_a_window() {
     let window = Window::opened_at(5);
 
