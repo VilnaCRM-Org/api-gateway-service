@@ -144,12 +144,12 @@ Cross-field rules checked at start-up: `HEALTH_PROBE_TIMEOUT >= DATABASE_ACQUIRE
 
 Only `service route-register` reads these variables, so they are not in the table above, which `make docs-check` compares with the help of `serve`, `migrate` and `healthcheck`. The Job of a release sets them ([Register the routes of a service](operations.md#register-the-routes-of-a-service)). All four are required, and a blank value counts as missing.
 
-| Variable | Type | Meaning |
-| --- | --- | --- |
-| `ROUTE_SERVICE` | service name, such as `user-service` | The catalogue service whose routes are replaced |
-| `ROUTE_FILE` | path of a JSON file | The public host and the routes of the service |
-| `ROUTE_GATEWAY_URL` | plain `http://` URL with a host and no path | The management API of the same environment, such as `http://iam-control.api-gateway.svc`. `https://` is refused, because the image holds no certificate authority to check it with |
-| `ROUTE_TOKEN_FILE` | path of a file | The bearer token, read again for each request and never printed |
+| Name | Type | Default | Required | Consumer | PHP name |
+| --- | --- | --- | --- | --- | --- |
+| `ROUTE_SERVICE` | service name, such as `user-service` | none | yes | `service route-register`: the catalogue service whose routes are replaced | none |
+| `ROUTE_FILE` | path of a JSON file | none | yes | `service route-register`: the public host and the routes of the service | none |
+| `ROUTE_GATEWAY_URL` | plain `http://` URL with a host and no path | none | yes | `service route-register`: the management API of the same environment, such as `http://iam-control.api-gateway.svc`. `https://` is refused, because the image holds no certificate authority to check it with | none |
+| `ROUTE_TOKEN_FILE` | path of a file | none | yes | `service route-register`: the bearer token, read again for each request and never printed | none |
 
 ## Compose and local stack
 
