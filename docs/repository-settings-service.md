@@ -41,9 +41,16 @@ The `image-scan` job runs on drafts too. It scans the production image, then bui
 | --- | --- | --- | --- |
 | `cluster` | Chart in a k3d cluster | none (`scripts/ci/k3d-test.sh`, the script of `make k3d-test`; [k3d.md](k3d.md)) | no |
 
+## `service-diff.yml` (Service diff)
+
+| Job | Check name | Gate | Required |
+| --- | --- | --- | --- |
+| `service-diff` | service-diff / Render service diff | none (the workflow of bootstrap-infrastructure that comments the difference in the rendered chart) | no |
+
 ## Workflows that no pull request starts
 
 | Workflow | Job | Runs |
 | --- | --- | --- |
 | `publish.yml` | `checks`, `release` | on a push to `main`, when `API_GATEWAY_PUBLISH_ENABLED` is `true` ([service-release.md](service-release.md)) |
 | `kafka-state-drill.yml` | `drill`, `alert` | on the first day of each quarter ([operations.md](operations.md#the-state-drill)) |
+| `kafka-state-drill-watch.yml` | `alert` | every Monday ([operations.md](operations.md#the-state-drill)) |

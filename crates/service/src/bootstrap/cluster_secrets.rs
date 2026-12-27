@@ -103,7 +103,7 @@ async fn read(
     patience: Patience,
     started: Instant,
 ) -> Result<String, BoxError> {
-    let silent = || Err("the Kubernetes API did not answer in time".into());
+    let silent = || Err("the Kubernetes API gave no value in time".into());
     let mut last = silent();
     let requests = async {
         loop {

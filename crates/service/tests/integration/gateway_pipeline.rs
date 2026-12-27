@@ -51,6 +51,7 @@ mod headers;
 mod proxy;
 mod service_principal;
 mod smuggling;
+pub(crate) mod test_traffic;
 pub(crate) mod tracing;
 
 const HOST: &str = "api.example.test";
@@ -283,6 +284,19 @@ fn pipeline_over(
     forwarder: Arc<Forwarder>,
     barrier: Option<Arc<ReadYourWritesBarrier>>,
 ) -> (Router, Arc<FakeBootClock>, Arc<FreshnessState>) {
+    let (pipeline, boot, freshness) = assembled(view, forwarder);
+    let pipeline = match barrier {
+        Some(barrier) => pipeline.with_read_your_writes(barrier),
+        None => pipeline,
+    };
+    (router(pipeline), boot, freshness)
+}
+
+/// The pipeline of [`pipeline_over`] before it becomes a router.
+fn assembled(
+    view: &Arc<CountingPolicyView>,
+    forwarder: Arc<Forwarder>,
+) -> (Pipeline, Arc<FakeBootClock>, Arc<FreshnessState>) {
     let boot = Arc::new(FakeBootClock::starting_at(BootInstant::from_elapsed(
         Duration::from_secs(100),
     )));
@@ -325,11 +339,7 @@ fn pipeline_over(
         Arc::new(authorizer),
         forwarder,
     );
-    let pipeline = match barrier {
-        Some(barrier) => pipeline.with_read_your_writes(barrier),
-        None => pipeline,
-    };
-    (router(pipeline), boot, freshness)
+    (pipeline, boot, freshness)
 }
 
 fn gateway() -> Gateway {

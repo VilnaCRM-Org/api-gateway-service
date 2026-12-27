@@ -8,6 +8,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [Migration notes for issue #23](#migration-notes-for-issue-23)
 - [Migration notes for issue #29](#migration-notes-for-issue-29)
 - [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)
+- [Test traffic](#test-traffic)
 - [Health-probe runbook](#health-probe-runbook)
 - [Anti-entropy alerts](#anti-entropy-alerts)
 - [Resync the policy state](#resync-the-policy-state)
@@ -119,54 +120,46 @@ service iam-bootstrap --admin-user <uuid> --principal drill=system:serviceaccoun
 
 `--principal` and `--role` may be repeated. A run with the same options restores what it declares and changes nothing else: grants that the role lacks come back, and an assignment that expires or has expired becomes permanent. For the administrator this holds only while no other subject has a permanent assignment of `iam-platform-admin`; otherwise the run exits with 1 and changes no role, assignment or route. A new `--role` for a known principal adds that role and keeps the old one, so revoke the old one through the API. The command never removes a principal: to take one away, delete it from the allow-list and from the options of the bootstrap Job first, then revoke its role through the API; an expiry alone does not last, because the next run removes it.
 
-A Job of the service `users` that replaces the route set of one host. The file `routes.json` holds `{"routes": [...]}`; its upstream must exist. It matches the first principal above. The image needs `curl`, `sed` and `tr`:
+#### Register the routes of a service
+
+`service route-register` replaces the routes of one service with those of a file. The Job of a release runs it from the image of this repository, with [four variables](environment.md#route-registration):
 
 ```yaml
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: register-routes
-  namespace: users
-spec:
-  backoffLimit: 3
-  template:
-    metadata:
-      # Without it the network policies of the platform keep the Job away from the control port of the gateway.
-      labels: { vilna.io/egress-gateway-control: "true" }
-    spec:
-      serviceAccountName: route-registrar
-      automountServiceAccountToken: false
-      restartPolicy: Never
-      containers:
-        - name: register
-          image: registry.example/tools@sha256:<digest>
-          env:
-            - name: URL
-              value: http://iam-control.<namespace of the gateway>.svc/api/route-configurations/users.example
-          command: [sh, -euc]
-          args:
-            - |
-              umask 077
-              printf 'Authorization: Bearer %s' "$(cat /var/run/iam/token)" >/tmp/auth
-              curl -fsS -H @/tmp/auth -D /tmp/head -o /dev/null "$URL"
-              etag="$(tr -d '\r' </tmp/head | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')"
-              [ -n "$etag" ]
-              curl -fsS -X PUT -H @/tmp/auth -H 'Content-Type: application/json' -H "If-Match: $etag" \
-                --data @/routes/routes.json "$URL"
-          volumeMounts:
-            - { name: token, mountPath: /var/run/iam, readOnly: true }
-            - { name: routes, mountPath: /routes, readOnly: true }
-            - { name: tmp, mountPath: /tmp }
-      volumes:
-        - name: token
-          projected:
-            sources:
-              - serviceAccountToken: { audience: api-gateway, expirationSeconds: 600, path: token }
-        - name: routes
-          configMap: { name: users-routes }
-        - name: tmp
-          emptyDir: {}
+containers:
+  - name: register
+    image: ghcr.io/vilnacrm-org/api-gateway-service@sha256:<digest>
+    command: [/app/service, route-register]
+    env:
+      - { name: ROUTE_SERVICE, value: users }
+      - { name: ROUTE_FILE, value: /routes/routes.json }
+      - { name: ROUTE_GATEWAY_URL, value: "http://iam-control.<namespace of the gateway>.svc" }
+      - { name: ROUTE_TOKEN_FILE, value: /var/run/secrets/gateway/token }
 ```
+
+The token is a projected one for the audience `serviceAccounts.audience` of the chart, `api-gateway`. The pod needs the label `vilna.io/egress-gateway-control: "true"`, or the network policies of the platform keep it away from the management API.
+
+```json
+{
+  "host": "users.example",
+  "routes": [
+    { "methods": ["GET"], "pathPattern": "/api/users/{id}", "service": "users", "upstream": "users", "ratePolicies": ["standard"] }
+  ]
+}
+```
+
+- A route has the form of `PUT /api/route-configurations/{host}`. It may name its upstream and its rate policies, as above, in place of `upstreamId` and `ratePolicyIds`. The upstream has to exist and to belong to the service; the file never holds an address.
+- An unknown field and a route of another service are refused before the first request.
+- A `PUT` replaces the whole set of a host. The command sends the routes of other services back as it read them, with `If-Match`, so they do not change. When another service wrote in between, it reads the set again.
+- A route registrar has no `iam:route:anonymous`. It gets 403 for a new anonymous or audit-only route. Somebody with that key has to run the command, or send the set, the first time; after that the route counts as unchanged.
+- To take a service off a host, run the command with `"routes": []`. A service that moves to another host does this for the old one first.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | `registered the routes`: every gateway pod confirmed the new set (`Iam-Propagation: complete`). `nothing to change in the routes`: the set was stored before this run, and nothing was written |
+| 1 | The API refused a request, which is never repeated, or gave no usable answer for 200 seconds, or not every gateway pod confirmed the new set |
+| 2 | A variable or the route file is invalid |
+
+After `the gateway did not confirm` the routes are stored. A new run then finds nothing to change and exits with 0, because the API has no proof for a set that it did not just write. So a Job needs `backoffLimit: 0`: a pod that Kubernetes starts again would hide the failure, and the command itself already tries for 200 seconds. If the gateway may be behind, an administrator looks at `GET /api/policy-status` ([Inspect policy propagation](#inspect-policy-propagation)).
 
 When such a caller is refused:
 
@@ -174,6 +167,7 @@ When such a caller is refused:
 | --- | --- |
 | 401 | The projected token has the audience of `serviceAccounts.audience` in the chart, it belongs to a running pod, and the account is on the allow-list with the right namespace. |
 | 403 | The bootstrap Job ran after the account was added. A route registrar may write routes of its own service only. |
+| 409 | The set conflicts with a route of the host, or another service wrote at the same moment. In the second case run the Job again. |
 | 503 | `iam-control` cannot reach the API server or may not create a token review. Nobody is admitted in the meantime. Traffic through the gateway is not affected. |
 
 ### The seeded IAM upstream and routes
@@ -182,7 +176,7 @@ With the optional `--iam-host <host>`, the run that creates the first administra
 
 | Entry | Configuration |
 | --- | --- |
-| Upstream `iam-control` | namespace `iam`, Service `iam-control`, port 80, protocol `http1`, `catalogService` `iam`, `forwardCredentials` true. |
+| Upstream `iam-control` | namespace `IAM_NAMESPACE` (default `iam`; the chart sets the namespace of the release), Service `iam-control`, port 80, protocol `http1`, `catalogService` `iam`, `forwardCredentials` true. |
 | Route `/api/{rest:*}` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE`: the REST management paths under `/api`; body limit 1 MiB. |
 | Route `POST /api/graphql` | flagged `graphql`; body limit 6 MiB. |
 | Routes `POST /api/openapi-specs` and `POST /api/graphql-specs` | the specification uploads; body limit 6 MiB. |
@@ -208,7 +202,7 @@ Every IAM operation of the OpenAPI document lists the problem responses 400, 401
 
 ### Refused IAM requests
 
-Every REST operation of IAM requires a valid bearer token (`401` otherwise, and nothing is audited) and the keys of its row in the rule table of the application layer: its catalogue key (`rest:iam:POST /api/roles`), except the decision API (`/api/access-validations`, its batch form and `/api/token-resolutions`), which requires the reserved key `iam:validate:*` and no catalogue key. A caller that lacks a key receives `403` with a problem document, and so does a request for an operation that has no row in the table. The refusal is offered, without waiting, to a per-replica buffer, and the rejected-attempt writer appends the buffered records to the audit log in one batch at most once a second: the log holds a record with the outcome `rejected` and the reason `forbidden` (`operation_unlisted` for an operation without a row), whose summary reads `attempts=<n>`. Identical refusals of one actor, action and reason are summarised: the first one is appended at the next flush, the others within 60 seconds are appended together as one record with their count when the window ends. The end-to-end steps "... within one second" assert the first record within that second: they read the log every 50 ms and give up one second after the step starts (story 3.2 of #23; before, they read for about 3 seconds). A refusal that was not appended, because the database was unreachable, stays in the buffer for the next flush; a replica that stops flushes once more. When the policy of the caller cannot be read, the request fails closed with `500` and nothing is audited.
+Every REST operation of IAM requires a valid bearer token (`401` otherwise, and nothing is audited) and the keys of its row in the rule table of the application layer: its catalogue key (`rest:iam:POST /api/roles`), except the decision API (`/api/access-validations`, its batch form and `/api/token-resolutions`), which requires the reserved key `iam:validate:*` and no catalogue key. A caller that lacks a key receives `403` with a problem document, and so does a request for an operation that has no row in the table. The refusal is offered, without waiting, to a per-replica buffer, and the rejected-attempt writer appends the buffered records to the audit log in one batch at most twice a second: the log holds a record with the outcome `rejected` and the reason `forbidden` (`operation_unlisted` for an operation without a row), whose summary reads `attempts=<n>`. Identical refusals of one actor, action and reason are summarised: the first one is appended at the next flush, the others within 60 seconds are appended together as one record with their count when the window ends. The end-to-end steps "... within one second" assert the first record within that second: they read the log every 50 ms and give up one second after the step starts (story 3.2 of #23; before, they read for about 3 seconds). A refusal that was not appended, because the database was unreachable, stays in the buffer for the next flush; a replica that stops flushes once more. When the policy of the caller cannot be read, the request fails closed with `500` and nothing is audited.
 
 The same rule protects IAM's GraphQL fields (Story 6.12). The `IamAuthorizationExtension` of the schema reads the operation of every request before it runs and collects the IAM root fields it selects (`Query.roles`, `Mutation.createRole` and the others of the GraphQL rule table). A document that selects none behaves as in the template and needs no token. A document that selects any IAM field needs a valid bearer token (`UNAUTHENTICATED` otherwise, nothing audited) and, for every IAM field, the catalogue key `gql:iam:{coordinate}` (`validateAccess`, `validateAccessBatch` and `resolveToken` require `iam:validate:*` instead); a caller that lacks one receives `FORBIDDEN` before any field runs, even when the document also selects example fields, and the refusal is offered to the audit log under the same action name as the REST operation (`role.list`, `role.create`, `access.validate`).
 
@@ -229,7 +223,7 @@ Only a holder of `iam:route:anonymous` can make a route anonymous or change one 
 
 Only a holder of `iam:upstream:credentials` can create an upstream with `forwardCredentials` true or turn the flag on (403, recorded as a rejected attempt with the reason `forward_credentials_forbidden`); turning it off, or changing a tuning setting (timeouts, limits) of an upstream that already forwards, needs only the route key, while moving the destination (namespace, service name, port, protocol or catalogue service) of an upstream that forwards needs the credentials key too. A role that an earlier run of `iam-bootstrap` seeded does not hold the key: a re-run for the permanent administrator, or a break-glass run, replaces the grants of `iam-platform-admin` with the seeded ones. Every active holder gets the added keys, and each raises the privileged-role alert.
 
-The reference route configuration for User service is `deploy/routes/user-service.json`, in the request format of `PUT /api/route-configurations/{host}` (the body is `{"routes": [...]}`). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
+The reference route configuration for User service is `deploy/routes/user-service.json`, a file for [`service route-register`](#register-the-routes-of-a-service). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
 
 | Route | Methods |
 | --- | --- |
@@ -247,11 +241,11 @@ The reference route configuration for User service is `deploy/routes/user-servic
 
 `/api/oauth/authorize` is deliberately not anonymous: User service requires a signed-in user for it (its `^/api/` firewall rule), so it belongs to the authenticated routes of the host. User service exposes no other path under `/api/oauth/` (decided 2026-11-29 from its `security.yaml` and OpenAPI document; the earlier `/api/oauth/{rest:*}` wildcard made `authorize` anonymous too).
 
-The upstream of the routes is the User service upstream, which must set `forwardCredentials` true, because User service re-checks the session of the routes it protects itself. Creating that upstream, or turning the flag on later, needs `iam:upstream:credentials` besides `iam:route:user-service` or `iam:route:*`, because the flag hands the callers' tokens to the backend ([ADR 0032](adr/0032-forwarding-client-credentials-needs-its-own-grant-key.md)). The file holds the placeholder `UPSTREAM` as the `upstreamId` of every route: replace it with the id of that upstream (`GET /api/upstreams`) before sending the file, and send it first with `?dryRun=true` and the `If-Match` header of `GET /api/route-configurations/{host}`. A dry run returns the diff and writes nothing; check that `added` lists the eleven routes above and that nothing is `removed` before the set is applied. Applying the set replaces the whole route set of the host, so merge these routes into the full set of the host when it has other routes. The e2e scenario "The reference route configuration of User service validates in a dry run" runs this dry run against the file in the repository.
+The upstream of the routes is the User service upstream, which must set `forwardCredentials` true, because User service re-checks the session of the routes it protects itself. Creating that upstream, or turning the flag on later, needs `iam:upstream:credentials` besides `iam:route:user-service` or `iam:route:*`, because the flag hands the callers' tokens to the backend ([ADR 0032](adr/0032-forwarding-client-credentials-needs-its-own-grant-key.md)). The file names that upstream `user-service` and the host `api.example.test`; set both to those of the environment. Every route is anonymous, so the first run needs a token of somebody with `iam:route:anonymous`. To see the difference before anything is written, send the set with `?dryRun=true` and the `If-Match` header of `GET /api/route-configurations/{host}`: `added` has to list the eleven routes above and `removed` nothing. The e2e scenario "The reference route configuration of User service validates in a dry run" runs this dry run against the file in the repository.
 
 ## Migration notes for issue #23
 
-Story 4.1 of issue #23 changes the management API contract in ways that break existing clients, so the contract version `API_VERSION` (`info.version` of `.github/openapi-spec/spec.yaml`) moves from `1.0.0` to `2.0.0`. Check each change before rolling the release out, and send route configurations with `?dryRun=true` first.
+Story 4.1 of issue #23 changes the management API contract in ways that break existing clients, so the contract version `API_VERSION` (`info.version` of `.github/openapi-spec/spec.yaml`) moves from `1.0.0` to `2.0.0`. Check each change before rolling the release out, and send route configurations with `?dryRun=true` first. The body of that request is the list `routes` of the file, with the id of the upstream in place of its name.
 
 | Change | Before | After | What operators and clients must do |
 | --- | --- | --- | --- |
@@ -261,7 +255,7 @@ Story 4.1 of issue #23 changes the management API contract in ways that break ex
 
 ## Migration notes for issue #29
 
-- With `APP_ENV=prod` the outbox relay leads only when `POD_IP` names the address that PostgreSQL sees. The chart and `deploy/kubernetes/` set it. A compose deployment gives the container a fixed address and sets `POD_IP` in its environment file. Without it no policy change reaches a gateway.
+- With `APP_ENV=prod` the outbox relay leads only when `POD_IP` names the address that PostgreSQL sees. The chart sets it. A compose deployment gives the container a fixed address and sets `POD_IP` in its environment file. Without it no policy change reaches a gateway.
 - With `APP_ENV=prod` the gateway still refuses to start without a certificate pair. `GATEWAY_PLAIN_HTTP=true` is the one exception, for a gateway behind an edge that ends TLS; the chart sets it and listens on 8080.
 - With `APP_ENV=prod` and `GATEWAY_PROXY_PROTOCOL=true` the gateway starts only with `GATEWAY_PROXY_TRUSTED_CIDRS`, the networks of the load balancer.
 - An altered `after` cursor of the access decisions is refused with 400 and no longer with 422.
@@ -281,6 +275,43 @@ The gateway is the only edge for the CRM single-page application (FR-89), so it 
 The CSRF rule is one layer, not the only one: the gateway depends on User service setting `SameSite` (`Lax` or `Strict`) on the `__Host-auth_token` cookie when it issues it, so that a browser does not send the cookie on cross-site sub-requests in the first place. Check the attribute of the cookie after every change of User service's session handling; the gateway cannot set it, because it forwards the cookie unchanged.
 
 The reference route configuration of User service lists the CRM origin (`https://crm.example.test` in the file; replace it with the real origin before sending the file) with credentials on every route except the health probe, with the methods of the route and the headers `Accept` and `Content-Type`.
+
+## Test traffic
+
+A request with a token in `x-vilna-shadow` goes to the new version of a service, and the QA agents mark theirs with a token in `x-vilna-synthetic` ([ADR 0042](adr/0042-test-traffic-in-the-gateway.md)). Off, and with a wrong token, the answer is 403. The file of `GATEWAY_TEST_TRAFFIC_FILE`, in the chart `testTraffic`:
+
+```json
+{
+  "tokens": {
+    "verify-shadow": { "current": "<digest>", "previous": "" },
+    "qa-agents-shadow": { "current": "<digest>" },
+    "qa-agents-synthetic": { "current": "<digest>" }
+  },
+  "syntheticAccounts": { "user-service": ["user:<uuid>"] }
+}
+```
+
+The digest of a token, from a file that only you can read:
+
+```bash
+sha256sum < verify-shadow.token
+```
+
+The file must not end with a line break. Never write the token itself into the values: Git would keep it.
+
+To rotate a token, move `current` to `previous`, put the new digest into `current`, and empty `previous` after 24 hours. The pods take the change over without a restart, about a minute after Argo CD has written it. To revoke a token at once, remove its digest.
+
+Between two releases the Service `<name>-canary` may select the running version. So a test compares the version that answered with the one it wants to test.
+
+The metrics of the gateway and its rate limits count test traffic like any other.
+
+List only accounts that belong to the synthetic tenant and to no other: the gateway cannot see the tenant of a record.
+
+| Answer | Meaning |
+| --- | --- |
+| 403 `test_token_rejected` | The token is wrong, of the other class or given twice, or the file is missing or broken. For the last, the log says `the test traffic file cannot be used` |
+| 403 `synthetic_tenant_required` | A write of the QA agents with an account that is not in the list of this service, without an account, to IAM, on a federated route or through a GraphQL socket. The log says `a write of the QA agents outside a synthetic tenant was refused` with the service |
+| 502 with a shadow token | The service has no `<name>-canary` with a ready pod, or the request is a GraphQL socket or needs the federation router |
 
 ## Health-probe runbook
 
@@ -478,9 +509,9 @@ Every write that removes a right runs in `propagated` mode unless the request na
 
 ## IAM runbooks
 
-Story 15.5 (NFR-14, NFR-28, NFR-30). The runbooks below cover the failures that the design of the IAM planes can meet. Each one names its symptom, the metric or alert that shows it ([Metrics](#metrics) lists every metric), the steps and the check that confirms recovery. The shell commands assume the Kubernetes manifests of `deploy/kubernetes/` in the namespace `iam`; on the compose world replace `kubectl` with `docker compose`. Every figure in this section is a target or an estimate: the first measurement runs belong to Stories 16.7 and 16.8 and have not happened, so no figure here is a measured value. [Availability, recovery and alert targets](#availability-recovery-and-alert-targets) lists each figure with its label and how it is measured.
+Story 15.5 (NFR-14, NFR-28, NFR-30). The runbooks below cover the failures that the design of the IAM planes can meet. Each one names its symptom, the metric or alert that shows it ([Metrics](#metrics) lists every metric), the steps and the check that confirms recovery. The shell commands assume the chart in the namespace `api-gateway`; on the compose world replace `kubectl` with `docker compose`. Every figure in this section is a target or an estimate: the first measurement runs belong to Stories 16.7 and 16.8 and have not happened, so no figure here is a measured value. [Availability, recovery and alert targets](#availability-recovery-and-alert-targets) lists each figure with its label and how it is measured.
 
-The commands below name the namespace `iam` of the reference manifests. In the VilnaCRM clusters the namespace is `api-gateway`, or `api-gateway-test` in test, and `iam-gateway` is an Argo Rollout: restart it with `kubectl argo rollouts -n api-gateway restart iam-gateway`.
+In test the namespace is `api-gateway-test`. Both workloads are Argo Rollouts, so the commands need the plugin `kubectl argo rollouts`.
 
 - [A state topic ahead of PostgreSQL](#a-state-topic-ahead-of-postgresql)
 - [Rebootstrap of a fleet or of one pod](#rebootstrap-of-a-fleet-or-of-one-pod)
@@ -519,40 +550,27 @@ A pod whose first bootstrap fails (a malformed record, a digest mismatch, an unr
 Steps for one pod:
 
 1. Read the pod with `GET /api/policy-status` and the log of the pod for the fence reason. A fence that names a digest or log fault points at the topic: run [A state topic ahead of PostgreSQL](#a-state-topic-ahead-of-postgresql) or the [resync](#resync-the-policy-state) first, because a restarted pod would read the same faulty log.
-2. Replace the pod: `kubectl -n iam delete pod <pod>`, or evict it with `kubectl drain` when the PodDisruptionBudget must protect the fleet (a PodDisruptionBudget limits evictions only, not a direct delete, so never delete several pods at once). The Deployment starts a replacement, which bootstraps from the state topic with the principal `iam-gateway-bootstrap`, whose consumer quota is a third of the leader egress budget.
+2. Replace the pod: `kubectl -n api-gateway delete pod <pod>`, or evict it with `kubectl drain` when the PodDisruptionBudget must protect the fleet (a PodDisruptionBudget limits evictions only, not a direct delete, so never delete several pods at once). The Rollout starts a replacement, which bootstraps from the state topic with the principal `iam-gateway-bootstrap`, whose consumer quota is a third of the leader egress budget.
 3. Wait for the replacement to become ready.
 
 Steps for the fleet:
 
 1. Make sure the topic is healthy (no `topic-ahead` or `resync` alert, `outbox_oldest_unpublished_seconds` is 0).
-2. Run `kubectl -n iam rollout restart deployment/iam-gateway`. The rolling update (`maxSurge: 3`, `maxUnavailable: 0` in `deploy/kubernetes/gateway-deployment.yaml`) starts up to 3 surge pods that bootstrap at the same time, and removes no serving pod before its replacement is ready. Watch the progress with `kubectl -n iam rollout status deployment/iam-gateway`. Never delete every gateway pod at once: a fleet that is cold at the same moment answers 503 until the first pod finishes its bootstrap.
+2. Run `kubectl argo rollouts -n api-gateway restart iam-gateway`. It replaces the pods one after the other within the PodDisruptionBudget. Watch the progress with `kubectl argo rollouts -n api-gateway get rollout iam-gateway`. Never delete every gateway pod at once: a fleet that is cold at the same moment answers 503 until the first pod finishes its bootstrap.
 
 Recovery check: the replaced pods are ready, `policy_fresh` is 1 on every pod, `policy_proof_age_seconds` stays below half of `FRESHNESS_HARD_BOUND`, all pods report one `policy_applied_version` with one `policy_digest_info` and one `policy_derived_hash_info`, and `policy_bootstrap_seconds` of each new pod is below 30 seconds (an estimate pending Story 16.7).
 
 ### Gateway unready because of its router sidecar
 
+This applies to compose. The chart runs no router yet, so no pod of the clusters can meet it.
+
 Symptom: a gateway pod whose own conditions hold (fresh, bootstrapped, its supergraph file written) stays unready, and `/internal/ready` or `/internal/startup` on the probe listener answers 503 with the detail `the federation router is not ready`, while `/ping` answers 200 (Story 5.7 of issue #27, FR-32). With `GATEWAY_ROUTER_URL` set, both probes also require the router sidecar to answer `GET` of `GATEWAY_ROUTER_READY_PATH` (default: the router's `GET /readiness`) with 2xx over the loopback within 500 ms. The gateway asks the router at most once a second whatever the probe rate: an answer stands for a second and the probes that arrive during a check share it, so a router that recovers is seen within 2 seconds, and a fast probe rate never loads the router. Startup passes for good once the router was ready; readiness follows it. `/ping` never asks the router, so an unready router never restarts the gateway. Without `GATEWAY_ROUTER_URL` the probes are as before. In compose the healthcheck of `iam-gateway` is `["/app/service", "healthcheck", "--mode", "gateway", "--probe", "ready"]`, which follows `/internal/ready`; the router image has no shell, so this healthcheck is the gate of both containers. `IAM_GATEWAY_HEALTHCHECK_PROBE=live` makes it request `/ping` instead, for a stack without a control plane, where the gateway has no snapshot and is never ready (the gateway end-to-end job); an empty `IAM_GATEWAY_ROUTER_URL` names no router, so readiness needs only a fresh snapshot and federated requests answer 502 (the gateway load-test job, until Story 6.2 adds the router to its stack).
 
-Causes: Hive Router answers `GET /readiness` 503 until it has loaded a supergraph, so a router that still reads the placeholder of `federation-supergraph-init` (the init container `supergraph-placeholder` in Kubernetes), or a gateway whose snapshot carries no supergraph yet, keeps the pod out of the load balancer; a router that is not running, crashed or listens elsewhere than `GATEWAY_ROUTER_URL` refuses the connection; a router that takes more than 500 ms to answer fails the check.
+Causes: Hive Router answers `GET /readiness` 503 until it has loaded a supergraph, so a router that still reads the placeholder of `federation-supergraph-init` or a gateway whose snapshot carries no supergraph yet, keeps the pod out of the load balancer; a router that is not running, crashed or listens elsewhere than `GATEWAY_ROUTER_URL` refuses the connection; a router that takes more than 500 ms to answer fails the check.
 
-Steps: read the router's log (`docker compose --profile gateway logs federation-router` or `kubectl -n iam logs <pod> -c federation-router`) for `supergraph loaded successfully` or a supergraph error; check that `iam_gateway_supergraph_info` carries a hash and `iam_gateway_supergraph_file_writes_total{outcome="failed"}` does not grow; check that `GATEWAY_ROUTER_READY_PATH` names the readiness route and not the liveness route `GET /health`, which answers 200 before a supergraph is loaded.
+Steps: read the router's log (`docker compose --profile gateway logs federation-router`) for `supergraph loaded successfully` or a supergraph error; check that `iam_gateway_supergraph_info` carries a hash and `iam_gateway_supergraph_file_writes_total{outcome="failed"}` does not grow; check that `GATEWAY_ROUTER_READY_PATH` names the readiness route and not the liveness route `GET /health`, which answers 200 before a supergraph is loaded.
 
 Recovery check: `/internal/ready` answers 200 within 2 seconds of the router answering 2xx.
-
-### Kafka credentials and the cluster CA in namespace `iam`
-
-This is about the old manifests in `deploy/kubernetes`, which no cluster runs. The chart reads its Secrets from a namespace of their own ([helm-chart.md](helm-chart.md#secrets)).
-
-Strimzi creates the Secrets of the KafkaUsers and the cluster CA in namespace `kafka`, and a pod can mount a Secret of its own namespace only. The pods of namespace `iam` therefore need copies, kept current by a replicator (for example reflector, or External Secrets reading the `kafka` namespace as its store); the manifests do not create them, and a pod whose Secret is missing stays in `CreateContainerConfigError`.
-
-| Source in namespace `kafka` | Copy in namespace `iam` | Used by |
-| --- | --- | --- |
-| `iam-control` (KafkaUser) | `iam-control` | `iam-control`, key `password` |
-| `iam-gateway` (KafkaUser) | `iam-gateway` | the gateway tail and probe fetches, key `password` |
-| `iam-gateway-bootstrap` (KafkaUser) | `iam-gateway-bootstrap` | the gateway bootstrap read, key `password` |
-| `iam-cluster-ca-cert` | `iam-cluster-ca-cert` | every pod that verifies the brokers, key `ca.crt` |
-
-The copy keeps the name of the source, which is the name of the KafkaUser. After a password rotation or a CA renewal check that each copy changed before the pods are restarted.
 
 ### Valkey degraded
 
@@ -575,9 +593,9 @@ Symptom: audit-or-deny is engaged. When the oldest audit record has waited in th
 
 Metric or alert: `access_log_audit_pending` above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` (page); `access_log_dropped_total` grows on the audit lane (page) or keeps growing on the ordinary lane (warn); `access_log_query_seconds` has a p99 above 2 seconds for 10 minutes.
 
-Steps:
+Steps for a deployment with Loki, such as compose:
 
-1. Check the Loki distributor and query frontend (`LOKI_PUSH_URL`, `LOKI_QUERY_URL` come from the ConfigMap `iam-fleet`) and the NetworkPolicy of the namespace `loki`, which denies ingress by default.
+1. Check that Loki runs and that the addresses in `LOKI_PUSH_URL` and `LOKI_QUERY_URL` reach it.
 2. Restore Loki. Do not restart the gateways: the audit lane flushes by itself when Loki accepts writes, and a restart would lose the pending records that Loki has not acknowledged.
 3. Tell the callers of audit-required operations that they may retry: the 503 carries `Retry-After: 1`.
 4. After recovery, list the dropped counts and decide whether the ordinary lane loss needs a note in the incident record. The audit lane loses no acknowledged record.
@@ -624,11 +642,11 @@ Symptom of a bound that is too low: `policy_fresh` flaps to 0 and pods answer 50
 
 Metric or alert: `policy_proof_age_seconds` warns above half of `FRESHNESS_HARD_BOUND` and pages at it; `policy_fresh` is 0 for more than 30 seconds.
 
-Steps: both Deployments read the value from the one ConfigMap key `FRESHNESS_HARD_BOUND` of `deploy/kubernetes/configmap-iam-fleet.yaml`, so there is no second place to edit.
+Steps: both workloads take the value from `freshnessHardBound` of the chart, so there is no second place to edit.
 
-1. Edit the key in the ConfigMap and roll the Deployments in the right order. To raise it, restart `iam-control` first and the gateways after it. To lower it, restart the gateways first and `iam-control` after them. Sync-Fence waits for the larger of its own value and the highest `T_hard` that any gateway pod reported in the last 24 hours, plus `SYNC_FENCE_MARGIN`, so a mixed fleet in the middle of a change is covered.
+1. Change the value in Git. One sync of Argo CD rolls `iam-control` and `iam-gateway` together, in no fixed order. Sync-Fence waits for the larger of its own value and the highest `T_hard` that any gateway pod reported in the last 24 hours, plus `SYNC_FENCE_MARGIN`, so it covers a mixed fleet as far as the pods have answered it. It does not know the bound of a pod that never answered the running `iam-control`. Start the change when no revocation is pending. Make an urgent revocation at once all the same: it is published in any case, and only its answer `bounded` can come too early. For every write that returned `bounded` during the change, ask `GET /api/policy-versions/{version}/propagation` after it until the answer is `complete` ([Inspect policy propagation](#inspect-policy-propagation)).
 2. Keep the other settings in range: `FRESHNESS_HARD_BOUND` is 3 to 30 seconds and above `FRESHNESS_READY_BOUND`, and `KAFKA_TRANSACTION_TIMEOUT` is below it in control mode; a value outside these rules stops the pod at startup with exit status 2 (`service check-config` names the variable).
-3. Roll one Deployment at a time and wait until every pod is ready before the next.
+3. Wait until both Rollouts are healthy: `kubectl argo rollouts -n api-gateway status iam-control`, then the same for `iam-gateway`.
 
 Recovery check: every pod reports the new bound (`hardBoundMs` on `/internal/freshness`), `policy_fresh` is 1 on all pods, `policy_proof_age_seconds` stays below half of the new bound, and a write in `propagated` mode returns `complete` with the fence wait that the new bound implies.
 
@@ -764,13 +782,33 @@ Exit status 1 blocks the public name. Then set `clientAddress` to `{header: '', 
 1. Without a restart, run it once and note the rate of `failed_requests`. Pass that number to the next runs as `VERIFY_BASELINE_ERROR_RATIO`.
 2. Run it again, and start the restart from Argo CD once the load is steady. The run keeps its connections, as the edge does.
 3. Run it a third time with `VERIFY_FRESH_CONNECTIONS=true`, which opens a connection for every request.
-4. In test, run it once more for each of the other parts on the way (Story 16.17), and delete one pod while the load runs: `kubectl -n edge delete pod <one Traefik pod>`, then `kubectl -n cloudflared delete pod <one tunnel pod>`. The platform needs two pods of each for a green run. Record the result in issue #59.
 
 A run is red when a request that reached the gateway got no answer, when more requests fail than the larger of 0.5 % and twice the baseline, or when k6 could not keep the rate. With two replicas all three have to be green. Test has one replica, so a short outage there is expected and is recorded, not repaired.
 
 After the restart, compare the connections per pod on the metrics of the edge: a long difference means that the edge keeps its old connections. The gateway ends each one after about 10 minutes.
 
-The [cluster tests](k3d.md) run it with two replicas on one node and `VERIFY_STRICT=true`, where every answer has to be 200: none failed in 280 seconds. They also delete a gateway pod, but no pod of the edge or the tunnel. Against a deployed gateway, an operator with access to the restart runs it. That has not been done yet.
+The [cluster tests](k3d.md) run it with two replicas on one node and `VERIFY_STRICT=true`, where every answer has to be 200: none failed in 280 seconds. Against a deployed gateway, an operator with access to the restart runs it. That has not been done yet.
+
+### The loss of a pod under load
+
+Story 16.17. `scripts/drill/pod-loss.sh` starts a load, deletes one pod of the gateway, the edge or the tunnel, and waits until as many pods as before are ready. It runs in test or a local cluster only, and refuses a cluster with the namespace of prod and a workload with fewer than two ready pods, whose loss is an outage and no drill.
+
+1. Set the variables of `rolling-restart.js` as above, with `VERIFY_FRESH_CONNECTIONS=true` and `VERIFY_DURATION=60s`.
+2. Run the drill for each part, and record the printed line in issue #59:
+
+   ```bash
+   DRILL_ENVIRONMENT=test scripts/drill/pod-loss.sh api-gateway-test app.kubernetes.io/name=iam-gateway -- k6 run tests/Load/verify/rolling-restart.js
+   ```
+
+   ```bash
+   DRILL_ENVIRONMENT=test scripts/drill/pod-loss.sh edge app.kubernetes.io/name=traefik -- k6 run tests/Load/verify/rolling-restart.js
+   ```
+
+   ```bash
+   DRILL_ENVIRONMENT=test scripts/drill/pod-loss.sh cloudflared app.kubernetes.io/name=cloudflared -- k6 run tests/Load/verify/rolling-restart.js
+   ```
+
+Exit status 0: the load kept its limits and the pods came back. `result` in the line names what failed. The [cluster tests](k3d.md) run it for the gateway and the edge with two pods each. They have no tunnel, and test has one pod of each part today, so the drill there waits for a second one.
 
 ## The state drill
 
@@ -790,6 +828,8 @@ There are two drills:
 | Rebuild with `--scheduled`, without a loss | the test cluster | by hand, after a change of the brokers and once a quarter |
 
 The workflow adds each result to the issue `Kafka state drill: record`. A drill that fails, does not finish or lets a revoked token in also opens the issue `Nightly failed: Kafka state drill`. A revoked session has to stay revoked through the loss.
+
+Every Monday `.github/workflows/kafka-state-drill-watch.yml` looks for the last passed run on `main`. After more than 100 days, or when there never was one since the workflow came, it opens the issue `Kafka state drill: overdue` and comments on it each week. Start the drill by hand on the Actions page, look why its schedule did not run, and close the issue when it passed.
 
 For the drill in the test cluster, the principal needs the role `policy-drill`, and the Kafka user is `iam-state-drill`, which may only read. The platform refuses a CronJob in the namespace of a service, so nothing starts it there:
 
@@ -844,7 +884,7 @@ The measurement needs the live clusters, so it is this runbook and not a test. D
 
 Story 16.9 (NFR-23, NFR-30). The security audit chain ([ADR 0019](adr/0019-security-audit-log-and-access-decision-log.md)) detects corruption and tampering by anyone who cannot also disable its trigger and rewrite the external anchors. That holds in production only when the process that serves traffic cannot disable the trigger, so production uses two PostgreSQL roles, and the service never holds the owner role.
 
-| Role | Used by | Secret in `deploy/kubernetes/` | Rights |
+| Role | Used by | Secret of the chart | Rights |
 | --- | --- | --- | --- |
 | Owner (for example `iam_owner`) | the `iam-migrate` Job (`service migrate`) only | `iam-migrate-database` | owns every `iam_*` table and the audit trigger; the only role that can run DDL, `ALTER TABLE`, `DISABLE TRIGGER` or `TRUNCATE` |
 | Runtime (for example `iam_runtime`) | `iam-control` (`service serve`) and the `iam-bootstrap` Job | `iam-control-database` | `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the tables whose rows change; on the audit table `iam_security_audit_events` only `SELECT` and `INSERT`; `SELECT` and `UPDATE` on the one-row `iam_security_audit_chain_head`; no `ALTER`, `TRUNCATE`, `REFERENCES` or `TRIGGER` right and no ownership |
@@ -881,36 +921,31 @@ The ordinary lane is sampled (`LOG_ALLOW_SAMPLE_RATE`), so the archive holds eve
 
 Find a decision that is no longer in the store:
 
-1. Note the day in UTC, the user or the request id (`x-request-id` of the answer).
-2. With a read-only token of the bucket copy that day, and the next one when it was near midnight:
+1. Note the day in UTC, and the user or the request id (`x-request-id` of the answer).
+2. Give rclone a remote `archive` with a token that can only read the bucket. For a copy on disk set `ARCHIVE_SOURCE` to its directory above the years instead.
+3. Search the day. The first hours after it are searched too:
 
    ```bash
-   rclone copy archive:log-archive/logs/gateway/2026/12/01 logs/gateway/2026/12/01
-   ```
-
-3. Search it. A request id is written here without its dashes:
-
-   ```bash
-   find logs/gateway -name '*.gz' -exec zcat {} + | jq -c 'select(.trace_id == "0190f2a87b3c4d4e8f101234567890ab")'
+   scripts/verify/archive-find.sh --day 2026-12-01 --trace-id 0190f2a8-7b3c-4d4e-8f10-1234567890ab
    ```
 
    ```bash
-   find logs/gateway -name '*.gz' -exec zcat {} + | jq -c 'select(.user_id == "<uuid>" and .outcome == "deny")'
+   scripts/verify/archive-find.sh --day 2026-12-01 --user-id "$USER_ID" --outcome deny
    ```
 
-4. Delete the copy. It holds the ids of people.
+Every match is one line of JSON. Exit status 1 means that no line matches, and 2 that the day could not be read or that the archive holds nothing of it. The script deletes its copy, which holds the ids of people. Without it, `rclone copy`, `zcat` and `jq` do the same by hand.
 
 Check the archive once after it is turned on, and after every change of the collector. Take a day that is over and still in the store, and compare the two numbers:
 
 ```bash
-find logs/gateway/2026/12/25 -name '*.gz' -exec zcat {} + | wc -l
+scripts/verify/archive-find.sh --day 2026-12-25 --count
 ```
 
 ```bash
 curl http://127.0.0.1:9428/select/logsql/query --data-urlencode 'query=_time:2026-12-25Z kind:gateway | stats count()'
 ```
 
-The bucket may hold a few lines more, because an interrupted upload is repeated. Fewer lines are a loss: look at the alerts of the collector.
+The bucket may hold a few lines more, because an interrupted upload is repeated. Fewer lines are a loss: look at the alerts of the collector. The script is tested against files in the form of the platform. No archive is live yet, so the search in the real bucket is still to be rehearsed.
 
 ## Rebuildability of a gateway pod
 
@@ -1232,7 +1267,7 @@ The gateway writes the supergraph of each snapshot whose hash changed and retrie
 
 ### The router hop transport
 
-Story 9.2 of issue #27 (FR-28, NFR-17). The spike of Hive Router found no Unix-domain-socket listener, so `GATEWAY_ROUTER_URL` accepts no `unix:` form and the hop stays on pooled loopback TCP; a non-loopback host still stops the gateway with a configuration error. Two settings tune the hop: `GATEWAY_ROUTER_PROTOCOL` (`http1`, the default, or `h2c`) and `GATEWAY_ROUTER_POOL_IDLE` (the most idle connections per host the pool keeps, 32 by default). Compose and the gateway Deployment set `http1` and `32` explicitly. Requests that arrive one after another reuse one connection, so the router accepts no more connections than the pool holds; the integration test `a_hundred_requests_answer_the_same_over_http_1_1_and_h2c_within_the_pool` sends 100 federated requests over each protocol to a fake router and compares the answers and the connections accepted. A router that cannot be reached answers 502 `application/problem+json` and the gateway is not ready.
+Story 9.2 of issue #27 (FR-28, NFR-17). The spike of Hive Router found no Unix-domain-socket listener, so `GATEWAY_ROUTER_URL` accepts no `unix:` form and the hop stays on pooled loopback TCP; a non-loopback host still stops the gateway with a configuration error. Two settings tune the hop: `GATEWAY_ROUTER_PROTOCOL` (`http1`, the default, or `h2c`) and `GATEWAY_ROUTER_POOL_IDLE` (the most idle connections per host the pool keeps, 32 by default). Compose sets `http1` and `32` explicitly. Requests that arrive one after another reuse one connection, so the router accepts no more connections than the pool holds; the integration test `a_hundred_requests_answer_the_same_over_http_1_1_and_h2c_within_the_pool` sends 100 federated requests over each protocol to a fake router and compares the answers and the connections accepted. A router that cannot be reached answers 502 `application/problem+json` and the gateway is not ready.
 
 Measured: the time of one federated request through the in-process pipeline (authentication, authorization and the hop) to a fake router on loopback, measured as wall time around the call, 5000 sequential requests after 1000 warm-up requests, two runs per protocol, a debug build on a busy 4-core development machine. The pipeline cost is the same for both protocols, so the difference is the hop. These are relative numbers, not capacity figures; the load tests of Story 9.4 measure the real router.
 
@@ -1264,7 +1299,7 @@ Publishing and the digest pin of the deployed image are in [The federation route
 
 ### Router-to-subgraph connections and zones
 
-Story 9.3 of issue #27. `deploy/federation-router/router.config.yaml` (compose) and the key `router.config.yaml` of `deploy/kubernetes/configmap-federation-router.yaml` (the cluster) are the same bytes; change both together; the Bats test `tests/CLI/bats/deploy-manifests.bats` compares them byte for byte and fails on a difference, and you can compare them by hand with `python3 -c 'import sys,yaml; sys.exit(open("deploy/federation-router/router.config.yaml").read() != yaml.safe_load(open("deploy/kubernetes/configmap-federation-router.yaml"))["data"]["router.config.yaml"])'`, which exits 0 when they match. Their `traffic_shaping` block sets:
+Story 9.3 of issue #27. `deploy/federation-router/router.config.yaml` is the configuration of the router for every deployment. Its `traffic_shaping` block sets:
 
 | Key | Value | Why |
 | --- | --- | --- |
@@ -1277,9 +1312,9 @@ Story 9.3 of issue #27. `deploy/federation-router/router.config.yaml` (compose) 
 | `all.max_connection_age` | `5m` | a busy connection is retired, so the pool spreads over new subgraph pods and reaches the router's zone once a pod is ready there |
 | `all.allow_only_http2` | `false` | HTTP/1.1 to every subgraph: a subgraph registration declares no protocol |
 
-HTTP/2 is switched on per subgraph only, for a subgraph whose team declares that it serves h2c (the `protocol: h2c` of its gateway upstream): add `traffic_shaping.subgraphs.<subgraph name>.allow_only_http2: true` to both files and roll out. The router then never falls back to HTTP/1.1 for that subgraph, so a wrong declaration fails every request to it. The keys were checked against the source of `hive-router/v0.3.25` and by running the router image with the file (`GET /health` and `GET /readiness` 200 with a placeholder supergraph; an unknown key under `traffic_shaping.all` exits 1 with `unknown field`).
+HTTP/2 is switched on per subgraph only, for a subgraph whose team declares that it serves h2c (the `protocol: h2c` of its gateway upstream): add `traffic_shaping.subgraphs.<subgraph name>.allow_only_http2: true` to the file and roll out. The router then never falls back to HTTP/1.1 for that subgraph, so a wrong declaration fails every request to it. The keys were checked against the source of `hive-router/v0.3.25` and by running the router image with the file (`GET /health` and `GET /readiness` 200 with a placeholder supergraph; an unknown key under `traffic_shaping.all` exits 1 with `unknown field`).
 
-Zones: IAM's subgraph Service `iam-control` (`deploy/kubernetes/service-iam-control.yaml`) sets `trafficDistribution: PreferClose`, and every subgraph Service must set it too ([Performance rules](federation-for-service-teams.md#performance-rules)): kube-proxy then sends the router's connections to a ready pod of the router's own zone when that zone has one, and to any pod otherwise. The field needs Kubernetes 1.31 or later (beta and on by default from 1.31, GA from 1.33, alpha behind the feature gate `ServiceTrafficDistribution` in 1.30); an older API server drops it silently and the Service balances over every zone, so check `kubectl -n iam get svc/iam-control -o jsonpath='{.spec.trafficDistribution}'` after applying. Run at least one pod of each subgraph per zone of the gateway, or the router of a zone without one crosses zones.
+Zones: on a cluster with more than one zone every subgraph Service must set `trafficDistribution: PreferClose` ([Performance rules](federation-for-service-teams.md#performance-rules)): kube-proxy then sends the router's connections to a ready pod of the router's own zone when that zone has one, and to any pod otherwise. The field needs Kubernetes 1.31 or later (beta and on by default from 1.31, GA from 1.33, alpha behind the feature gate `ServiceTrafficDistribution` in 1.30); an older API server drops it silently and the Service balances over every zone, so read the field back after applying. Run at least one pod of each subgraph per zone of the gateway, or the router of a zone without one crosses zones.
 
 ### Router hop, bypass and pod memory under load
 
@@ -1322,14 +1357,14 @@ Two side findings of this run, not fixed by this story: the `POST /api/policy-re
 
 ## The federation router sidecar in Kubernetes
 
-Story 9.1 of issue #27 ([ADR 0034](adr/0034-federation-router-composition-and-authorization-of-federated-requests.md)). Every gateway pod of `deploy/kubernetes/gateway-deployment.yaml` carries its own Hive Router, as the compose service `federation-router` does next to `iam-gateway`:
+Story 9.1 of issue #27 ([ADR 0034](adr/0034-federation-router-composition-and-authorization-of-federated-requests.md)). The chart runs no router yet ([helm-chart.md](helm-chart.md#what-the-chart-does-not-render)). What follows describes the sidecar in the manifests for EKS that this repository had until 2026-12-27 (Git history, commit `d17feea`), as the design for the day when it does. There every gateway pod carries its own Hive Router, as the compose service `federation-router` does next to `iam-gateway`:
 
 - Native sidecar. The router is the init container `federation-router` with `restartPolicy: Always`: it starts before the gateway container, the kubelet restarts it whenever it exits, and on termination it receives SIGTERM only after the gateway container has drained and exited, so federated requests in flight keep their router. The router has no kubelet probes, because the kubelet probes the pod IP and the router listens on the loopback only: the gateway's startup and readiness probes require the router's readiness, so a pod whose router is not ready leaves the load balancer, but nothing restarts a router that hangs without exiting. Such a pod stays unready (`/internal/ready` 503 on the probe listener while `/ping` answers 200); delete the pod (`kubectl delete pod <pod>`) and the Deployment replaces it. Native sidecars (the `SidecarContainers` feature) are beta and on by default from Kubernetes 1.29 and GA from 1.33, so the cluster must run 1.29 or later (EKS 1.29 or later); 1.28 needs the feature gate on every API server and kubelet. An older API server drops the field, and the router then becomes an ordinary init container that never ends, so every pod stays in `Init`.
 - Start order. The init container `supergraph-placeholder` (the pinned `python:3.15-alpine` digest of the compose step `federation-supergraph-init`) first writes a placeholder to the `emptyDir` volume `supergraph` (in memory, `sizeLimit` 32Mi) when no file is there, because the router exits when its supergraph file does not exist at start. The router then starts unready (`GET /readiness` 503) and the gateway container starts right after it; the gateway writes the supergraph of its snapshot to `GATEWAY_SUPERGRAPH_FILE` (`/supergraph/supergraph.graphql`, read-write for the gateway, read-only for the router), and the router serves it within its 1 s poll interval.
-- Loopback only. The router reads `deploy/kubernetes/configmap-federation-router.yaml`, which carries `deploy/federation-router/router.config.yaml` unchanged (mounted with `subPath`, so a change takes a rollout), and listens on `127.0.0.1:4000`: it declares no container port, no Service selects it and the NetworkPolicies open no ingress for it. The gateway reaches it at `GATEWAY_ROUTER_URL` `http://127.0.0.1:4000`.
-- Readiness. A native sidecar's readiness counts toward the pod's `Ready` condition like a regular container's. The kubelet runs its probes against the pod IP, which a loopback listener never answers, so the router has no kubelet probes of its own and counts as ready while it runs. The effective gate is the gateway's: with `GATEWAY_ROUTER_URL` set, its `startupProbe` and `readinessProbe` (`/internal/startup`, `/internal/ready` on port 9092) also require the router to answer `GET /readiness` (`GATEWAY_ROUTER_READY_PATH`) with 2xx over the loopback (Story 5.7, [Gateway unready because of its router sidecar](#gateway-unready-because-of-its-router-sidecar)). A pod whose router has no supergraph, is down or answers slower than 500 ms is therefore not `Ready` and the NLB and the Services take it out of rotation; startup of the gateway container also waits for the router, within its 300 s startup budget. A router that exits is restarted by the kubelet (with its back-off); a router that keeps running but never answers is not restarted automatically: its pod stays unready, and `kubectl -n iam delete pod <pod>` replaces it.
+- Loopback only. The router reads a ConfigMap, which carries `deploy/federation-router/router.config.yaml` unchanged (mounted with `subPath`, so a change takes a rollout), and listens on `127.0.0.1:4000`: it declares no container port, no Service selects it and the NetworkPolicies open no ingress for it. The gateway reaches it at `GATEWAY_ROUTER_URL` `http://127.0.0.1:4000`.
+- Readiness. A native sidecar's readiness counts toward the pod's `Ready` condition like a regular container's. The kubelet runs its probes against the pod IP, which a loopback listener never answers, so the router has no kubelet probes of its own and counts as ready while it runs. The effective gate is the gateway's: with `GATEWAY_ROUTER_URL` set, its `startupProbe` and `readinessProbe` (`/internal/startup`, `/internal/ready` on port 9092) also require the router to answer `GET /readiness` (`GATEWAY_ROUTER_READY_PATH`) with 2xx over the loopback (Story 5.7, [Gateway unready because of its router sidecar](#gateway-unready-because-of-its-router-sidecar)). A pod whose router has no supergraph, is down or answers slower than 500 ms is therefore not `Ready` and the NLB and the Services take it out of rotation; startup of the gateway container also waits for the router, within its 300 s startup budget. A router that exits is restarted by the kubelet (with its back-off); a router that keeps running but never answers is not restarted automatically: its pod stays unready, and `kubectl -n api-gateway delete pod <pod>` replaces it.
 - Hardening and resources. Both init containers run as `65532:65532` with a read-only root file system, every capability dropped and no privilege escalation. The router requests 250m CPU and 128 MiB and is limited to 1 CPU and 256 MiB; the CPU limit sets its HTTP workers (`http.workers: container`, one per CPU of the limit). Story 9.5 sized the router and the gateway from the measurements of Story 9.4; see [Gateway pod sizing](#gateway-pod-sizing).
-- Egress. The router shares the gateway's network namespace, so the egress policy `iam-gateway-egress` of `deploy/kubernetes/networkpolicies.yaml` is its egress too: the IAM subgraph on the `iam-control` pods on 8081 (the container port behind the Service `iam-control`) and the subgraphs in the namespaces labelled `vilnacrm.io/iam-role=upstream`, whose ingress policies in `deploy/kubernetes/networkpolicies-upstream.yaml` admit the gateway pods.
+- Egress. The router shares the gateway's network namespace, so the egress policy of the gateway is its egress too: the IAM subgraph on the `iam-control` pods on 8081 (the container port behind the Service `iam-control`) and the subgraphs in the namespaces labelled `vilnacrm.io/iam-role=upstream`, whose ingress policies must admit the gateway pods.
 - Image. The router runs `ghcr.io/vilnacrm-org/api-gateway-service-federation-router`, the image of `deploy/federation-router/Dockerfile` (the pinned upstream router binary on the service's distroless base, Story 5.6), tagged with the release version of the service image `ghcr.io/vilnacrm-org/api-gateway-service`. No workflow of this repository publishes images yet (image publishing is a governance follow-up of [Repository settings](repository-settings.md#governance-follow-ups)): the release publishes both images from the release tag, for example `docker buildx build --push -t ghcr.io/vilnacrm-org/api-gateway-service-federation-router:<version> deploy/federation-router`, scans them with `make image-scan IMAGE_TO_SCAN=<image>`, reads each digest with `docker buildx imagetools inspect <image>` and deploys both as `<image>:<version>@sha256:<digest>`. The manifests reference the tag only, like the service image, because a digest exists only once the image is published.
 
 ### Gateway pod sizing
@@ -1343,18 +1378,17 @@ Story 9.5 of issue #27 (FR-33, NFR-15, NFR-16), from the measurements of [Router
 | `supergraph-placeholder` (init, runs once) | 10m | none | | 32 MiB / 64 MiB | a Python one-liner that writes one file |
 
 - Workers equal the CPU limit, so the runtime never keeps more workers busy than the quota can run at once: change `TOKIO_WORKER_THREADS` together with the gateway's `limits.cpu`, and the router's limit only in whole CPUs (`http.workers: container` reads the limit). A CPU limit throttles a container that uses more than its quota in a 100 ms period; watch `container_cpu_cfs_throttled_periods_total` of both containers and raise the limit (and the workers with it) if it grows while the HorizontalPodAutoscaler is not yet scaling out.
-- The pod requests 1.25 CPU (1 + 0.25). The HorizontalPodAutoscaler (`deploy/kubernetes/hpa-iam-gateway.yaml`) divides the pod's CPU use by that sum, so its target is 40 %: it scales out at 0.5 CPU per pod, the point that 50 % of the gateway's request set before the sidecar. It still keeps 6 to 9 pods, the PodDisruptionBudget keeps `maxUnavailable: 1` and the topology spread keeps `topology.kubernetes.io/zone` with `maxSkew` 1.
+- The pod requests 1.25 CPU (1 + 0.25). The HorizontalPodAutoscaler of those manifests divides the pod's CPU use by that sum, so its target is 40 %: it scales out at 0.5 CPU per pod, the point that 50 % of the gateway's request set before the sidecar. It still keeps 6 to 9 pods, the PodDisruptionBudget keeps `maxUnavailable: 1` and the topology spread keeps `topology.kubernetes.io/zone` with `maxSkew` 1.
 - Memory stays 2 GiB, request equal to limit. The owner's decision asked to lower it to the measured need at the documented policy size of 1,000,000 users plus headroom, and that need is about 1.85 GiB, so no lower value has headroom. The owner's target of about 64 MiB requested and 128 MiB as the limit holds only for a small policy (46.3 MiB at most with the load seed). Owner decision needed: keep 2 GiB for the documented size, or record a smaller documented policy size and size from the per-user cost below. The measured snapshot is also above the 12.5 % bound of NFR-38 at 1,000,000 users, which is the trigger of the deferred two-tier cache for assignments in ADR 0031.
 - Per-user cost, for a policy whose size is known: about 1.65 KiB per user at the bootstrap peak (1,654 MiB at 1,000,000 users less the 37 MiB of the small policy), plus about 0.25 GiB for the process and its full caches, plus 15 % headroom: 100,000 users need about 0.47 GiB (512 MiB), 250,000 about 0.75 GiB (768 MiB), 500,000 about 1.2 GiB (1.25 GiB) and 1,000,000 about 2.1 GiB, which the 2 GiB limit already falls short of by about 0.1 GiB at the 15 % rate. These are measurements on the compose host with two global assignments per user over 50 roles; more assignments per user, scoped assignments or more distinct role sets add to them, and the EKS run of Story 16.7 (test T13) replaces them.
 
 ## Platform resources
 
-The resources that the gateway relies on outside its own Deployments are plain, already-rendered YAML under `deploy/platform/` ([ADR 0029](adr/0029-kafka-on-strimzi-and-the-configuration-gates.md)): `strimzi/` (the KRaft `Kafka` with its node pools, the two `KafkaTopic` resources and the four `KafkaUser` resources), `valkey/` (one primary and two replicas with Sentinel), `loki/` (retention per lane) and `alloy/` (the log pipeline). The `Kafka` resource is Kafka 4.0.0 (`metadataVersion` 4.0-IV3) and requires the Strimzi operator 0.47.0 or a later release that lists Kafka 4.0.x; the KIP-848 consumer group protocol is generally available there and needs no broker setting. Review them like code and apply them with the platform team's own tooling; the configuration gates of FR-72 fail a pod's readiness when a gated Kafka setting drifts, and no Bats file checks the other settings yet (a file under the protected directory `tests/CLI/bats/` needs an approved configuration change). The Strimzi operator, the Valkey chart or operator and the Loki chart are assumptions of that team.
+The platform creates Kafka, Valkey, the log store and the log collector. The chart declares what it expects of them ([helm-chart.md](helm-chart.md)), and [platform-requests.md](platform-requests.md) lists what is still open.
 
-- Valkey TLS (ADR 0029, finding SX-09). The gateway client reads `rediss://` and `rediss+sentinel://` URLs and trusts the CA of `RATE_LIMIT_STORE_CA_FILE`. On the platform, `statefulset.yaml` mounts the Secret `valkey-tls` (`tls.crt`, `tls.key`, `ca.crt`; created outside this repository, for example by cert-manager, with the names `*.iam-valkey.valkey.svc` and `iam-valkey-sentinel.valkey.svc`) at `/etc/valkey-tls` in both containers and exposes the TLS ports 6380 and 26380, and `services.yaml` publishes them. The ConfigMap `valkey-config` must then carry, in `valkey.conf`, `port 0`, `tls-port 6380`, `tls-cert-file /etc/valkey-tls/tls.crt`, `tls-key-file /etc/valkey-tls/tls.key`, `tls-ca-cert-file /etc/valkey-tls/ca.crt`, `tls-auth-clients no` and `tls-replication yes`; in `sentinel.conf`, `port 0`, `tls-port 26380`, the same three file settings, `tls-auth-clients no` and `tls-replication yes`, with `sentinel monitor iam ... 6380 2`; and the `valkey-cli` calls of the start scripts need `--tls --cacert /etc/valkey-tls/ca.crt -p 26380`. The NetworkPolicy of namespace `valkey` admits 6380 and 26380 from the gateway pods, and `RATE_LIMIT_STORE_URL` becomes `rediss+sentinel://:<password>@iam-valkey-0.iam-valkey.valkey.svc:26380,.../iam` with `RATE_LIMIT_STORE_CA_FILE` pointing at the mounted `ca.crt`. The `tls` volume of `statefulset.yaml` is `optional: true`, so the pods start before the Secret exists and the servers stay in plaintext; drop `optional` in the change that adds the ConfigMap directives, because from then on a missing Secret must stop the rollout. Until the ConfigMap, the NetworkPolicy and the gateway URL carry these settings, the servers still answer in plaintext on 6379 and 26379 and the gateway still connects with `redis://`. With redis 1.x a Sentinel user with its own ACL needs the permission for the command `ROLE`.
+- The gateway client reads `rediss://` and `rediss+sentinel://` URLs and trusts the authority of `RATE_LIMIT_STORE_CA_FILE`. A Sentinel user with its own ACL needs the permission for the command `ROLE`.
 - The startup gates of FR-72 only detect drift. A topic whose configuration breaks a rule is fixed by correcting the `KafkaTopic` resource, never by relaxing `KAFKA_CONFIG_GATES` outside `dev` and `test`, and never by choosing `single-broker` on a platform that has three brokers.
-- Loki keeps the `access` lane for 90 days and the `audit` lane for 400 days. The pipeline of Alloy sets only the labels `app`, `env`, `lane`, `decision` and `upstream`; ids stay in the log line.
-- Alloy reads the gateway's stdout, so the kubelet rotates the log file under it. Raise `containerLogMaxSize` on the gateway node pool (for example to 200Mi, an estimate) in the kubelet configuration of that pool, so a burst of access records is read before the file rotates; the default of 10Mi can rotate a busy pod's file between two reads and lose lines. The audit lane is not affected, because the gateway pushes it to Loki itself.
+- The collector reads the gateway's standard output, so the kubelet rotates the log file under it. The default of `containerLogMaxSize`, 10Mi, can rotate a busy pod's file between two reads and lose lines.
 
 ## Toolchain update procedure
 
@@ -1693,10 +1727,11 @@ Changes that need a protected file, each with its decision. A request is applied
 | PC-2: pin Helm, helm-unittest and Tilt with the other tools | `make/tool-versions.mk` | 2026-12-23 (Kubernetes stories 16.3 and 16.13) | open | [helm-chart.md](helm-chart.md#run-the-checks) |
 | PC-3: leave the chart templates, which are no valid YAML before they are rendered, out of the formatters | `.prettierignore`, `.yamllint.yml` | 2026-12-23 (Kubernetes story 16.3) | open; needed only if a gate reads a template | this section |
 | PC-4: run `check-additive-migrations`, `test-delivery-scripts` and `test-chart` as gates | `make/gates.mk`, `scripts/check-invariants.sh` | 2026-12-23 (Kubernetes stories 16.3, 16.8 and 16.14) | open; until then `chart-testing.yml` runs the first and the last on every pull request without being required, and its job `Service chart` runs `tests/delivery` too, not required either | [make-targets-service.md](make-targets-service.md) |
-| PC-5: remove the checks of the EKS manifests together with `deploy/kubernetes/` and `deploy/platform/`, once the chart serves prod | `tests/CLI/bats/deploy-manifests.bats`, `tests/CLI/bats/deploy-platform.bats` | 2026-12-23 (Kubernetes story 16.3) | open; no cluster has run from them since AWS was left, so the owner can decide it at any time | [ADR 0035](adr/0035-one-zone-sizing-behind-the-shared-edge.md) |
+| PC-5: remove the checks of the EKS manifests together with these manifests | the Bats files `deploy-manifests` and `deploy-platform` | 2026-12-23 (Kubernetes story 16.3) | approved by the owner on 2026-12-27, applied by pull request 83 | [ADR 0035](adr/0035-one-zone-sizing-behind-the-shared-edge.md) |
 | PC-7: let a job named `alert` hold `issues: write` in a workflow that no pull request starts | `scripts/check-invariants.sh`, `tests/CLI/bats/` | 2026-12-26 (Kubernetes story 16.18) | approved by the owner on 2026-12-26, applied by pull request 76 | issue #60 |
 | PC-9: let the gates `mutation-tests-diff` and `bats` run in `scheduled.yml` instead of on every pull request, and read the Bats groups from there | `scripts/check-invariants.sh` | 2026-12-26 (bootstrap-infrastructure issue 950) | approved by the owner on 2026-12-26; applied in pull request 77 with the label `approved-config-change` | [ADR 0010](adr/0010-workflow-layout.md) |
 | PC-8: accept the unfixed finding CVE-2026-146838 of the production image until 2027-01-22 | `.trivyignore` | 2026-12-26 | approved by the owner on 2026-12-26, applied by pull request 76 | [Accepted findings](#accepted-findings-trivyignore-and-gitleaksignore) |
+| PC-10: let `service-diff.yml` and `service-rules.yml` be called without a timeout, and let only the pinned call of `service-diff.yml` write its comment | `scripts/check-invariants.sh`, `tests/CLI/bats/called_workflows.bats` | 2026-12-27 (issue 29) | approved by the owner on 2026-12-27, applied by pull request 83 | [Repository settings of the service](repository-settings-service.md) |
 
 ## Accepted findings: `.trivyignore` and `.gitleaksignore`
 
@@ -1709,6 +1744,8 @@ A finding of a scanner is fixed, not accepted, unless no fix exists. An accepted
 # The vulnerable function is not reachable from the service. Review by 2027-02-10.
 CVE-2026-00000
 ```
+
+The publishing workflow of the organisation scans again, for CRITICAL findings only, and does not read `.trivyignore`. To accept a CRITICAL finding there, add it to `.trivyignore.yaml` too, with `id`, `statement` and `expired_at`, at most 90 days ahead.
 
 `.gitleaksignore` lists fingerprints of accepted secret-scan findings, one fingerprint per line, with a dated comment above it. Take the fingerprint from the finding that `make secrets-scan` prints (`<commit>:<file>:<rule>:<line>` for a history finding, `<file>:<rule>:<line>` for a working file):
 

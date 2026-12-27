@@ -1310,7 +1310,7 @@ Content-Type: application/json
   "variables": { "anchors": [{ "seq": 42, "hash": "0000000000000000000000000000000000000000000000000000000000000000" }] }
 }
 
-### Search the access decisions over REST: newest first; from and until are required and at most ACCESS_LOG_QUERY_MAX_RANGE apart (422 otherwise); filters subjectId, subjectKind, decision, reason, upstream, routeId and status; at most 500 per page with nextCursor going into after; 503 when Loki is unavailable and 504 when it does not answer within ACCESS_LOG_QUERY_TIMEOUT; the caller needs iam:audit:read and the search is itself recorded as access_log.list
+### Search the access decisions over REST: newest first; from and until are required and at most ACCESS_LOG_QUERY_MAX_RANGE apart (422 otherwise); a range that starts before ACCESS_LOG_HOT_RETENTION is refused with 422 and the code range_archived; filters subjectId, subjectKind, decision, reason, upstream, routeId and status; at most 500 per page with nextCursor going into after; 503 when Loki is unavailable and 504 when it does not answer within ACCESS_LOG_QUERY_TIMEOUT; the caller needs iam:audit:read and the search is itself recorded as access_log.list
 GET {{baseUrl}}/api/access-decisions?from=2026-11-25T08:00:00Z&until=2026-11-25T09:00:00Z&decision=deny&status=403&limit=100
 Authorization: Bearer <caller token>
 

@@ -120,6 +120,53 @@ tests:
       - notExists: { path: data.GATEWAY_TLS_CERT_FILE }
       - notExists: { path: data.GATEWAY_TLS_KEY_FILE }
 
+  - it: publishes the accepted test tokens as digests that the gateway reads
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: &testTraffic
+      testTraffic:
+        enabled: true
+        tokens:
+          {
+            verify-shadow:
+              { current: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa },
+          }
+        syntheticAccounts: { users: ['service:robot'] }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-test-traffic
+    asserts:
+      - equal:
+          path: 'data["rules.json"]'
+          value: '{"syntheticAccounts":{"users":["service:robot"]},"tokens":{"verify-shadow":{"current":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}'
+
+  - it: mounts the accepted test tokens and names their file
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: *testTraffic
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: test-traffic, configMap: { name: iam-test-traffic } }
+        documentSelector:
+          path: '$[?(@.kind == "Rollout")].metadata.name'
+          value: iam-gateway
+      - equal:
+          path: data.GATEWAY_TEST_TRAFFIC_FILE
+          value: /etc/service/test-traffic/rules.json
+        documentSelector:
+          path: '$[?(@.kind == "ConfigMap")].metadata.name'
+          value: iam-gateway
+
+  - it: accepts no test token unless it is switched on
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - notExists: { path: data.GATEWAY_TEST_TRAFFIC_FILE }
+
   - it: gives iam-gateway the certificate authorities of the platform as ConfigMaps
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }

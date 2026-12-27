@@ -5,3 +5,10 @@ serviceAccounts:
   audience: api-gateway
   principals:
     - { name: verify, namespace: stub-test, serviceAccount: route-register, role: route-registrar }
+# The digests of the two words that tests/k3d/routes.bats sends as tokens. No account is synthetic until that suite adds one.
+testTraffic:
+  enabled: true
+  tokens:
+    verify-shadow: { current: 8bd4ec9e5ec7db6b49cc1540f15a7bbf964506007455a2813179ba40fc3c0001 }
+    qa-agents-synthetic:
+      { current: 919c1e409b29603126dcf60ae787b83a48d3d333097946c5376eb306a452e6f9 }

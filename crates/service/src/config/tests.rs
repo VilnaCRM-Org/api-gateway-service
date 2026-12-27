@@ -20,6 +20,7 @@ mod router_ready_path;
 mod router_transport;
 mod router_url;
 mod supergraph_file;
+mod test_traffic_file;
 
 pub(crate) fn valid() -> ServeArgs {
     ServeArgs {

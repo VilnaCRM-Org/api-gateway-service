@@ -64,6 +64,23 @@ fn the_permit_frees_its_place_when_it_drops() {
 }
 
 #[test]
+fn a_full_new_version_takes_no_place_and_no_retry_from_the_visitors() {
+    let registry = Registry::new();
+    let stable = target("user-service", 1);
+    let canary = stable.clone().into_canary();
+
+    let _held = registry.admit(&canary).unwrap();
+    while registry.try_retry(&canary) {}
+
+    assert_eq!(
+        registry.admit(&canary).unwrap_err(),
+        ForwardError::Overloaded
+    );
+    assert!(registry.admit(&stable).is_ok());
+    assert!(registry.try_retry(&stable));
+}
+
+#[test]
 fn the_limit_of_one_upstream_does_not_bound_another() {
     let registry = Registry::new();
     let _held = registry.admit(&target("user-service", 1)).unwrap();

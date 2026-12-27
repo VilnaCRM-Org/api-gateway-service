@@ -1478,6 +1478,7 @@ mod anti_entropy;
 pub mod cluster_secrets;
 mod outbox_relay;
 mod propagation;
+pub mod route_register;
 mod service_accounts;
 mod subgraphs;
 mod sync_fence;

@@ -41,6 +41,9 @@ KAFKA_BOOTSTRAP_SASL_USERNAME: iam-gateway-bootstrap
 GATEWAY_CLIENT_ADDRESS_HEADER: {{ . | quote }}
 GATEWAY_PROXY_TRUSTED_CIDRS: {{ join "," $.Values.clientAddress.trustedCidrs | quote }}
 {{- end }}
+{{- if .Values.testTraffic.enabled }}
+GATEWAY_TEST_TRAFFIC_FILE: /etc/service/test-traffic/rules.json
+{{- end }}
 {{- end -}}
 
 {{/* What `serve` needs and the bootstrap Job needs too, because it loads the same configuration. */}}

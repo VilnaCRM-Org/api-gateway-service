@@ -1,0 +1,23 @@
+# Keeps one comment with the difference that a pull request makes to the rendered chart in test and prod (Story 16.3).
+# The job that reads the pull request has read rights only; the job that writes the comment checks out nothing. A
+# pull request of a fork gets no comment, its difference is in the summary of the run. No required check.
+name: Service diff
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  service-diff:
+    # A called workflow cannot exceed the permissions of its caller.
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-diff.yml@036cfaf8e260906fcd76efee54c4fb06645e1bb3 # v0.83.0

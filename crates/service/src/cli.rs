@@ -41,6 +41,9 @@ pub enum Command {
     /// Create the first IAM administrator: the system role `iam-platform-admin` and its global
     /// assignment to a user or a service principal.
     IamBootstrap(IamBootstrapArgs),
+    /// Replace the routes of one service with those of its route file, through the management API;
+    /// write nothing when they are equal.
+    RouteRegister(RouteRegisterArgs),
 }
 
 /// The run mode a command works on: the one image runs as `iam-control` or as the gateway.
@@ -598,6 +601,14 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_supergraph_file: Option<String>,
+    /// The JSON file with the SHA-256 digests of the accepted test tokens and the accounts of the
+    /// synthetic tenants (default none: a request with a test token is answered 403).
+    #[arg(
+        long = "gateway-test-traffic-file",
+        env = "GATEWAY_TEST_TRAFFIC_FILE",
+        hide_env_values = true
+    )]
+    pub gateway_test_traffic_file: Option<String>,
     /// The loopback URL of the federation router sidecar that the requests of federated routes
     /// are forwarded to, `http://127.0.0.1:<port>` (default none: federated routes have no
     /// endpoint and answer 502).
@@ -1200,6 +1211,31 @@ pub struct DrainArgs {
         hide_env_values = true
     )]
     pub drain_propagation_delay: Option<String>,
+}
+
+/// Arguments of `route-register`; every one is required.
+#[derive(Debug, Clone, Default, Args)]
+pub struct RouteRegisterArgs {
+    /// The service whose routes are registered, such as `user-service`.
+    #[arg(long = "route-service", env = "ROUTE_SERVICE", hide_env_values = true)]
+    pub service: Option<String>,
+    /// The JSON file with the public host and the routes of the service.
+    #[arg(long = "route-file", env = "ROUTE_FILE", hide_env_values = true)]
+    pub file: Option<String>,
+    /// The `http://` address of the management API, such as `http://iam-control.api-gateway.svc`.
+    #[arg(
+        long = "route-gateway-url",
+        env = "ROUTE_GATEWAY_URL",
+        hide_env_values = true
+    )]
+    pub gateway_url: Option<String>,
+    /// The file with the bearer token, read again for every request.
+    #[arg(
+        long = "route-token-file",
+        env = "ROUTE_TOKEN_FILE",
+        hide_env_values = true
+    )]
+    pub token_file: Option<String>,
 }
 
 #[cfg(test)]

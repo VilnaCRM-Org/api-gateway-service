@@ -149,7 +149,11 @@ fn an_api_that_does_not_answer_is_given_up() {
 
     let errors = resolve(&mut args("DATABASE_PASSWORD=a/b"), &settings, patience).unwrap_err();
 
-    assert!(problem(&errors).1.ends_with("did not answer in time"));
+    assert!(
+        problem(&errors)
+            .1
+            .ends_with("the Kubernetes API gave no value in time")
+    );
     // Several requests came, and they ended although the API stays silent.
     silent.set_nonblocking(true).unwrap();
     assert!(silent.incoming().take_while(Result::is_ok).count() > 1);

@@ -692,6 +692,12 @@ fn a_refusal_of_the_route_decision_ends_the_socket_by_its_kind() {
         ending_of(Refusal::TrustedDocumentRequired),
         Ending::Close(CLOSE_FORBIDDEN, "forbidden")
     );
+    for refused in [Refusal::TestToken, Refusal::SyntheticTenant] {
+        assert_eq!(
+            ending_of(refused),
+            Ending::Close(CLOSE_FORBIDDEN, "forbidden")
+        );
+    }
     assert_eq!(ending_of(Refusal::PersistedQueryNotFound), UNAVAILABLE);
 }
 

@@ -429,7 +429,7 @@ Every loop is an `async fn run(self, shutdown)` over ports (the apply-thread and
 | `PolicyMaintenance` | control | singleton | Every `MAINTENANCE_INTERVAL` dispatch `RunMaintenanceCommand` inside a fenced batch | FR-43 |
 | `SyncFenceCoordinator` | control | per request batch | List gateway pods, long-poll their applied version, batch concurrent writes, report `complete` or `bounded` | FR-76 |
 | `BulkOperationRunner` | control | singleton per operation (fenced) | Commit the chunks of a pending bulk operation at most `BULK_MAX_RECORDS_PER_SECOND`, revokes before grants, letting revocation-class writes interleave | FR-84 |
-| `RejectedAttemptWriter` | control | per replica | Drain `BufferedRejectedAttemptLog` at most every second into `SecurityAuditLog::append_batch` | FR-49 |
+| `RejectedAttemptWriter` | control | per replica | Drain `BufferedRejectedAttemptLog` at most twice a second into `SecurityAuditLog::append_batch` | FR-49 |
 | `PolicyTail` | gateway | per pod | Bootstrap, then tail; hand raw record batches to the apply thread over a bounded channel; reseek after reconnect | FR-71 |
 | `FreshnessProber` | gateway | per pod | Every `FRESHNESS_PROBE_INTERVAL` take a replica-quorum proof and hand it to the apply thread; watchdog tick every 1 s | FR-73 |
 | `DerivedStateChecker` | gateway | per pod, on the apply thread | Every `DERIVED_STATE_CHECK_INTERVAL` rebuild 1/16 of the shards' derived structures and compare | FR-74 |
@@ -930,7 +930,7 @@ Loki layout: labels `app` (`iam-gateway`), `env`, `lane` (`access`, `audit`), `d
 | Aspect | Security audit log (`SecurityAuditEvent`) |
 | --- | --- |
 | Content | Every committed administrative change and every rejected administrative attempt (403, escalation, caller not allowed to validate), the latter summarised per actor, action and reason within 60 seconds; every revocation applied from User service; every access-log and audit query |
-| Write path | Same transaction as the change (`PgIamUnitOfWork`), the only synchronous user of the chain-head lock; rejected attempts are offered without awaiting to `BufferedRejectedAttemptLog` and appended by `RejectedAttemptWriter` in one chained transaction at most every second |
+| Write path | Same transaction as the change (`PgIamUnitOfWork`), the only synchronous user of the chain-head lock; rejected attempts are offered without awaiting to `BufferedRejectedAttemptLog` and appended by `RejectedAttemptWriter` in one chained transaction at most twice a second |
 | Integrity | Hash chain (`sha256(prev_hash || canonical_form)` computed in SQL under the chain-head lock); trigger rejects `UPDATE` and `DELETE`; the chain head is anchored outside the database by `iam.security_audit.anchored` events from every maintenance run, and chain verification accepts those anchors |
 | Storage | One PostgreSQL table, at least 400 days, never deleted by IAM; written only by `iam-control` |
 | Query | `GetSecurityAuditEventsQueryHandler`, `VerifySecurityAuditChainQueryHandler`; requires `iam:audit:read`; each query is audited |

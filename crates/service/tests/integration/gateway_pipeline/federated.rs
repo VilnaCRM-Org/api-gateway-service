@@ -1077,3 +1077,30 @@ async fn the_first_hash_request_after_a_new_supergraph_reads_the_precomputed_pla
     assert_eq!(plans.entry_count(), 2);
     assert_eq!(calls.all().len(), 1);
 }
+
+/// ADR 0042: an operation here can change data of every service, so no account is synthetic, even one
+/// that the file lists for `federation`.
+#[tokio::test]
+async fn an_allowed_operation_with_a_token_of_the_qa_agents_never_reaches_the_router() {
+    use super::test_traffic::{QA, accepted};
+    let (address, calls) = fake_router().await;
+    let gateway = gateway_with(
+        snapshot(Some(("a1", STUB_AND_IAM))),
+        forwarder(Some(address)),
+        ParseBudgetSettings::default(),
+        Arc::new(MokaDocumentCache::new(DocumentCacheSettings {
+            capacity_bytes: 1 << 20,
+            time_to_idle: Duration::from_mins(1),
+        })),
+        |pipeline| pipeline.with_test_traffic(accepted()),
+    );
+    let mut request = graphql("/graphql", Some(GOOD), QUERY);
+    let headers = request.headers_mut();
+    headers.insert("x-vilna-synthetic", QA.parse().unwrap());
+
+    let (status, _content_type, kind) = refusal(send(&gateway, request).await).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(kind, "/problems/synthetic_tenant_required");
+    assert!(calls.all().is_empty());
+}

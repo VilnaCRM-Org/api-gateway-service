@@ -6,13 +6,9 @@ use axum::response::Response;
 
 use super::{PROPAGATED, TRANSPORT, restrict_request, restrict_response};
 
-/// The router configuration that the compose sidecar mounts.
+/// The configuration of the router, for every deployment.
 const ROUTER_CONFIG: &str =
     include_str!("../../../../../../../../deploy/federation-router/router.config.yaml");
-
-/// The Kubernetes `ConfigMap` that carries the same router configuration.
-const ROUTER_CONFIG_MAP: &str =
-    include_str!("../../../../../../../../deploy/kubernetes/configmap-federation-router.yaml");
 
 /// The header names of every `- propagate:` rule of `text`, whose next line is `named: <name>`.
 fn propagated(text: &str) -> BTreeSet<String> {
@@ -30,11 +26,10 @@ fn propagated(text: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn the_propagated_headers_are_those_the_router_configuration_names_in_compose_and_kubernetes() {
+fn the_propagated_headers_are_those_the_router_configuration_names() {
     let constant: BTreeSet<String> = PROPAGATED.iter().map(|name| (*name).to_owned()).collect();
 
     assert_eq!(propagated(ROUTER_CONFIG), constant);
-    assert_eq!(propagated(ROUTER_CONFIG_MAP), constant);
 }
 
 fn header_map(pairs: &[(&'static str, &'static str)]) -> HeaderMap {

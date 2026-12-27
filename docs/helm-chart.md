@@ -19,7 +19,7 @@ The release record `release.yaml` next to them is the placeholder of a service t
 
 ## What the chart does not render
 
-The manifests under `deploy/kubernetes/` stay until a maintainer retires them with their protected tests. They are not deployed by this chart, and these parts of them have no counterpart in it:
+The chart replaces the manifests for EKS that this repository had until 2026-12-27 (Git history, commit `d17feea`). These parts of them have no counterpart in it:
 
 | Part | Why |
 | --- | --- |
@@ -130,7 +130,7 @@ The store is VictoriaLogs at `victoria-logs.logs.svc:9428`. Each cluster is to h
 
 ## Kafka
 
-`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The platform will read them from a different place and in a different form; see the [open requests](platform-requests.md). The settings equal those of `deploy/platform/strimzi/`, except for test, which has one broker.
+`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The platform will read them from a different place and in a different form; see the [open requests](platform-requests.md). Test has one broker, prod three.
 
 The schema ties the gate level to the replication. `enforce` needs three replicas with two in sync, and prod accepts nothing else. `single-broker` needs one of each and is for test. `relaxed` is refused.
 
@@ -145,6 +145,10 @@ The gateway sees the address of the edge pod as its peer. `clientAddress.header`
 Test and prod believe `CF-Connecting-IP` from the pods of the cluster, `10.42.0.0/16`. The address of an edge pod changes, so the chart cannot name it. The network policies of the platform let the edge and the pods of this namespace reach port 8080, and only the tunnel reach the edge. Whoever gets to the port can choose an address, so a pod of this namespace that was taken over could do that too. [An operator proves it](operations.md#the-address-of-the-client) before the host is published.
 
 Without the header every per-address limit would count all clients of one edge pod together. The schema refuses a header without networks and a network that covers every address.
+
+## Test traffic
+
+`testTraffic` says who may reach a new version and who counts as synthetic ([operations.md](operations.md#test-traffic)). It takes digests and never a token. Switched on, the chart writes the ConfigMap `iam-test-traffic`, and a change of it restarts no pod.
 
 ## Service accounts
 

@@ -7,6 +7,7 @@
 //! owns the counters and the clock they are read against. The clock is the one of `tokio`, which
 //! tests pause.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -133,15 +134,22 @@ impl Registry {
         recorded.record_error(rule, now_ms, allowed)
     }
 
-    /// The counters of the upstream of `target`, made on its first request.
+    /// The counters of the upstream of `target`, made on its first request. The new version has its
+    /// own, so that a test that overloads it takes nothing from the visitors.
     fn state(&self, target: &UpstreamTarget) -> Arc<UpstreamState> {
-        let name = target.upstream().as_str();
-        self.upstreams.get_or_insert(name, || {
+        let upstream = target.upstream().as_str();
+        // No upstream name has a space.
+        let name = if target.is_canary() {
+            Cow::Owned(format!("{upstream} canary"))
+        } else {
+            Cow::Borrowed(upstream)
+        };
+        self.upstreams.get_or_insert(name.as_ref(), || {
             let state = UpstreamState {
                 in_flight: AtomicU32::new(0),
                 budget: Mutex::new(RetryBudget::new(target.retry_budget_percent())),
             };
-            (Box::from(name), state)
+            (Box::from(name.as_ref()), state)
         })
     }
 

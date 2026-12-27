@@ -237,7 +237,16 @@ async fn reference_configuration_dry_run(
     path: String,
     upstream: String,
 ) {
-    let body = reference_text(&file).replace(UPSTREAM_TOKEN, &upstream_id(world, &upstream).await);
+    // The file names its upstream; the request holds the identifier, as `service route-register` sends it.
+    let id = upstream_id(world, &upstream).await;
+    let mut declared: Value = serde_json::from_str(&reference_text(&file)).expect("valid JSON");
+    let mut routes = declared["routes"].take();
+    for route in routes.as_array_mut().expect("a list of routes") {
+        let fields = route.as_object_mut().expect("a route");
+        fields.remove("upstream").expect("the name of an upstream");
+        fields.insert("upstreamId".to_owned(), Value::from(id.clone()));
+    }
+    let body = json!({ "routes": routes }).to_string();
     Box::pin(world.send_verbatim(
         "PUT",
         &format!("{path}?dryRun=true"),

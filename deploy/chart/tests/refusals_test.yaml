@@ -171,6 +171,35 @@ tests:
     asserts:
       - failedTemplate: { errorPattern: 'trustedCidrs' }
 
+  - it: refuses a test token of an unknown holder
+    set:
+      testTraffic:
+        {
+          enabled: true,
+          tokens:
+            { mine: { current: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } },
+        }
+    asserts:
+      - failedTemplate: { errorPattern: 'invalid propertyName .mine.' }
+
+  - it: refuses a test token that is no digest
+    set:
+      testTraffic: { enabled: true, tokens: { verify-shadow: { current: secret } } }
+    asserts:
+      - failedTemplate: { errorPattern: 'testTraffic' }
+
+  - it: refuses a synthetic account without its kind
+    set:
+      testTraffic: { enabled: true, syntheticAccounts: { users: [robot] } }
+    asserts:
+      - failedTemplate: { errorPattern: 'testTraffic' }
+
+  - it: refuses an account that the gateway could not read
+    set:
+      testTraffic: { enabled: true, syntheticAccounts: { users: ['service:robot-'] } }
+    asserts:
+      - failedTemplate: { errorPattern: 'testTraffic' }
+
   - it: refuses service accounts without an audience
     set:
       serviceAccounts:

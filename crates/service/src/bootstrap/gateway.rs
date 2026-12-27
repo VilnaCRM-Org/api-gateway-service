@@ -43,6 +43,7 @@ pub mod router_readiness;
 pub mod shedding;
 pub mod streams;
 pub mod supergraph_file;
+pub mod test_traffic;
 pub mod upstream;
 
 /// Every driven port of the gateway.
@@ -133,15 +134,19 @@ impl std::fmt::Debug for GatewayAdapters {
 const UPSTREAM_DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The Services of the upstreams of the policy that is published now, none before the first
-/// snapshot.
-fn policy_upstream_targets(policy: &PolicyAdapters) -> Vec<WatchTarget> {
+/// snapshot. With `canaries` also the Service of the new version of each.
+fn policy_upstream_targets(policy: &PolicyAdapters, canaries: bool) -> Vec<WatchTarget> {
     policy.cell.current().map_or_default(|snapshot| {
         snapshot
             .upstreams()
             .into_iter()
-            .map(|upstream| WatchTarget {
-                namespace: upstream.settings.namespace().to_owned(),
-                service: upstream.settings.service_name().to_owned(),
+            .flat_map(|upstream| {
+                let service = WatchTarget {
+                    namespace: upstream.settings.namespace().to_owned(),
+                    service: upstream.settings.service_name().to_owned(),
+                };
+                let canary = canaries.then(|| service.canary());
+                [Some(service), canary].into_iter().flatten()
             })
             .collect()
     })
@@ -167,7 +172,8 @@ pub fn start_tasks(adapters: &GatewayAdapters, shutdown: watch::Receiver<bool>) 
         );
         if endpoints.follows_policy_upstreams {
             let policy = adapters.policy.clone();
-            let feed: TargetFeed = Arc::new(move || policy_upstream_targets(&policy));
+            let canaries = endpoints.follows_canaries;
+            let feed: TargetFeed = Arc::new(move || policy_upstream_targets(&policy, canaries));
             watcher = watcher.discovering(feed, UPSTREAM_DISCOVERY_INTERVAL);
         }
         supervisor.spawn(EndpointWatcher::name(), move |stopping| {

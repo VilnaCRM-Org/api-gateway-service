@@ -23,6 +23,14 @@ fn a_target_displays_its_namespace_and_service() {
 }
 
 #[test]
+fn the_new_version_has_a_service_of_its_own_in_the_same_namespace() {
+    assert_eq!(
+        target().canary().to_string(),
+        "vilnacrm/user-service-canary"
+    );
+}
+
+#[test]
 fn an_expired_watch_has_no_source() {
     let error = EndpointWatchError::Expired;
 

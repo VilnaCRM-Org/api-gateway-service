@@ -41,6 +41,9 @@ pub struct EndpointAdapters {
     /// Whether the Services of the upstreams of the published policy are watched too, which
     /// `kubernetes` discovery does and `static` discovery (every Service of its file) does not.
     pub follows_policy_upstreams: bool,
+    /// Whether the watcher also follows the Service of the new version of each upstream, which only
+    /// test traffic reaches (`GATEWAY_TEST_TRAFFIC_FILE`).
+    pub follows_canaries: bool,
 }
 
 impl std::fmt::Debug for EndpointAdapters {
@@ -50,6 +53,7 @@ impl std::fmt::Debug for EndpointAdapters {
             .field("watch", &self.watch)
             .field("targets", &self.targets)
             .field("follows_policy_upstreams", &self.follows_policy_upstreams)
+            .field("follows_canaries", &self.follows_canaries)
             .finish_non_exhaustive()
     }
 }
@@ -82,6 +86,7 @@ impl EndpointAdapters {
             directory: Arc::new(directory),
             targets,
             follows_policy_upstreams,
+            follows_canaries: config.test_traffic_file.is_some(),
         })
     }
 }

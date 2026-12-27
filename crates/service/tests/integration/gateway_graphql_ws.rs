@@ -1655,3 +1655,31 @@ async fn a_subject_that_reaches_its_stream_cap_while_the_upstream_connects_is_cl
     assert_eq!(socket.closed_with().await, 4429);
     drop(held);
 }
+
+/// The test traffic of the platform (ADR 0042): a new version cannot be reached through a socket, and
+/// the QA agents open none.
+#[tokio::test]
+async fn a_socket_with_a_test_token_is_refused_before_the_upgrade() {
+    use crate::gateway_pipeline::test_traffic::{QA, VERIFY, accepted};
+    let harness = Harness::start(BOUND).await;
+    let pipeline = harness.pipeline.clone().with_test_traffic(accepted());
+
+    for (header, token, status) in [
+        ("x-vilna-synthetic", QA, 403),
+        ("x-vilna-shadow", VERIFY, 502),
+        ("x-vilna-shadow", "made-up", 403),
+    ] {
+        let request = Request::get("/graphql")
+            .header("host", HOST)
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header(header, token)
+            .body(Body::empty())
+            .unwrap();
+
+        let response = router(pipeline.clone()).oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), status, "{header}");
+    }
+    assert_eq!(harness.seen.connections(), 0);
+}

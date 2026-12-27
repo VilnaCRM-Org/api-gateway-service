@@ -51,6 +51,33 @@ timeout_refused() {
   [[ "${output}" != *'timeout-minutes'* ]]
 }
 
+@test "called workflows: service-diff.yml and service-rules.yml need no timeout" {
+  for file in service-diff.yml service-rules.yml; do
+    caller "${org}/${file}@${sha}"
+    invariants
+    [[ "${output}" != *'timeout-minutes'* ]]
+  done
+}
+
+@test "called workflows: only the pinned call of service-diff.yml may write pull requests" {
+  local rights=('    permissions:' '      contents: read' '      pull-requests: write')
+  # The job `release` of a workflow that no pull request starts may write anything, so this one starts on them.
+  on_pull_request() {
+    caller "$@"
+    sed -i 's/^  push:/  pull_request:/' "${tree}/.github/workflows/caller.yml"
+    invariants
+  }
+  on_pull_request "${org}/service-diff.yml@${sha}" "${rights[@]}"
+  [[ "${output}" != *'pull-requests: write'* ]]
+  for uses in "${org}/service-rules.yml@${sha}" "${org}/service-rules.yml@${sha} # /service-diff.yml@" "${org}/service-diff.yml@main" "someone/x/.github/workflows/service-diff.yml@${sha}" ''; do
+    on_pull_request "${uses}" "${rights[@]}"
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *'job release grants pull-requests: write'* ]]
+  done
+  on_pull_request "${org}/service-diff.yml@${sha}" "${rights[@]}" '    steps:' '      - run: echo more'
+  [[ "${output}" == *'job release grants pull-requests: write'* ]]
+}
+
 @test "called workflows: a workflow of another repository is refused" {
   for other in "someone/bootstrap-infrastructure" "VilnaCRM-Org/website" "VilnaCRM-Org/bootstrap-infrastructure-fork"; do
     caller "${other}/.github/workflows/service-publish.yml@${sha}"

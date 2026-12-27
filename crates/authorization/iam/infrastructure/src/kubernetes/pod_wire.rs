@@ -6,7 +6,7 @@ use serde::Deserialize;
 use super::wire::null_as_default;
 
 /// The names of the gateway container in a gateway pod: the chart names it after the workload, and
-/// the manifests under `deploy/kubernetes/` name it `gateway`.
+/// a deployment without the chart may name it `gateway`.
 const GATEWAY_CONTAINERS: [&str; 2] = ["iam-gateway", "gateway"];
 
 #[derive(Debug, Default, Deserialize)]

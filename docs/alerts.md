@@ -4,7 +4,7 @@ The alerts that `deploy/chart` defines, and what to do when one fires. Every `ru
 
 `critical` needs somebody now. `warning` can wait for working hours. The label `service` names the workload. The thresholds are under `alerts` in `deploy/chart/values.yaml`; those marked provisional wait for a measurement in the cluster.
 
-Not covered by a rule: a failed Kafka configuration gate, which shows as a gateway pod that is not ready, and on `iam-control` as changes that wait in the outbox and the log line `the Kafka topic configuration breaks a rule`, and a failed [state drill](operations.md#the-state-drill) or [verification](operations.md#after-every-release), which open an issue. A drill that never started raises nothing: look for its issue in the first week of a quarter. Alertmanager has no receiver yet, so an alert reaches nobody ([platform list](platform-requests.md#still-missing-later)).
+Not covered by a rule: a failed Kafka configuration gate, which shows as a gateway pod that is not ready, and on `iam-control` as changes that wait in the outbox and the log line `the Kafka topic configuration breaks a rule`, and a failed [state drill](operations.md#the-state-drill) or [verification](operations.md#after-every-release), which open an issue. When the drill did not pass for 100 days or never ran, `.github/workflows/kafka-state-drill-watch.yml` opens the issue `Kafka state drill: overdue`. GitHub stops both schedules after 60 days without a commit; then only a look at the Actions page shows it. Alertmanager has no receiver yet, so an alert reaches nobody ([platform list](platform-requests.md#still-missing-later)).
 
 In the commands, `NS` is `api-gateway` in prod and `api-gateway-test` in test.
 
@@ -98,17 +98,6 @@ Follow [Valkey degraded](operations.md#valkey-degraded).
 
 ## The dashboard
 
-The platform owns the dashboards. Its general one shows rate, errors and latency of `iam-gateway` once the service is in its list. These panels are what a gateway needs on top. `NS` stands for the namespace.
+The platform draws the dashboards. Its general one shows rate, errors and latency of `iam-gateway` once the service is in its list. What a gateway needs on top is in [`deploy/chart/dashboards/iam-gateway.yaml`](../deploy/chart/dashboards/iam-gateway.yaml), in the form of the files of the platform: decisions, policy state, audit lane and rate-limit store.
 
-| Panel | Unit | Query |
-| --- | --- | --- |
-| Ready pods of each workload | pods | `count by (job) (up{namespace="NS",job=~"iam-(gateway(-canary)?\|control)"} == 1)` |
-| Decisions by reason | per second | `sum by (reason) (rate(gateway_decisions_total{namespace="NS"}[5m]))` |
-| Time inside the gateway, p95 | seconds | `histogram_quantile(0.95, sum by (le) (rate(gateway_residence_seconds_bucket{namespace="NS"}[5m])))` |
-| Age of the freshness proof | seconds | `max by (pod) (policy_proof_age_seconds{namespace="NS"})` |
-| Policy version of each pod | version | `max by (pod) (policy_applied_version{namespace="NS"})` |
-| Oldest change that waits for Kafka | seconds | `max(outbox_oldest_unpublished_seconds{namespace="NS"})` |
-| Revocation until it holds everywhere, p99 | seconds | `histogram_quantile(0.99, sum by (le) (rate(revocation_propagation_seconds_bucket{namespace="NS"}[15m])))` |
-| Audit records that wait, and records lost | records | `sum(access_log_audit_pending{namespace="NS"})` and `sum by (lane) (increase(access_log_dropped_total{namespace="NS"}[5m]))` |
-| Rate-limit store, p99 | seconds | `histogram_quantile(0.99, sum by (le) (rate(rate_limit_store_latency_seconds_bucket{namespace="NS"}[5m])))` |
-| Open streams | streams | `sum by (pod) (streams_open{namespace="NS"})` |
+The chart does not render the file. `make chart-rules-test` parses every query and refuses a metric that [the list of metrics](operations.md#metrics) does not hold. How the platform takes it over is on [the platform list](platform-requests.md#still-missing-later).

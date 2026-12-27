@@ -288,13 +288,14 @@ const QUERY_URL_REASON: &str =
     "must be an http:// URL with a host and no path, such as http://loki:3100";
 
 fn parse_query_url(raw: &str) -> Parsed<Uri> {
-    let uri: Uri = raw.parse().map_err(|_error| QUERY_URL_REASON.to_owned())?;
+    plain_base_url(raw).ok_or_else(|| QUERY_URL_REASON.to_owned())
+}
+
+/// The URL `raw` when it is a plain `http://` URL with a host and neither a path nor a query.
+pub(super) fn plain_base_url(raw: &str) -> Option<Uri> {
+    let uri: Uri = raw.parse().ok()?;
     let plain = uri.scheme_str() == Some("http");
     let hosted = uri.host().is_some_and(|host| !host.is_empty());
     let bare = matches!(uri.path(), "" | "/") && uri.query().is_none();
-    if plain && hosted && bare {
-        Ok(uri)
-    } else {
-        Err(QUERY_URL_REASON.to_owned())
-    }
+    (plain && hosted && bare).then_some(uri)
 }

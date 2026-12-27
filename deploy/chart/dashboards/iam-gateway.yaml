@@ -1,0 +1,78 @@
+# The dashboard of the gateway (Story 16.16; docs/alerts.md, "The dashboard"), in the form of the files under
+# platform/addons/observability/dashboards of bootstrap-infrastructure, which draws it. The chart does not render it.
+# The platform replaces NAMESPACE. `make chart-rules-test` parses every query and checks every metric.
+title: 'Gateway: decisions and policy'
+rows:
+  - title: Requests
+    panels:
+      - title: Decisions by reason
+        unit: requests/sec
+        queries:
+          - expr: 'sum by (reason) (rate(gateway_decisions_total{namespace="NAMESPACE"}[5m]))'
+            legend: '{{reason}}'
+      - title: Time inside the gateway
+        unit: seconds
+        queries:
+          - expr: 'histogram_quantile(0.95, sum by (le) (rate(gateway_residence_seconds_bucket{namespace="NAMESPACE"}[5m])))'
+            legend: p95
+          - expr: 'histogram_quantile(0.99, sum by (le) (rate(gateway_residence_seconds_bucket{namespace="NAMESPACE"}[5m])))'
+            legend: p99
+      - title: Services until their first answer, 95th percentile by zone
+        unit: seconds
+        queries:
+          - expr: 'histogram_quantile(0.95, sum by (le, zone) (rate(upstream_rtt_seconds_bucket{namespace="NAMESPACE"}[5m])))'
+            legend: '{{zone}}'
+      - title: Ready pods of each workload
+        unit: decimal
+        queries:
+          - expr: 'count by (job) (up{namespace="NAMESPACE",job=~"iam-(gateway(-canary)?|control)"} == 1)'
+            legend: '{{job}}'
+      - title: Open streams
+        unit: decimal
+        queries:
+          - expr: 'sum by (pod) (streams_open{namespace="NAMESPACE"})'
+            legend: '{{pod}}'
+  - title: Policy
+    panels:
+      - title: Age of the freshness proof
+        unit: seconds
+        queries:
+          - expr: 'max by (pod) (policy_proof_age_seconds{namespace="NAMESPACE"})'
+            legend: '{{pod}}'
+      - title: Policy version of each pod
+        unit: decimal
+        queries:
+          - expr: 'max by (pod) (policy_applied_version{namespace="NAMESPACE"})'
+            legend: '{{pod}}'
+      - title: Oldest change that waits for Kafka
+        unit: seconds
+        queries:
+          - expr: 'max(outbox_oldest_unpublished_seconds{namespace="NAMESPACE"})'
+            legend: oldest
+      - title: Revocation until it holds everywhere, 99th percentile
+        unit: seconds
+        queries:
+          - expr: 'histogram_quantile(0.99, sum by (le) (rate(revocation_propagation_seconds_bucket{namespace="NAMESPACE"}[15m])))'
+            legend: p99
+  - title: Audit and rate limit
+    panels:
+      - title: Audit records that wait
+        unit: decimal
+        queries:
+          - expr: 'sum(access_log_audit_pending{namespace="NAMESPACE"})'
+            legend: waiting
+      - title: Access records lost in 5 minutes
+        unit: decimal
+        queries:
+          - expr: 'sum by (lane) (increase(access_log_dropped_total{namespace="NAMESPACE"}[5m]))'
+            legend: '{{lane}}'
+      - title: Rate-limit store, 99th percentile
+        unit: seconds
+        queries:
+          - expr: 'histogram_quantile(0.99, sum by (le) (rate(rate_limit_store_latency_seconds_bucket{namespace="NAMESPACE"}[5m])))'
+            legend: p99
+      - title: Requests that a pod limited on its own
+        unit: requests/sec
+        queries:
+          - expr: 'sum by (reason) (rate(rate_limit_store_degraded{namespace="NAMESPACE"}[5m]))'
+            legend: '{{reason}}'

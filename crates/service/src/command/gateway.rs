@@ -42,9 +42,10 @@ use crate::bootstrap::gateway::router_readiness::{ForwarderRouterProbe, RouterRe
 use crate::bootstrap::gateway::shedding::{self, ConnectionSignals};
 use crate::bootstrap::gateway::streams::{PodFence, StreamFence, StreamSettings, Streams};
 use crate::bootstrap::gateway::supergraph_file;
+use crate::bootstrap::gateway::test_traffic::TestTraffic;
 use crate::bootstrap::gateway::upstream::HyperUpstreamForwarder;
 use crate::bootstrap::gateway::{self, GatewayAdapters, internal, pipeline, policy, probe};
-use crate::bootstrap::{TaskStop, TaskSupervisor};
+use crate::bootstrap::{KEY_FILE_POLL_INTERVAL, TaskStop, TaskSupervisor};
 use crate::config::{GatewayConfig, TlsFiles};
 use crate::telemetry;
 
@@ -217,7 +218,10 @@ fn public_router(
         view,
         Arc::clone(&policy.versions),
     );
+    let test_traffic = TestTraffic::from_file(config.test_traffic_file.as_deref());
+    drop(test_traffic.watch(KEY_FILE_POLL_INTERVAL));
     let pipeline = pipeline
+        .with_test_traffic(test_traffic)
         .with_read_your_writes(read_your_writes_barrier(config, policy))
         .with_rate_limits(pipeline::gate_from_config(config, ports.peers))
         .with_access_log(ports.access_log)

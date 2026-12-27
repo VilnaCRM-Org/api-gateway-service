@@ -10,7 +10,8 @@
 #       job is a block mapping under a plain key at two spaces with its keys at four (a flow mapping, an anchor, an
 #       alias, a merge key, a tag or another indentation is reported). One exception: GitHub refuses timeout-minutes in a
 #       job that calls a workflow, so a job may leave it out when it calls a workflow of called_list, pinned to a
-#       40-character commit SHA, has one uses: line, and has neither steps nor runs-on
+#       40-character commit SHA, has one uses: line, and has neither steps nor runs-on. Only such a call of
+#       service-diff.yml may write pull-requests, for its comment
 #   (b) pinned images, tools, features and downloads (Dockerfile, make files, workflows and every shell script): no
 #       file has more downloads by URL than checksum verifications (sha256sum, sha512sum or shasum run as a command,
 #       or a call of a shell function whose body runs one; comments and image digests are no evidence), and an ADD
@@ -200,7 +201,7 @@ check_workflow_hygiene() {
   runs_on_pull_requests "${file}" && pull_requests=1
   awk -v exempt_list='release sync' -v scanning_list='codeql clippy-sarif-upload code-scanning' \
     -v reporting_list='alert' \
-    -v called_list='service-ci.yml service-publish.yml' \
+    -v called_list='service-ci.yml service-diff.yml service-publish.yml service-rules.yml' \
     -v pull_requests="${pull_requests}" '
     function out(msg) { print "(a) " FILENAME ": " msg }
     # The line with the quotes (single or double) of a key at its start removed: "lint": reads as lint:.
@@ -223,6 +224,7 @@ check_workflow_hygiene() {
     function flush_job() {
       if (job != "") {
         if (!has_timeout && !calls_listed) out("job " job " has no timeout-minutes")
+        if (comments && !(calls_diff && !has_body)) out("job " job " grants pull-requests: write")
         if (calls_listed && has_body) out("job " job " calls a workflow and has steps or runs-on")
         if (has_perm && !perm_ok && !(job in exempt)) out("job " job " has a permissions block without contents: read")
       }
@@ -240,6 +242,8 @@ check_workflow_hygiene() {
     function grant(scope) {
       if (scope == "security-events" && (job in scanning)) return
       if (!pull_requests && (job in exempt)) return
+      # Judged at the end of the job, when its uses: line is known.
+      if (scope == "pull-requests") { comments = 1; return }
       if (scope == "issues" && !pull_requests && (job in reporting)) return
       out("job " job " grants " scope ": write")
     }
@@ -379,6 +383,7 @@ check_workflow_hygiene() {
       job = $1
       sub(/:$/, "", job)
       has_timeout = 0; has_perm = 0; perm_ok = 0; body = 0; calls_listed = 0; calls = 0; has_body = 0
+      calls_diff = 0; comments = 0
       next
     }
     in_jobs && job == "" && !skip && $0 ~ /[^[:space:]]/ { refuse_job(); next }
@@ -393,7 +398,10 @@ check_workflow_hygiene() {
       if ($0 ~ /[^[:space:]]/) body = 1
       # A second line of this form is a repeated key or text inside a value that goes on (a flow mapping, a quoted
       # scalar), so the call that GitHub reads may be another one: no exception.
-      if ($0 ~ /^    uses:/) calls_listed = (++calls == 1 && listed_call($0))
+      if ($0 ~ /^    uses:/) {
+        calls_listed = (++calls == 1 && listed_call($0))
+        calls_diff = (calls_listed && $0 ~ /^    uses:[^#@]*\/service-diff\.yml@/)
+      }
       if ($0 ~ /^    (steps|runs-on):/) has_body = 1
       if ($0 ~ /^    timeout-minutes:/) { has_timeout = 1; timeout_value($0) }
       # The value of the key ends at the next line of the indentation of the key (the next key of the job, such as

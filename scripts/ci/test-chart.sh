@@ -93,6 +93,10 @@ jwt:
   publicKeys: "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n"
 accessLog: { queryLogin: { username: iam-control, secret: iam-control-logs } }
 migrate: { enabled: true }
+testTraffic:
+  enabled: true
+  tokens: { verify-shadow: { current: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } }
+  syntheticAccounts: { example: [service:example] }
 bootstrap:
   enabled: true
   adminUserId: 00000000-0000-4000-8000-000000000000
@@ -141,13 +145,14 @@ done
 if wants rules; then
   mkdir "${workdir}/rules"
   cp "${source_chart}/tests/rules/alerts.yaml" "${workdir}/rules/"
-  "${python}" -I - "${output}/prod-everything.yaml" "${workdir}/rules/rules.yaml" "${root_dir}/docs/alerts.md" <<'PYTHON'
+  "${python}" -I - "${output}/prod-everything.yaml" "${workdir}/rules/rules.yaml" "${root_dir}/docs/alerts.md" \
+    "${source_chart}/dashboards/iam-gateway.yaml" "${root_dir}/docs/operations.md" <<'PYTHON'
 import re
 import sys
 
 import yaml
 
-render, target, runbook = sys.argv[1:]
+render, target, runbook, dashboard, metrics = sys.argv[1:]
 with open(render, encoding="utf-8") as file:
     groups = [
         group
@@ -169,6 +174,25 @@ for name in sorted({rule["alert"] for rule in rules}):
     for fires in (True, False):
         if not any(case["alertname"] == name and bool(case["exp_alerts"]) == fires for case in cases):
             problems.append(f"{name} has no {'firing' if fires else 'quiet'} case in tests/rules/alerts.yaml")
+
+# The queries of the dashboard become recording rules, so that vmalert-tool parses them.
+with open(metrics, encoding="utf-8") as file:
+    known = {"up", *re.findall(r"^\| `(\w+)` \| (?:counter|gauge|histogram|info)", file.read(), re.MULTILINE)}
+with open(dashboard, encoding="utf-8") as file:
+    panels = [panel for row in yaml.safe_load(file)["rows"] for panel in row["panels"]]
+queries = [(panel["title"], query["expr"]) for panel in panels for query in panel["queries"]]
+if not queries:
+    problems.append("the dashboard has no query")
+for title, expression in queries:
+    names = set(re.findall(r"(\w+)\{", expression))
+    if not names or expression.count('{namespace="NAMESPACE"') != expression.count("{"):
+        problems.append(f"dashboard, {title}: every series needs the namespace NAMESPACE")
+    for name in sorted({re.sub("_bucket$", "", name) for name in names} - known):
+        problems.append(f"dashboard, {title}: docs/operations.md lists no metric {name}")
+groups.append({"name": "dashboard", "rules": [
+    {"record": f"dashboard:query{index}", "expr": expression.replace("NAMESPACE", "api-gateway")}
+    for index, (_, expression) in enumerate(queries)
+]})
 if problems:
     sys.exit("test-chart: " + "\n".join(problems))
 with open(target, "w", encoding="utf-8") as file:
@@ -178,7 +202,7 @@ PYTHON
   "${docker}" run --rm --network none --read-only --tmpfs "/tmp:uid=$(id -u)" --user "$(id -u):$(id -g)" \
     -v "${workdir}/rules:/rules:ro" -w /tmp "${vmalert_tool}" \
     unittest --files=/rules/alerts.yaml --disableAlertgroupLabel
-  echo 'ok  the alert rules fire and stay quiet as tested'
+  echo 'ok  the alert rules fire and stay quiet as tested, and the dashboard asks for metrics that exist'
 fi
 
 echo "test-chart: ${mode} passed"
