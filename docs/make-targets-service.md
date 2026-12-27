@@ -50,7 +50,7 @@ Runs the four chart targets `chart-lint`, `chart-test`, `chart-render` and `char
 
 ## `test-delivery-scripts`
 
-Runs the Bats files of `tests/delivery/`: the migration check, the guard, the seed, the read-only checks and the lane runner of the deployed verification, and the Kafka state drill. The scripts talk to a stub HTTP server and stand-in tools on the loopback interface, never to a real environment. The files live outside `tests/CLI/bats/`, because that directory is protected.
+Runs the Bats files of `tests/delivery/`: the migration check, the guard, the seed, the read-only checks and the lane runner of the deployed verification, the search in the archive, the loss of a pod and the Kafka state drill. The scripts talk to a stub HTTP server and stand-in tools on the loopback interface, never to a real environment. The files live outside `tests/CLI/bats/`, because that directory is protected.
 
 ## `test-deployed-smoke` and `test-deployed-smoke-prod-safe`
 

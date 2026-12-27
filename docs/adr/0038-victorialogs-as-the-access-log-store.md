@@ -47,7 +47,7 @@ The alerts `LogCollectorDown`, `LogStoreDown` and `LogLinesDropped` of the platf
 
 - One store runs in the clusters, and the development stack keeps Loki.
 - The API answers for the last days only. An older decision is found in the archive by hand ([runbook](../operations.md#the-archive-of-access-decisions)), with fewer fields. That replaces the 90 and 400 days that ADR 0019 gives the two lanes in Loki.
-- The plan had an export job with alerts for lost days and a script that fetches a record. The collector of the platform writes the archive as the lines come, so there is no export that could miss a day, and its alerts take their place. Reading the archive is a runbook and not a script; nobody has tried it yet, because no archive is live.
+- The plan had an export job with alerts for lost days and a script that fetches a record. The collector of the platform writes the archive as the lines come, so there is no export that could miss a day, and its alerts take their place. `scripts/verify/archive-find.sh` searches the archive. It is tested against files in the form of the collector only, because no archive is live yet.
 - The ordinary lane is archived for as long as the audit lane, although 365 days were planned for it, because the platform keeps one directory for both.
 - A full client address stands in the container log of the node until the kubelet rotates it. The store and the archive keep only its network, so `clientAddress` of a decision is empty on the clusters.
 - The collector delivers at least once. After a restart of it a decision can stand twice in an answer of the API, with the same `decisionId`.

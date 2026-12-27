@@ -47,7 +47,7 @@ With `api-gateway-access` the platform writes the Role on EndpointSlices, so `pl
 | Trace id | Nothing yet: the edge line has the ray id of Cloudflare, the line of the gateway its request id as 32 hexadecimal digits. The two do not match | Following one request through both |
 | Client address | That Traefik passes `CF-Connecting-IP` on, and only from the tunnel. The chart believes it from the pod network, `10.42.0.0/16`; a cluster with another one needs another value | The public name (Story 16.11) |
 | Container metrics | `container_cpu_usage_seconds_total` and `container_memory_working_set_bytes` | Two of the three parts of `IamGatewaySaturation` |
-| Dashboard | The entry `{name: iam-gateway, namespace: api-gateway[-test]}` in `services`, and the panels of [the gateway dashboard](alerts.md#the-dashboard) | Story 16.16 |
+| Dashboard | The entry `{name: iam-gateway, namespace: api-gateway[-test]}` in `services`. Then a copy of `deploy/chart/dashboards/iam-gateway.yaml` in `platform/addons/observability/dashboards`, with `NAMESPACE` replaced as for `service.yaml` ([the gateway dashboard](alerts.md#the-dashboard)) | Story 16.16 |
 | Alert delivery | A receiver in Alertmanager. Today an alert reaches nobody | Every alert |
 | Promotion | It asks the host for its commit at `/version.json`. This service has no such address | Promotion to prod |
 | Verification from outside | Cloudflare answers GitHub runners with 403, and the workflow accepts only the hosts that its site probe lists. The smoke suite asks for two routes that do not exist, so it does not see a broken route or policy; the profile `verify` does, and needs a runner that reaches `iam-control` and the decision port of the test namespace | The automatic check after a release (Story 16.14) |

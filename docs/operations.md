@@ -764,13 +764,33 @@ Exit status 1 blocks the public name. Then set `clientAddress` to `{header: '', 
 1. Without a restart, run it once and note the rate of `failed_requests`. Pass that number to the next runs as `VERIFY_BASELINE_ERROR_RATIO`.
 2. Run it again, and start the restart from Argo CD once the load is steady. The run keeps its connections, as the edge does.
 3. Run it a third time with `VERIFY_FRESH_CONNECTIONS=true`, which opens a connection for every request.
-4. In test, run it once more for each of the other parts on the way (Story 16.17), and delete one pod while the load runs: `kubectl -n edge delete pod <one Traefik pod>`, then `kubectl -n cloudflared delete pod <one tunnel pod>`. The platform needs two pods of each for a green run. Record the result in issue #59.
 
 A run is red when a request that reached the gateway got no answer, when more requests fail than the larger of 0.5 % and twice the baseline, or when k6 could not keep the rate. With two replicas all three have to be green. Test has one replica, so a short outage there is expected and is recorded, not repaired.
 
 After the restart, compare the connections per pod on the metrics of the edge: a long difference means that the edge keeps its old connections. The gateway ends each one after about 10 minutes.
 
-The [cluster tests](k3d.md) run it with two replicas on one node and `VERIFY_STRICT=true`, where every answer has to be 200: none failed in 280 seconds. They also delete a gateway pod, but no pod of the edge or the tunnel. Against a deployed gateway, an operator with access to the restart runs it. That has not been done yet.
+The [cluster tests](k3d.md) run it with two replicas on one node and `VERIFY_STRICT=true`, where every answer has to be 200: none failed in 280 seconds. Against a deployed gateway, an operator with access to the restart runs it. That has not been done yet.
+
+### The loss of a pod under load
+
+Story 16.17. `scripts/drill/pod-loss.sh` starts a load, deletes one pod of the gateway, the edge or the tunnel, and waits until as many pods as before are ready. It runs in test or a local cluster only, and refuses a cluster with the namespace of prod and a workload with fewer than two ready pods, whose loss is an outage and no drill.
+
+1. Set the variables of `rolling-restart.js` as above, with `VERIFY_FRESH_CONNECTIONS=true` and `VERIFY_DURATION=60s`.
+2. Run the drill for each part, and record the printed line in issue #59:
+
+   ```bash
+   DRILL_ENVIRONMENT=test scripts/drill/pod-loss.sh api-gateway-test app.kubernetes.io/name=iam-gateway -- k6 run tests/Load/verify/rolling-restart.js
+   ```
+
+   ```bash
+   DRILL_ENVIRONMENT=test scripts/drill/pod-loss.sh edge app.kubernetes.io/name=traefik -- k6 run tests/Load/verify/rolling-restart.js
+   ```
+
+   ```bash
+   DRILL_ENVIRONMENT=test scripts/drill/pod-loss.sh cloudflared app.kubernetes.io/name=cloudflared -- k6 run tests/Load/verify/rolling-restart.js
+   ```
+
+Exit status 0: the load kept its limits and the pods came back. `result` in the line names what failed. The [cluster tests](k3d.md) run it for the gateway and the edge with two pods each. They have no tunnel, and test has one pod of each part today, so the drill there waits for a second one.
 
 ## The state drill
 
@@ -881,36 +901,31 @@ The ordinary lane is sampled (`LOG_ALLOW_SAMPLE_RATE`), so the archive holds eve
 
 Find a decision that is no longer in the store:
 
-1. Note the day in UTC, the user or the request id (`x-request-id` of the answer).
-2. With a read-only token of the bucket copy that day, and the next one when it was near midnight:
+1. Note the day in UTC, and the user or the request id (`x-request-id` of the answer).
+2. Give rclone a remote `archive` with a token that can only read the bucket. For a copy on disk set `ARCHIVE_SOURCE` to its directory above the years instead.
+3. Search the day. The first hours after it are searched too:
 
    ```bash
-   rclone copy archive:log-archive/logs/gateway/2026/12/01 logs/gateway/2026/12/01
-   ```
-
-3. Search it. A request id is written here without its dashes:
-
-   ```bash
-   find logs/gateway -name '*.gz' -exec zcat {} + | jq -c 'select(.trace_id == "0190f2a87b3c4d4e8f101234567890ab")'
+   scripts/verify/archive-find.sh --day 2026-12-01 --trace-id 0190f2a8-7b3c-4d4e-8f10-1234567890ab
    ```
 
    ```bash
-   find logs/gateway -name '*.gz' -exec zcat {} + | jq -c 'select(.user_id == "<uuid>" and .outcome == "deny")'
+   scripts/verify/archive-find.sh --day 2026-12-01 --user-id "$USER_ID" --outcome deny
    ```
 
-4. Delete the copy. It holds the ids of people.
+Every match is one line of JSON. Exit status 1 means that no line matches, and 2 that the day could not be read or that the archive holds nothing of it. The script deletes its copy, which holds the ids of people. Without it, `rclone copy`, `zcat` and `jq` do the same by hand.
 
 Check the archive once after it is turned on, and after every change of the collector. Take a day that is over and still in the store, and compare the two numbers:
 
 ```bash
-find logs/gateway/2026/12/25 -name '*.gz' -exec zcat {} + | wc -l
+scripts/verify/archive-find.sh --day 2026-12-25 --count
 ```
 
 ```bash
 curl http://127.0.0.1:9428/select/logsql/query --data-urlencode 'query=_time:2026-12-25Z kind:gateway | stats count()'
 ```
 
-The bucket may hold a few lines more, because an interrupted upload is repeated. Fewer lines are a loss: look at the alerts of the collector.
+The bucket may hold a few lines more, because an interrupted upload is repeated. Fewer lines are a loss: look at the alerts of the collector. The script is tested against files in the form of the platform. No archive is live yet, so the search in the real bucket is still to be rehearsed.
 
 ## Rebuildability of a gateway pod
 

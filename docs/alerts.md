@@ -98,17 +98,6 @@ Follow [Valkey degraded](operations.md#valkey-degraded).
 
 ## The dashboard
 
-The platform owns the dashboards. Its general one shows rate, errors and latency of `iam-gateway` once the service is in its list. These panels are what a gateway needs on top. `NS` stands for the namespace.
+The platform draws the dashboards. Its general one shows rate, errors and latency of `iam-gateway` once the service is in its list. What a gateway needs on top is in [`deploy/chart/dashboards/iam-gateway.yaml`](../deploy/chart/dashboards/iam-gateway.yaml), in the form of the files of the platform: decisions, policy state, audit lane and rate-limit store.
 
-| Panel | Unit | Query |
-| --- | --- | --- |
-| Ready pods of each workload | pods | `count by (job) (up{namespace="NS",job=~"iam-(gateway(-canary)?\|control)"} == 1)` |
-| Decisions by reason | per second | `sum by (reason) (rate(gateway_decisions_total{namespace="NS"}[5m]))` |
-| Time inside the gateway, p95 | seconds | `histogram_quantile(0.95, sum by (le) (rate(gateway_residence_seconds_bucket{namespace="NS"}[5m])))` |
-| Age of the freshness proof | seconds | `max by (pod) (policy_proof_age_seconds{namespace="NS"})` |
-| Policy version of each pod | version | `max by (pod) (policy_applied_version{namespace="NS"})` |
-| Oldest change that waits for Kafka | seconds | `max(outbox_oldest_unpublished_seconds{namespace="NS"})` |
-| Revocation until it holds everywhere, p99 | seconds | `histogram_quantile(0.99, sum by (le) (rate(revocation_propagation_seconds_bucket{namespace="NS"}[15m])))` |
-| Audit records that wait, and records lost | records | `sum(access_log_audit_pending{namespace="NS"})` and `sum by (lane) (increase(access_log_dropped_total{namespace="NS"}[5m]))` |
-| Rate-limit store, p99 | seconds | `histogram_quantile(0.99, sum by (le) (rate(rate_limit_store_latency_seconds_bucket{namespace="NS"}[5m])))` |
-| Open streams | streams | `sum by (pod) (streams_open{namespace="NS"})` |
+The chart does not render the file. `make chart-rules-test` parses every query and refuses a metric that [the list of metrics](operations.md#metrics) does not hold. How the platform takes it over is on [the platform list](platform-requests.md#still-missing-later).

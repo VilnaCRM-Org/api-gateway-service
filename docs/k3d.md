@@ -30,7 +30,7 @@ make k3d-down
 | `security` | Which flows the network admits, which account reads which Secret, the Kafka rights, the database rights, the log store, the client address, the ServiceAccount tokens and their roles, and the line for the archive |
 | `verify` | [`deploy/verify/run.sh`](operations.md#verify-a-deployed-release) is green for a healthy release and red for a broken route policy; a stream lives through two heartbeats |
 | `tls` | A renewed certificate reaches new connections without a restart, and a broken one leaves the old in force |
-| `restart` | With two replicas a rolling restart under load loses no accepted request, and neither does the loss of a pod |
+| `restart` | With two replicas a rolling restart under load loses no accepted request, and neither does the [loss of a pod](operations.md#the-loss-of-a-pod-under-load) of the gateway or, with two of them, of the edge |
 | `drill` | The [state drill](operations.md#the-state-drill): the policy topic is deleted and restored from PostgreSQL. About a quarter of an hour, so only `make k3d-drill` and the quarterly workflow run it |
 
 ## What is not real
