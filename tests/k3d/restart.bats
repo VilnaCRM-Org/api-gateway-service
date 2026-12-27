@@ -14,15 +14,17 @@ setup_file() {
   scripts/ci/k3d.sh install --values tests/k3d/values.yaml --set vilna-service.replicas=2,capacity.memoryRequestsMi=1024,capacity.cpuRequestsMilli=1000 >&3
 }
 # One replica again: the quota has no room for the pod of another suite beside two.
-teardown_file() { scripts/ci/k3d.sh install --values tests/k3d/values.yaml >&3; }
+teardown_file() {
+  cluster_setup
+  kubectl --namespace edge scale deployment/traefik --replicas=1 >/dev/null
+  scripts/ci/k3d.sh install --values tests/k3d/values.yaml >&3
+}
 
-# load_start <seconds> [<variable=value>...]: starts the load in the background; load_finish waits for it in the same
+# load_start <seconds>: starts the load in the background; load_finish waits for it in the same
 # shell, so neither runs under `run`.
 load_start() {
-  local duration="$1"
-  shift
   kubectl --namespace cloudflared exec deployment/tunnel --container k6 -- env VERIFY_BASE_URL=http://traefik.edge.svc \
-    VERIFY_HOST=api.vilnacrmtest.com "VERIFY_TOKEN=$(token verify-reader)" VERIFY_RATE=50 VERIFY_STRICT=true "VERIFY_DURATION=${duration}s" "$@" \
+    VERIFY_HOST=api.vilnacrmtest.com "VERIFY_TOKEN=$(token verify-reader)" VERIFY_RATE=50 VERIFY_STRICT=true "VERIFY_DURATION=${1}s" \
     k6 run --no-usage-report --quiet /tmp/verify/rolling-restart.js >"$BATS_TEST_TMPDIR/k6.log" 2>&1 3>&- 4>&- &
   load_process=$!
   sleep 3
@@ -55,8 +57,22 @@ restart() {
   load_finish
 }
 
+# loss <namespace> <label selector>: deletes one pod while new connections come in (scripts/drill/pod-loss.sh).
+loss() {
+  DRILL_ENVIRONMENT=local scripts/drill/pod-loss.sh "$1" "$2" -- kubectl --namespace cloudflared exec deployment/tunnel --container k6 -- \
+    env VERIFY_BASE_URL=http://traefik.edge.svc VERIFY_HOST=api.vilnacrmtest.com "VERIFY_TOKEN=$(token verify-reader)" VERIFY_RATE=50 \
+    VERIFY_STRICT=true VERIFY_DURATION=30s VERIFY_FRESH_CONNECTIONS=true k6 run --no-usage-report --quiet /tmp/verify/rolling-restart.js
+}
+
 @test "a deleted gateway pod is not an outage" {
-  load_start 30 VERIFY_FRESH_CONNECTIONS=true
-  k delete "$(k get pods --selector app.kubernetes.io/name=iam-gateway --output name | head -n 1)" --wait=false
-  load_finish
+  run loss "$NAMESPACE" app.kubernetes.io/name=iam-gateway
+  assert_success
+}
+
+@test "a deleted edge pod is not an outage" {
+  # Two replicas, as in production.
+  kubectl --namespace edge scale deployment/traefik --replicas=2 >/dev/null
+  kubectl --namespace edge rollout status deployment/traefik --timeout=90s >/dev/null
+  run loss edge app.kubernetes.io/name=traefik
+  assert_success
 }
