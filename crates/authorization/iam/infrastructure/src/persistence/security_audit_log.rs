@@ -223,8 +223,7 @@ impl PgSecurityAuditLog {
             .map(|row| restore(row).ok())
             .map(|record| record.map(|record| record.event().canonical_form()))
             .collect();
-        // A page with fewer digests than records would not move the walk past its last record.
-        let digests = aligned(self.digests(rows, &forms).await?, rows.len())?;
+        let digests = self.digests(rows, &forms).await?;
         for ((row, form), digest) in rows.iter().zip(&forms).zip(&digests) {
             let link = Link {
                 seq: row.seq,
@@ -258,10 +257,11 @@ impl PgSecurityAuditLog {
             .fetch_all(&self.pool)
             .await
             .map_err(unavailable)?;
-        found
+        let digests = found
             .iter()
             .map(|row| row.try_get::<Vec<u8>, _>("digest").map_err(unavailable))
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        aligned(digests, rows.len())
     }
 
     async fn select_search(
