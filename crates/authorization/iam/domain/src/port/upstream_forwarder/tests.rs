@@ -269,6 +269,8 @@ fn the_target_of_the_new_version_differs_in_its_service_only() {
 
     let canary = stable.clone().into_canary();
 
+    assert!(canary.is_canary());
+    assert!(!stable.is_canary());
     assert_eq!(canary.service(), &stable.service().canary());
     assert_eq!(
         UpstreamTarget {

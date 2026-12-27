@@ -615,7 +615,7 @@
         "syntheticAccounts": {
           "type": "object",
           "propertyNames": {
-            "pattern": "^[a-z][a-z0-9-]*$",
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
             "maxLength": 63
           },
           "additionalProperties": {
@@ -623,7 +623,8 @@
             "uniqueItems": true,
             "items": {
               "type": "string",
-              "pattern": "^(user:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|service:[a-z][a-z0-9-]*)$"
+              "pattern": "^(user:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|service:[a-z][a-z0-9]*(-[a-z0-9]+)*)$",
+                "maxLength": 71
             }
           }
         }

@@ -558,6 +558,35 @@ async fn the_per_ip_guard_refuses_the_docs_path_before_the_document_is_read() {
     assert_eq!(problem_type(response).await, TYPE_RATE_LIMITED);
 }
 
+/// Guessing test tokens (ADR 0042) counts against the flood guard of the address.
+#[tokio::test]
+async fn the_per_ip_guard_comes_before_the_answer_to_a_wrong_test_token() {
+    for (guard, status) in [
+        (
+            FakeLocalRateLimiter::failing(),
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        (FakeLocalRateLimiter::new(), StatusCode::FORBIDDEN),
+    ] {
+        let gateway = gateway_with(
+            snapshot(7, true),
+            Wiring {
+                catalog: DocsCatalog::new(Vec::new()),
+                guard: Some(guard),
+            },
+        );
+        let mut request = docs_request(Method::GET, DOCS);
+        request
+            .headers_mut()
+            .insert("x-vilna-shadow", "made-up".parse().unwrap());
+
+        let response = gateway.send(request).await;
+
+        assert_eq!(response.status(), status);
+        assert_eq!(gateway.forwarded(), 0);
+    }
+}
+
 #[tokio::test]
 async fn the_per_ip_guard_admits_the_docs_path_under_its_limit() {
     let gateway = gateway_with(

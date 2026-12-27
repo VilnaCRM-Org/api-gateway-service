@@ -33,6 +33,15 @@ pub const DEFAULT_RETRY_BUDGET_PERCENT: u8 = 10;
 /// The consecutive failures that eject an endpoint of a target whose upstream sets none.
 pub const DEFAULT_OUTLIER_THRESHOLD: u32 = 5;
 
+/// The version of the upstream that receives a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Version {
+    /// The one of the visitors.
+    Stable,
+    /// The new one, for test traffic only.
+    Canary,
+}
+
 /// Where an authorized request goes.
 ///
 /// It holds the upstream its route points to, the route that matched and how the request is
@@ -55,6 +64,7 @@ pub struct UpstreamTarget {
     retry_budget_percent: u8,
     outlier_threshold: u32,
     bypass: bool,
+    version: Version,
 }
 
 impl UpstreamTarget {
@@ -81,6 +91,7 @@ impl UpstreamTarget {
             retry_budget_percent: DEFAULT_RETRY_BUDGET_PERCENT,
             outlier_threshold: DEFAULT_OUTLIER_THRESHOLD,
             bypass: false,
+            version: Version::Stable,
         }
     }
 
@@ -108,7 +119,14 @@ impl UpstreamTarget {
     #[must_use]
     pub fn into_canary(mut self) -> Self {
         self.service = self.service.canary();
+        self.version = Version::Canary;
         self
+    }
+
+    /// Whether the request goes to the new version of the upstream.
+    #[must_use]
+    pub const fn is_canary(&self) -> bool {
+        matches!(self.version, Version::Canary)
     }
 
     /// The target with the request body limit of its route.

@@ -45,10 +45,10 @@ fn target(federated: bool) -> UpstreamTarget {
 
 #[test]
 fn only_a_token_that_is_not_accepted_is_refused() {
-    assert!(token(&parts(None)).is_ok());
-    assert!(token(&parts(Mark::Visitor)).is_ok());
-    assert!(token(&parts(VERIFY)).is_ok());
-    assert_eq!(token(&parts(Mark::Refused)), Err(Refusal::TestToken));
+    assert!(token(None, &parts(None)).is_ok());
+    assert!(token(None, &parts(Mark::Visitor)).is_ok());
+    assert!(token(None, &parts(VERIFY)).is_ok());
+    assert_eq!(token(None, &parts(Mark::Refused)), Err(Refusal::TestToken));
 }
 
 #[test]

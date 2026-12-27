@@ -60,6 +60,7 @@ pub(crate) fn accepted() -> Arc<TestTraffic> {
         "syntheticAccounts": {
             "users": [format!("user:{USER}")],
             "iam": [format!("user:{USER}")],
+            "federation": [format!("user:{USER}")],
         },
     });
     std::fs::write(&file, document.to_string()).unwrap();
@@ -89,6 +90,7 @@ impl UpstreamForwarder for Recorder {
         let mut response = StatusCode::OK.into_response();
         let headers = response.headers_mut();
         headers.insert(CACHE_CONTROL, "max-age=60".parse().unwrap());
+        headers.insert("cdn-cache-control", "max-age=60".parse().unwrap());
         headers.insert("x-vilna-shadow-verified", "1".parse().unwrap());
         Ok(response)
     }
@@ -115,6 +117,11 @@ fn snapshot() -> GatewaySnapshot {
     let user = route_draft(HOST, "/api/users/{id}", &methods, "users", users.id);
     let mut sign_in = route_draft(HOST, "/api/signin", &[HttpMethod::Post], "users", users.id);
     sign_in.flags = RouteFlags::default().with(RouteFlag::Anonymous, true);
+    let mut graph = route_draft(HOST, "/graph", &[HttpMethod::Post], "federation", users.id);
+    graph.flags = RouteFlags::default()
+        .with(RouteFlag::Anonymous, true)
+        .with(RouteFlag::Graphql, true)
+        .with(RouteFlag::Federated, true);
     let roles = route_draft(HOST, "/api/roles", &[HttpMethod::Post], "iam", iam.id);
     let user_keys = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]
         .map(|method| format!("rest:users:{method} /api/users/{{}}"));
@@ -132,6 +139,7 @@ fn snapshot() -> GatewaySnapshot {
         .with_route(RouteState::of(route(&mut rng, &user).parts()))
         .with_route(RouteState::of(route(&mut rng, &sign_in).parts()))
         .with_route(RouteState::of(route(&mut rng, &roles).parts()))
+        .with_route(RouteState::of(route(&mut rng, &graph).parts()))
         .with_catalogue(
             ServiceName::new("users").unwrap(),
             user_keys.iter().map(|key| entry(key)).collect(),
@@ -202,6 +210,8 @@ async fn a_shadow_token_opens_the_new_version_and_no_header_of_the_platform_pass
         let visitor = token.is_empty() || header.contains('_');
         let cached = if visitor { "max-age=60" } else { "no-store" };
         assert_eq!(response.headers()[CACHE_CONTROL], cached, "{header}");
+        let edge = response.headers().contains_key("cdn-cache-control");
+        assert_eq!(edge, visitor, "{header}");
         let seen = recorder.seen();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].0, service);
@@ -262,8 +272,9 @@ async fn the_qa_agents_write_to_a_synthetic_tenant_only(
 #[rstest]
 #[case::nobody("/api/signin", None)]
 #[case::iam_has_no_synthetic_tenant("/api/roles", Some(GOOD))]
+#[case::federation_reaches_every_service("/graph", Some(GOOD))]
 #[tokio::test]
-async fn the_qa_agents_never_write_without_an_account_or_to_iam(
+async fn the_qa_agents_never_write_without_an_account_to_iam_or_through_federation(
     #[case] path: &str,
     #[case] account: Option<&str>,
 ) {

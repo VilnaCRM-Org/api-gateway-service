@@ -102,6 +102,25 @@ struct Rules {
     accounts: BTreeMap<ServiceName, BTreeSet<SubjectId>>,
 }
 
+impl Rules {
+    /// What the tokens of a request open, or none when one of them is not accepted.
+    fn judge(
+        &self,
+        shadow: Option<&HeaderValue>,
+        synthetic: Option<&HeaderValue>,
+    ) -> Option<TestRequest> {
+        let qa_shadow = shadow.is_some_and(|token| accepts(&self.qa_shadow, token));
+        let verify = shadow.is_some_and(|token| accepts(&self.verify_shadow, token));
+        let qa_synthetic = synthetic.is_some_and(|token| accepts(&self.qa_synthetic, token));
+        let shadow_holds = shadow.is_none() || qa_shadow || verify;
+        let synthetic_holds = synthetic.is_none() || qa_synthetic;
+        (shadow_holds && synthetic_holds).then_some(TestRequest {
+            canary: shadow.is_some(),
+            qa: qa_shadow || qa_synthetic,
+        })
+    }
+}
+
 /// The accepted tokens and the synthetic accounts, kept up to date from the file.
 #[derive(Debug, Default)]
 pub struct TestTraffic {
@@ -155,20 +174,9 @@ impl TestTraffic {
         if shadow.is_none() && synthetic.is_none() {
             return Mark::Visitor;
         }
-        let rules = self.rules();
-        let qa_shadow = shadow.is_some_and(|token| accepts(&rules.qa_shadow, token));
-        let verify = shadow.is_some_and(|token| accepts(&rules.verify_shadow, token));
-        let qa_synthetic = synthetic.is_some_and(|token| accepts(&rules.qa_synthetic, token));
-        let shadow_holds = shadow.is_none() || qa_shadow || verify;
-        let synthetic_holds = synthetic.is_none() || qa_synthetic;
-        if shadow_holds && synthetic_holds {
-            Mark::Test(TestRequest {
-                canary: shadow.is_some(),
-                qa: qa_shadow || qa_synthetic,
-            })
-        } else {
-            Mark::Refused
-        }
+        self.rules()
+            .judge(shadow, synthetic)
+            .map_or(Mark::Refused, Mark::Test)
     }
 
     /// Whether `subject` is an account of the synthetic tenant of `service`.

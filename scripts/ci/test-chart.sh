@@ -93,6 +93,10 @@ jwt:
   publicKeys: "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n"
 accessLog: { queryLogin: { username: iam-control, secret: iam-control-logs } }
 migrate: { enabled: true }
+testTraffic:
+  enabled: true
+  tokens: { verify-shadow: { current: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } }
+  syntheticAccounts: { example: [service:example] }
 bootstrap:
   enabled: true
   adminUserId: 00000000-0000-4000-8000-000000000000

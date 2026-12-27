@@ -93,7 +93,7 @@ accepted() { [ "$(post_graphql "$SYNTHETIC" | head -n 1)" = 200 ]; }
   run public /v1/items "$reader" 'x-vilna-shadow: wrong'
   assert_line --index 0 403
   assert_output --partial test_token_rejected
-  # There is no new version yet, and the old one must not answer for it.
+  # The new version has no Service yet, and the gateway does not fall back to the old one.
   run public /v1/items "$reader" "$SHADOW"
   assert_line --index 0 502
   kubectl apply --filename - >/dev/null <<'EOF'
@@ -150,7 +150,7 @@ EOF
   run post_graphql "$SYNTHETIC"
   assert_line --index 0 403
   assert_output --partial synthetic_tenant_required
-  run k logs --selector app.kubernetes.io/name=iam-gateway --since=1m
+  run k logs --selector app.kubernetes.io/name=iam-gateway --tail=-1 --since=1m
   assert_output --partial 'outside a synthetic tenant'
   synthetic '["service:verify-reader"]'
   # The kubelet renews a mounted ConfigMap within about a minute.

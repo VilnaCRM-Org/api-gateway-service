@@ -616,7 +616,7 @@ impl Pipeline {
         seen: &mut Observed,
         cors: &mut Option<cors::Applied>,
     ) -> Result<Admission, Refusal> {
-        test_traffic::token(parts)?;
+        test_traffic::token(self.rate_limits.as_ref(), parts)?;
         self.await_version(&parts.headers).await?;
         let snapshot = self.snapshot(seen).ok_or(Refusal::Stale)?;
         seen.snapshot(&snapshot);

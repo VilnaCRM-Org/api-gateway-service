@@ -6,15 +6,17 @@
 //! of that service. Every answer to a request with a token is `no-store`, and no header `x-vilna-*`
 //! passes the gateway in either direction.
 
+use std::sync::Arc;
+
 use axum::http::header::{CACHE_CONTROL, UPGRADE};
 use axum::http::request::Parts;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use iam_application::Principal;
+use iam_application::{Principal, RateLimitGate};
 use iam_domain::{ForwardError, HttpMethod, IamGatewaySeed, UpstreamTarget};
 use shared_application::http::Problem;
 
-use super::{Matched, Pipeline, Refusal};
+use super::{Matched, Pipeline, Refusal, connection_limit, rate_limit};
 use crate::bootstrap::gateway::test_traffic::{Mark, TestRequest};
 
 /// The `type` of the 403 problem of a test token that is not accepted.
@@ -25,6 +27,13 @@ pub const TYPE_SYNTHETIC_TENANT_REQUIRED: &str = "/problems/synthetic_tenant_req
 
 /// The start of every header that only the platform sets.
 pub(super) const PLATFORM_HEADERS: &str = "x-vilna-";
+
+/// The headers that a cache at the edge reads before `Cache-Control`.
+const EDGE_CACHE_HEADERS: [&str; 3] = [
+    "cdn-cache-control",
+    "cloudflare-cdn-cache-control",
+    "surrogate-control",
+];
 
 /// The mark that [`Pipeline::handle_traced`] left on the request.
 fn mark_of(parts: &Parts) -> Mark {
@@ -39,12 +48,15 @@ fn test_request(parts: &Parts) -> Option<TestRequest> {
     }
 }
 
-/// Refuses a request with a token that is not accepted.
-pub(super) fn token(parts: &Parts) -> Result<(), Refusal> {
-    match mark_of(parts) {
-        Mark::Refused => Err(Refusal::TestToken),
-        Mark::Visitor | Mark::Test(_) => Ok(()),
+/// Refuses a request with a token that is not accepted. The flood guard of its address comes first,
+/// so that guessing costs no more than any other request.
+pub(super) fn token(gate: Option<&Arc<RateLimitGate>>, parts: &Parts) -> Result<(), Refusal> {
+    if mark_of(parts) != Mark::Refused {
+        return Ok(());
     }
+    connection_limit::address(parts)?;
+    rate_limit::guard(gate, parts)?;
+    Err(Refusal::TestToken)
 }
 
 /// Refuses a GraphQL socket with a token: the gateway does not send its operations to the new
@@ -58,8 +70,9 @@ pub(super) fn socket(parts: &Parts) -> Result<(), Refusal> {
 }
 
 /// Refuses a write of the QA agents unless the caller is an account of the synthetic tenant of the
-/// service. The gateway cannot see the tenant of a record, so the account decides; a write
-/// without a caller, or to IAM itself, is always refused.
+/// service. The gateway cannot see the tenant of a record, so the account decides. A write without
+/// a caller, to IAM itself or on a federated route, which can change data of every service, is
+/// always refused.
 pub(super) fn write(
     pipeline: &Pipeline,
     matched: &Matched<'_>,
@@ -70,7 +83,8 @@ pub(super) fn write(
         return Ok(());
     }
     let service = matched.route.fields.service();
-    let synthetic = !is_iam(matched)
+    let synthetic = !matched.route.fields.flags().federated()
+        && !is_iam(matched)
         && principal.is_some_and(|principal| {
             pipeline
                 .test_traffic
@@ -129,6 +143,9 @@ pub(super) fn seal(response: &mut Response, mark: Mark) {
         headers.remove(name);
     }
     if mark != Mark::Visitor {
+        for name in EDGE_CACHE_HEADERS {
+            headers.remove(name);
+        }
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
 }

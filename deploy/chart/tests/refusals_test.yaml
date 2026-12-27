@@ -194,6 +194,12 @@ tests:
     asserts:
       - failedTemplate: { errorPattern: 'testTraffic' }
 
+  - it: refuses an account that the gateway could not read
+    set:
+      testTraffic: { enabled: true, syntheticAccounts: { users: ['service:robot-'] } }
+    asserts:
+      - failedTemplate: { errorPattern: 'testTraffic' }
+
   - it: refuses service accounts without an audience
     set:
       serviceAccounts:
