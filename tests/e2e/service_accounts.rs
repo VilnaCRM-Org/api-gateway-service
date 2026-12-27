@@ -27,7 +27,7 @@ impl ServiceAccountReview for ScenarioCluster {
     ) -> Result<ReviewedServiceAccount, TokenRejection> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.set_audience(&[audience]);
-        let key = DecodingKey::from_secret(CLUSTER_KEY);
+        let key = DecodingKey::from_secret(CLUSTER_KEY).expect("a cluster key");
         let token = decode::<Value>(credential.expose(), &key, &validation)
             .map_err(|_error| TokenRejection::Invalid)?;
         let username = token.claims["sub"]
@@ -56,6 +56,6 @@ pub(crate) fn token_of(account: &str) -> String {
         "iat": now,
         "exp": now.saturating_add(600),
     });
-    let key = EncodingKey::from_secret(CLUSTER_KEY);
+    let key = EncodingKey::from_secret(CLUSTER_KEY).expect("a cluster key");
     encode(&Header::new(Algorithm::HS256), &claims, &key).expect("sign the token")
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use iam_domain::{
     RateCheck, RateDecision, RateDecisionRule, RateKey, RateKeyKind, RateKeyParts,
-    RateLimitStore as _, RatePolicyId,
+    RateLimitStore as _, RateLimitStoreError, RatePolicyId,
 };
 use iam_infrastructure::{Sha256RequestDigester, ValkeyEndpoint, ValkeyRateLimitStore};
 use shared_domain::UuidGenerator as _;
@@ -434,4 +434,105 @@ async fn a_stage_without_a_check_is_admitted_by_the_store_of_the_stack() {
     let decision = store.check_all(&[]).await.unwrap();
 
     assert_eq!(decision, RateDecision::Admit);
+}
+
+/// A server that answers the first command of each connection, the `AUTH` of its handshake, only
+/// after `delay`, then admits every script call, and the number of connections it took.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an integration test serves its fake Valkey on a free loopback port"
+)]
+fn slow_handshake_server(delay: Duration) -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&connections);
+    drop(std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(std::thread::spawn(move || admit_after(stream, delay)));
+        }
+    }));
+    (port, connections)
+}
+
+/// Waits `delay` before the first reply; answers `{1, 0}` to a script call and `+OK` to every
+/// other command.
+fn admit_after(mut stream: TcpStream, delay: Duration) {
+    let mut buffer = [0_u8; 4096];
+    let mut pause = delay;
+    while let Ok(read @ 1..) = stream.read(&mut buffer) {
+        std::thread::sleep(std::mem::take(&mut pause));
+        let text = String::from_utf8_lossy(buffer.get(..read).unwrap_or_default());
+        let commands = text
+            .split("\r\n")
+            .filter(|line| line.starts_with('*'))
+            .count();
+        let reply = if text.contains("EVALSHA") {
+            "*2\r\n:1\r\n:0\r\n"
+        } else {
+            "+OK\r\n"
+        };
+        if stream.write_all(reply.repeat(commands).as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+/// A store whose connection needs an `AUTH`, so that opening it takes a reply of the server.
+fn authenticating_store(port: u16) -> ValkeyRateLimitStore {
+    let url = format!("redis://:secret@127.0.0.1:{port}");
+    ValkeyRateLimitStore::new(ValkeyEndpoint::parse(&url).unwrap())
+}
+
+#[tokio::test]
+async fn a_connection_that_takes_longer_than_a_call_is_opened_once_and_used_by_a_later_call() {
+    let (port, connections) = slow_handshake_server(Duration::from_millis(250));
+    let store = authenticating_store(port);
+    let rule = RateDecisionRule::new(10, Duration::from_secs(1), 0);
+    let (policy, key) = (policy(), key("198.51.100.4"));
+
+    let bound = Duration::from_millis(50);
+    let first = tokio::time::timeout(bound, store.check(&policy, &key, &rule)).await;
+    let later = store.check(&policy, &key, &rule).await.unwrap();
+
+    assert!(first.is_err(), "the first call must be dropped");
+    assert_eq!(later, RateDecision::Admit);
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn concurrent_calls_without_a_connection_open_exactly_one() {
+    let (port, connections) = slow_handshake_server(Duration::from_millis(200));
+    let store = Arc::new(authenticating_store(port));
+    let calls: Vec<_> = (0..32)
+        .map(|_| {
+            let store = Arc::clone(&store);
+            tokio::spawn(async move {
+                let rule = RateDecisionRule::new(10, Duration::from_secs(1), 0);
+                store.check(&policy(), &key("198.51.100.5"), &rule).await
+            })
+        })
+        .collect();
+
+    for call in calls {
+        assert_eq!(call.await.unwrap().unwrap(), RateDecision::Admit);
+    }
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_call_after_a_failed_attempt_to_connect_tries_again() {
+    let (port, connections) = erroring_server();
+    let store = authenticating_store(port);
+    let rule = RateDecisionRule::new(10, Duration::from_secs(1), 0);
+
+    let first = store.check(&policy(), &key("198.51.100.6"), &rule).await;
+    let after_first = connections.load(Ordering::SeqCst);
+    let second = store.check(&policy(), &key("198.51.100.6"), &rule).await;
+
+    assert!(matches!(first, Err(RateLimitStoreError::Unavailable(_))));
+    assert!(matches!(second, Err(RateLimitStoreError::Unavailable(_))));
+    assert_eq!(after_first, 1);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
 }

@@ -407,7 +407,7 @@ async fn open_consumer(
         .isolation_level(IsolationLevel::ReadCommitted)
         .auto_offset_reset(reset)
         .enable_auto_commit(false)
-        .max_poll_records(i32::try_from(TAIL_READ_LIMIT).unwrap_or(i32::MAX));
+        .max_poll_records(TAIL_READ_LIMIT);
     let consumer = match fetch_wait {
         Some(wait) => configured.fetch_min_bytes(1).fetch_max_wait(wait),
         None => configured,
@@ -436,7 +436,7 @@ pub(super) fn record_of(record: &ConsumerRecord) -> Result<TailRecord, PolicyLog
         Some(_) => Some(record.value_str().ok_or_else(malformed)?.to_owned()),
         None => None,
     };
-    let number = |name: &str| -> Option<i64> { record.header_str(name)?.parse().ok() };
+    let number = |name: &str| -> Option<i64> { record.headers.get_str(name)?.parse().ok() };
     let version = number("iam-version")
         .and_then(|value| PolicyVersion::new(value).ok())
         .ok_or_else(malformed)?;
@@ -465,12 +465,14 @@ pub(super) fn framed_of(record: &ConsumerRecord) -> Result<FramedRecord, PolicyL
         offset: record.offset,
     };
     let key = StateKey::parse(&tail.key).map_err(|_invalid| malformed())?;
-    let count = |name: &str| -> Option<u32> { record.header_str(name)?.parse().ok() };
+    let count = |name: &str| -> Option<u32> { record.headers.get_str(name)?.parse().ok() };
     let digest_after = record
-        .header_str("iam-digest-after")
+        .headers
+        .get_str("iam-digest-after")
         .and_then(|hex| PolicyDigestValue::from_hex(hex).ok());
     let log_epoch = record
-        .header_str("iam-log-epoch")
+        .headers
+        .get_str("iam-log-epoch")
         .and_then(|text| text.parse().ok())
         .and_then(|value| LogEpoch::new(value).ok());
     Ok(FramedRecord {

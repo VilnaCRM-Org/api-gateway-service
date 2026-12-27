@@ -85,7 +85,7 @@ fn claims() -> Value {
 }
 
 fn token(claims: &Value) -> Credential {
-    let key = EncodingKey::from_secret(b"not the key of the cluster");
+    let key = EncodingKey::from_secret(b"not the key of the cluster").unwrap();
     Credential::new(encode(&Header::default(), claims, &key).unwrap())
 }
 

@@ -115,7 +115,7 @@ spec:
       terminationGracePeriodSeconds: 1
       containers:
         - name: echo
-          image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+          image: python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
           command:
             - python3
             - -c

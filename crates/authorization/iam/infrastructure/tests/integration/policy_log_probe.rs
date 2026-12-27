@@ -171,6 +171,9 @@ async fn one_reachable_replica_broker_of_three_is_not_a_quorum() {
     assert!(probe.probe().await.is_ok());
     broker.crash(1);
     broker.crash(2);
+    // Lets the clients of the probe see their connections to the crashed brokers close. A request
+    // on one that they have not seen close yet fails the whole probe as unavailable.
+    tokio::time::sleep(Duration::from_millis(200)).await;
 
     let outcome = probe.probe().await;
 
