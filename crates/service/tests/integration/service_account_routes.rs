@@ -32,11 +32,12 @@ use tower::ServiceExt as _;
 
 use crate::authentication::config;
 use crate::authentication::test_keys::{NOW, TestKey};
-use crate::support::database_url;
+use crate::support::{Scratch, database_url, stderr, stdout};
 
 const HOST: &str = "/api/route-configurations/users.example.test";
 const USERS: &str = "system:serviceaccount:users:route-register";
 const DRILL: &str = "system:serviceaccount:iam:policy-drill";
+const NOTES: &str = "system:serviceaccount:notes:route-register";
 
 /// What the stub of the Kubernetes API answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,16 +104,21 @@ async fn review(
 }
 
 /// Serves the stub on a free loopback port and returns the base URL.
+async fn serve(stub: Arc<Stub>) -> String {
+    let api = Router::new()
+        .route("/apis/authentication.k8s.io/v1/tokenreviews", post(review))
+        .with_state(stub);
+    listening(api).await
+}
+
+/// Serves `api` on a free loopback port and returns the base URL.
 #[expect(
     clippy::disallowed_methods,
     reason = "a test serves on a free loopback port"
 )]
-async fn serve(stub: Arc<Stub>) -> String {
+async fn listening(api: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let api = Router::new()
-        .route("/apis/authentication.k8s.io/v1/tokenreviews", post(review))
-        .with_state(stub);
     drop(tokio::spawn(async move {
         axum::serve(listener, api).await.unwrap();
     }));
@@ -132,8 +138,8 @@ fn seed(principal: &str, role: AutomationRole) -> PrincipalSeed {
     }
 }
 
-/// The application with an administrator, the route registrar `users` and the policy drill
-/// `drill`.
+/// The application with an administrator, the route registrars `users` and `notes` and the policy
+/// drill `drill`.
 async fn fixture(pool: &PgPool, name: &str) -> Fixture {
     let mut config = config(name, &TestKey::generate());
     config.database.url = database_url(pool).await;
@@ -160,7 +166,8 @@ async fn fixture(pool: &PgPool, name: &str) -> Fixture {
         ca_file: None,
         watch_timeout: Duration::from_secs(1),
     };
-    let bindings = [format!("users={USERS}"), format!("drill={DRILL}")]
+    let bindings = [("users", USERS), ("notes", NOTES), ("drill", DRILL)]
+        .map(|(name, account)| format!("{name}={account}"))
         .iter()
         .map(|entry| ServiceAccountBinding::parse(entry).unwrap())
         .collect();
@@ -178,15 +185,16 @@ async fn fixture(pool: &PgPool, name: &str) -> Fixture {
         .unwrap();
     let seeds = [
         seed("users", AutomationRole::RouteRegistrar),
+        seed("notes", AutomationRole::RouteRegistrar),
         seed("drill", AutomationRole::PolicyDrill),
     ];
     assert_eq!(
         seed_principals(&adapters, &seeds).await.unwrap(),
-        [Bootstrapped::Now, Bootstrapped::Now]
+        [Bootstrapped::Now; 3]
     );
     assert_eq!(
         seed_principals(&adapters, &seeds).await.unwrap(),
-        [Bootstrapped::Before, Bootstrapped::Before]
+        [Bootstrapped::Before; 3]
     );
     adapters.write_unit_of_work = Arc::clone(&adapters.unit_of_work);
     Fixture {
@@ -324,6 +332,61 @@ async fn a_listed_account_applies_its_routes_and_a_repeat_creates_no_policy_vers
     .await
     .unwrap();
     assert_eq!(actor, "service:users");
+}
+
+/// Runs `service route-register` for `users` with the route file and the token of `scratch`.
+async fn route_register(scratch: &Arc<Scratch>, url: &str) -> std::process::Output {
+    let (scratch, url) = (Arc::clone(scratch), url.to_owned());
+    let run = move || {
+        let variables = [
+            ("ROUTE_SERVICE", "users"),
+            ("ROUTE_FILE", "routes.json"),
+            ("ROUTE_GATEWAY_URL", url.as_str()),
+            ("ROUTE_TOKEN_FILE", "token"),
+        ];
+        scratch.run(&["route-register"], &variables)
+    };
+    tokio::task::spawn_blocking(run).await.unwrap()
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn the_command_changes_the_routes_of_its_service_on_a_shared_host_only(pool: PgPool) {
+    let fixture = fixture(&pool, "account-command").await;
+    let (users, notes) = (projected(&claims(USERS)), projected(&claims(NOTES)));
+    let foreign = fixture.create_upstream("notes", &notes).await;
+    let own = fixture.create_upstream("users", &users).await;
+    assert_eq!(own.status, StatusCode::CREATED, "{}", own.text);
+    let routes = json!([{
+        "methods": ["GET"], "pathPattern": "/api/notes", "service": "notes",
+        "upstreamId": foreign.json()["id"], "requestTimeoutMs": 1234,
+    }]);
+    let applied = fixture.apply(&notes, &routes).await;
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.text);
+    let scratch = Arc::new(Scratch::new());
+    scratch.write("token", &users);
+    let file = json!({"host": "users.example.test", "routes": [
+        {"methods": ["GET"], "pathPattern": "/api/users/{id}", "service": "users", "upstream": "users"},
+    ]});
+    scratch.write("routes.json", &file.to_string());
+    let url = listening(fixture.app.clone()).await;
+
+    let first = route_register(&scratch, &url).await;
+    let version = fixture.policy_version().await;
+    let second = route_register(&scratch, &url).await;
+
+    // The fixture has no gateway pod, so nobody confirms the first write.
+    assert_eq!(first.status.code(), Some(1), "{}", stderr(&first));
+    assert!(stderr(&first).contains("did not confirm"));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert!(stdout(&second).starts_with("nothing to change"));
+    assert_eq!(fixture.policy_version().await, version);
+    let stored: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT service, version FROM iam_routes WHERE deleted_at IS NULL ORDER BY service",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, [("notes".to_owned(), 1), ("users".to_owned(), 1)]);
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]

@@ -22,6 +22,7 @@ pub mod gateway;
 pub mod healthcheck;
 pub mod iam_bootstrap;
 pub mod migrate;
+pub mod route_register;
 pub mod serve;
 
 /// Exit status of a command that failed while running.
@@ -44,6 +45,7 @@ pub fn run(command: Command, stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
         Command::Healthcheck(args) => healthcheck::run(&args),
         Command::Drain(args) => drain::run(&args, stderr),
         Command::IamBootstrap(args) => iam_bootstrap::run(args, stdout, stderr),
+        Command::RouteRegister(args) => route_register::run(&args, stdout, stderr),
     }
 }
 

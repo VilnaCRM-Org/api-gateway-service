@@ -120,54 +120,46 @@ service iam-bootstrap --admin-user <uuid> --principal drill=system:serviceaccoun
 
 `--principal` and `--role` may be repeated. A run with the same options restores what it declares and changes nothing else: grants that the role lacks come back, and an assignment that expires or has expired becomes permanent. For the administrator this holds only while no other subject has a permanent assignment of `iam-platform-admin`; otherwise the run exits with 1 and changes no role, assignment or route. A new `--role` for a known principal adds that role and keeps the old one, so revoke the old one through the API. The command never removes a principal: to take one away, delete it from the allow-list and from the options of the bootstrap Job first, then revoke its role through the API; an expiry alone does not last, because the next run removes it.
 
-A Job of the service `users` that replaces the route set of one host. The file `routes.json` holds `{"routes": [...]}`; its upstream must exist. It matches the first principal above. The image needs `curl`, `sed` and `tr`:
+#### Register the routes of a service
+
+`service route-register` replaces the routes of one service with those of a file. The Job of a release runs it from the image of this repository, with [four variables](environment.md#route-registration):
 
 ```yaml
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: register-routes
-  namespace: users
-spec:
-  backoffLimit: 3
-  template:
-    metadata:
-      # Without it the network policies of the platform keep the Job away from the control port of the gateway.
-      labels: { vilna.io/egress-gateway-control: "true" }
-    spec:
-      serviceAccountName: route-registrar
-      automountServiceAccountToken: false
-      restartPolicy: Never
-      containers:
-        - name: register
-          image: registry.example/tools@sha256:<digest>
-          env:
-            - name: URL
-              value: http://iam-control.<namespace of the gateway>.svc/api/route-configurations/users.example
-          command: [sh, -euc]
-          args:
-            - |
-              umask 077
-              printf 'Authorization: Bearer %s' "$(cat /var/run/iam/token)" >/tmp/auth
-              curl -fsS -H @/tmp/auth -D /tmp/head -o /dev/null "$URL"
-              etag="$(tr -d '\r' </tmp/head | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')"
-              [ -n "$etag" ]
-              curl -fsS -X PUT -H @/tmp/auth -H 'Content-Type: application/json' -H "If-Match: $etag" \
-                --data @/routes/routes.json "$URL"
-          volumeMounts:
-            - { name: token, mountPath: /var/run/iam, readOnly: true }
-            - { name: routes, mountPath: /routes, readOnly: true }
-            - { name: tmp, mountPath: /tmp }
-      volumes:
-        - name: token
-          projected:
-            sources:
-              - serviceAccountToken: { audience: api-gateway, expirationSeconds: 600, path: token }
-        - name: routes
-          configMap: { name: users-routes }
-        - name: tmp
-          emptyDir: {}
+containers:
+  - name: register
+    image: ghcr.io/vilnacrm-org/api-gateway-service@sha256:<digest>
+    command: [/app/service, route-register]
+    env:
+      - { name: ROUTE_SERVICE, value: users }
+      - { name: ROUTE_FILE, value: /routes/routes.json }
+      - { name: ROUTE_GATEWAY_URL, value: "http://iam-control.<namespace of the gateway>.svc" }
+      - { name: ROUTE_TOKEN_FILE, value: /var/run/secrets/gateway/token }
 ```
+
+The token is a projected one for the audience `serviceAccounts.audience` of the chart, `api-gateway`. The pod needs the label `vilna.io/egress-gateway-control: "true"`, or the network policies of the platform keep it away from the management API.
+
+```json
+{
+  "host": "users.example",
+  "routes": [
+    { "methods": ["GET"], "pathPattern": "/api/users/{id}", "service": "users", "upstream": "users", "ratePolicies": ["standard"] }
+  ]
+}
+```
+
+- A route has the form of `PUT /api/route-configurations/{host}`. It may name its upstream and its rate policies, as above, in place of `upstreamId` and `ratePolicyIds`. The upstream has to exist and to belong to the service; the file never holds an address.
+- An unknown field and a route of another service are refused before the first request.
+- A `PUT` replaces the whole set of a host. The command sends the routes of other services back as it read them, with `If-Match`, so they do not change. When another service wrote in between, it reads the set again.
+- A route registrar has no `iam:route:anonymous`. It gets 403 for a new anonymous or audit-only route. Somebody with that key has to run the command, or send the set, the first time; after that the route counts as unchanged.
+- To take a service off a host, run the command with `"routes": []`. A service that moves to another host does this for the old one first.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | `registered the routes`: every gateway pod confirmed the new set (`Iam-Propagation: complete`). `nothing to change in the routes`: the set was stored before this run, and nothing was written |
+| 1 | The API refused a request, which is never repeated, or gave no usable answer for 200 seconds, or not every gateway pod confirmed the new set |
+| 2 | A variable or the route file is invalid |
+
+After `the gateway did not confirm` the routes are stored. A new run then finds nothing to change and exits with 0, because the API has no proof for a set that it did not just write. If the gateway may be behind, look at `GET /api/policy-status` ([Inspect policy propagation](#inspect-policy-propagation)).
 
 When such a caller is refused:
 
@@ -175,6 +167,7 @@ When such a caller is refused:
 | --- | --- |
 | 401 | The projected token has the audience of `serviceAccounts.audience` in the chart, it belongs to a running pod, and the account is on the allow-list with the right namespace. |
 | 403 | The bootstrap Job ran after the account was added. A route registrar may write routes of its own service only. |
+| 409 | The set conflicts with a route of the host, or another service wrote at the same moment. In the second case run the Job again. |
 | 503 | `iam-control` cannot reach the API server or may not create a token review. Nobody is admitted in the meantime. Traffic through the gateway is not affected. |
 
 ### The seeded IAM upstream and routes
@@ -230,7 +223,7 @@ Only a holder of `iam:route:anonymous` can make a route anonymous or change one 
 
 Only a holder of `iam:upstream:credentials` can create an upstream with `forwardCredentials` true or turn the flag on (403, recorded as a rejected attempt with the reason `forward_credentials_forbidden`); turning it off, or changing a tuning setting (timeouts, limits) of an upstream that already forwards, needs only the route key, while moving the destination (namespace, service name, port, protocol or catalogue service) of an upstream that forwards needs the credentials key too. A role that an earlier run of `iam-bootstrap` seeded does not hold the key: a re-run for the permanent administrator, or a break-glass run, replaces the grants of `iam-platform-admin` with the seeded ones. Every active holder gets the added keys, and each raises the privileged-role alert.
 
-The reference route configuration for User service is `deploy/routes/user-service.json`, in the request format of `PUT /api/route-configurations/{host}` (the body is `{"routes": [...]}`). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
+The reference route configuration for User service is `deploy/routes/user-service.json`, a file for [`service route-register`](#register-the-routes-of-a-service). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
 
 | Route | Methods |
 | --- | --- |
@@ -248,7 +241,7 @@ The reference route configuration for User service is `deploy/routes/user-servic
 
 `/api/oauth/authorize` is deliberately not anonymous: User service requires a signed-in user for it (its `^/api/` firewall rule), so it belongs to the authenticated routes of the host. User service exposes no other path under `/api/oauth/` (decided 2026-11-29 from its `security.yaml` and OpenAPI document; the earlier `/api/oauth/{rest:*}` wildcard made `authorize` anonymous too).
 
-The upstream of the routes is the User service upstream, which must set `forwardCredentials` true, because User service re-checks the session of the routes it protects itself. Creating that upstream, or turning the flag on later, needs `iam:upstream:credentials` besides `iam:route:user-service` or `iam:route:*`, because the flag hands the callers' tokens to the backend ([ADR 0032](adr/0032-forwarding-client-credentials-needs-its-own-grant-key.md)). The file holds the placeholder `UPSTREAM` as the `upstreamId` of every route: replace it with the id of that upstream (`GET /api/upstreams`) before sending the file, and send it first with `?dryRun=true` and the `If-Match` header of `GET /api/route-configurations/{host}`. A dry run returns the diff and writes nothing; check that `added` lists the eleven routes above and that nothing is `removed` before the set is applied. Applying the set replaces the whole route set of the host, so merge these routes into the full set of the host when it has other routes. The e2e scenario "The reference route configuration of User service validates in a dry run" runs this dry run against the file in the repository.
+The upstream of the routes is the User service upstream, which must set `forwardCredentials` true, because User service re-checks the session of the routes it protects itself. Creating that upstream, or turning the flag on later, needs `iam:upstream:credentials` besides `iam:route:user-service` or `iam:route:*`, because the flag hands the callers' tokens to the backend ([ADR 0032](adr/0032-forwarding-client-credentials-needs-its-own-grant-key.md)). The file names that upstream `user-service` and the host `api.example.test`; set both to those of the environment. Every route is anonymous, so the first run needs a token of somebody with `iam:route:anonymous`. To see the difference before anything is written, send the set with `?dryRun=true` and the `If-Match` header of `GET /api/route-configurations/{host}`: `added` has to list the eleven routes above and `removed` nothing. The e2e scenario "The reference route configuration of User service validates in a dry run" runs this dry run against the file in the repository.
 
 ## Migration notes for issue #23
 

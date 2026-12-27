@@ -42,6 +42,7 @@ mod audit_lane;
 mod client_address;
 mod compression;
 mod federated_plan_cache;
+mod route_register;
 mod router_ready_path;
 mod router_transport;
 mod router_url;
@@ -71,6 +72,7 @@ pub use audit_lane::{
     env_label,
 };
 pub use client_address::{ClientAddressSettings, TrustedPeers};
+pub use route_register::{ROUTE_FILE_VARIABLE, RouteRegisterSettings};
 pub use secret_references::{
     SECRETS_VARIABLE, SecretReference, SecretReferences, SecretSettings, Slot, secret_references,
     stand_in_for_secrets,

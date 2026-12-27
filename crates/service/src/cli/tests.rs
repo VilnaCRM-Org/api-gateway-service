@@ -311,6 +311,30 @@ fn the_drain_settings_are_bound_to_their_variables() {
     assert!(delay.is_hide_env_values_set());
 }
 
+#[test]
+fn the_route_register_settings_are_bound_to_their_variables() {
+    let command = Cli::command();
+    let register = command.find_subcommand("route-register").unwrap();
+
+    let bound: Vec<(&str, &str)> = register
+        .get_arguments()
+        .filter_map(|argument| {
+            assert!(argument.is_hide_env_values_set() || argument.get_env().is_none());
+            Some((argument.get_long()?, argument.get_env()?.to_str()?))
+        })
+        .collect();
+
+    assert_eq!(
+        bound,
+        [
+            ("route-service", "ROUTE_SERVICE"),
+            ("route-file", "ROUTE_FILE"),
+            ("route-gateway-url", "ROUTE_GATEWAY_URL"),
+            ("route-token-file", "ROUTE_TOKEN_FILE"),
+        ]
+    );
+}
+
 #[rstest]
 #[case(&["frobnicate"], ErrorKind::InvalidSubcommand)]
 #[case(&["serve", "--frobnicate"], ErrorKind::UnknownArgument)]

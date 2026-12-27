@@ -36,7 +36,7 @@ With `api-gateway-access` the platform writes the Role on EndpointSlices, so `pl
 | Secrets | The eight sealed values in `api-gateway-secrets`, by the owner. The chart needs nothing else for them |
 | Restart from Argo CD | A Role `argo-rollouts-restart` with `create` on `pods/eviction` for the controller of the gateway, in its namespace. Without it a restart never starts and the Rollout stays in `Progressing` |
 | Release origin | An entry for `api-gateway-service` in `BASELINES` and `MERGERS`, or no release pull request opens |
-| Routes | The Job `route-register` (S7.7), which applies the routes of a service. It is in no pull request. Until then the gateway serves no service, or an administrator creates the routes by hand. With the Job, `serviceAccounts` of the chart has to be switched on |
+| Routes | The client is there: `service route-register` ([how it works](operations.md#register-the-routes-of-a-service)). In the admission list of the Job `route-register` (S7.7), `images.routes`, the platform still has to set the digest of the released image and the command `[/app/service, route-register]`. Its policy admits only an address with port 8081, but the Service `iam-control` of this chart has port 80, so one side has to change. The Job has to be switched on for each service, and `serviceAccounts` of the chart as well. An administrator creates the upstream of a service and its anonymous routes first. Until then the gateway serves no service, or an administrator creates all routes by hand |
 
 ## Still missing, later
 
