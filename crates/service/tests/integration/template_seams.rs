@@ -354,8 +354,7 @@ fn the_mutation_job_check_rejects_another_target_a_missing_step_another_base_and
     let job = |changed: &str, timeout: &str| {
         format!(
             "\
-jobs:
-  mutation-shard:
+jobs:\n  mutation-shard:
     runs-on: ubuntu-24.04
     timeout-minutes: {timeout}
     steps:

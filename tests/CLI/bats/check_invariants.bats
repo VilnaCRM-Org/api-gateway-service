@@ -1401,6 +1401,96 @@ EOF
   assert_violation d 'gate target fmt of make ci-list is run by no pull-request workflow'
 }
 
+# Moves the Bats gate out of the pull-request workflows, adds the gate mutation-tests-diff and runs both every night.
+nightly_gates() {
+  rm "${tree}/.github/workflows/tests.yml"
+  replace Makefile "'%s\n' fmt lint bats" "'%s\n' fmt lint mutation-tests-diff bats"
+  put .github/workflows/scheduled.yml <<'EOF'
+name: Scheduled
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+    - cron: '30 20 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: scheduled
+  cancel-in-progress: false
+jobs:
+  mutation-shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: make mutation-tests-diff base_ref="$BASE_SHA"
+      - run: make mutation-tests
+  bats-group:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - { group: surface, image: dev }
+          - { image: none, group: nightly }
+    steps:
+      - run: make bats
+EOF
+}
+
+@test "(d) the mutation and Bats gates may run in a daily scheduled.yml, whose matrix then lists the groups" {
+  nightly_gates
+  put_bats listed.bats nightly
+  check
+  assert_success
+  assert_output ''
+}
+
+@test "(d) a Bats file whose tag is no group of the matrix in scheduled.yml is refused" {
+  nightly_gates
+  # A group of the architecture that this matrix does not run.
+  put_bats unlisted.bats load
+  check
+  assert_violation d "unlisted.bats: file tag 'load' is not a group"
+}
+
+@test "(d) a Bats matrix whose groups cannot be read is refused" {
+  nightly_gates
+  replace .github/workflows/scheduled.yml '{ group: surface, image: dev }' '{ image: dev }'
+  replace .github/workflows/scheduled.yml '{ image: none, group: nightly }' '{ image: none }'
+  put_bats unlisted.bats surface
+  check
+  assert_violation d "unlisted.bats: file tag 'surface' is not a group"
+}
+
+@test "(d) the nightly gates are refused without a daily schedule" {
+  nightly_gates
+  replace .github/workflows/scheduled.yml "    - cron: '30 20 * * *'" "    # - cron: '30 20 * * *'"
+  check
+  assert_violation d 'gate target mutation-tests-diff of make ci-list is run by no pull-request workflow'
+  assert_violation d 'gate target bats of make ci-list is run by no pull-request workflow'
+}
+
+@test "(d) a nightly gate that scheduled.yml does not run is refused" {
+  nightly_gates
+  replace .github/workflows/scheduled.yml 'make bats' 'echo bats'
+  check
+  assert_violation d 'gate target bats of make ci-list is run by no pull-request workflow'
+  refute_output --partial 'mutation-tests-diff'
+  # The full run, which is weekly, does not stand for the nightly one.
+  replace .github/workflows/scheduled.yml 'make mutation-tests-diff' 'echo mutation'
+  check
+  assert_violation d 'gate target mutation-tests-diff of make ci-list is run by no pull-request workflow'
+}
+
+@test "(d) no other gate may move to the daily scheduled.yml" {
+  nightly_gates
+  replace .github/workflows/quality.yml '      - run: make fmt' '      - run: echo skipped'
+  replace .github/workflows/scheduled.yml 'make bats' 'make bats fmt'
+  check
+  assert_violation d 'gate target fmt of make ci-list is run by no pull-request workflow'
+  refute_output --partial 'gate target bats'
+}
+
 @test "(d) a scheduled workflow that repeats a gate of a pull-request workflow or runs a CI-only target is accepted" {
   put .github/workflows/scheduled.yml <<'EOF'
 name: Scheduled

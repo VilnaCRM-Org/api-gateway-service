@@ -10,6 +10,7 @@ load test_helper
 
 setup() {
   _common_setup
+  require_command jq
   bin="${BATS_TEST_TMPDIR}/bin"
   calls="${BATS_TEST_TMPDIR}/calls"
   answers="${BATS_TEST_TMPDIR}/answers"
@@ -63,11 +64,13 @@ make_repo() {
 
 # Records the earlier runs, newest first, as <id>:<sha>.
 runs() {
+  require_command jq
   printf '%s\n' "$@" | jq -Rn '{workflow_runs: [inputs | split(":") | {id: (.[0] | tonumber), head_sha: .[1]}]}' >"${answers}/runs"
 }
 
 # Records the jobs of a run: the conclusions of the mutation and the Bats job, under the names of scheduled.yml.
 run_jobs() {
+  require_command jq
   sed -nE '/^  (mutation-tests|bats):$/,/^    name: /s/^    name: (.*)$/\1/p' "${REPO_ROOT}/.github/workflows/scheduled.yml" |
     jq -Rn --arg mutation "$2" --arg bats "$3" '[inputs] | {jobs: [{name: .[0], conclusion: $mutation}, {name: .[1], conclusion: $bats}]}' >"${answers}/jobs-$1"
 }
