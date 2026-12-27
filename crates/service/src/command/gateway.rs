@@ -219,9 +219,7 @@ fn public_router(
         Arc::clone(&policy.versions),
     );
     let test_traffic = TestTraffic::from_file(config.test_traffic_file.as_deref());
-    if config.test_traffic_file.is_some() {
-        drop(test_traffic.watch(KEY_FILE_POLL_INTERVAL));
-    }
+    drop(test_traffic.watch(KEY_FILE_POLL_INTERVAL));
     let pipeline = pipeline
         .with_test_traffic(test_traffic)
         .with_read_your_writes(read_your_writes_barrier(config, policy))

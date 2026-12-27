@@ -38,8 +38,8 @@ use service::bootstrap::gateway::federated_plan_cache::precompute::{
     PlanPrecompute, Refresh, Summary,
 };
 use service::bootstrap::gateway::pipeline::{
-    Forwarder, Pipeline, TYPE_PERMISSION_MISSING, TYPE_SYNTHETIC_TENANT_REQUIRED,
-    TYPE_UNKNOWN_OPERATION, TYPE_UNKNOWN_SERVICE, UnauditedCommands, router,
+    Forwarder, Pipeline, TYPE_PERMISSION_MISSING, TYPE_UNKNOWN_OPERATION, TYPE_UNKNOWN_SERVICE,
+    UnauditedCommands, router,
 };
 use service::bootstrap::gateway::streams::{StreamSettings, Streams};
 use service::bootstrap::gateway::upstream::{HyperUpstreamForwarder, RouterTransport};
@@ -370,8 +370,7 @@ fn gateway_with(
     );
     let pipeline = configure(
         Pipeline::new(policy, freshness, tokens, Arc::new(authorizer), forwarder)
-            .with_streams(streams)
-            .with_test_traffic(super::test_traffic::accepted()),
+            .with_streams(streams),
     );
     Gateway {
         federated: pipeline.federated_authorizer(),
@@ -505,22 +504,6 @@ async fn allowed_requests_reach_the_router_with_their_body_and_identity_over_one
 }
 
 // AC4
-
-/// ADR 0042: an operation here can change data of every service, so no account is synthetic, even one
-/// that the file lists for `federation`.
-#[tokio::test]
-async fn an_allowed_operation_with_a_token_of_the_qa_agents_never_reaches_the_router() {
-    let (gateway, calls) = routed().await;
-    let mut request = graphql("/graphql", Some(GOOD), QUERY);
-    let token = super::test_traffic::QA.parse().unwrap();
-    request.headers_mut().insert("x-vilna-synthetic", token);
-
-    let (status, _content_type, kind) = refusal(send(&gateway, request).await).await;
-
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(kind, TYPE_SYNTHETIC_TENANT_REQUIRED);
-    assert!(calls.all().is_empty());
-}
 
 #[tokio::test]
 async fn a_snapshot_without_a_supergraph_is_403_unknown_service() {
@@ -1093,4 +1076,31 @@ async fn the_first_hash_request_after_a_new_supergraph_reads_the_precomputed_pla
     );
     assert_eq!(plans.entry_count(), 2);
     assert_eq!(calls.all().len(), 1);
+}
+
+/// ADR 0042: an operation here can change data of every service, so no account is synthetic, even one
+/// that the file lists for `federation`.
+#[tokio::test]
+async fn an_allowed_operation_with_a_token_of_the_qa_agents_never_reaches_the_router() {
+    use super::test_traffic::{QA, accepted};
+    let (address, calls) = fake_router().await;
+    let gateway = gateway_with(
+        snapshot(Some(("a1", STUB_AND_IAM))),
+        forwarder(Some(address)),
+        ParseBudgetSettings::default(),
+        Arc::new(MokaDocumentCache::new(DocumentCacheSettings {
+            capacity_bytes: 1 << 20,
+            time_to_idle: Duration::from_mins(1),
+        })),
+        |pipeline| pipeline.with_test_traffic(accepted()),
+    );
+    let mut request = graphql("/graphql", Some(GOOD), QUERY);
+    let headers = request.headers_mut();
+    headers.insert("x-vilna-synthetic", QA.parse().unwrap());
+
+    let (status, _content_type, kind) = refusal(send(&gateway, request).await).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(kind, "/problems/synthetic_tenant_required");
+    assert!(calls.all().is_empty());
 }

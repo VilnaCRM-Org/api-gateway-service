@@ -141,10 +141,12 @@ impl TestTraffic {
     }
 
     /// Reads the file again every `interval` on a thread of its own, which ends with this value.
+    /// Without a file there is nothing to read and no thread.
     #[must_use]
-    pub fn watch(self: &Arc<Self>, interval: Duration) -> JoinHandle<()> {
+    pub fn watch(self: &Arc<Self>, interval: Duration) -> Option<JoinHandle<()>> {
+        self.file.as_ref()?;
         let traffic = Arc::downgrade(self);
-        std::thread::spawn(move || watch_loop(&traffic, interval))
+        Some(std::thread::spawn(move || watch_loop(&traffic, interval)))
     }
 
     /// Takes over what the file says now.

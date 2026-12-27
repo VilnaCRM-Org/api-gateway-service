@@ -195,7 +195,7 @@ fn a_file_that_breaks_or_goes_away_ends_every_token() {
 fn a_rotation_needs_no_restart_and_the_watcher_ends_with_the_value() {
     let file = written(r#"{"tokens":{}}"#);
     let traffic = TestTraffic::from_file(Some(file.path()));
-    let watcher = traffic.watch(Duration::from_millis(5));
+    let watcher = traffic.watch(Duration::from_millis(5)).unwrap();
     let presented = headers(&[(&SHADOW_HEADER, VERIFY)]);
     assert_eq!(traffic.mark(&presented), Mark::Refused);
 
@@ -208,6 +208,13 @@ fn a_rotation_needs_no_restart_and_the_watcher_ends_with_the_value() {
 
     drop(traffic);
     watcher.join().unwrap();
+}
+
+#[test]
+fn without_a_file_nothing_is_watched() {
+    let traffic = TestTraffic::from_file(None);
+
+    assert!(traffic.watch(Duration::from_millis(5)).is_none());
 }
 
 #[test]
