@@ -11,9 +11,12 @@ use iam_domain::{
 use shared_domain::{Clock, UuidGenerator};
 use tokio::sync::watch;
 
-/// How often the writer appends what the buffer holds: at most once a second, so the chain-head
-/// lock is taken at most once a second per replica however many requests were refused.
-pub const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/// The pause of the writer after each append.
+///
+/// The chain-head lock is taken at most twice a second per replica however many requests were
+/// refused, and a refusal is in the audit log within a second although the append itself takes time
+/// (FR-49).
+pub const FLUSH_INTERVAL: Duration = Duration::from_millis(500);
 
 /// How a flush ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +90,7 @@ impl RejectedAttemptWriter {
         }
     }
 
-    /// Flushes every second until the stop flag is set or its sender is gone, then once more.
+    /// Flushes every [`FLUSH_INTERVAL`] until the stop flag is set or its sender is gone, then once more.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
         while !*shutdown.borrow() {
             self.flush().await;

@@ -39,7 +39,7 @@ async fn forbidden_records(world: &mut AppWorld, count: i64, action: String) {
 
 #[then("the audit log should hold no rejected record after the writer ran")]
 async fn no_rejected_record(world: &mut AppWorld) {
-    // The writer flushes every second; two flushes later a record of the refused request would be
+    // The writer flushes twice a second; four flushes later a record of the refused request would be
     // there.
     tokio::time::sleep(Duration::from_millis(2200)).await;
     assert_eq!(world.count(ANY_REJECTED_RECORDS, "").await, 0);

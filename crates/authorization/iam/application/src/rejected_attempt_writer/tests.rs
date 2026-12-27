@@ -11,7 +11,7 @@ use test_support::id::SequenceUuidGenerator;
 use test_support::security_audit::FakeSecurityAuditLog;
 use tokio::sync::watch;
 
-use super::{FLUSH_INTERVAL, FlushOutcome, RejectedAttemptWriter};
+use super::{FlushOutcome, RejectedAttemptWriter};
 use crate::rejected_attempt_fixtures::FakeRejectedAttemptLog;
 
 const NOW: u64 = 1_800_000_000;
@@ -131,7 +131,7 @@ async fn a_summary_that_cannot_become_a_record_is_dropped_with_a_failed_flush() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_loop_flushes_every_interval_and_once_more_when_it_stops() {
+async fn the_loop_flushes_twice_a_second_and_once_more_when_it_stops() {
     let log = Arc::new(FakeRejectedAttemptLog::new());
     let audit = Arc::new(FakeSecurityAuditLog::new());
     let (stop, stopping) = watch::channel(false);
@@ -139,7 +139,7 @@ async fn the_loop_flushes_every_interval_and_once_more_when_it_stops() {
     tokio::task::yield_now().await;
 
     log.offer(attempt("role.create"));
-    tokio::time::sleep(FLUSH_INTERVAL + Duration::from_millis(1)).await;
+    tokio::time::sleep(Duration::from_millis(501)).await;
     assert_eq!(audit.recorded().len(), 1);
 
     log.offer(attempt("role.delete"));
