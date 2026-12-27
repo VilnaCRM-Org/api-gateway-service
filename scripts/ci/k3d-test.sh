@@ -9,7 +9,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
-[ $# -gt 0 ] || set -- install security verify tls restart
+[ $# -gt 0 ] || set -- install security routes verify tls restart
 files=()
 for suite in "$@"; do
   [ -f "tests/k3d/${suite}.bats" ] || { echo "k3d-test.sh: no suite ${suite}" >&2; exit 2; }
