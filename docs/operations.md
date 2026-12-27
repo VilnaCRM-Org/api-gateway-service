@@ -1627,7 +1627,10 @@ On a rerun of an unchanged pull-request commit, started after that run:
 
 - `Crate isolation`: `Restored from cache key "v0-rust-crate-isolation-Linux-x64-<hash>" full match: true.` and `Third-party crates compiled: 0`.
 - `Persistence query metadata`: `Restored from cache key "v0-rust-query-metadata-Linux-x64-<hash>" full match: true.` and `Third-party crates compiled: 0`.
-- `Mutation plan` and every `Mutation shard k/n`: `Restored from cache key "v0-rust-mutation-in-place-Linux-x64-<hash>" full match: true.`. Each shard prints `Third-party crates compiled by cargo-mutants in this shard: 0` when its packages are among the saver's selections. Otherwise it prints the count of the table above for its selection, the same on the first attempt and on the rerun, because pull-request runs save nothing.
+
+On a second run of `scheduled.yml` on `main`, started by hand with the same inputs after that run (`gh workflow run scheduled.yml --ref main`; a manual run always runs both suites):
+
+- `Mutation plan` and every `Mutation shard k/n`: `Restored from cache key "v0-rust-mutation-in-place-Linux-x64-<hash>" full match: true.`. Each shard prints `Third-party crates compiled by cargo-mutants in this shard: 0` when its packages are among the saver's selections. Otherwise it prints the count of the table above for its selection, the same in every run with that selection, because only the shard with index 1 saves an entry. When the first run was green, the second one has no changed code to judge and starts no shard; the next night after a code change shows it then. Do not start the full run for this: it takes days.
 - `Bats: tests`: `Restored from cache key "v0-rust-bats-tests-in-place-Linux-x64-<hash>" full match: true.` and `# G15: 0 third-party crates compiled by cargo-mutants (MUTANTS_IN_PLACE=1)`. The G15 selection is the same on every run.
 
 Some of this can be proven on the pull request that introduces the switch, before it is merged:
