@@ -24,6 +24,9 @@ use shared_domain::BoxError;
 use super::{Patience, RegisterError};
 use crate::config::RouteRegisterSettings;
 
+/// The characters of a refusal that the log of the Job gets.
+const MAX_REASON: usize = 1_000;
+
 /// The largest answer that is read; a request with a route set holds at most 6 MiB.
 const MAX_ANSWER: usize = 8 * 1024 * 1024;
 
@@ -109,7 +112,8 @@ impl Answer {
     }
 }
 
-/// The text of a problem document on one line.
+/// The text of a problem document on one line of at most [`MAX_REASON`] characters. The answer may
+/// come from anything behind the address, so only printable ASCII reaches the log.
 fn reason(body: &[u8]) -> String {
     let refusal: Refusal = serde_json::from_slice(body).unwrap_or_default();
     let violations = refusal
@@ -120,7 +124,18 @@ fn reason(body: &[u8]) -> String {
     if lines.is_empty() {
         return "no reason given".to_owned();
     }
-    lines.join("; ").replace(char::is_control, " ")
+    lines
+        .join("; ")
+        .chars()
+        .take(MAX_REASON)
+        .map(|letter| {
+            if letter.is_ascii_graphic() {
+                letter
+            } else {
+                ' '
+            }
+        })
+        .collect()
 }
 
 /// The management API as the service of the token sees it.

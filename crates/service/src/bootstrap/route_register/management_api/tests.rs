@@ -5,7 +5,7 @@ use axum::http::HeaderValue;
 use iam_domain::ServiceName;
 use rstest::rstest;
 
-use super::{MAX_ANSWER, ManagementApi, Stop, reason};
+use super::{MAX_ANSWER, MAX_REASON, ManagementApi, Stop, reason};
 use crate::bootstrap::route_register::Patience;
 use crate::bootstrap::route_register::stub::{answer, serving};
 use crate::config::RouteRegisterSettings;
@@ -91,4 +91,15 @@ async fn an_answer_is_read_up_to_its_limit() {
 )]
 fn the_reason_of_a_refusal_is_one_line(#[case] body: &str, #[case] expected: &str) {
     assert_eq!(reason(body.as_bytes()), expected);
+}
+
+#[test]
+fn a_long_or_strange_reason_is_cut_and_printed_in_ascii() {
+    let detail = format!("a\u{202e}b{}", "c".repeat(2_000));
+    let body = serde_json::json!({ "detail": detail }).to_string();
+
+    let printed = reason(body.as_bytes());
+
+    assert!(printed.starts_with("a bccc"));
+    assert_eq!(printed.len(), MAX_REASON);
 }
