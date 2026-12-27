@@ -66,7 +66,7 @@ async fn create_topic(topic: &str, partitions: i32) {
         .await
         .unwrap();
     drop(kafka);
-    assert!(matches!(results.get(topic), Some(Ok(()))), "{results:?}");
+    assert!(matches!(results.get(topic), Some(Ok(_))), "{results:?}");
 }
 
 fn state_row(topic: &str, key: &str, payload: Option<&str>, seq: u32) -> OutboxRow {

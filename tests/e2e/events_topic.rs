@@ -75,7 +75,7 @@ pub(crate) async fn create(bootstrap_servers: &str, name: &str) {
         .await
         .expect("create the scenario topic");
     drop(kafka);
-    assert!(matches!(created.get(name), Some(Ok(()))), "{created:?}");
+    assert!(matches!(created.get(name), Some(Ok(_))), "{created:?}");
 }
 
 /// Deletes the topic `name`; a topic that stays only costs the broker some disk.
