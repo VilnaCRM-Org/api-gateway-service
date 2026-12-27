@@ -194,15 +194,17 @@ impl ApplyThread {
             versions,
             reevaluation,
         };
-        let handle = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("policy-apply".to_owned())
-            .spawn(move || run(builder, &cell, &received, (guard, dead)))?;
-        let thread = Self {
-            commands,
-            handle: Some(handle),
-            fault,
-        };
-        Ok((thread, death))
+            .spawn(move || run(builder, &cell, &received, (guard, dead)))
+            .map(|handle| {
+                let thread = Self {
+                    commands,
+                    handle: Some(handle),
+                    fault,
+                };
+                (thread, death)
+            })
     }
 
     /// Replaces the state with the one the bootstrap read and publishes it; the version applied.
@@ -397,13 +399,11 @@ fn log_checked(group: usize, shards: usize) {
 
 fn log_mismatch(mismatch: &DerivedMismatch) {
     let (rebuilt, held) = (mismatch.rebuilt.to_hex(), mismatch.held.to_hex());
-    tracing::error!(
-        metric = "policy_derived_mismatch",
-        shard = mismatch.shard,
-        rebuilt = %rebuilt,
-        held = %held,
-        "a derived structure differs from the raw records; the pod stops allowing and rebootstraps"
-    );
+    let shard = mismatch.shard;
+    let metric = "policy_derived_mismatch";
+    let message =
+        "a derived structure differs from the raw records; the pod stops allowing and rebootstraps";
+    tracing::error!(metric, shard, %rebuilt, %held, "{message}");
 }
 
 /// Frees the retired snapshots that no request holds, on this thread.

@@ -1,3 +1,4 @@
+use crate::log_fixtures::entries;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -229,4 +230,16 @@ async fn a_policy_that_changed_during_the_run_defers_the_tombstones_to_the_next_
     let lines = recorder.lines();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].field("count"), Some("1"));
+}
+
+#[test]
+fn a_deferred_run_says_how_many_tombstones_wait() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::log_deferred(2);
+
+    assert_eq!(
+        entries(&log),
+        ["DEBUG the policy changed during the run; the tombstones wait for the next run count=2",]
+    );
 }

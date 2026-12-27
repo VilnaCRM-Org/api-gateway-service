@@ -430,3 +430,26 @@ async fn an_outbox_without_unpublished_rows_has_no_oldest_row(pool: PgPool) {
 
     assert_eq!(store.oldest_unpublished_at().await.unwrap(), None);
 }
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_takeover_that_cannot_read_a_published_state_row_leaves_the_relay_epoch(pool: PgPool) {
+    sqlx::query("ALTER TABLE iam_outbox DROP CONSTRAINT iam_outbox_log_epoch_check")
+        .execute(&pool)
+        .await
+        .unwrap();
+    state_row(&pool, 1, "role/kept", 1, 1).await;
+    sqlx::query(
+        "UPDATE iam_outbox SET log_epoch = -1, published_at = now(), published_offset = 0,
+            relay_epoch = 0",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = PgOutboxStore::new(pool);
+    let before = store.current_relay_epoch().await.unwrap();
+
+    let takeover = store.take_over_relay().await;
+
+    assert!(matches!(takeover, Err(RepositoryError::Unavailable(_))));
+    assert_eq!(store.current_relay_epoch().await.unwrap(), before);
+}

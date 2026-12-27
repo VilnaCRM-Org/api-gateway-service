@@ -133,3 +133,13 @@ async fn a_client_is_built_only_when_accounts_are_trusted_and_must_then_be_usabl
         BootstrapError::ServiceAccounts(_)
     ));
 }
+
+#[tokio::test]
+async fn a_review_is_unavailable_once_no_permit_can_be_taken() {
+    let review = LimitedReview::new(slow(Duration::ZERO), REVIEW_TIMEOUT);
+    review.permits.close();
+
+    let outcome = review.review(&credential(), "iam-control").await;
+
+    assert_eq!(outcome.unwrap_err(), TokenRejection::Unavailable);
+}

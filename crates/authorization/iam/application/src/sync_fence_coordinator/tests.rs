@@ -1,5 +1,7 @@
+use crate::log_fixtures::entries;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use test_support::log::LogRecorder;
 
 use iam_domain::{BootInstant, ContainerState, GatewayPod, PolicyVersion};
 use test_support::boot_clock::FakeBootClock;
@@ -235,4 +237,18 @@ async fn the_coordinator_hands_out_the_pod_list_it_counts_with() {
     let listed = rig.coordinator.pods().list().await.unwrap();
 
     assert_eq!(listed.len(), 2);
+}
+
+#[test]
+fn the_outcome_of_a_fence_is_a_metric() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::record(iam_domain::FenceOutcome::new(2, 1));
+
+    assert_eq!(
+        entries(&log),
+        [
+            "INFO sync-fence outcome metric=sync_fence_outcomes_total status=bounded pods_acknowledged=2 pods_timed_out=1",
+        ]
+    );
 }

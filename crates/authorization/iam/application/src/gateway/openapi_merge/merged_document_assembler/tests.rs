@@ -5,7 +5,7 @@ use iam_domain::{HttpMethod, RouteHost, ServiceName};
 use rstest::rstest;
 use serde_json::{Value as Json, json};
 
-use super::{MergedDocument, MergedDocumentAssembler, OperationAccess, ServiceDocument};
+use super::{MergedDocument, MergedDocumentAssembler, OperationAccess, Parts, ServiceDocument};
 
 fn service(name: &str) -> ServiceName {
     ServiceName::new(name).unwrap()
@@ -1126,4 +1126,23 @@ fn a_path_item_that_is_no_object_contributes_nothing_and_is_not_reported() {
 
     assert_eq!(merged.unresolved_references, BTreeMap::new());
     assert_eq!(merged.document.into_json().unwrap()["paths"], json!({}));
+}
+
+#[test]
+fn a_component_kind_that_is_not_a_map_is_dropped() {
+    let mut parts = Parts::default();
+    let components =
+        Value::from_json(json!({"schemas": {"S": {}}, "responses": "not a map"})).unwrap();
+    let Value::Object(components) = components else {
+        panic!("the fixture is a map");
+    };
+
+    parts.add_components(components);
+
+    let kinds: Vec<&str> = parts
+        .components
+        .keys()
+        .map(async_graphql::Name::as_str)
+        .collect();
+    assert_eq!(kinds, ["schemas"]);
 }

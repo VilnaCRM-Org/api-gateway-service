@@ -204,3 +204,30 @@ async fn a_topic_without_the_state_partition_is_unavailable() {
 
     assert!(matches!(layout, Err(ProbeError::Unavailable(_))));
 }
+
+/// The settings of a client that is seeded with `broker` and reads `topic`.
+fn settings_of(broker: &FakeBroker, topic: &str) -> KafkaSettings {
+    KafkaSettings {
+        bootstrap_servers: broker.bootstrap_servers(),
+        security: KafkaSecurity::Plaintext,
+        client_id: "iam-probe-unit".to_owned(),
+        connect_timeout: Duration::from_secs(5),
+        request_timeout: Duration::from_secs(5),
+        retry_delay: Duration::from_millis(10),
+        gates: ConfigGates::Relaxed,
+        policy_topic: topic.to_owned(),
+        events_topic: "iam-events-unit".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_broker_is_asked_for_the_state_partition_of_the_state_topic_only() {
+    let broker = FakeBroker::start().await.unwrap();
+    broker.with_state(|state| assert!(state.create_topic(TOPIC, 1)));
+
+    let listed = ask_broker(settings_of(&broker, TOPIC)).await;
+    let unlisted = ask_broker(settings_of(&broker, "another-topic")).await;
+
+    assert!(listed.is_some(), "{listed:?}");
+    assert_eq!(unlisted, None);
+}

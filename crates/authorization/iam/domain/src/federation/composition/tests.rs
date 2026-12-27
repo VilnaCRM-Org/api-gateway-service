@@ -782,8 +782,7 @@ fn entity(keys: Vec<EntityKey>, fields: Vec<SubgraphField>) -> SubgraphType {
 fn owners_of(composed: &super::ComposedSupergraph, coordinate: &str) -> Vec<SubgraphName> {
     composed
         .owners(coordinate)
-        .map(|owners| owners.iter().cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|owners| owners.iter().cloned().collect())
 }
 
 #[rstest]

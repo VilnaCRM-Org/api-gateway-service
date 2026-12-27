@@ -4,6 +4,7 @@ use iam_domain::{
     FenceVerdict, HttpMethod, LogEpoch, PolicyDigestValue, RecordVerdict, RelayEpoch, RouteHost,
 };
 use rand::RngExt as _;
+use test_support::log::LogRecorder;
 use test_support::seed::TestRng;
 
 use super::*;
@@ -729,4 +730,28 @@ fn every_upstream_of_the_snapshot_is_listed() {
         .map(|upstream| upstream.id)
         .collect();
     assert_eq!(remaining, [upstream_id(2)]);
+}
+
+#[test]
+fn a_host_that_is_isolated_is_an_error_that_names_the_host_and_the_conflict() {
+    let mut rig = Rig::new();
+    let (recorder, _guard) = LogRecorder::install();
+
+    rig.apply(vec![
+        route_with_pattern(1, "api.example.com", "/same/{id}"),
+        route_with_pattern(2, "api.example.com", "/same/{id}"),
+    ]);
+
+    let lines = recorder.lines();
+    let isolated: Vec<_> = lines
+        .iter()
+        .filter(|line| line.level == tracing::Level::ERROR)
+        .collect();
+    assert_eq!(isolated.len(), 1);
+    assert_eq!(
+        isolated[0].message,
+        "the routes of a host do not compile; the host is isolated and denies"
+    );
+    assert_eq!(isolated[0].field("host"), Some("api.example.com"));
+    assert!(isolated[0].field("conflict").is_some());
 }

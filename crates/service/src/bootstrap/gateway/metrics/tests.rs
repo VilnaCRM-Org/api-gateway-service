@@ -447,3 +447,17 @@ fn every_metric_of_the_catalogue_is_found_by_its_name() {
     }
     assert_eq!(metrics.by_name.len(), CATALOGUE.len());
 }
+
+#[test]
+fn the_same_work_runs_on_the_buffers_of_its_thread_or_on_fresh_ones() {
+    fn note(scratch: &mut super::Scratch) {
+        scratch.key.push('x');
+    }
+
+    super::with_scratch(note);
+    super::with_scratch(note);
+    super::with_scratch(|outer| {
+        super::with_scratch(note);
+        assert_eq!(outer.key, "xx");
+    });
+}

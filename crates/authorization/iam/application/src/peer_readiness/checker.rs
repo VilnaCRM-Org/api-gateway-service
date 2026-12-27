@@ -144,13 +144,9 @@ const fn reason(verdict: ReadinessVerdict) -> &'static str {
 
 fn log_verdict(verdict: ReadinessVerdict, protected: bool, peers: usize) {
     let reason = reason(verdict);
-    tracing::debug!(
-        metric = "policy_readiness_verdict",
-        reason,
-        protected,
-        peers,
-        "peer-relative readiness verdict"
-    );
+    let metric = "policy_readiness_verdict";
+    let message = "peer-relative readiness verdict";
+    tracing::debug!(metric, reason, protected, peers, "{message}");
 }
 
 fn log_transition(transition: ReadinessTransition) {
@@ -162,19 +158,18 @@ fn log_transition(transition: ReadinessTransition) {
 }
 
 fn log_unready() {
-    tracing::warn!(
-        metric = "policy_ready",
-        value = 0_u8,
-        "the pod is stale while its peers are fresh; it fails readiness and sheds its connections"
-    );
+    let metric = "policy_ready";
+    let value = 0_u8;
+    let message =
+        "the pod is stale while its peers are fresh; it fails readiness and sheds its connections";
+    tracing::warn!(metric, value, "{message}");
 }
 
 fn log_ready() {
-    tracing::info!(
-        metric = "policy_ready",
-        value = 1_u8,
-        "the pod is ready again"
-    );
+    let metric = "policy_ready";
+    let value = 1_u8;
+    let message = "the pod is ready again";
+    tracing::info!(metric, value, "{message}");
 }
 
 #[cfg(test)]

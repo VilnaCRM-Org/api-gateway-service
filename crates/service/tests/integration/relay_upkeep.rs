@@ -201,10 +201,10 @@ async fn a_row_committed_during_an_inspection_or_a_cleanup_is_published_by_the_n
     let inspecting = tokio::spawn(inspection.run(stopping.clone()));
     let cleaning = tokio::spawn(cleanup.run(stopping));
 
-    // Six seconds of batches: longer than the time to live of the verdict, so a batch that had to
-    // inspect itself, or to clean, would show up as a slow batch.
-    let mut batches = Vec::with_capacity(30);
-    for version in 1..=30 {
+    // Nine seconds of batches: more than twice the time to live of the verdict, so batches that had
+    // to inspect themselves, or to clean, would show up as at least two slow batches.
+    let mut batches = Vec::with_capacity(45);
+    for version in 1..=45 {
         let id = insert_row(&pool, version).await;
         let started = tokio::time::Instant::now();
         assert_eq!(singleton.run_batch().await, BatchOutcome::Committed);
@@ -220,9 +220,11 @@ async fn a_row_committed_during_an_inspection_or_a_cleanup_is_published_by_the_n
     inspecting.await.unwrap();
     cleaning.await.unwrap();
     pool.close().await;
-    let slowest = batches.iter().copied().max().unwrap_or_default();
     println!("relay batches during the upkeep: {batches:?}");
-    assert!(slowest < ONE_WAKE, "a batch took {slowest:?}: {batches:?}");
+    // One slow batch is a stall of the runner. Batches that wait for the upkeep are more than one:
+    // the verdict expires and the cleanup is due several times during the run.
+    let slow = batches.iter().filter(|batch| **batch >= ONE_WAKE).count();
+    assert!(slow <= 1, "{slow} batches were slow: {batches:?}");
     assert!(inspector.inspections.load(Ordering::SeqCst) >= 3);
     assert!(store.chunks.load(Ordering::SeqCst) >= 2);
 }

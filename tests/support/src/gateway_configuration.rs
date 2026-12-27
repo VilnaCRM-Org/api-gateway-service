@@ -13,10 +13,6 @@ use crate::unit_of_work::{iam_change, rebuilt};
 /// # Panics
 ///
 /// Never in practice: the generated time is representable.
-#[expect(
-    clippy::expect_used,
-    reason = "a time before the year 2100 is representable; a failure is a defect of the fixture"
-)]
 pub fn random_time(rng: &mut TestRng) -> SystemTime {
     let micros = rng
         .rng()

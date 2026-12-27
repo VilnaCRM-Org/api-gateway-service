@@ -288,8 +288,8 @@ async fn ask_broker(settings: KafkaSettings) -> Option<Leadership> {
         .ok()?
         .topics
         .into_iter()
-        .find(|topic| topic.name == settings.policy_topic)?;
-    leadership_of(topic.partitions.get(&STATE_PARTITION)?).ok()
+        .find(|topic| topic.name == settings.policy_topic);
+    topic.and_then(|topic| leadership_of(topic.partitions.get(&STATE_PARTITION)?).ok())
 }
 
 fn report_close(closed: Result<(), KrafkaError>) {

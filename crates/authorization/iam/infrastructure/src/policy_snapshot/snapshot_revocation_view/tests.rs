@@ -130,3 +130,16 @@ async fn a_view_over_a_snapshot_reads_that_snapshot_and_asks_nothing_else() {
 
     assert!(status.session_revoked);
 }
+
+#[tokio::test]
+async fn a_user_cutoff_before_1970_is_unusable() {
+    let snapshot = RevocationSnapshot::new().with_user_cutoff(UserRevocationState {
+        user: Uuid::parse(USER).unwrap(),
+        tokens_valid_after_micros: -1,
+        prune_after_micros: 9_000_000,
+    });
+
+    let status = view(snapshot).status(&identity(user(), None)).await;
+
+    assert!(matches!(status, Err(RepositoryError::Unavailable(_))));
+}

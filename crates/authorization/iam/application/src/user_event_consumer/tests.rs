@@ -1,3 +1,4 @@
+use crate::log_fixtures::entries;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1031,4 +1032,33 @@ async fn the_highest_committed_version_is_fenced_when_a_dead_letter_cannot_be_re
     assert_eq!(events.recorded().len(), 1);
     assert_eq!(source.commits(), 1);
     assert_eq!(poller.calls_of("gateway-a"), vec![2]);
+}
+
+#[test]
+fn the_entries_of_applied_and_skipped_events_name_the_record() {
+    let (log, _guard) = LogRecorder::install();
+    let position = UserEventPosition {
+        topic: "user.events".to_owned(),
+        partition: 2,
+        offset: 7,
+    };
+    let occurred_at = SystemTime::UNIX_EPOCH;
+    let now = occurred_at + Duration::from_secs(3);
+
+    super::log_lag(now, occurred_at);
+    super::log_dead_letter(&position, "not JSON");
+    super::log_refused(&position, "unknown user");
+
+    assert_eq!(
+        entries(&log),
+        [
+            "INFO user event applied metric=user_events_consumer_lag_seconds seconds=3.0",
+            "ERROR a user event could not be decoded and was skipped \
+             metric=user_events_dead_letters_total topic=user.events partition=2 offset=7 \
+             reason=not JSON",
+            "ERROR a user event was refused and was skipped \
+             metric=user_events_dead_letters_total topic=user.events partition=2 offset=7 \
+             reason=unknown user",
+        ]
+    );
 }

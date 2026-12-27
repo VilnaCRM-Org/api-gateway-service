@@ -183,12 +183,12 @@ async fn hand_over<G: Send + 'static>(
     sender: oneshot::Sender<Tunnel>,
     guards: G,
 ) {
-    if let Ok(upgraded) = upstream.await {
-        drop(sender.send(Tunnel {
+    drop(upstream.await.map(|upgraded| {
+        sender.send(Tunnel {
             io: TokioIo::new(upgraded),
             _guards: Box::new(guards),
-        }));
-    }
+        })
+    }));
 }
 
 /// The one attempt of an upgrade: the answer must arrive within the response timeout, over a

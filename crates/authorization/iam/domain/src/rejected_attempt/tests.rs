@@ -123,6 +123,21 @@ fn requeued_summaries_are_due_at_the_next_drain_and_keep_their_count() {
 }
 
 #[test]
+fn a_summary_requeued_onto_refusals_that_wait_adds_its_count_to_them() {
+    let mut buffer = RejectedAttemptBuffer::new();
+    buffer.offer(attempt_of(1, "role.create", 0));
+    let taken = buffer.drain(at(1));
+    buffer.offer(attempt_of(1, "role.create", 2));
+
+    buffer.requeue(taken);
+
+    let again = buffer.drain(at(3));
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].count(), 2);
+    assert_eq!(again[0].first().occurred_at, at(2));
+}
+
+#[test]
 fn a_requeued_summary_of_a_forgotten_key_is_restored() {
     let mut buffer = RejectedAttemptBuffer::new();
     let summary = AttemptSummary::new(attempt_of(7, "role.delete", 5), 4);

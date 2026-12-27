@@ -28,11 +28,8 @@ impl MemoTally {
         let lookups = self.lookups.load(Ordering::Relaxed);
         let misses = self.misses.load(Ordering::Relaxed);
         let value = ratio(lookups.saturating_sub(misses), lookups);
-        tracing::debug!(
-            target: "metrics",
-            metric = "token_memo_hit_ratio",
-            value,
-        );
+        let metric = "token_memo_hit_ratio";
+        tracing::debug!(target: "metrics", metric, value);
     }
 }
 

@@ -191,19 +191,14 @@ fn log_probe_failed(error: &ProbeError) {
 fn log_gap(gap: Duration, ready_bound: Duration) {
     let gap_ms = u64::try_from(gap.as_millis()).unwrap_or(u64::MAX);
     let ready_ms = u64::try_from(ready_bound.as_millis()).unwrap_or(u64::MAX);
-    tracing::warn!(
-        gap_ms,
-        ready_bound_ms = ready_ms,
-        "the watchdog saw a gap above the ready bound; the proof is invalid until a new one is attached"
-    );
+    let message = "the watchdog saw a gap above the ready bound; the proof is invalid until a new one is attached";
+    tracing::warn!(gap_ms, ready_bound_ms = ready_ms, "{message}");
 }
 
 fn log_proof_age(seconds: f64) {
-    tracing::info!(
-        metric = "policy_proof_age_seconds",
-        seconds,
-        "age of the freshness proof"
-    );
+    let metric = "policy_proof_age_seconds";
+    let message = "age of the freshness proof";
+    tracing::info!(metric, seconds, "{message}");
 }
 
 /// The word that names why a pod is stale, or `fresh`.
@@ -219,23 +214,16 @@ const fn reason(verdict: Freshness) -> &'static str {
 fn log_fresh(verdict: Freshness) {
     let value = u8::from(verdict.is_fresh());
     let reason = reason(verdict);
-    tracing::info!(
-        metric = "policy_fresh",
-        value,
-        reason,
-        "freshness of the pod"
-    );
+    let metric = "policy_fresh";
+    let message = "freshness of the pod";
+    tracing::info!(metric, value, reason, "{message}");
 }
 
 fn log_peer_ahead(own: i64, peer: i64, lag: Duration) {
     let lag_ms = u64::try_from(lag.as_millis()).unwrap_or(u64::MAX);
-    tracing::error!(
-        metric = "policy_peer_ahead",
-        own,
-        peer,
-        lag_ms,
-        "a peer applied a newer version for longer than the tolerance; the freshness proof is invalid"
-    );
+    let metric = "policy_peer_ahead";
+    let message = "a peer applied a newer version for longer than the tolerance; the freshness proof is invalid";
+    tracing::error!(metric, own, peer, lag_ms, "{message}");
 }
 
 #[cfg(test)]

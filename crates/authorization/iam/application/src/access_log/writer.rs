@@ -159,11 +159,8 @@ impl AuditTracking {
 
 /// The metric event `access_log_audit_pending`: the audit entries that wait for the log store.
 fn emit_pending(pending: u64) {
-    tracing::info!(
-        target: "metrics",
-        metric = "access_log_audit_pending",
-        value = pending,
-    );
+    let metric = "access_log_audit_pending";
+    tracing::info!(target: "metrics", metric, value = pending);
 }
 
 /// Writes the records of the channel to the sink, within the budget of their class.
@@ -306,9 +303,9 @@ impl AccessLogWriter {
 
     /// Tells the gate that the channel has room again, since the writer took a record from it.
     fn channel_has_room(&self) {
-        if let Some(audit) = self.audit.as_ref() {
-            audit.gate.clear_channel_full();
-        }
+        self.audit
+            .iter()
+            .for_each(|audit| audit.gate.clear_channel_full());
     }
 }
 

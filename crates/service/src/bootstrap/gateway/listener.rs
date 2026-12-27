@@ -464,19 +464,14 @@ fn log_reloaded() {
 }
 
 fn log_rejected(error: &CertificateError) {
-    tracing::error!(
-        metric = RELOAD_FAILURES_METRIC,
-        error = %error,
-        "gateway certificate reload failed, the last valid pair stays in force"
-    );
+    let metric = RELOAD_FAILURES_METRIC;
+    let message = "gateway certificate reload failed, the last valid pair stays in force";
+    tracing::error!(metric, %error, "{message}");
 }
 
 fn log_reload_failed(error: &tokio::task::JoinError) {
-    tracing::error!(
-        metric = RELOAD_FAILURES_METRIC,
-        error = %error,
-        "gateway certificate reload task failed"
-    );
+    let metric = RELOAD_FAILURES_METRIC;
+    tracing::error!(metric, %error, "gateway certificate reload task failed");
 }
 
 fn log_no_delay(result: io::Result<()>) {

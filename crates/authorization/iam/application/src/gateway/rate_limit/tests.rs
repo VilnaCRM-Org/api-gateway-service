@@ -1,3 +1,4 @@
+use crate::log_fixtures::entries;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -597,4 +598,22 @@ async fn a_stage_the_store_cannot_decide_is_decided_by_the_local_limiter_for_eac
         .map(|call| call.policy_id)
         .collect();
     assert_eq!(fallbacks, [id(1), id(3)]);
+}
+
+#[test]
+fn a_degraded_store_and_its_latency_are_logged() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::log_degraded(super::Degradation::TimedOut);
+    super::log_latency(Duration::from_millis(500), super::StoreOutcome::Answered);
+
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN the rate limit store is degraded; the local limiter decides \
+             metric=rate_limit_store_degraded reason=timed_out",
+            "INFO latency of a call of the rate limit store \
+             metric=rate_limit_store_latency_seconds seconds=0.5 outcome=answered",
+        ]
+    );
 }

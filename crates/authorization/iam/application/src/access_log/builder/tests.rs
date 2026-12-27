@@ -1,3 +1,4 @@
+use crate::log_fixtures::entries;
 use std::sync::Arc;
 
 use iam_domain::{
@@ -238,4 +239,16 @@ fn every_decision_is_counted_by_reason_even_when_the_sample_leaves_it_out() {
     assert_eq!(lines[0].field("metric"), Some("gateway_decisions_total"));
     assert_eq!(lines[0].field("reason"), Some("allowed"));
     assert_eq!(lines[1].field("reason"), Some("token_expired"));
+}
+
+#[test]
+fn a_counted_decision_names_its_reason() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::decision_counted("granted");
+
+    assert_eq!(
+        entries(&log),
+        ["INFO metrics metric=gateway_decisions_total reason=granted value=1",]
+    );
 }

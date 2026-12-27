@@ -43,10 +43,6 @@ pub fn route_draft(
 /// # Panics
 ///
 /// Panics when `draft` is not valid.
-#[expect(
-    clippy::expect_used,
-    reason = "a fixture with an invalid draft is a defect of the test"
-)]
 pub fn route(rng: &mut TestRng, draft: &RouteDraft) -> Route {
     let at = random_time(rng);
     Route::restore(RouteParts {

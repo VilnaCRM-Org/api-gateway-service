@@ -22,10 +22,6 @@ pub struct CertificateFiles {
 ///
 /// Panics when `openssl` is missing or fails: the test cannot run without a certificate.
 #[must_use]
-#[expect(
-    clippy::expect_used,
-    reason = "a test cannot run without a certificate; a missing openssl is a defect of the test image"
-)]
 pub fn self_signed(directory: &Path, name: &str, common_name: &str) -> CertificateFiles {
     let files = CertificateFiles {
         cert: directory.join(format!("{name}.crt.pem")),

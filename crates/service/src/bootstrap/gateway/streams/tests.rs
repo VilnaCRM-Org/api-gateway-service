@@ -458,3 +458,25 @@ async fn retiring_a_pod_without_streams_returns_at_once() {
     assert_eq!(Instant::now().duration_since(start), Duration::ZERO);
     assert!(streams.registry().is_empty());
 }
+
+#[test]
+fn the_open_subscriptions_are_logged_as_a_gauge() {
+    let (recorder, _guard) = test_support::log::LogRecorder::install();
+
+    log_subscriptions(3);
+
+    let lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .map(|line| (line.level, line.message, line.fields))
+        .collect();
+    let expected = [(
+        tracing::Level::INFO,
+        "open GraphQL subscription operations".to_owned(),
+        vec![
+            ("metric".to_owned(), "graphql_subscriptions_open".to_owned()),
+            ("operations".to_owned(), "3".to_owned()),
+        ],
+    )];
+    assert_eq!(lines, expected);
+}

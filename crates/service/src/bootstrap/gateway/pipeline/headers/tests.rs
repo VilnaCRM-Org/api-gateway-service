@@ -427,3 +427,15 @@ fn method_overrides_and_client_address_claims_never_reach_the_upstream(#[case] n
         assert_eq!(text(rewritten, "x-other"), Some("kept"));
     }
 }
+
+#[test]
+fn a_text_that_is_no_header_value_sets_nothing() {
+    let mut headers = axum::http::HeaderMap::new();
+    let name = axum::http::HeaderName::from_static("x-test");
+
+    super::set_text(&mut headers, name.clone(), "a\nb");
+    assert!(headers.is_empty());
+
+    super::set_text(&mut headers, name.clone(), "ab");
+    assert_eq!(headers.get(name).unwrap(), "ab");
+}

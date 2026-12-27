@@ -218,36 +218,26 @@ async fn refresh_published(file: &mut SupergraphFile, view: &dyn PolicyView) -> 
 fn log_written(path: &Path, hash: &ChunkId) {
     let file = path.display().to_string();
     let hash = hash.as_str();
-    tracing::info!(
-        metric = WRITES_METRIC,
-        outcome = "written",
-        hash,
-        file,
-        "the supergraph file of the router was written"
-    );
+    let (metric, outcome) = (WRITES_METRIC, "written");
+    let message = "the supergraph file of the router was written";
+    tracing::info!(metric, outcome, hash, file, "{message}");
     log_info(hash);
 }
 
 /// The hash of the supergraph the file holds, for [`INFO_METRIC`].
 fn log_info(hash: &str) {
-    tracing::info!(
-        metric = INFO_METRIC,
-        hash,
-        "the supergraph file of the router holds this supergraph"
-    );
+    let metric = INFO_METRIC;
+    let message = "the supergraph file of the router holds this supergraph";
+    tracing::info!(metric, hash, "{message}");
 }
 
 fn log_failed(path: &Path, hash: &ChunkId, error: &io::Error) {
     let file = path.display().to_string();
     let hash = hash.as_str();
-    tracing::error!(
-        metric = WRITES_METRIC,
-        outcome = "failed",
-        hash,
-        file,
-        %error,
-        "the supergraph file of the router could not be written; the pod is not ready until a write succeeds"
-    );
+    let (metric, outcome) = (WRITES_METRIC, "failed");
+    let message = "the supergraph file of the router could not be written; the pod is not ready \
+                   until a write succeeds";
+    tracing::error!(metric, outcome, hash, file, %error, "{message}");
 }
 
 #[cfg(test)]

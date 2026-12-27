@@ -1,5 +1,7 @@
+use crate::log_fixtures::entries;
 use std::sync::Arc;
 use std::time::Duration;
+use test_support::log::LogRecorder;
 
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{BootInstant, Freshness, FreshnessRule, PolicyVersion, StaleCause};
@@ -192,5 +194,22 @@ fn a_gap_within_the_ready_bound_after_the_proof_still_counts_for_the_verdict() {
     assert_eq!(
         state.stale_cause(),
         Some(StaleCause::Gap(READY + Duration::from_millis(1)))
+    );
+}
+
+#[test]
+fn a_refused_proof_says_when_it_was_taken() {
+    let (log, _guard) = LogRecorder::install();
+    let (_state, clock) = state();
+    let proof = proof_at(&clock);
+    super::log_refused(&proof);
+
+    assert_eq!(
+        entries(&log),
+        [format!(
+            "DEBUG a proof taken before the last invalidation or watchdog gap was not attached \
+             taken_at={:?}",
+            proof.taken_at
+        )]
     );
 }

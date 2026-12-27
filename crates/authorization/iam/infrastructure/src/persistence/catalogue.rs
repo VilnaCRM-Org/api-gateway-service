@@ -78,9 +78,11 @@ pub(crate) async fn select_created_keys(
     .await
     .map_err(translate)?;
     row.as_ref()
-        .map(|row| row.try_get::<String, _>("payload").map_err(translate))
-        .transpose()?
-        .map(|payload| created_keys(&payload))
+        .map(|row| {
+            row.try_get::<String, _>("payload")
+                .map_err(translate)
+                .and_then(|payload| created_keys(&payload))
+        })
         .transpose()
 }
 

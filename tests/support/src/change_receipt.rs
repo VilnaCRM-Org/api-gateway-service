@@ -15,10 +15,6 @@ use crate::unit_of_work::uuid_v7;
 /// # Panics
 ///
 /// Never in practice: the generated values satisfy the invariants.
-#[expect(
-    clippy::expect_used,
-    reason = "the generated values satisfy the invariants; a failure is a defect of the fixture"
-)]
 pub fn change_receipt(rng: &mut TestRng) -> ChangeReceipt {
     let target_id = uuid_v7(rng).to_string();
     ChangeReceipt::new(

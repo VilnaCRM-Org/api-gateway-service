@@ -139,8 +139,7 @@ async fn a_batch_acknowledged_in_part_marks_nothing_and_is_sent_again_whole() {
     let keys = |index: usize| -> Vec<String> {
         batches
             .get(index)
-            .map(|records| records.iter().map(|record| record.key.clone()).collect())
-            .unwrap_or_default()
+            .map_or_default(|records| records.iter().map(|record| record.key.clone()).collect())
     };
     assert_eq!(keys(0), keys(1), "the duplicates are the same records");
     assert_eq!(rig.store.unpublished(), 0);
