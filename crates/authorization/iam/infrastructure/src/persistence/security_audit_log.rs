@@ -257,11 +257,11 @@ impl PgSecurityAuditLog {
             .fetch_all(&self.pool)
             .await
             .map_err(unavailable)?;
-        let digests: Result<Vec<_>, _> = found
+        let digests = found
             .iter()
             .map(|row| row.try_get::<Vec<u8>, _>("digest").map_err(unavailable))
-            .collect();
-        aligned(digests?, rows.len())
+            .collect::<Result<Vec<_>, _>>()?;
+        aligned(digests, rows.len())
     }
 
     async fn select_search(
