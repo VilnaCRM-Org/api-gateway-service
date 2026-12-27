@@ -1729,6 +1729,7 @@ Changes that need a protected file, each with its decision. A request is applied
 | PC-7: let a job named `alert` hold `issues: write` in a workflow that no pull request starts | `scripts/check-invariants.sh`, `tests/CLI/bats/` | 2026-12-26 (Kubernetes story 16.18) | approved by the owner on 2026-12-26, applied by pull request 76 | issue #60 |
 | PC-9: let the gates `mutation-tests-diff` and `bats` run in `scheduled.yml` instead of on every pull request, and read the Bats groups from there | `scripts/check-invariants.sh` | 2026-12-26 (bootstrap-infrastructure issue 950) | approved by the owner on 2026-12-26; applied in pull request 77 with the label `approved-config-change` | [ADR 0010](adr/0010-workflow-layout.md) |
 | PC-8: accept the unfixed finding CVE-2026-146838 of the production image until 2027-01-22 | `.trivyignore` | 2026-12-26 | approved by the owner on 2026-12-26, applied by pull request 76 | [Accepted findings](#accepted-findings-trivyignore-and-gitleaksignore) |
+| PC-10: let `service-diff.yml` and `service-rules.yml` be called without a timeout, and let only the pinned call of `service-diff.yml` write its comment | `scripts/check-invariants.sh`, `tests/CLI/bats/called_workflows.bats` | 2026-12-27 (issue 29) | approved by the owner on 2026-12-27, applied by pull request 83 | [Repository settings of the service](repository-settings-service.md) |
 
 ## Accepted findings: `.trivyignore` and `.gitleaksignore`
 
