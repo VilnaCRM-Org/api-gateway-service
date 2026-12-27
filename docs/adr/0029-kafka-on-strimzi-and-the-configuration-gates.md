@@ -21,8 +21,8 @@ The gateway refuses to become ready unless the state topic has exactly the confi
 
 ## Consequences
 
-- Until 2026-12-27 a Bats suite failed on a change to a broker default, a topic setting, an ACL, a quota, a retention period or a label of the pipeline. The tests of the chart refuse a topic with one replica or with `min.insync.replicas` 1 in prod and rights that a user must not have; they do not compare the quota or the other topic settings. No test of this repository covers the broker defaults, the log retention and the labels of the collector: the platform owns them, and only the configuration gates find a drift of the gated Kafka settings.
-- Compose runs a single PLAINTEXT broker without ACLs, so only these checks and the EKS stories exercise the ACLs.
+- Until 2026-12-27 a Bats suite failed on a change to a broker default, a topic setting, an ACL, a quota, a retention period or a label of the pipeline. The tests of the chart refuse a topic with one replica or with `min.insync.replicas` 1 in prod, any right for `iam-control-probe` and a write right for `iam-state-drill`; they do not compare the quota or the other topic settings. That the login of the gateway cannot write the policy state is a cluster test (`tests/k3d/security.bats`). No test of this repository covers the broker defaults, the log retention and the labels of the collector: the platform owns them, and only the configuration gates find a drift of the gated Kafka settings.
+- Compose runs a single PLAINTEXT broker without ACLs, so only the cluster tests of `tests/k3d/` exercise the ACLs.
 - The quota figure and the storage sizes are estimates until Story 16.7 measures them.
 
 ## Alternatives considered

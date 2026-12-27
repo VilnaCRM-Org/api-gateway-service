@@ -24,9 +24,9 @@ The gateway is the ingress data plane of VilnaCRM, so its Deployment encodes dec
 
 ## Consequences
 
-- A change to a probe, a resource or the drain hook fails the tests of the chart until they are changed with it. No test of this repository covers a network rule any more: the platform owns those.
+- A change to the address of a probe, the memory, the absence of a CPU limit or the drain hook fails the tests of the chart until they are changed with it. The platform owns the network rules, so no test of the chart covers them; the cluster tests check the main flows (`tests/k3d/security.bats`).
 - The manifests were a reference: the namespaces of the upstreams, the NLB subnet CIDRs, the image tag, the node pool labels and the Secret names were values that each environment replaced in its own reviewed copy.
-- Without a renderer, a value shared by several files (the namespace, the fleet label) was repeated, and the Bats suite kept the copies equal. The chart has one value for each.
+- Without a renderer, a value shared by several files (the namespace, the fleet label) was repeated, and the Bats suite kept the copies equal. In the chart the namespace is that of the release, and the fleet label is written out in `deploy/chart/templates/_config.tpl`.
 - The platform resources (Kafka, Valkey, Loki, Alloy) follow in Story 15.4.
 
 ## Alternatives considered

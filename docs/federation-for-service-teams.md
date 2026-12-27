@@ -31,7 +31,7 @@ Issue #27 delivers the federated graph in stories. The IAM side, which is everyt
 | Publication of the supergraph and of trusted documents in the policy state | available |
 | Trusted-document registry (`PUT /api/trusted-documents/{hash}`) and the route flags `federated` and `trustedDocumentsOnly` | available |
 | Authorization of federated operations against the supergraph at the gateway | available on federated routes (Stories 5.2 to 5.4) |
-| Routing of federated requests to the Hive Router sidecar | available in the compose stack (`federation-router`, Stories 3.9, 5.4 and 5.5; see [The federated graph on the local stack](#the-federated-graph-on-the-local-stack)) ; not on the clusters, because the chart runs no router yet |
+| Routing of federated requests to the Hive Router sidecar | available in the compose stack (`federation-router`, Stories 3.9, 5.4 and 5.5; see [The federated graph on the local stack](#the-federated-graph-on-the-local-stack)); not on the clusters, because the chart runs no router yet |
 | Federated subscriptions | not served: refused 403 `unknown_operation` (Story 5.4) |
 | Persisted-query hashes and the refusal of inline documents on `trustedDocumentsOnly` routes | available on federated routes (Story 7.5; see [Trusted documents](#trusted-documents)) |
 | Authorization plan cache and edge compression of federated responses | available (Stories 8.1 and 8.8) |
