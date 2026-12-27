@@ -146,6 +146,10 @@ Test and prod believe `CF-Connecting-IP` from the pods of the cluster, `10.42.0.
 
 Without the header every per-address limit would count all clients of one edge pod together. The schema refuses a header without networks and a network that covers every address.
 
+## Test traffic
+
+`testTraffic` says who may reach a new version and who counts as synthetic ([operations.md](operations.md#test-traffic)). It takes digests and never a token. Switched on, the chart writes the ConfigMap `iam-test-traffic`, and a change of it restarts no pod.
+
 ## Service accounts
 
 `serviceAccounts.principals` lists the Kubernetes service accounts that may call the management API. Each has a name, a namespace, an account and one role, `route-registrar` or `policy-drill`. The list feeds the allow-list of `iam-control` and the arguments of the bootstrap Job, so the two cannot differ. It is off by default.

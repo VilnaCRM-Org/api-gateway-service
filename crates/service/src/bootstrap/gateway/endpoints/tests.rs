@@ -75,10 +75,23 @@ fn the_static_discovery_watches_every_service_of_the_file() {
             .all(|target| target.namespace == "default")
     );
     assert!(format!("{adapters:?}").starts_with("EndpointAdapters"));
+    assert!(!adapters.follows_canaries);
     assert!(
         !adapters.follows_policy_upstreams,
         "static discovery already watches every Service of its file"
     );
+}
+
+#[test]
+fn the_new_versions_are_watched_only_when_test_traffic_can_reach_them() {
+    let file = TempFile::with("canaries", FILE);
+
+    let adapters = EndpointAdapters::from_config(&static_config(&file, |args| {
+        args.gateway_test_traffic_file = Some("/etc/service/test-traffic/rules.json".to_owned());
+    }))
+    .unwrap();
+
+    assert!(adapters.follows_canaries);
 }
 
 #[test]

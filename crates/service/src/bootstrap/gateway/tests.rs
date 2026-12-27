@@ -149,7 +149,7 @@ fn publish_upstream(adapters: &GatewayAdapters, service: &str) -> UpstreamState 
 fn before_the_first_snapshot_no_upstream_names_a_service_to_watch() {
     let adapters = GatewayAdapters::from_config(&config()).unwrap();
 
-    assert_eq!(policy_upstream_targets(&adapters.policy), Vec::new());
+    assert_eq!(policy_upstream_targets(&adapters.policy, true), Vec::new());
 }
 
 #[test]
@@ -157,15 +157,15 @@ fn the_service_of_each_upstream_of_the_published_policy_is_a_target() {
     let adapters = GatewayAdapters::from_config(&config()).unwrap();
     let state = publish_upstream(&adapters, "users");
 
-    let targets = policy_upstream_targets(&adapters.policy);
+    let targets = policy_upstream_targets(&adapters.policy, false);
+    let with_canaries = policy_upstream_targets(&adapters.policy, true);
 
-    assert_eq!(
-        targets,
-        vec![WatchTarget {
-            namespace: state.settings.namespace().to_owned(),
-            service: state.settings.service_name().to_owned(),
-        }]
-    );
+    let service = WatchTarget {
+        namespace: state.settings.namespace().to_owned(),
+        service: state.settings.service_name().to_owned(),
+    };
+    assert_eq!(targets, vec![service.clone()]);
+    assert_eq!(with_canaries, vec![service.clone(), service.canary()]);
 }
 
 #[tokio::test]

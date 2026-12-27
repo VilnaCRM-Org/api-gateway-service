@@ -56,6 +56,10 @@
 //! alone goes to the upstream that subgraph is bound to instead of the router while
 //! `GATEWAY_FEDERATION_BYPASS` is on (Story 8.6 of issue #27, module `bypass`).
 //!
+//! A request with a token of the platform for test traffic (ADR 0042) is judged first, module
+//! `test_traffic`: a wrong token is 403, a shadow token selects the new version of the upstream, and the
+//! QA agents may write to a synthetic tenant only.
+//!
 //! One snapshot answers the whole request: the freshness check, the route, the revocation check and
 //! the decision read the same version, and the request drops its `Arc` before it awaits the
 //! forwarder (FR-13). The forwarder of production is the `HyperUpstreamForwarder` of Story 10.3:
@@ -102,6 +106,7 @@ use super::edge::framing::reject_ambiguous;
 use super::graphql_ws::{Handshake, SocketSettings};
 use super::listener::stale_response;
 use super::streams::{StreamHandle, Streams};
+use super::test_traffic::TestTraffic;
 use super::upstream::Accepted;
 use crate::http::authentication::credential;
 use crate::http::request_id::{REQUEST_ID_HEADER, sanitize_request_id};
@@ -116,6 +121,7 @@ mod rate_limit;
 mod read_your_writes;
 mod socket;
 mod stream;
+mod test_traffic;
 mod wiring;
 
 pub use access::PipelineAccessLog;
@@ -124,6 +130,7 @@ pub use connection_limit::TYPE_CONNECTION_LIMIT;
 pub use cors::{TYPE_CORS_REJECTED, TYPE_CSRF_REJECTED};
 pub use graphql::decode_operation;
 pub use rate_limit::{ClientAddress, TYPE_RATE_LIMITED, gate_from_config, rate_key};
+pub use test_traffic::{TYPE_SYNTHETIC_TENANT_REQUIRED, TYPE_TEST_TOKEN_REJECTED};
 pub use wiring::{PipelineSetupError, UnauditedCommands, UnreachableUpstreams, from_config};
 
 /// The `type` of the 400 problem of a path that breaks the path rule (FR-7).
@@ -170,6 +177,7 @@ pub struct Pipeline {
     compression: EdgeCompression,
     federation_bypass: bool,
     fallbacks: Arc<bypass::Fallbacks>,
+    test_traffic: Arc<TestTraffic>,
 }
 
 /// What the admission of a request leads to: a forward to the upstream, or an answer of the
@@ -218,6 +226,10 @@ enum Refusal {
     CorsRejected,
     /// 403 `csrf_rejected`: a cross-site request that rides on the cookie.
     CsrfRejected,
+    /// 403 `test_token_rejected`: a token for test traffic that is not accepted.
+    TestToken,
+    /// 403 `synthetic_tenant_required`: a write of the QA agents outside a synthetic tenant.
+    SyntheticTenant,
     /// 429: a rate limit of the route is exceeded; the seconds to wait.
     RateLimited(u64),
     /// 429: the subject holds the most connections it may (Story 10.9).
@@ -247,6 +259,8 @@ impl From<Refusal> for Response {
             Refusal::Preflight => cors::preflight_answer(),
             Refusal::CorsRejected => cors::cors_rejected(),
             Refusal::CsrfRejected => cors::csrf_rejected(),
+            Refusal::TestToken => test_traffic::token_rejected(),
+            Refusal::SyntheticTenant => test_traffic::tenant_required(),
             Refusal::RateLimited(seconds) => rate_limit::rate_limited(seconds),
             Refusal::ConnectionLimit => connection_limit::refused(),
             Refusal::Unauthorized => unauthorized(),
@@ -274,7 +288,10 @@ impl Refusal {
             (Self::NoRoute | Self::PersistedQueryNotFound | Self::TrustedDocumentRequired, _) => {
                 DecisionReason::UnknownOperation
             }
-            (Self::CorsRejected | Self::CsrfRejected, _) => DecisionReason::PermissionMissing,
+            (
+                Self::CorsRejected | Self::CsrfRejected | Self::TestToken | Self::SyntheticTenant,
+                _,
+            ) => DecisionReason::PermissionMissing,
             (Self::PayloadTooLarge | Self::RateLimited(_) | Self::ConnectionLimit, _) => {
                 DecisionReason::LimitsExceeded
             }
@@ -395,7 +412,15 @@ impl Pipeline {
             compression: EdgeCompression::DEFAULT,
             federation_bypass: true,
             fallbacks: Arc::default(),
+            test_traffic: Arc::default(),
         }
+    }
+
+    /// The same pipeline that accepts the test tokens of `test_traffic`; without it none is accepted.
+    #[must_use]
+    pub fn with_test_traffic(mut self, test_traffic: Arc<TestTraffic>) -> Self {
+        self.test_traffic = test_traffic;
+        self
     }
 
     /// The same pipeline that sends an operation of a federated route that one subgraph answers
@@ -502,6 +527,8 @@ impl Pipeline {
     async fn handle_traced(&self, request: Request) -> Response {
         let (mut parts, body) = request.into_parts();
         parts.extensions.insert(Accepted::now());
+        let mark = self.test_traffic.mark(&parts.headers);
+        parts.extensions.insert(mark);
         let started = self
             .access_log
             .is_some()
@@ -523,6 +550,7 @@ impl Pipeline {
         cors::decorate(&mut response, cors.as_ref());
         read_your_writes::carry_version(&mut response, from_iam);
         headers::stamp_version(&mut response, self.response_version(&seen));
+        test_traffic::seal(&mut response, mark);
         Span::current().record("http.response.status_code", response.status().as_u16());
         if let (Some(log), Some(started)) = (self.access_log.as_ref(), started) {
             log.finish(started, seen, verdict, &response);
@@ -588,6 +616,7 @@ impl Pipeline {
         seen: &mut Observed,
         cors: &mut Option<cors::Applied>,
     ) -> Result<Admission, Refusal> {
+        test_traffic::token(parts)?;
         self.await_version(&parts.headers).await?;
         let snapshot = self.snapshot(seen).ok_or(Refusal::Stale)?;
         seen.snapshot(&snapshot);
@@ -610,6 +639,7 @@ impl Pipeline {
         rate_limit::before_authentication(self.rate_limits.as_ref(), parts, &snapshot, route)
             .await?;
         if socket {
+            test_traffic::socket(parts)?;
             return socket::admit(&snapshot, parts, route, &path).map(Admission::Forward);
         }
         let request = RouteRequest {
@@ -626,6 +656,7 @@ impl Pipeline {
             request: &request,
         };
         let identified = self.principal_and_body(&matched, body, seen).await?;
+        test_traffic::write(self, &matched, identified.principal.as_ref())?;
         self.assemble(&matched, &path, identified, seen)
             .map(Admission::Forward)
     }
@@ -671,6 +702,7 @@ impl Pipeline {
         } = *matched;
         let snapshot = request.snapshot;
         let (target, uri, subgraph) = destination(matched, path, bypass, &self.fallbacks)?;
+        let target = test_traffic::destination(parts, target)?;
         if let Some(subgraph) = subgraph.as_ref() {
             seen.bypassed(target.upstream(), subgraph);
         }

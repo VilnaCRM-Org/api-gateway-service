@@ -624,6 +624,28 @@ fn the_docs_hosts_flag_is_bound_to_its_variable_and_hides_its_value() {
 }
 
 #[test]
+fn the_test_traffic_file_flag_is_bound_to_its_variable_and_hides_its_value() {
+    let command = Cli::command();
+    let gateway = command.find_subcommand("gateway").unwrap();
+    let argument = gateway
+        .get_arguments()
+        .find(|argument| argument.get_id() == "gateway_test_traffic_file")
+        .unwrap();
+
+    assert_eq!(argument.get_env().unwrap(), "GATEWAY_TEST_TRAFFIC_FILE");
+    assert!(argument.is_hide_env_values_set());
+
+    let cli = parse(&["gateway", "--gateway-test-traffic-file", "/tmp/rules.json"]).unwrap();
+    let Command::Gateway(args) = cli.command else {
+        panic!("expected gateway");
+    };
+    assert_eq!(
+        args.gateway_test_traffic_file.as_deref(),
+        Some("/tmp/rules.json")
+    );
+}
+
+#[test]
 fn the_supergraph_file_flag_is_bound_to_its_variable_and_hides_its_value() {
     let command = Cli::command();
     let gateway = command.find_subcommand("gateway").unwrap();

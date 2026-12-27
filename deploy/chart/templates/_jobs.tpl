@@ -10,6 +10,13 @@ which would run before any wave. The settings are literal, because the ConfigMap
 {{- if $values.jwt.publicKeys -}}
 {{- $docs = append $docs (include "api-gateway.early" (dict "ctx" . "kind" "ConfigMap" "name" "iam-jwt-public-keys" "fields" (dict "data" (dict "jwt-public-keys.pem" $values.jwt.publicKeys)))) -}}
 {{- end -}}
+{{- /* The gateway reads the file again when it changes, so nothing here restarts a pod. */ -}}
+{{- with $values.testTraffic -}}
+{{- if .enabled -}}
+{{- $rules := dict "tokens" (.tokens | default dict) "syntheticAccounts" (.syntheticAccounts | default dict) | toJson -}}
+{{- $docs = append $docs (include "api-gateway.early" (dict "ctx" $ "kind" "ConfigMap" "name" "iam-test-traffic" "fields" (dict "data" (dict "rules.json" $rules)))) -}}
+{{- end -}}
+{{- end -}}
 {{- if $values.migrate.enabled -}}
 {{- $database := list (list "database-ca" $values.database.caConfigMap "/etc/service/database-ca") -}}
 {{- $secrets := include "api-gateway.secretConfig" (dict "root" .root "entries" (list (printf "DATABASE_PASSWORD=%s/password" $values.database.owner.secret))) | fromYaml -}}

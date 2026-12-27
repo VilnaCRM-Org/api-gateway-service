@@ -104,6 +104,13 @@ impl UpstreamTarget {
         }
     }
 
+    /// The same delivery to the Service of the new version of the upstream.
+    #[must_use]
+    pub fn into_canary(mut self) -> Self {
+        self.service = self.service.canary();
+        self
+    }
+
     /// The target with the request body limit of its route.
     #[must_use]
     pub const fn with_body_limit(mut self, limit: BodyLimit) -> Self {

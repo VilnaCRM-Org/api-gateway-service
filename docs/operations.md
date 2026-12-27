@@ -8,6 +8,7 @@ Runbooks for operating the service and for maintaining the repository that hosts
 - [Migration notes for issue #23](#migration-notes-for-issue-23)
 - [Migration notes for issue #29](#migration-notes-for-issue-29)
 - [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)
+- [Test traffic](#test-traffic)
 - [Health-probe runbook](#health-probe-runbook)
 - [Anti-entropy alerts](#anti-entropy-alerts)
 - [Resync the policy state](#resync-the-policy-state)
@@ -281,6 +282,39 @@ The gateway is the only edge for the CRM single-page application (FR-89), so it 
 The CSRF rule is one layer, not the only one: the gateway depends on User service setting `SameSite` (`Lax` or `Strict`) on the `__Host-auth_token` cookie when it issues it, so that a browser does not send the cookie on cross-site sub-requests in the first place. Check the attribute of the cookie after every change of User service's session handling; the gateway cannot set it, because it forwards the cookie unchanged.
 
 The reference route configuration of User service lists the CRM origin (`https://crm.example.test` in the file; replace it with the real origin before sending the file) with credentials on every route except the health probe, with the methods of the route and the headers `Accept` and `Content-Type`.
+
+## Test traffic
+
+A request with a token in `x-vilna-shadow` goes to the new version of a service, and the QA agents mark theirs with a token in `x-vilna-synthetic` ([ADR 0042](adr/0042-test-traffic-in-the-gateway.md)). Off, and with a wrong token, the answer is 403. The file of `GATEWAY_TEST_TRAFFIC_FILE`, in the chart `testTraffic`:
+
+```json
+{
+  "tokens": {
+    "verify-shadow": { "current": "<digest>", "previous": "" },
+    "qa-agents-shadow": { "current": "<digest>" },
+    "qa-agents-synthetic": { "current": "<digest>" }
+  },
+  "syntheticAccounts": { "user-service": ["user:<uuid>"] }
+}
+```
+
+The digest of a token, from a file that only you can read:
+
+```bash
+sha256sum < verify-shadow.token
+```
+
+The file must not end with a line break. Never write the token itself into the values: Git would keep it.
+
+To rotate a token, move `current` to `previous`, put the new digest into `current`, and empty `previous` after 24 hours. The pods take the change over without a restart, about a minute after Argo CD has written it. To revoke a token at once, remove its digest.
+
+List only accounts that belong to the synthetic tenant and to no other: the gateway cannot see the tenant of a record.
+
+| Answer | Meaning |
+| --- | --- |
+| 403 `test_token_rejected` | The token is wrong, of the other class or given twice, or the file is missing or broken. For the last, the log says `the test traffic file cannot be used` |
+| 403 `synthetic_tenant_required` | A write of the QA agents with an account that is not in the list of this service, without an account, or to IAM. The log says `a write of the QA agents outside a synthetic tenant was refused` with the service |
+| 502 with a shadow token | The service has no `<name>-canary`, or the request is a GraphQL socket or needs the federation router |
 
 ## Health-probe runbook
 

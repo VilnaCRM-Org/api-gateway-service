@@ -321,6 +321,12 @@ fn every_refusal_has_the_reason_that_the_access_record_names() {
             DecisionReason::MalformedOperation,
         ),
         (Refusal::NoRoute, None, DecisionReason::UnknownOperation),
+        (Refusal::TestToken, None, DecisionReason::PermissionMissing),
+        (
+            Refusal::SyntheticTenant,
+            None,
+            DecisionReason::PermissionMissing,
+        ),
         (
             Refusal::PersistedQueryNotFound,
             None,

@@ -110,6 +110,12 @@ clientAddress:
   header: ''
   trustedCidrs: []
 
+# Who may send test traffic (docs/helm-chart.md, "Test traffic"). Only the SHA-256 digests of the tokens of
+# the platform stand here (`tokens`), never a token, and the accounts of the synthetic tenant of each service
+# (`syntheticAccounts`). Off, a request with a test token is answered 403.
+testTraffic:
+  enabled: false
+
 # Kubernetes service accounts that may call the management API. The bootstrap Job seeds the same
 # list, so an account is never admitted without its role.
 serviceAccounts:

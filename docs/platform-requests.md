@@ -12,7 +12,7 @@ Merging and switching on is enough. The gateway already fits what these drafts s
 | --- | --- |
 | 910 | Tenant `api-gateway` apart from the repository name, port 8080 from the edge and 9092 for the metrics, the way to other services and to the log store (class `logs`; the chart sets its label on `iam-control` only), the listener `api`, the synthetic load, the recording rules, Jobs and monitoring in the project, `api-gateway-access` with every right at the Kubernetes API and the network way for the label `vilna.io/egress-api-server`, and `api-gateway-secrets` with the namespace of the Secrets and the right of each account to read its own. The chart reads them there ([helm-chart.md](helm-chart.md#secrets)) |
 | 905 | The database `gateway` |
-| 924 | A comment with the rendered difference of a chart change (Story 16.3), through `service-diff.yml` |
+| 924 (merged) | A comment with the rendered difference of a chart change (Story 16.3), through `service-diff.yml` |
 | 925 | VictoriaLogs at `victoria-logs.logs.svc:9428`, the collector that writes the archive, and the alerts `LogCollectorDown`, `LogStoreDown` and `LogLinesDropped`. The gateway no longer notices that a decision is not stored ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)), so these alerts have to be on before it serves real users |
 | 926 | The verification of a deployed release, through `deployed-verify.yml` |
 
@@ -51,6 +51,7 @@ With `api-gateway-access` the platform writes the Role on EndpointSlices, so `pl
 | Alert delivery | A receiver in Alertmanager. Today an alert reaches nobody | Every alert |
 | Promotion | It asks the host for its commit at `/version.json`. This service has no such address | Promotion to prod |
 | Verification from outside | Cloudflare answers GitHub runners with 403, and the workflow accepts only the hosts that its site probe lists. The smoke suite asks for two routes that do not exist, so it does not see a broken route or policy; the profile `verify` does, and needs a runner that reaches `iam-control` and the decision port of the test namespace | The automatic check after a release (Story 16.14) |
+| Test tokens | The rotation of a test token should also write its SHA-256 digest into `testTraffic.tokens` of this chart, and each service names the accounts of its synthetic tenant ([operations.md](operations.md#test-traffic)). `shadow-api` needs its record and its route at the edge | Stories S37.5, S37.8 and S37.17 of the platform |
 | Host for the verification | `verify.vilnacrmtest.com` at the edge and on the route of the gateway, the stub upstream `verify-stub`, and a way to issue the three tokens | The profile `verify` (Story 16.14) |
 | Port 9091 | In the tenant, for services that ask the decision API | The first such service |
 

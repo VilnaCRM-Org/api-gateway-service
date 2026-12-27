@@ -1,7 +1,7 @@
 //! The header rewrite of the pipeline (Story 10.4, FR-68): what the upstream is told about the
 //! caller, and what it is never told.
 //!
-//! Before a request is forwarded, every client-supplied `X-IAM-*`, `Forwarded` and `X-Forwarded-*`
+//! Before a request is forwarded, every client-supplied `X-IAM-*`, `X-Vilna-*`, `Forwarded` and `X-Forwarded-*`
 //! header is removed (a name is compared after `_` is folded into `-`, as CGI-style frameworks fold
 //! it), and the gateway sets `X-IAM-Subject`, `X-IAM-Subject-Kind`, `X-IAM-Session`,
 //! `X-IAM-Policy-Version` and `X-Forwarded-For` from what it decided itself. `X-Request-Id` is the
@@ -24,6 +24,7 @@ use axum::response::Response;
 use iam_application::Principal;
 
 use super::rate_limit::ClientAddress;
+use super::test_traffic::PLATFORM_HEADERS;
 use crate::http::authentication::AUTH_COOKIE;
 
 /// The header that names the subject of the request.
@@ -161,6 +162,7 @@ const METHOD_OVERRIDE_HEADERS: [&str; 3] = [
 fn is_claim(name: &str) -> bool {
     let folded = name.replace('_', "-");
     folded.starts_with("x-iam-")
+        || folded.starts_with(PLATFORM_HEADERS)
         || folded == "forwarded"
         || folded.starts_with("x-forwarded-")
         || folded.starts_with("x-envoy-")

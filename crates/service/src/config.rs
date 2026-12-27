@@ -453,6 +453,9 @@ pub struct GatewayConfig {
     /// gateway writes the supergraph of its snapshot to; `None` when empty or unset, which writes
     /// no file (Story 3.9 of issue #27).
     pub supergraph_file: Option<PathBuf>,
+    /// `GATEWAY_TEST_TRAFFIC_FILE`: the digests of the accepted test tokens and the accounts of the
+    /// synthetic tenants; `None` when empty or unset, which accepts no test token (ADR 0042).
+    pub test_traffic_file: Option<PathBuf>,
     /// `GATEWAY_ROUTER_URL`, `GATEWAY_FEDERATED_PLAN_CACHE_CAPACITY`,
     /// `GATEWAY_COMPRESSION_MIN_BYTES` and `GATEWAY_FEDERATION_BYPASS`: where the requests of
     /// federated routes go, how many of their authorization plans the gateway keeps, from what
@@ -555,7 +558,8 @@ impl GatewayConfig {
                 client_address: listeners.client_address,
                 docs_hosts: listeners.docs_hosts,
                 federated: listeners.federated,
-                supergraph_file: supergraph_file(args.gateway_supergraph_file.as_deref()),
+                supergraph_file: optional_file(args.gateway_supergraph_file.as_deref()),
+                test_traffic_file: optional_file(args.gateway_test_traffic_file.as_deref()),
                 pod_name,
                 pod_namespace,
                 endpoints,
@@ -1473,8 +1477,9 @@ fn docs_hosts(raw: Option<&str>) -> Parsed<Vec<RouteHost>> {
     Ok(hosts)
 }
 
-/// `GATEWAY_SUPERGRAPH_FILE`: the path, trimmed; `None` when it is empty or unset.
-fn supergraph_file(raw: Option<&str>) -> Option<PathBuf> {
+/// `GATEWAY_SUPERGRAPH_FILE` or `GATEWAY_TEST_TRAFFIC_FILE`: the path, trimmed; `None` when it is
+/// empty or unset.
+fn optional_file(raw: Option<&str>) -> Option<PathBuf> {
     raw.map(str::trim)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)

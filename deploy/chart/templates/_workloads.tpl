@@ -36,6 +36,9 @@ A Rollout of the library with what it has no key for. Args: dict "ctx", "args", 
   (list "jwt-public-keys" "iam-jwt-public-keys" "/etc/service/jwt")
   (list "kafka-ca" $values.kafka.caConfigMap "/etc/service/kafka-ca")
   (list "valkey-ca" $values.valkey.caConfigMap "/etc/service/valkey-ca") -}}
+{{- if $values.testTraffic.enabled -}}
+{{- $files = append $files (list "test-traffic" "iam-test-traffic" "/etc/service/test-traffic") -}}
+{{- end -}}
 {{- include "api-gateway.rollout" (dict "ctx" . "args" (list "gateway") "env" (include "api-gateway.podEnv" .) "ports" $ports "files" $files) -}}
 {{- end -}}
 

@@ -24,6 +24,15 @@ impl WatchTarget {
     pub fn fully_qualified_name(&self) -> String {
         format!("{}.{}.svc.cluster.local.", self.service, self.namespace)
     }
+
+    /// The Service `<name>-canary`, which the chart of the platform gives the new version.
+    #[must_use]
+    pub fn canary(&self) -> Self {
+        Self {
+            namespace: self.namespace.clone(),
+            service: format!("{}-canary", self.service),
+        }
+    }
 }
 
 impl std::fmt::Display for WatchTarget {

@@ -15,6 +15,7 @@
     "jwt",
     "accessLog",
     "clientAddress",
+    "testTraffic",
     "serviceAccounts",
     "migrate",
     "bootstrap",
@@ -577,6 +578,53 @@
         "properties": {
           "trustedCidrs": {
             "minItems": 1
+          }
+        }
+      }
+    },
+    "testTraffic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "tokens": {
+          "type": "object",
+          "propertyNames": {
+            "enum": ["verify-shadow", "qa-agents-shadow", "qa-agents-synthetic"]
+          },
+          "additionalProperties": {
+            "description": "SHA-256 digests in lower-case hexadecimal characters, never the tokens.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["current"],
+            "properties": {
+              "current": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "previous": {
+                "type": "string",
+                "pattern": "^([0-9a-f]{64})?$"
+              }
+            }
+          }
+        },
+        "syntheticAccounts": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "maxLength": 63
+          },
+          "additionalProperties": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^(user:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|service:[a-z][a-z0-9-]*)$"
+            }
           }
         }
       }

@@ -746,6 +746,8 @@ const fn ending_of(refusal: Refusal) -> Ending {
         | Refusal::CorsRejected
         | Refusal::CsrfRejected
         | Refusal::TrustedDocumentRequired
+        | Refusal::TestToken
+        | Refusal::SyntheticTenant
         | Refusal::Forbidden(_) => Ending::Close(CLOSE_FORBIDDEN, "forbidden"),
         Refusal::RateLimited(_) => RATE_LIMITED_CLOSE,
         Refusal::ConnectionLimit => Ending::Close(CLOSE_TOO_MANY, "too many connections"),

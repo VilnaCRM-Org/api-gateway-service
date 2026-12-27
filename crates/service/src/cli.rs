@@ -598,6 +598,14 @@ pub struct GatewayArgs {
         hide_env_values = true
     )]
     pub gateway_supergraph_file: Option<String>,
+    /// The JSON file with the SHA-256 digests of the accepted test tokens and the accounts of the
+    /// synthetic tenants (default none: a request with a test token is answered 403).
+    #[arg(
+        long = "gateway-test-traffic-file",
+        env = "GATEWAY_TEST_TRAFFIC_FILE",
+        hide_env_values = true
+    )]
+    pub gateway_test_traffic_file: Option<String>,
     /// The loopback URL of the federation router sidecar that the requests of federated routes
     /// are forwarded to, `http://127.0.0.1:<port>` (default none: federated routes have no
     /// endpoint and answer 502).
