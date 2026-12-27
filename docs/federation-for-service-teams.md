@@ -20,7 +20,7 @@ This guide is for the Core, User and Notification teams. It states what a servic
 
 ## What is available today
 
-Issue #27 delivers the federated graph in stories. The IAM side, which is everything a service team calls, is in place, and so are the gateway's federated endpoint and its router sidecar in compose and in the Kubernetes manifests; the measurements and sizing of the router follow in later stories of the same issue. This guide marks each planned part with its story in `specs/27-serve-one-merged-openapi-document-and-a/epics.md`.
+Issue #27 delivers the federated graph in stories. The IAM side, which is everything a service team calls, is in place, and so are the gateway's federated endpoint and its router sidecar in compose. The chart runs no router yet, so no cluster serves federated requests; the measurements and sizing of the router follow in later stories of the same issue. This guide marks each planned part with its story in `specs/27-serve-one-merged-openapi-document-and-a/epics.md`.
 
 | Part | State |
 | --- | --- |
@@ -31,7 +31,7 @@ Issue #27 delivers the federated graph in stories. The IAM side, which is everyt
 | Publication of the supergraph and of trusted documents in the policy state | available |
 | Trusted-document registry (`PUT /api/trusted-documents/{hash}`) and the route flags `federated` and `trustedDocumentsOnly` | available |
 | Authorization of federated operations against the supergraph at the gateway | available on federated routes (Stories 5.2 to 5.4) |
-| Routing of federated requests to the Hive Router sidecar | available in the compose stack (`federation-router`, Stories 3.9, 5.4 and 5.5; see [The federated graph on the local stack](#the-federated-graph-on-the-local-stack)) and as a native sidecar of every gateway pod in the Kubernetes manifests (Story 9.1) |
+| Routing of federated requests to the Hive Router sidecar | available in the compose stack (`federation-router`, Stories 3.9, 5.4 and 5.5; see [The federated graph on the local stack](#the-federated-graph-on-the-local-stack)) ; not on the clusters, because the chart runs no router yet |
 | Federated subscriptions | not served: refused 403 `unknown_operation` (Story 5.4) |
 | Persisted-query hashes and the refusal of inline documents on `trustedDocumentsOnly` routes | available on federated routes (Story 7.5; see [Trusted documents](#trusted-documents)) |
 | Authorization plan cache and edge compression of federated responses | available (Stories 8.1 and 8.8) |
@@ -344,7 +344,7 @@ spec:
 The field needs Kubernetes 1.31 or later: it is beta and on by default from 1.31 and GA from 1.33 (alpha behind the feature gate `ServiceTrafficDistribution` in 1.30). An older API server drops it without an error and the Service balances over every zone. `PreferClose` sends a connection to a ready pod of the caller's zone when there is one and to any pod otherwise, so run at least one pod of the subgraph per zone of the gateway. The Service `iam-control` of the chart does not set it: the VilnaCRM clusters have one zone.
 
 - Keep idle connections open longer than the router does. The router keeps one pool of HTTP/1.1 keep-alive connections per subgraph host (Story 9.3, `deploy/federation-router/router.config.yaml`): at most 100 requests in flight per host, an idle connection closed after 50 s (`pool_idle_timeout`), a busy one replaced after about 5 minutes (`max_connection_age`, so new pods and the pods of the router's zone receive connections), and 10 s for one subgraph request (`request_timeout`). The subgraph's HTTP server must keep an idle keep-alive connection open for more than 50 s (Node.js closes one after 5 s by default: raise `server.keepAliveTimeout`), or the router may send a request on a connection the server has just closed.
-- HTTP/2 only when declared. The router speaks HTTP/1.1 to every subgraph, because a subgraph registration declares no protocol. A subgraph that serves HTTP/2 cleartext (h2c, the `protocol: h2c` of its gateway upstream) can ask the platform team to switch it on by its subgraph name, `traffic_shaping.subgraphs.<name>.allow_only_http2: true`, in both router configuration files; the router then never falls back to HTTP/1.1 for it, so a subgraph that cannot speak h2c fails every request.
+- HTTP/2 only when declared. The router speaks HTTP/1.1 to every subgraph, because a subgraph registration declares no protocol. A subgraph that serves HTTP/2 cleartext (h2c, the `protocol: h2c` of its gateway upstream) can ask the platform team to switch it on by its subgraph name, `traffic_shaping.subgraphs.<name>.allow_only_http2: true`, in `deploy/federation-router/router.config.yaml`; the router then never falls back to HTTP/1.1 for it, so a subgraph that cannot speak h2c fails every request.
 
 ## The federated graph on the local stack
 

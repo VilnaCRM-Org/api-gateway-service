@@ -19,14 +19,14 @@ The gateway is the ingress data plane of VilnaCRM, so its Deployment encodes dec
 - Shutdown is the preStop `exec` of `service drain` followed by SIGTERM, inside `terminationGracePeriodSeconds` 90. An `httpGet` hook would come from the node, which the loopback rule of `/internal/drain` refuses, and the distroless image has no `sleep`.
 - Pods spread across zones (maxSkew 1, `DoNotSchedule`, three domains) and hosts, the rolling update keeps `maxUnavailable` at 0 with `maxSurge` 3, one pod per zone, and `minReadySeconds` is 15. The HPA keeps 6 to 9 pods at 50% CPU (40% of the pod's CPU requests since the router sidecar of Story 9.5 of issue #27, the same 0.5 CPU per pod), and the PodDisruptionBudgets allow one gateway pod to be down and keep one control-plane pod up.
 - Network policy denies everything and then allows each flow of section 16.8. Role-based access is read-only: the gateway watches EndpointSlices in the upstream namespaces and in namespace `iam`, and the control plane lists pods in namespace `iam`.
-- Secrets are referenced and mounted as files, never committed. Both Deployments read `FRESHNESS_HARD_BOUND` from the one key of the ConfigMap `iam-fleet`, so the bound cannot differ between the planes.
+- Secrets are referenced and mounted as files, never committed. In the old manifests both Deployments read `FRESHNESS_HARD_BOUND` from one key of the ConfigMap `iam-fleet`; the chart gives both workloads the one value `freshnessHardBound`.
 - The tests of the chart under `deploy/chart/tests/` check the invariants that still hold ([helm-chart.md](../helm-chart.md#invariants)). The Bats suite of the old manifests went with them.
 
 ## Consequences
 
-- A change to a probe, a resource, the drain hook or a network rule fails the Bats suite until the suite and this record are changed with it.
-- The manifests are a reference: the namespaces of the upstreams, the NLB subnet CIDRs, the image tag, the node pool labels and the Secret names are values that each environment replaces in its own reviewed copy.
-- Without a renderer, a value shared by several files (the namespace, the fleet label) is repeated, and the Bats suite is what keeps the copies equal.
+- A change to a probe, a resource or the drain hook fails the tests of the chart until they are changed with it. No test of this repository covers a network rule any more: the platform owns those.
+- The manifests were a reference: the namespaces of the upstreams, the NLB subnet CIDRs, the image tag, the node pool labels and the Secret names were values that each environment replaced in its own reviewed copy.
+- Without a renderer, a value shared by several files (the namespace, the fleet label) was repeated, and the Bats suite kept the copies equal. The chart has one value for each.
 - The platform resources (Kafka, Valkey, Loki, Alloy) follow in Story 15.4.
 
 ## Alternatives considered

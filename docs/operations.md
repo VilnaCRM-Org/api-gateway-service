@@ -176,7 +176,7 @@ With the optional `--iam-host <host>`, the run that creates the first administra
 
 | Entry | Configuration |
 | --- | --- |
-| Upstream `iam-control` | namespace `iam`, Service `iam-control`, port 80, protocol `http1`, `catalogService` `iam`, `forwardCredentials` true. |
+| Upstream `iam-control` | namespace `IAM_NAMESPACE` (default `iam`; the chart sets the namespace of the release), Service `iam-control`, port 80, protocol `http1`, `catalogService` `iam`, `forwardCredentials` true. |
 | Route `/api/{rest:*}` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE`: the REST management paths under `/api`; body limit 1 MiB. |
 | Route `POST /api/graphql` | flagged `graphql`; body limit 6 MiB. |
 | Routes `POST /api/openapi-specs` and `POST /api/graphql-specs` | the specification uploads; body limit 6 MiB. |
@@ -562,11 +562,13 @@ Recovery check: the replaced pods are ready, `policy_fresh` is 1 on every pod, `
 
 ### Gateway unready because of its router sidecar
 
+This applies to compose. The chart runs no router yet, so no pod of the clusters can meet it.
+
 Symptom: a gateway pod whose own conditions hold (fresh, bootstrapped, its supergraph file written) stays unready, and `/internal/ready` or `/internal/startup` on the probe listener answers 503 with the detail `the federation router is not ready`, while `/ping` answers 200 (Story 5.7 of issue #27, FR-32). With `GATEWAY_ROUTER_URL` set, both probes also require the router sidecar to answer `GET` of `GATEWAY_ROUTER_READY_PATH` (default: the router's `GET /readiness`) with 2xx over the loopback within 500 ms. The gateway asks the router at most once a second whatever the probe rate: an answer stands for a second and the probes that arrive during a check share it, so a router that recovers is seen within 2 seconds, and a fast probe rate never loads the router. Startup passes for good once the router was ready; readiness follows it. `/ping` never asks the router, so an unready router never restarts the gateway. Without `GATEWAY_ROUTER_URL` the probes are as before. In compose the healthcheck of `iam-gateway` is `["/app/service", "healthcheck", "--mode", "gateway", "--probe", "ready"]`, which follows `/internal/ready`; the router image has no shell, so this healthcheck is the gate of both containers. `IAM_GATEWAY_HEALTHCHECK_PROBE=live` makes it request `/ping` instead, for a stack without a control plane, where the gateway has no snapshot and is never ready (the gateway end-to-end job); an empty `IAM_GATEWAY_ROUTER_URL` names no router, so readiness needs only a fresh snapshot and federated requests answer 502 (the gateway load-test job, until Story 6.2 adds the router to its stack).
 
-Causes: Hive Router answers `GET /readiness` 503 until it has loaded a supergraph, so a router that still reads the placeholder of `federation-supergraph-init` (the init container `supergraph-placeholder` in Kubernetes), or a gateway whose snapshot carries no supergraph yet, keeps the pod out of the load balancer; a router that is not running, crashed or listens elsewhere than `GATEWAY_ROUTER_URL` refuses the connection; a router that takes more than 500 ms to answer fails the check.
+Causes: Hive Router answers `GET /readiness` 503 until it has loaded a supergraph, so a router that still reads the placeholder of `federation-supergraph-init` or a gateway whose snapshot carries no supergraph yet, keeps the pod out of the load balancer; a router that is not running, crashed or listens elsewhere than `GATEWAY_ROUTER_URL` refuses the connection; a router that takes more than 500 ms to answer fails the check.
 
-Steps: read the router's log (`docker compose --profile gateway logs federation-router` or `kubectl -n api-gateway logs <pod> -c federation-router`) for `supergraph loaded successfully` or a supergraph error; check that `iam_gateway_supergraph_info` carries a hash and `iam_gateway_supergraph_file_writes_total{outcome="failed"}` does not grow; check that `GATEWAY_ROUTER_READY_PATH` names the readiness route and not the liveness route `GET /health`, which answers 200 before a supergraph is loaded.
+Steps: read the router's log (`docker compose --profile gateway logs federation-router`) for `supergraph loaded successfully` or a supergraph error; check that `iam_gateway_supergraph_info` carries a hash and `iam_gateway_supergraph_file_writes_total{outcome="failed"}` does not grow; check that `GATEWAY_ROUTER_READY_PATH` names the readiness route and not the liveness route `GET /health`, which answers 200 before a supergraph is loaded.
 
 Recovery check: `/internal/ready` answers 200 within 2 seconds of the router answering 2xx.
 
@@ -591,9 +593,9 @@ Symptom: audit-or-deny is engaged. When the oldest audit record has waited in th
 
 Metric or alert: `access_log_audit_pending` above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` (page); `access_log_dropped_total` grows on the audit lane (page) or keeps growing on the ordinary lane (warn); `access_log_query_seconds` has a p99 above 2 seconds for 10 minutes.
 
-Steps:
+Steps for a deployment with Loki, such as compose:
 
-1. Check the Loki distributor and query frontend (`LOKI_PUSH_URL`, `LOKI_QUERY_URL` come from the ConfigMap `iam-fleet`) and the NetworkPolicy of the namespace `loki`, which denies ingress by default.
+1. Check that Loki runs and that the addresses in `LOKI_PUSH_URL` and `LOKI_QUERY_URL` reach it.
 2. Restore Loki. Do not restart the gateways: the audit lane flushes by itself when Loki accepts writes, and a restart would lose the pending records that Loki has not acknowledged.
 3. Tell the callers of audit-required operations that they may retry: the 503 carries `Retry-After: 1`.
 4. After recovery, list the dropped counts and decide whether the ordinary lane loss needs a note in the incident record. The audit lane loses no acknowledged record.
@@ -642,9 +644,9 @@ Metric or alert: `policy_proof_age_seconds` warns above half of `FRESHNESS_HARD_
 
 Steps: both workloads take the value from `freshnessHardBound` of the chart, so there is no second place to edit.
 
-1. Edit the key in the ConfigMap and roll the Deployments in the right order. To raise it, restart `iam-control` first and the gateways after it. To lower it, restart the gateways first and `iam-control` after them. Sync-Fence waits for the larger of its own value and the highest `T_hard` that any gateway pod reported in the last 24 hours, plus `SYNC_FENCE_MARGIN`, so a mixed fleet in the middle of a change is covered.
+1. Change the value in Git. One sync of Argo CD rolls `iam-control` and `iam-gateway` together, in no fixed order. Sync-Fence waits for the larger of its own value and the highest `T_hard` that any gateway pod reported in the last 24 hours, plus `SYNC_FENCE_MARGIN`, so it covers a mixed fleet as far as the pods have answered it. It does not know the bound of a pod that never answered the running `iam-control`. So make no urgent revocation during the change, and repeat after it every write in `propagated` mode that returned `bounded` meanwhile.
 2. Keep the other settings in range: `FRESHNESS_HARD_BOUND` is 3 to 30 seconds and above `FRESHNESS_READY_BOUND`, and `KAFKA_TRANSACTION_TIMEOUT` is below it in control mode; a value outside these rules stops the pod at startup with exit status 2 (`service check-config` names the variable).
-3. Roll one Deployment at a time and wait until every pod is ready before the next.
+3. Wait until both Rollouts are healthy: `kubectl argo rollouts -n api-gateway status iam-control`, then the same for `iam-gateway`.
 
 Recovery check: every pod reports the new bound (`hardBoundMs` on `/internal/freshness`), `policy_fresh` is 1 on all pods, `policy_proof_age_seconds` stays below half of the new bound, and a write in `propagated` mode returns `complete` with the fence wait that the new bound implies.
 
@@ -1265,7 +1267,7 @@ The gateway writes the supergraph of each snapshot whose hash changed and retrie
 
 ### The router hop transport
 
-Story 9.2 of issue #27 (FR-28, NFR-17). The spike of Hive Router found no Unix-domain-socket listener, so `GATEWAY_ROUTER_URL` accepts no `unix:` form and the hop stays on pooled loopback TCP; a non-loopback host still stops the gateway with a configuration error. Two settings tune the hop: `GATEWAY_ROUTER_PROTOCOL` (`http1`, the default, or `h2c`) and `GATEWAY_ROUTER_POOL_IDLE` (the most idle connections per host the pool keeps, 32 by default). Compose and the gateway Deployment set `http1` and `32` explicitly. Requests that arrive one after another reuse one connection, so the router accepts no more connections than the pool holds; the integration test `a_hundred_requests_answer_the_same_over_http_1_1_and_h2c_within_the_pool` sends 100 federated requests over each protocol to a fake router and compares the answers and the connections accepted. A router that cannot be reached answers 502 `application/problem+json` and the gateway is not ready.
+Story 9.2 of issue #27 (FR-28, NFR-17). The spike of Hive Router found no Unix-domain-socket listener, so `GATEWAY_ROUTER_URL` accepts no `unix:` form and the hop stays on pooled loopback TCP; a non-loopback host still stops the gateway with a configuration error. Two settings tune the hop: `GATEWAY_ROUTER_PROTOCOL` (`http1`, the default, or `h2c`) and `GATEWAY_ROUTER_POOL_IDLE` (the most idle connections per host the pool keeps, 32 by default). Compose sets `http1` and `32` explicitly. Requests that arrive one after another reuse one connection, so the router accepts no more connections than the pool holds; the integration test `a_hundred_requests_answer_the_same_over_http_1_1_and_h2c_within_the_pool` sends 100 federated requests over each protocol to a fake router and compares the answers and the connections accepted. A router that cannot be reached answers 502 `application/problem+json` and the gateway is not ready.
 
 Measured: the time of one federated request through the in-process pipeline (authentication, authorization and the hop) to a fake router on loopback, measured as wall time around the call, 5000 sequential requests after 1000 warm-up requests, two runs per protocol, a debug build on a busy 4-core development machine. The pipeline cost is the same for both protocols, so the difference is the hop. These are relative numbers, not capacity figures; the load tests of Story 9.4 measure the real router.
 

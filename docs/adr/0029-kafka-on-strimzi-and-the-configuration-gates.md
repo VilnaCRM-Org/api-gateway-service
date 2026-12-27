@@ -21,7 +21,7 @@ The gateway refuses to become ready unless the state topic has exactly the confi
 
 ## Consequences
 
-- A change to a broker default, a topic setting, an ACL, a quota, a retention period or a label of the pipeline fails the Bats suite until the suite and this record change with it, so the configuration gates and the manifests cannot drift apart unseen.
+- Until 2026-12-27 a Bats suite failed on a change to a broker default, a topic setting, an ACL, a quota, a retention period or a label of the pipeline. The tests of the chart refuse a topic with one replica or with `min.insync.replicas` 1 in prod and rights that a user must not have; they do not compare the quota or the other topic settings. No test of this repository covers the broker defaults, the log retention and the labels of the collector: the platform owns them, and only the configuration gates find a drift of the gated Kafka settings.
 - Compose runs a single PLAINTEXT broker without ACLs, so only these checks and the EKS stories exercise the ACLs.
 - The quota figure and the storage sizes are estimates until Story 16.7 measures them.
 
