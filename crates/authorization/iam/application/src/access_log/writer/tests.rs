@@ -452,6 +452,21 @@ fn a_record_without_a_reservation_is_still_dropped_when_the_lane_is_full() {
 }
 
 #[test]
+fn the_loop_opens_a_gate_that_a_full_channel_closed_once_it_takes_a_record() {
+    let Tracked { writer, gate, .. } = tracked(2);
+    let (channel, receiver) = access_log_channel(1, Arc::new(AccessLogCounters::new()));
+    let channel = channel.with_audit_gate(Arc::clone(&gate));
+    channel.offer(error_item(1, 100, 503));
+    channel.offer(audit_item(2));
+    assert!(!gate.admits(), "the dropped audit record closes the gate");
+    drop(channel);
+
+    writer.run(&receiver, &AtomicBool::new(false));
+
+    assert!(gate.admits(), "the channel has room again");
+}
+
+#[test]
 fn an_admitted_record_that_is_folded_for_its_budget_gives_its_slot_back() {
     let Tracked {
         mut writer,
