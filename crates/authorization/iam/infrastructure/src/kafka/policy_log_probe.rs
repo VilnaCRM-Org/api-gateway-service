@@ -20,6 +20,8 @@ use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{BootClock, PolicyLogProbe, ProbeError, STATE_PARTITION};
 use krafka::consumer::{Consumer, IsolationLevel};
 use krafka::{BrokerInfo, KrafkaError, PartitionInfo, TopicInfo};
+use tracing::instrument::WithSubscriber as _;
+use tracing::subscriber::NoSubscriber;
 
 use self::join::{Pending, join_all};
 use self::judge::{Leadership, Seen, agreed, failure, quorum_needed};
@@ -265,7 +267,11 @@ async fn seeded_reader(settings: &KafkaSettings) -> Option<Consumer> {
         .await
         .ok()?;
     let consumer = kafka.consumer_without_group().build().await.ok()?;
-    kafka.rebootstrap().await;
+    // krafka warns about every rebootstrap; this one is routine, several times a second.
+    kafka
+        .rebootstrap()
+        .with_subscriber(NoSubscriber::default())
+        .await;
     drop(kafka);
     Some(consumer)
 }

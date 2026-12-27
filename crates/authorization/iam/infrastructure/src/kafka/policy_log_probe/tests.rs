@@ -86,6 +86,22 @@ async fn the_view_of_a_seeded_client_comes_from_its_seed_and_from_no_other_broke
     }
 }
 
+#[tokio::test]
+async fn the_rebootstrap_of_a_seeded_client_is_not_logged() {
+    let broker = FakeBroker::start().await.unwrap();
+    assert!(broker.create_topic(TOPIC, 1));
+    let (recorder, _guard) = LogRecorder::install();
+
+    let view = ask_broker(seeded_with(&broker, 0)).await;
+
+    assert!(view.is_some());
+    let lines = recorder.lines();
+    assert!(
+        lines.iter().all(|line| line.level != Level::WARN),
+        "{lines:?}"
+    );
+}
+
 /// The metadata of a topic of one partition on a broker of its own.
 async fn metadata() -> FetchMetadataResult {
     let broker = FakeBroker::start().await.unwrap();

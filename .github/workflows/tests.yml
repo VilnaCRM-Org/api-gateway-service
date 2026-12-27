@@ -359,7 +359,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.1 # zizmor: ignore[cache-poisoning] images are loaded locally, never pushed
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2 # zizmor: ignore[cache-poisoning] images are loaded locally, never pushed
         with:
           # The tests group has a key of its own since its G15 test builds in place: rust-cache saves nothing on an
           # exact key hit, and the entry of the old key holds no build of that selection.
