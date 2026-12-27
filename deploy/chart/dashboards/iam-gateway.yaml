@@ -10,11 +10,18 @@ rows:
         queries:
           - expr: 'sum by (reason) (rate(gateway_decisions_total{namespace="NAMESPACE"}[5m]))'
             legend: '{{reason}}'
-      - title: Time inside the gateway, 95th percentile
+      - title: Time inside the gateway
         unit: seconds
         queries:
           - expr: 'histogram_quantile(0.95, sum by (le) (rate(gateway_residence_seconds_bucket{namespace="NAMESPACE"}[5m])))'
             legend: p95
+          - expr: 'histogram_quantile(0.99, sum by (le) (rate(gateway_residence_seconds_bucket{namespace="NAMESPACE"}[5m])))'
+            legend: p99
+      - title: Services until their first answer, 95th percentile by zone
+        unit: seconds
+        queries:
+          - expr: 'histogram_quantile(0.95, sum by (le, zone) (rate(upstream_rtt_seconds_bucket{namespace="NAMESPACE"}[5m])))'
+            legend: '{{zone}}'
       - title: Ready pods of each workload
         unit: decimal
         queries:
