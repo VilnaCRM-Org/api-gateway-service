@@ -72,10 +72,8 @@ function rateLimit() {
   // the store and each pod admit at most one, and with up to two pods one of four calls has to be refused. Without a
   // limit all four pass, and the check is red.
   const answers = [1, 2, 3, 4].map(() => http.get(`${base}/v1/limited`, { headers: reader }));
-  verify(
-    answers,
-    'a call of the limited route is answered with 200 or 429 and nothing else',
-    all => all.every(res => res.status === 200 || res.status === 429)
+  verify(answers, 'a call of the limited route is answered with 200 or 429 and nothing else', all =>
+    all.every(res => res.status === 200 || res.status === 429)
   );
   verify(
     answers.find(res => res.status === 429) || answers[3],
