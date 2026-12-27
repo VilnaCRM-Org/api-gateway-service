@@ -23,7 +23,7 @@ A TLS key in the pod has a cost of its own there: the edge can read every Secret
 - The edge no longer checks that it talks to the gateway. A pod of the namespace that carries the labels of the Service would receive tokens, so the network policy and the rights to create pods and to change Services, EndpointSlices and routes there are the only controls. Whoever takes over the shared Traefik can read and replay every token and change every request.
 - The edge can read every Secret of a namespace with a route. The Secrets of the gateway therefore live in a namespace of their own ([ADR 0041](0041-secrets-through-the-kubernetes-api.md)).
 - The pod needs one Secret less, and no certificate can expire in it. The alert on a failed certificate reload stays in the chart and is quiet while the pod has no certificate.
-- A deployment without such an edge keeps TLS in the pod: `docker-compose.prod.yml` and `deploy/kubernetes/` do not set the variable.
+- A deployment without such an edge keeps TLS in the pod: `docker-compose.prod.yml` does not set the variable.
 
 ## Alternatives considered
 

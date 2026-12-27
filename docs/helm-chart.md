@@ -19,7 +19,7 @@ The release record `release.yaml` next to them is the placeholder of a service t
 
 ## What the chart does not render
 
-The manifests under `deploy/kubernetes/` stay until a maintainer retires them with their protected tests. They are not deployed by this chart, and these parts of them have no counterpart in it:
+The chart replaces the manifests for EKS that this repository had until 2026-12-27 (Git history, commit `d17feea`). These parts of them have no counterpart in it:
 
 | Part | Why |
 | --- | --- |
@@ -130,7 +130,7 @@ The store is VictoriaLogs at `victoria-logs.logs.svc:9428`. Each cluster is to h
 
 ## Kafka
 
-`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The platform will read them from a different place and in a different form; see the [open requests](platform-requests.md). The settings equal those of `deploy/platform/strimzi/`, except for test, which has one broker.
+`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The platform will read them from a different place and in a different form; see the [open requests](platform-requests.md). Test has one broker, prod three.
 
 The schema ties the gate level to the replication. `enforce` needs three replicas with two in sync, and prod accepts nothing else. `single-broker` needs one of each and is for test. `relaxed` is refused.
 

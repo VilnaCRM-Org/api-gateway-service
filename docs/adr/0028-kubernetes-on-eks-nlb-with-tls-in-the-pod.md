@@ -12,7 +12,7 @@ The gateway is the ingress data plane of VilnaCRM, so its Deployment encodes dec
 
 ## Decision
 
-- The reference manifests are plain, already-rendered YAML under `deploy/kubernetes/`, one resource kind per file, with no Kustomize overlay. An environment-specific variant is a copy that the platform team reviews, not an overlay.
+- The reference manifests, deleted on 2026-12-27 because no cluster ran them (Git history, commit `d17feea`), were plain, already-rendered YAML under `deploy/kubernetes/`, one resource kind per file, with no Kustomize overlay. An environment-specific variant is a copy that the platform team reviews, not an overlay.
 - The public Service `iam-gateway` is a `LoadBalancer` that the AWS Load Balancer Controller turns into an NLB with IP targets. TLS ends in the pod, so the listener is plain TCP and Proxy Protocol v2 carries the client address. Cross-zone load balancing is off, the health check requests `/internal/ready` on the probe port 9092 every 5 seconds, and the deregistration delay is 120 seconds, longer than the 90 seconds the pod needs to drain.
 - The gateway requests 1 CPU with no CPU limit and 2 GiB of memory with the request equal to the limit, and runs two Tokio worker threads. The fleet label `app.kubernetes.io/part-of=iam-gateway` is on the Deployment and its pods, because Sync-Fence lists pods by it.
 - The startup, readiness and liveness probes use port 9092 with the settings of section 17.5. The liveness probe never depends on Kafka, PostgreSQL, upstreams, Valkey or Loki.
@@ -20,7 +20,7 @@ The gateway is the ingress data plane of VilnaCRM, so its Deployment encodes dec
 - Pods spread across zones (maxSkew 1, `DoNotSchedule`, three domains) and hosts, the rolling update keeps `maxUnavailable` at 0 with `maxSurge` 3, one pod per zone, and `minReadySeconds` is 15. The HPA keeps 6 to 9 pods at 50% CPU (40% of the pod's CPU requests since the router sidecar of Story 9.5 of issue #27, the same 0.5 CPU per pod), and the PodDisruptionBudgets allow one gateway pod to be down and keep one control-plane pod up.
 - Network policy denies everything and then allows each flow of section 16.8. Role-based access is read-only: the gateway watches EndpointSlices in the upstream namespaces and in namespace `iam`, and the control plane lists pods in namespace `iam`.
 - Secrets are referenced and mounted as files, never committed. Both Deployments read `FRESHNESS_HARD_BOUND` from the one key of the ConfigMap `iam-fleet`, so the bound cannot differ between the planes.
-- The Bats suite `tests/CLI/bats/deploy-manifests.bats` checks these invariants with `grep`, `sed` and `awk`, and the strict `yamllint` run covers the syntax.
+- The tests of the chart under `deploy/chart/tests/` check the invariants that still hold ([helm-chart.md](../helm-chart.md#invariants)). The Bats suite of the old manifests went with them.
 
 ## Consequences
 

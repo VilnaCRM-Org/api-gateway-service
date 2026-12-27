@@ -54,7 +54,7 @@ The steps are in [the runbook](../operations.md#measure-the-capacity-of-a-cluste
 - Traffic from a node, or from a pod with `hostNetwork`, comes from an address inside the pod network, and the network policy does not filter it. If that network is trusted, such a source can forge a client address. It needs root on the node, which also gives it the secrets of the pods there, so the risk is accepted and not handled in code.
 - There is no HorizontalPodAutoscaler in prod. A third pod of 160 MiB fits a quiet namespace and not a rollout: that needs 1280 MiB, and the namespace has 1024. The switch and its budget test are in the chart, so a larger quota and `vilna-service.autoscaling.enabled` are enough.
 - If the measured memory exceeds the budget, an owner decides between a larger budget and a smaller documented policy size. No value is lowered to fit.
-- The manifests under `deploy/kubernetes/` and `deploy/platform/` keep describing EKS until they are deleted; the chart under `deploy/chart/` is what runs.
+- The manifests under `deploy/kubernetes/` and `deploy/platform/` described EKS and were deleted on 2026-12-27; the chart under `deploy/chart/` is what runs.
 
 ## Alternatives considered
 
