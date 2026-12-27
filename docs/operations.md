@@ -159,7 +159,7 @@ The token is a projected one for the audience `serviceAccounts.audience` of the 
 | 1 | The API refused a request, which is never repeated, or gave no usable answer for 200 seconds, or not every gateway pod confirmed the new set |
 | 2 | A variable or the route file is invalid |
 
-After `the gateway did not confirm` the routes are stored. A new run then finds nothing to change and exits with 0, because the API has no proof for a set that it did not just write. If the gateway may be behind, look at `GET /api/policy-status` ([Inspect policy propagation](#inspect-policy-propagation)).
+After `the gateway did not confirm` the routes are stored. A new run then finds nothing to change and exits with 0, because the API has no proof for a set that it did not just write. So a Job needs `backoffLimit: 0`: a pod that Kubernetes starts again would hide the failure, and the command itself already tries for 200 seconds. If the gateway may be behind, an administrator looks at `GET /api/policy-status` ([Inspect policy propagation](#inspect-policy-propagation)).
 
 When such a caller is refused:
 
@@ -245,7 +245,7 @@ The upstream of the routes is the User service upstream, which must set `forward
 
 ## Migration notes for issue #23
 
-Story 4.1 of issue #23 changes the management API contract in ways that break existing clients, so the contract version `API_VERSION` (`info.version` of `.github/openapi-spec/spec.yaml`) moves from `1.0.0` to `2.0.0`. Check each change before rolling the release out, and send route configurations with `?dryRun=true` first.
+Story 4.1 of issue #23 changes the management API contract in ways that break existing clients, so the contract version `API_VERSION` (`info.version` of `.github/openapi-spec/spec.yaml`) moves from `1.0.0` to `2.0.0`. Check each change before rolling the release out, and send route configurations with `?dryRun=true` first. The body of that request is the list `routes` of the file, with the id of the upstream in place of its name.
 
 | Change | Before | After | What operators and clients must do |
 | --- | --- | --- | --- |
@@ -301,13 +301,17 @@ The file must not end with a line break. Never write the token itself into the v
 
 To rotate a token, move `current` to `previous`, put the new digest into `current`, and empty `previous` after 24 hours. The pods take the change over without a restart, about a minute after Argo CD has written it. To revoke a token at once, remove its digest.
 
+Between two releases the Service `<name>-canary` may select the running version. So a test compares the version that answered with the one it wants to test.
+
+The metrics of the gateway and its rate limits count test traffic like any other.
+
 List only accounts that belong to the synthetic tenant and to no other: the gateway cannot see the tenant of a record.
 
 | Answer | Meaning |
 | --- | --- |
 | 403 `test_token_rejected` | The token is wrong, of the other class or given twice, or the file is missing or broken. For the last, the log says `the test traffic file cannot be used` |
-| 403 `synthetic_tenant_required` | A write of the QA agents with an account that is not in the list of this service, without an account, or to IAM. The log says `a write of the QA agents outside a synthetic tenant was refused` with the service |
-| 502 with a shadow token | The service has no `<name>-canary`, or the request is a GraphQL socket or needs the federation router |
+| 403 `synthetic_tenant_required` | A write of the QA agents with an account that is not in the list of this service, without an account, to IAM, on a federated route or through a GraphQL socket. The log says `a write of the QA agents outside a synthetic tenant was refused` with the service |
+| 502 with a shadow token | The service has no `<name>-canary` with a ready pod, or the request is a GraphQL socket or needs the federation router |
 
 ## Health-probe runbook
 
@@ -1750,6 +1754,8 @@ A finding of a scanner is fixed, not accepted, unless no fix exists. An accepted
 # The vulnerable function is not reachable from the service. Review by 2027-02-10.
 CVE-2026-00000
 ```
+
+The publishing workflow of the organisation scans again, for CRITICAL findings only, and does not read `.trivyignore`. To accept a CRITICAL finding there, add it to `.trivyignore.yaml` too, with `id`, `statement` and `expired_at`, at most 90 days ahead.
 
 `.gitleaksignore` lists fingerprints of accepted secret-scan findings, one fingerprint per line, with a dated comment above it. Take the fingerprint from the finding that `make secrets-scan` prints (`<commit>:<file>:<rule>:<line>` for a history finding, `<file>:<rule>:<line>` for a working file):
 
