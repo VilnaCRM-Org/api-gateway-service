@@ -43,3 +43,4 @@ None of these jobs is a required check yet: the required checks are protected co
 | --- | --- | --- |
 | `publish.yml` | `checks`, `release` | on a push to `main`, when `API_GATEWAY_PUBLISH_ENABLED` is `true` ([service-release.md](service-release.md)) |
 | `kafka-state-drill.yml` | `drill`, `alert` | on the first day of each quarter ([operations.md](operations.md#the-state-drill)) |
+| `kafka-state-drill-watch.yml` | `alert` | every Monday ([operations.md](operations.md#the-state-drill)) |

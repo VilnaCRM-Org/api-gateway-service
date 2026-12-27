@@ -811,6 +811,8 @@ There are two drills:
 
 The workflow adds each result to the issue `Kafka state drill: record`. A drill that fails, does not finish or lets a revoked token in also opens the issue `Nightly failed: Kafka state drill`. A revoked session has to stay revoked through the loss.
 
+Every Monday `.github/workflows/kafka-state-drill-watch.yml` looks for the last passed run on `main`. After more than 100 days, or when there never was one since the workflow came, it opens the issue `Kafka state drill: overdue` and comments on it each week. Start the drill by hand on the Actions page, look why its schedule did not run, and close the issue when it passed.
+
 For the drill in the test cluster, the principal needs the role `policy-drill`, and the Kafka user is `iam-state-drill`, which may only read. The platform refuses a CronJob in the namespace of a service, so nothing starts it there:
 
 1. Forward `iam-control` with its name in `/etc/hosts` [as above](#after-every-release), set `DRILL_IAM_URL=http://iam-control.api-gateway-test.svc:18083`, and put a token of the principal into a file that only you can read.

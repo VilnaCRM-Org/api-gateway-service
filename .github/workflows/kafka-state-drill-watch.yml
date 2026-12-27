@@ -1,0 +1,35 @@
+# Raises an issue when the quarterly state drill (kafka-state-drill.yml) did not pass for more than 100 days, or never ran
+# (Story 16.18). GitHub stops the schedules of a repository without activity for 60 days, this one too.
+name: Kafka state drill watch
+
+on:
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kafka-state-drill-watch
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    name: Look for a missing drill
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A quarter has at most 92 days.
+      - name: Check the age of the last passed drill
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/check-drill-age.sh 100
