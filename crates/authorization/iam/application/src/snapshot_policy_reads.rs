@@ -148,7 +148,7 @@ fn epoch_of(snapshot: &dyn PolicySnapshot) -> Result<PolicyEpoch, SnapshotUnavai
         RelayEpoch::ZERO,
         0,
     )
-    .map_err(|_invalid| SnapshotUnavailable::Unusable("an epoch"))
+    .or(Err(SnapshotUnavailable::Unusable("an epoch")))
 }
 
 fn policy_of(

@@ -1,7 +1,8 @@
 //! Unit tests of the parent module.
 
 use super::super::Fault;
-use super::{add_members, members};
+use super::{add_members, members, move_suffix};
+use toml_edit::{Array, Value};
 
 fn add(manifest: &str, paths: &[&str]) -> String {
     let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
@@ -159,4 +160,16 @@ fn the_members_are_listed_as_written_and_a_manifest_without_any_lists_none() {
     assert_eq!(members("[workspace]\nmembers = [1, \"a\"]\n"), ["a"]);
     assert_eq!(members("[workspace]\n"), Vec::<String>::new());
     assert_eq!(members("[workspace\n"), Vec::<String>::new());
+}
+
+#[test]
+fn a_suffix_is_moved_from_an_existing_entry_only() {
+    let mut array = Array::new();
+    let mut value = Value::from("xtask");
+    value.decor_mut().set_suffix(" # kept");
+
+    move_suffix(&mut array, 0, &mut value);
+
+    assert!(array.is_empty());
+    assert_eq!(value.to_string(), "\"xtask\" # kept");
 }

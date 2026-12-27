@@ -28,10 +28,6 @@ pub fn uuid_v7(rng: &mut TestRng) -> Uuid {
 /// # Panics
 ///
 /// Never in practice: the generated values satisfy the invariants.
-#[expect(
-    clippy::expect_used,
-    reason = "the generated values satisfy the invariants; a failure is a defect of the fixture"
-)]
 pub fn event_envelope(rng: &mut TestRng, aggregate_id: Uuid) -> EventEnvelope {
     let micros = rng
         .rng()
@@ -73,10 +69,6 @@ pub fn event_envelope(rng: &mut TestRng, aggregate_id: Uuid) -> EventEnvelope {
 /// # Panics
 ///
 /// Never in practice: the generated values satisfy the invariants.
-#[expect(
-    clippy::expect_used,
-    reason = "the generated values satisfy the invariants; a failure is a defect of the fixture"
-)]
 pub fn iam_change(rng: &mut TestRng, effect: DecisionEffect, events: usize) -> IamChange {
     let audit = security_audit_event(rng);
     let aggregate_id = uuid_v7(rng);
@@ -109,10 +101,6 @@ pub fn iam_change(rng: &mut TestRng, effect: DecisionEffect, events: usize) -> I
 /// # Panics
 ///
 /// Panics when the rebuilt change is invalid, for example with a rejected audit record.
-#[expect(
-    clippy::expect_used,
-    reason = "a fixture that builds an invalid change is a defect of the test"
-)]
 pub fn rebuilt<F: FnOnce(&mut IamChangeParts)>(change: &IamChange, update: F) -> IamChange {
     let mut parts = change.parts().clone();
     update(&mut parts);

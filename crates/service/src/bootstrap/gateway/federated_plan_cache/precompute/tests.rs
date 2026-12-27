@@ -489,3 +489,48 @@ async fn the_composition_root_starts_one_supervised_task() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(PRECOMPUTE_TASK, "gateway-federated-plan-precompute");
 }
+
+#[test]
+fn the_outcome_of_a_precompute_is_logged_with_its_counts() {
+    let (recorder, _guard) = test_support::log::LogRecorder::install();
+
+    let summary = Summary {
+        planned: 1,
+        cached: 2,
+        unplanned: 3,
+        skipped: 4,
+    };
+    super::log_complete("h", summary);
+    super::log_partial("h", summary);
+
+    let lines: Vec<_> = recorder
+        .lines()
+        .into_iter()
+        .map(|line| (line.level, line.message, line.fields))
+        .collect();
+    let expected = [
+        (
+            tracing::Level::INFO,
+            "the plans of the trusted documents were precomputed".to_owned(),
+            vec![
+                ("hash".to_owned(), "h".to_owned()),
+                ("planned".to_owned(), "1".to_owned()),
+                ("cached".to_owned(), "2".to_owned()),
+                ("unplanned".to_owned(), "3".to_owned()),
+                ("skipped".to_owned(), "4".to_owned()),
+            ],
+        ),
+        (
+            tracing::Level::WARN,
+            "the plans of the trusted documents were precomputed up to the capacity of the plan cache; the skipped documents are planned on their first request".to_owned(),
+            vec![
+                ("hash".to_owned(), "h".to_owned()),
+                ("planned".to_owned(), "1".to_owned()),
+                ("cached".to_owned(), "2".to_owned()),
+                ("unplanned".to_owned(), "3".to_owned()),
+                ("skipped".to_owned(), "4".to_owned()),
+            ],
+        ),
+    ];
+    assert_eq!(lines, expected);
+}

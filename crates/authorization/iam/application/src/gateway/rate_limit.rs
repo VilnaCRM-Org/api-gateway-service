@@ -319,22 +319,17 @@ impl RateLimitGate {
 
 fn log_degraded(reason: Degradation) {
     let reason = reason.as_str();
-    tracing::warn!(
-        metric = "rate_limit_store_degraded",
-        reason,
-        "the rate limit store is degraded; the local limiter decides"
-    );
+    let metric = "rate_limit_store_degraded";
+    let message = "the rate limit store is degraded; the local limiter decides";
+    tracing::warn!(metric, reason, "{message}");
 }
 
 fn log_latency(elapsed: Duration, outcome: StoreOutcome) {
     let seconds = elapsed.as_secs_f64();
     let outcome = outcome.as_str();
-    tracing::info!(
-        metric = "rate_limit_store_latency_seconds",
-        seconds,
-        outcome,
-        "latency of a call of the rate limit store"
-    );
+    let metric = "rate_limit_store_latency_seconds";
+    let message = "latency of a call of the rate limit store";
+    tracing::info!(metric, seconds, outcome, "{message}");
 }
 
 #[cfg(test)]

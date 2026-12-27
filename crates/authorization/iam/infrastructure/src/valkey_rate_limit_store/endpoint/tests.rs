@@ -1,8 +1,8 @@
 use rstest::rstest;
 
 use super::{
-    InvalidValkeyCa, InvalidValkeyUrl, ValkeyCaCertificates, ValkeyEndpoint,
-    master_connection_info, redacted,
+    InvalidValkeyCa, InvalidValkeyUrl, ValkeyCaCertificates, ValkeyEndpoint, master_credentials,
+    redacted,
 };
 
 #[rstest]
@@ -272,10 +272,9 @@ fn a_sentinel_url_carries_its_credentials_to_every_node_and_to_the_master() {
         ["redis://:s3cret@s1:26380", "redis://:s3cret@s2:26379"]
     );
     assert_eq!(service, "mymaster");
-    let info = master_connection_info(&nodes).unwrap();
-    let redis = info.redis_connection_info.unwrap();
-    assert_eq!(redis.password.as_deref(), Some("s3cret"));
-    assert_eq!(redis.db, 0);
+    let redis = master_credentials(&nodes).unwrap();
+    assert_eq!(redis.password(), Some("s3cret"));
+    assert_eq!(redis.db(), 0);
 }
 
 #[test]
@@ -285,19 +284,16 @@ fn a_sentinel_url_with_a_user_and_a_password_names_both() {
         panic!("a Sentinel endpoint was expected");
     };
 
-    let redis = master_connection_info(&nodes)
-        .unwrap()
-        .redis_connection_info
-        .unwrap();
-    assert_eq!(redis.username.as_deref(), Some("gateway"));
-    assert_eq!(redis.password.as_deref(), Some("s3cret"));
+    let redis = master_credentials(&nodes).unwrap();
+    assert_eq!(redis.username(), Some("gateway"));
+    assert_eq!(redis.password(), Some("s3cret"));
 }
 
 #[test]
 fn a_sentinel_url_without_credentials_authenticates_nowhere() {
     let nodes = vec!["redis://s1:26379".to_owned()];
 
-    assert!(master_connection_info(&nodes).is_none());
+    assert!(master_credentials(&nodes).is_none());
 }
 
 #[test]
@@ -310,4 +306,36 @@ fn the_debug_text_of_an_endpoint_never_holds_a_password() {
 
         assert!(!text.contains("s3cret"), "{text}");
     }
+}
+
+#[tokio::test]
+async fn a_plain_sentinel_group_with_a_password_that_nobody_answers_is_a_connection_error() {
+    let endpoint = ValkeyEndpoint::parse("redis+sentinel://:s3cret@127.0.0.1:1/mymaster").unwrap();
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), endpoint.connect(None))
+        .await
+        .unwrap();
+
+    assert!(outcome.is_err());
+}
+
+#[tokio::test]
+async fn a_tls_sentinel_group_without_credentials_that_nobody_answers_is_a_connection_error() {
+    let endpoint = ValkeyEndpoint::parse("rediss+sentinel://127.0.0.1:1/mymaster").unwrap();
+
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), endpoint.connect(None))
+        .await
+        .unwrap();
+
+    assert!(outcome.is_err());
+}
+
+#[tokio::test]
+async fn a_tls_sentinel_node_the_client_cannot_read_is_a_connection_error() {
+    let endpoint = ValkeyEndpoint::Sentinel {
+        nodes: vec!["rediss://not a url".to_owned()],
+        service: "mymaster".to_owned(),
+    };
+
+    assert!(endpoint.connect(None).await.is_err());
 }

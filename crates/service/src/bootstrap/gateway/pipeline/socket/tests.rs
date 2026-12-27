@@ -787,3 +787,57 @@ async fn a_malformed_path_closes_4403_and_writes_one_deny_record() {
     assert_eq!(record.status, 400);
     assert!(records.try_next().is_none());
 }
+
+#[tokio::test]
+async fn an_operation_that_cannot_be_decided_now_is_answered_cannot_decide() {
+    let (view, _route) = socket_view((true, false));
+    let (session, _records) = authenticating_session(view);
+
+    let decided = session.decide(&admission(), operation()).await;
+
+    assert_eq!(decided.err(), Some(Declined::Reply(CANNOT_DECIDE)));
+}
+
+#[tokio::test]
+async fn an_operation_over_the_parse_budget_is_answered_rate_limited() {
+    let (view, _route) = socket_view((true, false));
+    let (session, _records) = logged_session(view, false);
+    let padding = " ".repeat(32 * 1024);
+
+    let mut declined = None;
+    for number in 0..256 {
+        let document = format!("subscription {{ orderUpdated }} # {number}{padding}");
+        let operation = GraphQlOperation {
+            document,
+            operation_name: None,
+        };
+        declined = session.decide(&admission(), operation).await.err();
+        if declined.is_some() {
+            break;
+        }
+    }
+
+    assert_eq!(
+        declined,
+        Some(Declined::Reply((
+            CODE_RATE_LIMITED,
+            "Too many operations were parsed."
+        )))
+    );
+}
+
+#[tokio::test]
+async fn the_upstream_request_carries_the_client_address_only_when_the_handshake_has_one() {
+    let mut with_address = session(pipeline_over(serving_view()), "/graphql");
+    let without = session(pipeline_over(serving_view()), "/graphql");
+    let address = ClientAddress::from(std::net::SocketAddr::from(([203, 0, 113, 9], 50_000)));
+    with_address.parts.extensions.insert(address);
+
+    let (slot, _tunnel) = tunnel();
+    let carried = with_address.upstream_request(&admission(), slot).unwrap();
+    let (slot, _tunnel) = tunnel();
+    let bare = without.upstream_request(&admission(), slot).unwrap();
+
+    assert!(carried.extensions().get::<ClientAddress>().is_some());
+    assert!(bare.extensions().get::<ClientAddress>().is_none());
+}

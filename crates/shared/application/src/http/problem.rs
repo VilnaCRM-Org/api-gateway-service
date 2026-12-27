@@ -248,9 +248,7 @@ impl From<JsonRejection> for Problem {
     /// the text of the serde error never reaches the client.
     fn from(rejection: JsonRejection) -> Self {
         if let JsonRejection::JsonDataError(error) = &rejection {
-            let text = std::error::Error::source(error)
-                .map(ToString::to_string)
-                .unwrap_or_default();
+            let text = std::error::Error::source(error).map_or_default(ToString::to_string);
             return Self::validation_failed(vec![deserialization_violation(&text)]);
         }
         Self::rejection(rejection.status(), rejection.body_text(), &rejection)

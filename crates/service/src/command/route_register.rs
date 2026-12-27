@@ -16,7 +16,6 @@ use crate::config::{ConfigErrors, RouteRegisterSettings};
 /// The exit status is 0 when every gateway pod confirmed the routes or they were stored before, 2
 /// for an invalid variable or route file, reported as one line per problem, and 1 for everything
 /// else, reported as `error: <message>`.
-#[must_use]
 pub fn run(args: &RouteRegisterArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     let (settings, file) = match inputs(args) {
         Ok(inputs) => inputs,

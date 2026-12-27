@@ -22,10 +22,6 @@ use crate::seed::TestRng;
 /// # Panics
 ///
 /// Never in practice: the generated values satisfy the invariants.
-#[expect(
-    clippy::expect_used,
-    reason = "the generated values satisfy the invariants; a failure is a defect of the fixture"
-)]
 pub fn security_audit_event(rng: &mut TestRng) -> SecurityAuditEvent {
     let mut uuid = || SequenceUuidGenerator::starting_at(rng.rng().random()).generate();
     let id = SecurityAuditEventId::from_uuid(uuid());

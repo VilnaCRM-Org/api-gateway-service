@@ -18,10 +18,6 @@ use crate::unit_of_work::uuid_v7;
 /// # Panics
 ///
 /// Never in practice: the generated values satisfy the invariants.
-#[expect(
-    clippy::expect_used,
-    reason = "the generated values satisfy the invariants; a failure is a defect of the fixture"
-)]
 pub fn idempotency_request(rng: &mut TestRng) -> IdempotencyRequest {
     let digest: [u8; RequestDigest::LENGTH] = rng.rng().random();
     let suffix: u64 = rng.rng().random();

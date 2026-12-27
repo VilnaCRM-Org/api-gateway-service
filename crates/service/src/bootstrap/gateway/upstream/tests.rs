@@ -7,7 +7,9 @@ use iam_domain::{
     UpstreamSettingsDraft, WatchTarget,
 };
 use shared_domain::Uuid;
+use std::sync::atomic::AtomicUsize;
 use test_support::rng::FakeRng;
+use tokio::net::TcpListener;
 
 use super::*;
 
@@ -770,4 +772,39 @@ fn a_request_that_bypasses_the_router_is_offered_its_service_in_its_protocol_and
     );
     assert_eq!(template.version, Version::HTTP_2);
     assert_eq!(template.headers[ACCEPT_ENCODING], "identity");
+}
+
+/// A port that hangs up on every connection, counting them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unit test serves an endpoint on a free loopback port"
+)]
+async fn hanging_up(accepted: Arc<AtomicUsize>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((connection, _peer)) = listener.accept().await {
+            accepted.fetch_add(1, Ordering::SeqCst);
+            drop(connection);
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_retry_that_also_fails_answers_with_the_failure_of_the_second_attempt() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let first = hanging_up(Arc::clone(&accepted)).await;
+    let second = hanging_up(Arc::clone(&accepted)).await;
+    let forwarder = forwarder_over(vec![
+        endpoint("127.0.0.1", first),
+        endpoint("127.0.0.1", second),
+    ]);
+    let target = target().with_route(&route_fields(RetryPolicy::Idempotent, false));
+    let request = Request::builder().uri("/x").body(Body::empty()).unwrap();
+
+    let outcome = forwarder.forward(target, request).await;
+
+    assert!(outcome.is_err());
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
 }

@@ -136,24 +136,20 @@ const UPSTREAM_DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
 /// The Services of the upstreams of the policy that is published now, none before the first
 /// snapshot. With `canaries` also the Service of the new version of each.
 fn policy_upstream_targets(policy: &PolicyAdapters, canaries: bool) -> Vec<WatchTarget> {
-    policy
-        .cell
-        .current()
-        .map(|snapshot| {
-            snapshot
-                .upstreams()
-                .into_iter()
-                .flat_map(|upstream| {
-                    let service = WatchTarget {
-                        namespace: upstream.settings.namespace().to_owned(),
-                        service: upstream.settings.service_name().to_owned(),
-                    };
-                    let canary = canaries.then(|| service.canary());
-                    [Some(service), canary].into_iter().flatten()
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    policy.cell.current().map_or_default(|snapshot| {
+        snapshot
+            .upstreams()
+            .into_iter()
+            .flat_map(|upstream| {
+                let service = WatchTarget {
+                    namespace: upstream.settings.namespace().to_owned(),
+                    service: upstream.settings.service_name().to_owned(),
+                };
+                let canary = canaries.then(|| service.canary());
+                [Some(service), canary].into_iter().flatten()
+            })
+            .collect()
+    })
 }
 
 /// The per-replica tasks of the gateway.

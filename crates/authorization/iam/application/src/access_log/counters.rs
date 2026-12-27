@@ -22,9 +22,9 @@ impl AccessLogCounters {
 
     /// Counts one dropped record and emits the metric event `access_log_dropped_total`.
     pub fn dropped(&self, lane: AccessLane, class: AccessClass) {
-        if let Some(counter) = self.dropped.get(slot(lane, class)) {
-            counter.fetch_add(1, Ordering::Relaxed);
-        }
+        self.dropped
+            .get(slot(lane, class))
+            .map(|counter| counter.fetch_add(1, Ordering::Relaxed));
         emit_dropped(lane, class);
     }
 
@@ -40,13 +40,9 @@ impl AccessLogCounters {
 fn emit_dropped(lane: AccessLane, class: AccessClass) {
     let lane = lane.as_str();
     let class = class.as_str();
-    tracing::warn!(
-        target: "metrics",
-        metric = "access_log_dropped_total",
-        lane,
-        class,
-        value = 1_u64,
-    );
+    let metric = "access_log_dropped_total";
+    let value = 1_u64;
+    tracing::warn!(target: "metrics", metric, lane, class, value);
 }
 
 const fn slot(lane: AccessLane, class: AccessClass) -> usize {

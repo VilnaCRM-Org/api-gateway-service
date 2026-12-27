@@ -85,12 +85,9 @@ impl AccessRecordBuilder {
 
 /// The metric event `gateway_decisions_total`, by reason.
 fn decision_counted(reason: &str) {
-    tracing::info!(
-        target: "metrics",
-        metric = "gateway_decisions_total",
-        reason,
-        value = 1_u64,
-    );
+    let metric = "gateway_decisions_total";
+    let value = 1_u64;
+    tracing::info!(target: "metrics", metric, reason, value);
 }
 
 /// The lane of a decision: the audit lane for a denial, for a key that is always audited or

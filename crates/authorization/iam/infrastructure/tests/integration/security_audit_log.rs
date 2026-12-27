@@ -473,6 +473,28 @@ async fn an_empty_chain_verifies_with_no_record_checked(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_digest_the_database_does_not_compute_makes_the_verification_unavailable(pool: PgPool) {
+    log_with_records(&pool, 1).await;
+    execute(
+        &pool,
+        "CREATE FUNCTION public.sha256(bytea) RETURNS bytea LANGUAGE sql AS 'SELECT NULL::bytea'",
+    )
+    .await
+    .unwrap();
+    let options = pool.connect_options().as_ref().clone();
+    let shadowed = PgPool::connect_with(options.options([("search_path", "public,pg_catalog")]))
+        .await
+        .unwrap();
+
+    let failure = PgSecurityAuditLog::new(shadowed)
+        .verify_chain(&[])
+        .await
+        .unwrap_err();
+
+    assert!(matches!(failure, RepositoryError::Unavailable(_)));
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_record_altered_with_the_trigger_disabled_is_invalid_at_that_record(pool: PgPool) {
     let (log, records) = log_with_records(&pool, 3).await;
     execute(&pool, DISABLE_APPEND_ONLY).await.unwrap();

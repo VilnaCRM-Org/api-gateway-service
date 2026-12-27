@@ -311,11 +311,8 @@ fn log_open(streams: usize) {
 }
 
 fn log_subscriptions(operations: usize) {
-    tracing::info!(
-        metric = "graphql_subscriptions_open",
-        operations,
-        "open GraphQL subscription operations"
-    );
+    let metric = "graphql_subscriptions_open";
+    tracing::info!(metric, operations, "open GraphQL subscription operations");
 }
 
 #[cfg(test)]

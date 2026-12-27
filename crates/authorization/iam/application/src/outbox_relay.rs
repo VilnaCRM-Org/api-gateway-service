@@ -165,17 +165,14 @@ pub struct OutboxRelay {
 }
 
 fn log_misconfiguration(violations: &str) {
-    tracing::error!(
-        violations,
-        "the Kafka topics are misconfigured: nothing is published"
-    );
+    let message = "the Kafka topics are misconfigured: nothing is published";
+    tracing::error!(violations, "{message}");
 }
 
 fn log_held_back() {
-    tracing::warn!(
-        "the state topic is ahead of PostgreSQL, or no anti-entropy check has completed since this \
-         replica took leadership: nothing is published"
-    );
+    let message = "the state topic is ahead of PostgreSQL, or no anti-entropy check has completed since this \
+         replica took leadership: nothing is published";
+    tracing::warn!("{message}");
 }
 
 fn log_takeover(epoch: RelayEpoch) {
@@ -184,11 +181,8 @@ fn log_takeover(epoch: RelayEpoch) {
 
 /// The metric event `outbox_oldest_unpublished_seconds`: how long the oldest row has waited.
 fn log_oldest_unpublished(seconds: f64) {
-    tracing::debug!(
-        target: "metrics",
-        metric = "outbox_oldest_unpublished_seconds",
-        seconds,
-    );
+    let metric = "outbox_oldest_unpublished_seconds";
+    tracing::debug!(target: "metrics", metric, seconds);
 }
 
 fn log_backlog_unreadable(error: &RepositoryError) {

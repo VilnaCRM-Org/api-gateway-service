@@ -120,11 +120,7 @@ impl Echo {
 /// Records everything the upstream parsed of the request, whatever its path.
 async fn answer(State(echo): State<Arc<Echo>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let body = body
-        .collect()
-        .await
-        .map(Collected::to_bytes)
-        .unwrap_or_default();
+    let body = body.collect().await.map_or_default(Collected::to_bytes);
     let parsed = Parsed {
         method: parts.method.to_string(),
         target: parts

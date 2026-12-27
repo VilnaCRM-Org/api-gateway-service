@@ -226,9 +226,8 @@ impl FederatedTypeGraphCache {
 /// `None` with a log entry when it does not make one.
 async fn build((hash, text): (ChunkId, Arc<str>)) -> Option<Arc<FederatedTypeGraph>> {
     let parsing = hash.clone();
-    let parsed = tokio::task::spawn_blocking(move || FederatedTypeGraph::parse(parsing, &text))
-        .await
-        .ok()?;
+    let task = tokio::task::spawn_blocking(move || FederatedTypeGraph::parse(parsing, &text));
+    let parsed = task.await.ok()?;
     let graph = parsed
         .map(Arc::new)
         .map_err(|error| log_unreadable(&hash, &error))
@@ -255,11 +254,8 @@ fn built(outcome: &'static str) {
 /// only when the event is enabled, so it stays out of the coverage of the tests that do not log.
 fn log_unreadable(hash: &ChunkId, error: &InvalidSpec) {
     let hash = hash.as_str();
-    tracing::error!(
-        hash,
-        %error,
-        "the supergraph does not make a federated type graph; federated requests are refused until another supergraph is applied"
-    );
+    let message = "the supergraph does not make a federated type graph; federated requests are refused until another supergraph is applied";
+    tracing::error!(hash, %error, "{message}");
 }
 
 #[cfg(test)]

@@ -568,12 +568,9 @@ impl Session {
     fn upstream_request(&self, admission: &Admission, slot: TunnelSlot) -> Result<Request, Ending> {
         let path = self.path()?;
         let uri = forwarded_uri(&path, None).ok_or(UNAVAILABLE)?;
-        let (mut parts, ()) = Request::builder()
-            .method(Method::GET)
-            .uri(uri)
-            .body(())
-            .map_err(|_invalid| UNAVAILABLE)?
-            .into_parts();
+        let (mut parts, ()) = Request::new(()).into_parts();
+        parts.method = Method::GET;
+        parts.uri = uri;
         parts.headers.clone_from(&self.parts.headers);
         if let Some(client) = self.parts.extensions.get::<ClientAddress>().copied() {
             parts.extensions.insert(client);

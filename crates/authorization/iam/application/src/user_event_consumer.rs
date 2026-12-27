@@ -424,37 +424,25 @@ fn log_lag(now: SystemTime, occurred_at: SystemTime) {
         .duration_since(occurred_at)
         .unwrap_or(Duration::ZERO)
         .as_secs_f64();
-    tracing::info!(
-        metric = "user_events_consumer_lag_seconds",
-        seconds,
-        "user event applied"
-    );
+    let metric = "user_events_consumer_lag_seconds";
+    let message = "user event applied";
+    tracing::info!(metric, seconds, "{message}");
 }
 
 /// Emits the metric event `user_events_dead_letters_total` and the alert of a record that could
 /// not be decoded; the reason never holds a part of the payload.
 fn log_dead_letter(position: &UserEventPosition, reason: &str) {
-    tracing::error!(
-        metric = "user_events_dead_letters_total",
-        topic = %position.topic,
-        partition = position.partition,
-        offset = position.offset,
-        reason,
-        "a user event could not be decoded and was skipped"
-    );
+    let metric = "user_events_dead_letters_total";
+    let message = "a user event could not be decoded and was skipped";
+    tracing::error!(metric, topic = %position.topic, partition = position.partition, offset = position.offset, reason, "{message}");
 }
 
 /// Emits the metric event `user_events_dead_letters_total` and the alert of a revocation that the
 /// handler refused for good; the reason never holds a part of the payload.
 fn log_refused(position: &UserEventPosition, reason: &str) {
-    tracing::error!(
-        metric = "user_events_dead_letters_total",
-        topic = %position.topic,
-        partition = position.partition,
-        offset = position.offset,
-        reason,
-        "a user event was refused and was skipped"
-    );
+    let metric = "user_events_dead_letters_total";
+    let message = "a user event was refused and was skipped";
+    tracing::error!(metric, topic = %position.topic, partition = position.partition, offset = position.offset, reason, "{message}");
 }
 
 fn log_poll_failed(error: &iam_domain::UserEventSourceError) {

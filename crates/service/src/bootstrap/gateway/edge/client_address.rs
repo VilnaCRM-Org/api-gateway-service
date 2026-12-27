@@ -17,12 +17,8 @@ pub const REFUSED_METRIC: &str = "proxy_header_refused_total";
 
 /// Counts a header, or a Proxy Protocol header, that `peer` sent and the gateway refused.
 pub fn count_refused(peer: IpAddr, reason: &str) {
-    tracing::debug!(
-        metric = REFUSED_METRIC,
-        %peer,
-        refusal = reason,
-        "a client address named by a peer was refused"
-    );
+    let (metric, refusal) = (REFUSED_METRIC, reason);
+    tracing::debug!(metric, %peer, refusal, "a client address named by a peer was refused");
 }
 
 /// The rule of one connection: the address of its peer and what the peer may say.

@@ -2,7 +2,9 @@ use shared_domain::Uuid;
 
 use super::*;
 use crate::state::fakes::{HashDigest, TextCodec};
-use crate::state::model::{AssignmentState, GrantState, RoleState, SubjectState};
+use crate::state::model::{
+    AssignmentState, CatalogueEntryState, GrantState, RoleState, SubjectState,
+};
 use crate::value_object::assignment_scope::AssignmentScope;
 use crate::value_object::entity_version::EntityVersion;
 use crate::value_object::identifier::RoleId;
@@ -316,4 +318,47 @@ fn a_republished_entity_that_does_not_exist_writes_no_tombstone() {
 
     assert_eq!(batch.rows().len(), 1);
     assert_eq!(batch.digest(), PolicyDigestValue::ZERO);
+}
+
+/// [`TextCodec`] that cannot encode a role named `broken`.
+#[derive(Debug)]
+struct RefusingCodec;
+
+impl StateRecordCodec for RefusingCodec {
+    fn encode(&self, state: &PolicyState) -> Result<String, InvalidStateRecord> {
+        if let PolicyState::Role(role) = state
+            && role.name.as_str() == "broken"
+        {
+            return Err(InvalidStateRecord::Encoding);
+        }
+        TextCodec.encode(state)
+    }
+
+    fn decode(&self, key: &StateKey, payload: &str) -> Result<PolicyState, InvalidStateRecord> {
+        TextCodec.decode(key, payload)
+    }
+
+    fn entry_size(&self, entry: &CatalogueEntryState) -> usize {
+        TextCodec.entry_size(entry)
+    }
+}
+
+#[test]
+fn a_change_whose_state_cannot_be_encoded_before_or_after_refuses_the_batch() {
+    let broken = || Some(role_state(1, "broken"));
+    let healthy = || Some(role_state(1, "editor"));
+
+    for change in [
+        role_change(1, broken(), healthy()),
+        role_change(1, healthy(), broken()),
+    ] {
+        let refused = StateBatch::assemble(
+            PolicyVersion::new(7).unwrap(),
+            PolicyDigestValue::ZERO,
+            vec![change],
+            (&RefusingCodec, &HashDigest),
+        );
+
+        assert_eq!(refused, Err(InvalidStateRecord::Encoding));
+    }
 }

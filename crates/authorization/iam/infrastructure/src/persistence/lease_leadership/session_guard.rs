@@ -136,11 +136,11 @@ impl SessionGuard {
     }
 }
 
+/// Logged when the checks of the session are left out.
+const NOT_CHECKED: &str = "the session of the singleton lease is not checked against this process";
+
 fn log_skipped(reason: &'static str) {
-    tracing::warn!(
-        reason,
-        "the session of the singleton lease is not checked against this process"
-    );
+    tracing::warn!(reason, "{NOT_CHECKED}");
 }
 
 /// The local ports of the TCP sockets that this process has open to other hosts.

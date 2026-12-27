@@ -1,3 +1,4 @@
+use crate::log_fixtures::entries;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -1032,5 +1033,25 @@ async fn a_passing_inspection_logs_no_misconfiguration() {
             .lines()
             .iter()
             .all(|line| line.message != MISCONFIGURED)
+    );
+}
+
+#[test]
+fn the_entries_of_a_relay_that_publishes_nothing_say_why() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::log_misconfiguration("one partition");
+    super::log_held_back();
+    super::log_oldest_unpublished(2.5);
+    super::log_published_offset(&[]);
+
+    assert_eq!(
+        entries(&log),
+        [
+            "ERROR the Kafka topics are misconfigured: nothing is published violations=one partition",
+            "WARN the state topic is ahead of PostgreSQL, or no anti-entropy check has completed \
+             since this replica took leadership: nothing is published",
+            "DEBUG metrics metric=outbox_oldest_unpublished_seconds seconds=2.5",
+        ]
     );
 }

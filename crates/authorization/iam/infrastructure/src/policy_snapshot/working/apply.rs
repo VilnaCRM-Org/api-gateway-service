@@ -43,6 +43,9 @@ pub(in crate::policy_snapshot) struct Applier {
 
 type StagedHosts = Vec<(RouteHost, Option<HostRoutes>)>;
 
+/// Logged when the routes of a host do not compile.
+const ISOLATED_HOST: &str = "the routes of a host do not compile; the host is isolated and denies";
+
 /// The supergraph a version leads to, with the bindings of its graphs: `None` when the version
 /// leaves it as it is.
 type StagedSupergraph = Option<Option<(PublishedSupergraph, SubgraphBindings)>>;
@@ -191,11 +194,7 @@ impl Applier {
                     .compiler
                     .compile(&host, &parts)
                     .unwrap_or_else(|conflict| {
-                        tracing::error!(
-                            host = %host,
-                            %conflict,
-                            "the routes of a host do not compile; the host is isolated and denies"
-                        );
+                        tracing::error!(%host, %conflict, "{ISOLATED_HOST}");
                         Box::new(IsolatedHost)
                     });
                 (
@@ -308,14 +307,12 @@ impl Applier {
     }
 
     fn move_items(&self, hash: &mut PolicyDigestValue, change: &Change, old: Option<&Entry>) {
-        let old_items = old
-            .map(|entry| items(&change.key, &entry.state, &entry.derived))
-            .unwrap_or_default();
+        let old_items =
+            old.map_or_default(|entry| items(&change.key, &entry.state, &entry.derived));
         let new_items = change
             .state
             .as_ref()
-            .map(|state| items(&change.key, state, &change.derived))
-            .unwrap_or_default();
+            .map_or_default(|state| items(&change.key, state, &change.derived));
         for item in old_items.iter().chain(&new_items) {
             *hash = hash.combined(self.item_hash(item));
         }
@@ -420,8 +417,7 @@ fn touched_hosts(
                 working
                     .hosts
                     .get(&host)
-                    .map(|routes| routes.ids.clone())
-                    .unwrap_or_default()
+                    .map_or_default(|routes| routes.ids.clone())
             });
         }
     }
@@ -555,8 +551,8 @@ fn catalogue_of(working: &Working, service: &ServiceName) -> Option<Arc<[Catalog
 
 fn update_indexes(working: &mut Working, change: &Change, old: Option<&Entry>) {
     if let StateKey::Subject(subject) = &change.key {
-        let old_roles = old.map(|entry| roles_in(&entry.state)).unwrap_or_default();
-        let new_roles = change.state.as_ref().map(roles_in).unwrap_or_default();
+        let old_roles = old.map_or_default(|entry| roles_in(&entry.state));
+        let new_roles = change.state.as_ref().map_or_default(roles_in);
         move_subject(working, subject, &old_roles, &new_roles);
     }
     if matches!(change.key, StateKey::Upstream(_)) {

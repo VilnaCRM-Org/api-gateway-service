@@ -172,13 +172,10 @@ fn variable_value(value: &Value) -> VariableValue {
 fn fell_back(bypass: &BypassTarget, reason: Unfollowable) {
     let subgraph = bypass.owner.as_str();
     let path = bypass.binding.path.as_str();
-    tracing::warn!(
-        subgraph,
-        upstream_id = %bypass.binding.upstream_id,
-        path,
-        reason = ?reason,
-        "the binding of a bypassed subgraph cannot be followed: the operation goes to the router"
-    );
+    let upstream_id = bypass.binding.upstream_id;
+    let message = "the binding of a bypassed subgraph cannot be followed: the operation goes to the \
+                   router";
+    tracing::warn!(subgraph, %upstream_id, path, ?reason, "{message}");
 }
 
 /// The target over the bound upstream and the request target of the bound path, or why the

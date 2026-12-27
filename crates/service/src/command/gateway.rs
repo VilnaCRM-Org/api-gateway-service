@@ -518,27 +518,29 @@ fn log_listening(config: &GatewayConfig, bound: &Bound) {
     let env = mode(config.app_env);
     let pod = config.pod_name.as_deref().unwrap_or_default();
     let namespace = config.pod_namespace.as_deref().unwrap_or_default();
+    let public_addr = bound.public;
+    let (internal_addr, probe_addr) = (bound.internal, bound.probe);
+    let decision_addr = bound.decision;
+    let version = env!("CARGO_PKG_VERSION");
+    let message = "listening";
     tracing::info!(
-        public_addr = %bound.public,
-        internal_addr = %bound.internal,
-        probe_addr = %bound.probe,
-        decision_addr = %bound.decision,
+        message,
+        %public_addr,
+        %internal_addr,
+        %probe_addr,
+        %decision_addr,
         tls,
         env,
         pod,
         namespace,
-        version = env!("CARGO_PKG_VERSION"),
-        "listening"
+        version
     );
 }
 
 fn log_runtime(runtime: &Runtime) {
     let workers = runtime.metrics().num_workers();
-    tracing::info!(
-        workers,
-        max_blocking_threads = MAX_BLOCKING_THREADS,
-        "runtime started"
-    );
+    let max_blocking_threads = MAX_BLOCKING_THREADS;
+    tracing::info!(workers, max_blocking_threads, "runtime started");
 }
 
 fn log_failed(error: &BoxError) {
@@ -631,7 +633,6 @@ fn start(config: &GatewayConfig, stdout: NonBlocking) -> Result<Shutdown, BoxErr
 ///
 /// Standard output is written by a thread of its own, so no tokio worker waits for it; the entries
 /// still queued are written before this returns.
-#[must_use]
 pub fn run(config: &GatewayConfig) -> ExitCode {
     let (stdout, flushed) = telemetry::non_blocking(std::io::stdout());
     let code = match start(config, stdout) {

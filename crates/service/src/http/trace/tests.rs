@@ -66,8 +66,7 @@ where
             .0
             .iter()
             .find(|(name, _value)| name == "message")
-            .map(|(_name, value)| value.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_name, value)| value.clone());
         let fields = collect
             .0
             .into_iter()

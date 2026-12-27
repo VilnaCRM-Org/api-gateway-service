@@ -175,9 +175,8 @@ impl Handshake {
             SEC_WEBSOCKET_PROTOCOL,
             HeaderValue::from_static(self.protocol.name()),
         );
-        if let Ok(accept) = HeaderValue::from_str(&self.accept) {
-            headers.insert(SEC_WEBSOCKET_ACCEPT, accept);
-        }
+        let accept = HeaderValue::from_str(&self.accept).ok();
+        headers.extend(accept.map(|accept| (SEC_WEBSOCKET_ACCEPT, accept)));
         response
     }
 }

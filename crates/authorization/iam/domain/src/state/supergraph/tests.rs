@@ -236,3 +236,12 @@ fn a_layout_with_bindings_carries_them_in_its_manifest_and_keeps_its_chunks() {
     assert_eq!(manifest(&bound).chunks, manifest(&bare).chunks);
     assert_eq!(chunks(&bound), chunks(&bare));
 }
+
+#[test]
+fn a_layout_without_a_manifest_has_nowhere_to_carry_bindings() {
+    let empty = SupergraphLayout { states: Vec::new() };
+
+    let bound = empty.clone().with_bindings(SubgraphBindings::default());
+
+    assert_eq!(bound, empty);
+}

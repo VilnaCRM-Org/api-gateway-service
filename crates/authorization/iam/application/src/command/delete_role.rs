@@ -235,7 +235,7 @@ impl DeleteRoleCommandHandler {
             command.actor.clone(),
             now,
         )
-        .map_err(|_invalid| IamError::Conflict)?;
+        .or(Err(IamError::Conflict))?;
         bulk.targets.insert(id, command.role_id).await?;
         bulk.operations.insert(&operation).await?;
         self.confirm_bulk(bulk, &mut operation, decided, command)
@@ -261,7 +261,7 @@ impl DeleteRoleCommandHandler {
         if confirmed.is_err() {
             operation
                 .fail("the guard refused the deletion", self.clock.now())
-                .map_err(|_refused| IamError::Conflict)?;
+                .or(Err(IamError::Conflict))?;
             bulk.operations.save(operation).await?;
         }
         Ok(confirmed?)

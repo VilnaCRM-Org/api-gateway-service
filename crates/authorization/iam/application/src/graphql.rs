@@ -1340,11 +1340,7 @@ fn access_page_complexity(first: Option<i32>, child_complexity: usize) -> usize 
 #[must_use]
 pub fn iam_problem_to_graphql_error(mut problem: Problem) -> Error {
     if problem.r#type == TYPE_SUPERGRAPH_COMPOSITION_FAILED {
-        let failures = problem
-            .errors
-            .take()
-            .map(|errors| errors.0)
-            .unwrap_or_default();
+        let failures = problem.errors.take().map_or_default(|errors| errors.0);
         let message = problem.detail.unwrap_or_else(|| problem.title.to_owned());
         return Error::new(message).extend_with(|_error, extensions| {
             extensions.set("code", "VALIDATION_FAILED");

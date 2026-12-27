@@ -1,6 +1,8 @@
+use crate::log_fixtures::entries;
 use std::time::Duration;
+use test_support::log::LogRecorder;
 
-use iam_domain::ReadinessTransition;
+use iam_domain::{ReadinessTransition, ReadinessVerdict};
 use tokio::sync::watch;
 
 use super::{CHECK_INTERVAL, PeerReadinessChecker};
@@ -198,4 +200,25 @@ async fn the_task_checks_every_interval_until_it_is_stopped() {
     assert!(!gate.is_ready());
     stop.send_replace(true);
     task.await.unwrap();
+}
+
+#[test]
+fn the_verdict_and_the_transitions_are_logged() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::log_verdict(ReadinessVerdict::AzShaped, true, 3);
+    super::log_transition(ReadinessTransition::BecameUnready);
+    super::log_transition(ReadinessTransition::Unchanged);
+    super::log_transition(ReadinessTransition::BecameReady);
+
+    assert_eq!(
+        entries(&log),
+        [
+            "DEBUG peer-relative readiness verdict metric=policy_readiness_verdict \
+             reason=az_shaped protected=true peers=3",
+            "WARN the pod is stale while its peers are fresh; it fails readiness and sheds its \
+             connections metric=policy_ready value=0",
+            "INFO the pod is ready again metric=policy_ready value=1",
+        ]
+    );
 }
