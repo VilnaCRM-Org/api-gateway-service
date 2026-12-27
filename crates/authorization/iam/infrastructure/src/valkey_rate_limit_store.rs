@@ -8,10 +8,13 @@
 //!
 //! The adapter keeps one multiplexed connection and drops it after a failure, so the next call
 //! connects again (to the new master after a Sentinel failover). The application bounds every call
-//! with `RATE_LIMIT_STORE_TIMEOUT` and drops the future of a call that is too slow; a guard of the
-//! call then drops the connection as well, because a connection that hangs would otherwise stay
-//! cached and fail every later call. The connection also carries a connect timeout and a response
-//! timeout of its own.
+//! with `RATE_LIMIT_STORE_TIMEOUT` and drops the future of a call that is too slow. That bound does
+//! not have to cover opening a connection: one attempt at a time runs in a task of its own with an
+//! overall limit, the calls that find no connection wait for it, and it caches the connection for
+//! the later calls even when every waiter has been dropped. A call that is dropped, or fails, after
+//! it was given a connection drops that connection, because a connection that hangs would otherwise
+//! stay cached and fail every later call. The connection also carries a connect timeout and a
+//! response timeout of its own.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,6 +30,9 @@ use redis::Script;
 use redis::aio::MultiplexedConnection;
 use shared_domain::BoxError;
 
+use self::connecting::{Connecting, Opened};
+
+mod connecting;
 mod endpoint;
 
 pub use endpoint::{InvalidValkeyCa, InvalidValkeyUrl, ValkeyCaCertificates, ValkeyEndpoint};
@@ -39,7 +45,7 @@ pub struct ValkeyRateLimitStore {
     endpoint: ValkeyEndpoint,
     ca: Option<ValkeyCaCertificates>,
     script: Script,
-    connection: ConnectionSlot<MultiplexedConnection>,
+    connection: Arc<Connecting<MultiplexedConnection>>,
 }
 
 /// One cached connection with its number.
@@ -106,7 +112,7 @@ impl ValkeyRateLimitStore {
             endpoint,
             ca: None,
             script: Script::new(GCRA_SCRIPT),
-            connection: ConnectionSlot::empty(),
+            connection: Arc::new(Connecting::empty()),
         }
     }
 
@@ -124,13 +130,12 @@ impl ValkeyRateLimitStore {
         format!("rl:{policy_id}:{}", key.key_hash())
     }
 
-    async fn connected(&self) -> redis::RedisResult<(u64, MultiplexedConnection)> {
-        if let Some(cached) = self.connection.cached() {
-            return Ok(cached);
-        }
-        let fresh = self.endpoint.connect(self.ca.as_ref()).await?;
-        let generation = self.connection.store(fresh.clone());
-        Ok((generation, fresh))
+    async fn connected(&self) -> Opened<MultiplexedConnection> {
+        let open = || {
+            let (endpoint, ca) = (self.endpoint.clone(), self.ca.clone());
+            async move { endpoint.connect(ca.as_ref()).await }
+        };
+        self.connection.connected(open).await
     }
 
     /// Decides the request against every check in one call of the script; a stage without a
@@ -183,7 +188,7 @@ impl<'store> DropConnection<'store> {
 impl Drop for DropConnection<'_> {
     fn drop(&mut self) {
         if self.armed {
-            self.store.connection.clear(self.generation);
+            self.store.connection.slot.clear(self.generation);
         }
     }
 }
@@ -238,9 +243,8 @@ fn decision_of((admitted, retry_after_micros): (i64, i64)) -> RateDecision {
     }
 }
 
-fn unavailable(error: redis::RedisError) -> RateLimitStoreError {
-    let source: BoxError = Box::new(error);
-    RateLimitStoreError::Unavailable(source)
+fn unavailable(error: impl Into<BoxError>) -> RateLimitStoreError {
+    RateLimitStoreError::Unavailable(error.into())
 }
 
 #[cfg(test)]
