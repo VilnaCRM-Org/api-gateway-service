@@ -1,15 +1,27 @@
 name: Scheduled verification
 
+# The nightly and the weekly run report failures separately (nightly-alert.yml reads this title).
+run-name: ${{ github.event.schedule == '30 20 * * *' && 'Nightly verification' || github.event.schedule && 'Weekly verification' || 'Manual verification' }}
+
 on:
   schedule:
+    # Weekly: the clean clone, the full mutation run, the security gates, code scanning and the development container.
     - cron: '23 4 * * 1'
+    # Nightly: the mutants of the code that changed since the last green mutation run, and the Bats suite.
+    - cron: '30 20 * * *'
   workflow_dispatch:
+    inputs:
+      full_mutation:
+        description: 'Mutate the whole workspace instead of the code changed since the last green mutation run'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: scheduled
+  # The weekly run takes hours; it must not hold up the night.
+  group: scheduled-${{ github.event.schedule || 'manual' }}
   cancel-in-progress: false
 
 env:
@@ -29,6 +41,7 @@ defaults:
 jobs:
   clean-bootstrap-ci:
     name: Clean bootstrap and make ci
+    if: ${{ github.event.schedule != '30 20 * * *' }}
     runs-on: ubuntu-24.04
     # The one documented exception to the 45-minute limit: a cold build of the whole path (NFR39).
     timeout-minutes: 75
@@ -149,8 +162,36 @@ jobs:
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  nightly-plan:
+    name: Nightly plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mutation: ${{ steps.plan.outputs.mutation }}
+      base: ${{ steps.plan.outputs.base }}
+      bats: ${{ steps.plan.outputs.bats }}
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Choose the suites of this run
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_KIND: ${{ github.event.schedule == '30 20 * * *' && 'nightly' || github.event.schedule && 'weekly' || 'manual' }}
+          FULL_MUTATION: ${{ inputs.full_mutation }}
+        run: scripts/ci/nightly-plan.sh >> "$GITHUB_OUTPUT"
+
   mutation-plan:
     name: Mutation plan
+    needs: nightly-plan
+    if: ${{ needs.nightly-plan.outputs.mutation != 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -179,7 +220,8 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
+          # Empty for the full run.
+          BASE_SHA: ${{ needs.nightly-plan.outputs.base }}
         run: |
           mkdir -p target
           scripts/ci/mutation-plan.sh 2> >(tee target/mutation-plan.log >&2) >> "$GITHUB_OUTPUT"
@@ -196,7 +238,7 @@ jobs:
 
   mutation-shard:
     name: Mutation shard ${{ matrix.shard }}
-    needs: mutation-plan
+    needs: [nightly-plan, mutation-plan]
     if: ${{ needs.mutation-plan.outputs.count != '0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -204,6 +246,12 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.mutation-plan.outputs.shards) }}
+    env:
+      MUTATION: ${{ needs.nightly-plan.outputs.mutation }}
+      BASE_SHA: ${{ needs.nightly-plan.outputs.base }}
+      SHARD: ${{ matrix.shard }}
+      # cargo-mutants builds in the checkout, whose target/ the Rust cache restores and saves (NFR40).
+      MUTANTS_IN_PLACE: '1'
     steps:
       - name: Check out the full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -237,21 +285,20 @@ jobs:
           tool: sqlx-cli@0.9.0
           fallback: cargo-binstall
 
-      # The compose broker for the integration suite: no test reads it since Story 1.7; kept for Epic 7. The compose
-      # Valkey holds the shared rate counters of the rate limit tests (Story 12.2) and Loki the audit lane of the access
-      # log (Story 14.2).
+      # The compose broker and its topics for the integration suite (Story 7.3). The compose Valkey holds the shared rate
+      # counters of the rate limit tests (Story 12.2) and Loki the audit lane of the access log (Story 14.2).
       - name: Start the compose Kafka broker, Valkey and Loki
-        run: make start-deps DEPS="kafka valkey loki"
+        run: make start-deps DEPS="kafka kafka-topics valkey loki"
 
-      - name: Run the mutation shard
-        id: mutation
-        env:
-          SHARD: ${{ matrix.shard }}
-          # cargo-mutants builds in the checkout, whose target/ the Rust cache restores and saves (NFR40).
-          MUTANTS_IN_PLACE: '1'
-        run: |
-          mkdir -p target
-          make mutation-tests MUTANTS_SHARD="$SHARD" 2>&1 | tee target/mutation-tests.log
+      # Every mutant reruns the whole test suite of its crate, so the workspace does not fit one night: a night judges
+      # the code that changed since the last green mutation run (docs/operations.md, "Mutation runtime budget").
+      - name: Run the mutation shard over the changed code
+        if: ${{ env.MUTATION == 'changed' }}
+        run: make mutation-tests-diff base_ref="$BASE_SHA" MUTANTS_SHARD="$SHARD" 2>&1 | tee "$RUNNER_TEMP/mutation-tests.log"
+
+      - name: Run the mutation shard over the whole workspace
+        if: ${{ env.MUTATION == 'all' }}
+        run: make mutation-tests MUTANTS_SHARD="$SHARD" 2>&1 | tee "$RUNNER_TEMP/mutation-tests.log"
 
       - name: Count the third-party crates compiled
         if: ${{ always() }}
@@ -277,20 +324,18 @@ jobs:
 
       - name: Summarize the failure
         if: ${{ failure() }}
-        env:
-          SHARD: ${{ matrix.shard }}
         run: |
           {
-            echo "### Failed: \`make mutation-tests MUTANTS_SHARD=${SHARD}\`"
+            echo "### Failed: \`mutation shard ${SHARD} (${MUTATION})\`"
             echo "\`\`\`text"
-            if [ -f target/mutation-tests.log ]; then tail -n 40 target/mutation-tests.log; else echo 'no output captured'; fi
+            if [ -f "$RUNNER_TEMP/mutation-tests.log" ]; then tail -n 40 "$RUNNER_TEMP/mutation-tests.log"; else echo 'no output captured'; fi
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   mutation-tests:
     name: Mutation tests
-    needs: [mutation-plan, mutation-shard]
-    if: ${{ always() }}
+    needs: [nightly-plan, mutation-plan, mutation-shard]
+    if: ${{ always() && needs.nightly-plan.outputs.mutation != 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -328,6 +373,7 @@ jobs:
 
   security-gates:
     name: Security gates
+    if: ${{ github.event.schedule != '30 20 * * *' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -400,6 +446,7 @@ jobs:
 
   code-scanning:
     name: Code scanning (${{ matrix.language }})
+    if: ${{ github.event.schedule != '30 20 * * *' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -506,6 +553,7 @@ jobs:
 
   devcontainer-build:
     name: Development container build
+    if: ${{ github.event.schedule != '30 20 * * *' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -580,3 +628,109 @@ jobs:
             if [ -n "$log" ] && [ -f "$log" ]; then tail -n 40 "$log"; else echo 'no output captured'; fi
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  bats-group:
+    name: "Bats: ${{ matrix.group }}${{ matrix.part && format(' ({0})', matrix.part) || '' }}"
+    needs: nightly-plan
+    if: ${{ needs.nightly-plan.outputs.bats == 'true' }}
+    runs-on: ubuntu-24.04
+    # The tests group runs tests-with-coverage over the whole workspace (G14), which outgrew 30 minutes;
+    # 45 is the repository's job limit (NFR39).
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: surface, image: dev }
+          - { group: quality, image: none }
+          # The tests group runs the unit, integration, coverage and e2e targets several times over; one job no longer
+          # fits the 45-minute limit, so its cases are split by name across four jobs (the filters cover every case).
+          - { group: tests, image: none, part: 1/4, filter: '^(setup-test-db|the.test|G11:)' }
+          - { group: tests, image: none, part: 2/4, filter: '^(G12|G11,|a.failing.randomised)' }
+          - { group: tests, image: none, part: 3/4, filter: '^G13' }
+          - { group: tests, image: none, part: 4/4, filter: '^(G14|G15|G30)' }
+          - { group: contracts, image: prod }
+          - { group: load, image: prod }
+          - { group: repository, image: none }
+    env:
+      GROUP: ${{ matrix.group }}
+      FILTER: ${{ matrix.filter || '' }}
+      APP_IMAGE: service-under-test:prod
+      DEV_IMAGE: service-under-test:dev
+      BUILD_IMAGE: '0'
+      # The G15 test of the tests group runs cargo-mutants in the checkout, whose target/ the Rust cache restores.
+      MUTANTS_IN_PLACE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1 # zizmor: ignore[cache-poisoning] images are loaded locally, never pushed
+        with:
+          # The tests group has a key of its own since its G15 test builds in place: rust-cache saves nothing on an
+          # exact key hit, and the entry of the old key holds no build of that selection.
+          cache-shared-key: ${{ matrix.group == 'tests' && 'bats-tests-in-place' || format('bats-{0}', matrix.group) }}
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.151,cargo-llvm-cov@0.9.1,cargo-mutants@27.1.0,cargo-deny@0.20.2,cargo-shear@1.14.0,cargo-hack@0.6.46,taplo@0.10.0,typos@1.52.0,zizmor@1.32.0
+          fallback: none
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: sqlx-cli@0.9.0,clippy-sarif@0.8.0,cocogitto@7.0.0
+          fallback: cargo-binstall
+      - run: scripts/install-bats.sh
+      - if: ${{ matrix.image == 'prod' }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: ${{ matrix.image == 'prod' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: prod
+          load: true
+          tags: ${{ env.APP_IMAGE }}
+          cache-from: type=gha,scope=prod-image
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=prod-image,mode=max' || '' }}
+      - if: ${{ matrix.image == 'dev' }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: ${{ matrix.image == 'dev' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: dev
+          load: true
+          tags: ${{ env.DEV_IMAGE }}
+          cache-from: type=gha,scope=dev-image
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=dev-image,mode=max' || '' }}
+          secrets: |
+            github_token=${{ github.token }}
+      # The G11 to G14 cases of the tests group run the unit, integration and coverage targets, whose IAM suites read
+      # the compose broker, Valkey and Loki, as the unit-test job does.
+      - if: ${{ matrix.group == 'tests' }}
+        run: make start-deps DEPS="kafka kafka-topics valkey loki"
+      - run: |
+          args="--filter-tags $GROUP"
+          if [ -n "$FILTER" ]; then args="$args --filter \"$FILTER\""; fi
+          make bats BATS_ARGS="$args"
+      - if: ${{ failure() }}
+        run: docker compose logs --no-color
+
+  bats:
+    name: Makefile tests (Bats)
+    needs: [nightly-plan, bats-group]
+    if: ${{ always() && needs.nightly-plan.outputs.bats != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ needs.nightly-plan.result }} ${{ needs.bats-group.result }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success) ;;
+              *)
+                echo "A Bats job ended with: $RESULTS" >&2
+                exit 1
+                ;;
+            esac
+          done

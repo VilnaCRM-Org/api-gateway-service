@@ -179,7 +179,7 @@ These steps of the hosted pipeline have no place in `make ci`. Each has a reason
 | Evaluation of the two approval labels | local runs read `CONFIG_CHANGE_APPROVED` and `BREAKING_CHANGE_APPROVED` from the environment and otherwise fail and print the label name; only CI can read the labels |
 | CodeQL analysis and the SARIF upload | publications without a threshold of their own; no local runner exists |
 | The Codecov upload and the artifact uploads | publication, not verification |
-| The full sharded mutation run | `make mutation-tests` exists locally but is not part of `make ci`: it takes up to an hour, so CI runs it on a schedule only; `make ci`, pull requests and pushes to `main` run `mutation-tests-diff` for the changed code (a push against the previous commit, see the mutation runtime budget in `docs/operations.md`) |
+| The full sharded mutation run | `make mutation-tests` exists locally but is not part of `make ci`: it takes hundreds of machine hours, so CI runs it on a weekly schedule; the nightly run on `main` judges the code merged since the last green mutation run, and `make ci` runs `mutation-tests-diff` for the changed code |
 | The build of the development container definition and the checks run in it (scheduled workflow) | it needs the devcontainers CLI through npx and builds an image for several minutes; FR95 and FR118 ask for it on a schedule only and no gate of `make ci` covers it. The local commands are those of the workflow: `npx --yes @devcontainers/cli@<version> build --workspace-folder .`, then `up --workspace-folder .` and `exec --workspace-folder .` with `docker info`, `make format-check` and `make start-deps`, with the version `DEVCONTAINER_CLI_VERSION` of `make/tool-versions.mk` |
 | The stop and the timed start of the development stack (scheduled clean-clone job) | the measurement of the `make start` budget of NFR35 (60 s, images and build output present) on a hosted runner; no gate of `make ci` measures it. Locally `make stop` and `make start` |
 
@@ -216,7 +216,7 @@ A gate target has its negative test in the Bats suite and no second passing run 
 | G25 | `validate-configuration` | stage 1 | `make_quality_gates.bats` (a comment appended to `clippy.toml`) |
 | G26 | `docs-check` | stage 2 | `make_repository.bats` (an unknown target cited in `README.md`) |
 | G27 | `validate-architecture-model` | stage 1 | `make_repository.bats` and `check_architecture_model.bats` |
-| G28 | `check-commit-message` | CI only (pull-request job `title`) | `make_hooks_and_commits.bats` (each rejected example) |
+| G28 | `check-commit-message` | CI only (pull-request job `change-control`) | `make_hooks_and_commits.bats` (each rejected example) |
 | G29 | `check-crate-isolation` | stage 2 | `make_quality_gates.bats` (a function that breaks the build of one crate alone) |
 | G30 | `validate-sqlx-metadata` | stage 3 | `make_tests.bats` (one file of `.sqlx/` removed; a file of `.sqlx/` that no query generates, which `scripts/check-sqlx-metadata.sh` turns from a warning of `sqlx-cli` into a failure) |
 | G31 | `validate-invariants` | stage 1 | `make_repository.bats` and `check_invariants.bats` (one test per rule) |

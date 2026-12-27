@@ -66,7 +66,7 @@ The single list of verification targets is in the "Verification" section of [`AG
 
 ## CI model
 
-Pull requests run the Quality, Tests, Contracts, Change control, Security, Repository and Load tests workflows, including the mutation tests of the changed code and the smoke load profile. A weekly schedule runs the full mutation suite, a clean bootstrap, the security gates and the dev-container build. The average, stress and spike load profiles run on demand (`make load-tests`). A release is cut from `main` when conventional commits call for one. Every workflow calls the same Make targets that run locally, so a green local run predicts a green pull request. [`docs/repository-settings.md`](docs/repository-settings.md) lists the required status checks and repository settings.
+Pull requests run the Quality, Tests, Contracts, Change control, Security, Repository and Chart testing workflows, including the smoke load profile. A draft runs the fast and the security checks; the end-to-end, contract and load checks run when it is marked ready for review. The mutation tests of the merged code and the Bats suite run every night on `main`. A weekly schedule runs the full mutation suite, a clean bootstrap, the security gates and the dev-container build. The average, stress and spike load profiles run on demand (`make load-tests`). A release is cut from `main` when conventional commits call for one. Every workflow calls the same Make targets that run locally, so a green local run of `make ci`, which includes the mutation tests of the changed code and the Bats suite, predicts a green pull request and a green night. [`docs/repository-settings.md`](docs/repository-settings.md) lists the required status checks and repository settings.
 
 ## Receiving template updates
 

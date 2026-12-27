@@ -14,7 +14,7 @@ set -euo pipefail
 [ $# -eq 2 ] && [[ "$1" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$2" =~ ^[0-9a-f]{40}$ ]] ||
   { echo "usage: scripts/ci/require-green-commit.sh <owner/repository> <commit>" >&2; exit 2; }
 for tool in gh jq; do command -v "$tool" >/dev/null || { echo "require-green-commit.sh: $tool is required" >&2; exit 2; }; done
-read -r -a required <<<"${REQUIRED_WORKFLOWS:-change-control.yml contracts.yml load-tests.yml quality.yml repository.yml security.yml tests.yml}"
+read -r -a required <<<"${REQUIRED_WORKFLOWS:-contracts.yml quality.yml repository.yml security.yml tests.yml}"
 timeout="${GATE_TIMEOUT:-5400}" interval="${GATE_INTERVAL:-30}"
 [[ "${#required[@]}" -gt 0 && "$timeout" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] || { echo "require-green-commit.sh: a bad setting" >&2; exit 2; }
 
