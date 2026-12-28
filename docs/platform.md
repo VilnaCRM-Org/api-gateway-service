@@ -9,6 +9,7 @@ What the owner sets, fills in and checks before this service runs on the platfor
 - [The first administrator](#the-first-administrator)
 - [Seal all values of an environment](#seal-all-values-of-an-environment)
 - [Order](#order)
+- [Way back](#way-back)
 - [Decisions of the owner](#decisions-of-the-owner)
 
 ## Settings of the repository
@@ -111,6 +112,17 @@ First everything in test. Prod starts after the same step has worked there.
 
 The upstream of User service needs no step: `iam-bootstrap` declares it from the reviewed list of the chart.
 
+## Way back
+
+Go back in the opposite order of the release:
+
+1. Take the routes back with a release of User service that still has the registration Job, with `gatewayRoutes.graphqlOrigins` empty and the three operations not anonymous. A revert to a release from before the Job changes nothing in the gateway, because nothing registers then.
+2. Then revert the release of the gateway: in test with a revert on `main`, in prod with the workflow "Service rollback".
+
+Do not go back with the gateway alone when it is the release that brought `operationOrigins`. The stored routes stay, and the older gateway accepts the cookie of the CRM from the origins of the website on `/api/graphql`. The next registration of User service gets 403, and its release aborts.
+
+An aborted rollout needs no step for the pods of the old version, because [each revision keeps its settings](helm-chart.md#settings-of-a-revision). That holds from the first release after the change; before it, revert the configuration in Git.
+
 ## Decisions of the owner
 
 1. **The first administrator** of each environment: who it is, and in prod [before real users arrive](#the-first-administrator).
@@ -128,5 +140,14 @@ The upstream of User service needs no step: `iam-bootstrap` declares it from the
 | **Prepared for the launch:** `POST /api/signout`, `POST` and `DELETE /api/users/{id}/avatar` are anonymous at the gateway | Three lines in the reviewed list and in the route files of both repositories | User service alone checks the token. It answers 401 without one and for a session that has ended there, and it lets only the owner change the avatar. A session that was ended only in IAM still reaches these three, as it reaches GraphQL today, which offers the sign-out and the removal of the avatar already. The gateway still refuses the cookie from every origin but its own and that of the CRM |
 | A rule "any signed-in user" in the gateway | A new kind of route in the database, the policy state, the API and the gateway | The gateway checks the token and the revocations and asks for no role. The better end state, for all routes of the own account |
 | A basic role for each new user | The operations of User service in the catalogue, a new consumer of `user.events.v1` that writes assignments, and the assignments of the users that exist | Exact and revocable for one user. A new user gets 403 until the event has arrived, and a role that one event writes for everybody needs its own guard |
+
+User service counts the three operations for each user, or for each client address when the token is missing or invalid. The gateway has no limit of its own for them. The defaults are:
+
+| Operation | Requests a minute | Variables of User service |
+| --- | --- | --- |
+| `POST /api/signout` | 10 | `SIGNOUT_RATE_LIMIT_*` |
+| `POST` and `DELETE /api/users/{id}/avatar`, together | 5 | `USER_AVATAR_RATE_LIMIT_*` |
+| All calls without a valid token | 100 | `GLOBAL_API_ANONYMOUS_RATE_LIMIT_*` |
+| All calls of a signed-in user | 300 | `GLOBAL_API_AUTHENTICATED_RATE_LIMIT_*` |
 
 None of the three opens `GET /api/users` or `POST /api/users/batch`, which are not about the own account.

@@ -75,12 +75,29 @@ canary:
 {{- end -}}
 {{- if .Values.serviceAccounts.enabled -}}
 {{- range $name, $principal := .Values.serviceAccounts.principals -}}
+{{- $sites := list -}}
 {{- range $host := dig "routes" "hosts" list $principal -}}
 {{- if not (has $host $gateway.httpRoute.hostnames) -}}
 {{- fail (printf "api-gateway: the reviewed host %s of %s is no host of this release (vilna-service.httpRoute.hostnames)" $host $name) -}}
 {{- end -}}
+{{- $sites = append $sites (regexReplaceAll "^[^.]+\\." $host "") -}}
 {{- if eq $host $.Values.bootstrap.iamHost -}}
 {{- fail (printf "api-gateway: bootstrap.iamHost takes every route of %s, so %s cannot have routes there" $host $name) -}}
+{{- end -}}
+{{- end -}}
+{{- $origins := dig "routes" "origins" list $principal -}}
+{{- range $more := dig "routes" "operationOrigins" dict $principal -}}
+{{- $origins = concat $origins $more -}}
+{{- end -}}
+{{- range $origin := $origins -}}
+{{- $own := false -}}
+{{- range $site := $sites -}}
+{{- if or (eq $origin (printf "https://%s" $site)) (hasSuffix (printf ".%s" $site) $origin) -}}
+{{- $own = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $own -}}
+{{- fail (printf "api-gateway: the origin %s of %s is not on the site of its hosts (%s)" $origin $name (join ", " $sites)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

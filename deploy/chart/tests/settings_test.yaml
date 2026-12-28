@@ -4,6 +4,34 @@ templates:
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
 tests:
+  - it: gives each revision of iam-control its own settings
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
+      # A pod of the old version that starts after an aborted rollout must not read the settings of the new one.
+      - notExists: { path: 'spec.template.spec.containers[0].envFrom' }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: APP_PORT, value: '8081' }
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "SERVICE_ACCOUNT_ROUTES")].value
+          pattern: '"operationOrigins":{"POST /api/graphql"'
+
+  - it: gives each revision of iam-gateway its own settings
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - notExists: { path: 'spec.template.spec.containers[0].envFrom' }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: TOKEN_MEMO_CAPACITY, value: '50000' }
+
   - it: connects iam-control to the read-write database of prod as the runtime login
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }

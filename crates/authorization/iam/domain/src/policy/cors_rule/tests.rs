@@ -1,3 +1,5 @@
+use rstest::rstest;
+
 use super::CorsRule;
 use crate::route::cors::{CorsDraft, CorsPolicy};
 use crate::value_object::http_method::HttpMethod;
@@ -49,6 +51,24 @@ fn a_foreign_origin_a_different_case_and_a_missing_policy_get_no_grant() {
         None
     );
     assert_eq!(CorsRule::grant(None, CRM), None);
+}
+
+#[rstest]
+#[case::null("null")]
+#[case::plain_http("http://crm.example.test")]
+#[case::port("https://crm.example.test:8443")]
+#[case::default_port("https://crm.example.test:443")]
+#[case::suffix("https://crm.example.test.evil.test")]
+#[case::prefix("https://evil-crm.example.test")]
+#[case::empty("")]
+fn an_origin_that_only_resembles_an_allowed_one_gets_no_grant(#[case] origin: &str) {
+    let policy = policy(true);
+
+    assert_eq!(CorsRule::grant(Some(&policy), origin), None);
+    assert_eq!(
+        CorsRule::preflight(Some(&policy), origin, HttpMethod::Post, None),
+        None
+    );
 }
 
 #[test]

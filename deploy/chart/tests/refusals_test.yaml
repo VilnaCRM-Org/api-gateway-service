@@ -294,3 +294,22 @@ tests:
       accessLog.queryLogin: { username: iam-control, secret: '' }
     asserts:
       - failedTemplate: { errorPattern: 'queryLogin' }
+
+  - it: refuses an origin of the other environment
+    set:
+      serviceAccounts.principals.user-service.routes.origins: ['https://app.vilnacrmtest.com']
+    asserts:
+      - failedTemplate:
+          {
+            errorPattern: 'https://app.vilnacrmtest.com of user-service is not on the site of its hosts',
+          }
+
+  - it: refuses a foreign origin for one operation
+    set:
+      serviceAccounts.principals.user-service.routes.operationOrigins:
+        POST /api/graphql: ['https://evilvilnacrm.com']
+    asserts:
+      - failedTemplate:
+          {
+            errorPattern: 'https://evilvilnacrm.com of user-service is not on the site of its hosts',
+          }
