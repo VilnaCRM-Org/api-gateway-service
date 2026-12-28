@@ -42,6 +42,9 @@ serviceAccounts:
       routes:
         hosts: [api.vilnacrmtest.com]
         origins: ['https://app.vilnacrmtest.com']
+        # The sign-up form of the website. It calls this one operation, without cookies.
+        operationOrigins:
+          POST /api/graphql: ['https://vilnacrmtest.com', 'https://www.vilnacrmtest.com']
 
 control:
   replicas: 1

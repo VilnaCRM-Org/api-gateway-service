@@ -150,6 +150,10 @@ fn reviewed() -> BTreeMap<String, ReviewedRoutesDraft> {
                 path_prefixes: vec![format!("/api/{name}")],
                 anonymous: vec![anonymous.to_owned()],
                 origins: vec!["https://app.example.test".to_owned()],
+                operation_origins: BTreeMap::from([(
+                    anonymous.to_owned(),
+                    vec!["https://example.test".to_owned()],
+                )]),
                 upstream: ReviewedUpstream {
                     service: format!("{name}-web"),
                     port: 8080,
@@ -385,6 +389,12 @@ fn declared(upstream: &str, change: &Value) -> Value {
     json!([route])
 }
 
+/// A CORS policy for the origin that only the reviewed anonymous operation may allow.
+fn website(credentials: bool) -> Value {
+    json!({"origins": ["https://app.example.test", "https://example.test"], "methods": ["POST"],
+        "headers": [], "allowCredentials": credentials, "maxAgeSeconds": 60})
+}
+
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_registrar_opens_the_reviewed_operations_and_no_other(pool: PgPool) {
     let fixture = fixture(&pool, "account-anonymous").await;
@@ -400,12 +410,16 @@ async fn a_registrar_opens_the_reviewed_operations_and_no_other(pool: PgPool) {
         json!({"pathPattern": "/api/{rest:*}"}),
         json!({"cors": {"origins": ["https://evil.example"], "methods": ["GET"], "headers": [],
             "allowCredentials": true, "maxAgeSeconds": 60}}),
+        json!({"cors": website(false)}),
+        json!({"anonymous": true, "methods": ["POST"], "pathPattern": "/api/users",
+            "cors": website(true)}),
     ] {
         let refused = fixture.apply(&token, &declared(&upstream, &change)).await;
         assert_eq!(refused.status, StatusCode::FORBIDDEN, "{change}");
     }
     assert_eq!(fixture.policy_version().await, version);
-    let reviewed = json!({"anonymous": true, "methods": ["POST"], "pathPattern": "/api/users"});
+    let reviewed = json!({"anonymous": true, "methods": ["POST"], "pathPattern": "/api/users",
+        "cors": website(false)});
     let applied = fixture.apply(&token, &declared(&upstream, &reviewed)).await;
 
     assert_eq!(applied.status, StatusCode::OK, "{}", applied.text);

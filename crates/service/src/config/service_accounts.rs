@@ -89,6 +89,8 @@ struct EntryDto {
     anonymous: Vec<String>,
     #[serde(default)]
     origins: Vec<String>,
+    #[serde(default)]
+    operation_origins: BTreeMap<String, Vec<String>>,
     upstream: UpstreamDto,
 }
 
@@ -109,6 +111,7 @@ impl From<EntryDto> for ReviewedRoutesDraft {
             path_prefixes: entry.path_prefixes,
             anonymous: entry.anonymous,
             origins: entry.origins,
+            operation_origins: entry.operation_origins,
             upstream: ReviewedUpstream {
                 service: entry.upstream.service,
                 port: i64::from(entry.upstream.port),
