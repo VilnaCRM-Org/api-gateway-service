@@ -220,27 +220,27 @@ render() {
     --set-file "jwt.publicKeys=$state/jwt-public-keys.pem" "$@" >"$state/chart.yaml"
 }
 
-# hook <job>: replaces the Job, as the hook policy BeforeHookCreation does, and waits for its end.
+# hook <name>: replaces the Job with this label, whose own name changes with each release, and waits for its end.
 hook() {
-  local job="$1" result=""
-  python3 - "$state/chart.yaml" "$job" >"$state/$job.yaml" <<'PY'
+  local label="app.kubernetes.io/name=$1" result=""
+  python3 - "$state/chart.yaml" "$1" >"$state/$1.yaml" <<'PY'
 import sys
 import yaml
 with open(sys.argv[1], encoding="utf-8") as rendered:
-    print(yaml.safe_dump_all(d for d in yaml.safe_load_all(rendered) if d and d["kind"] == "Job" and d["metadata"]["name"] == sys.argv[2]))
+    print(yaml.safe_dump_all(d for d in yaml.safe_load_all(rendered) if d and d["kind"] == "Job" and d["metadata"]["labels"]["app.kubernetes.io/name"] == sys.argv[2]))
 PY
-  grep -q '^kind: Job' "$state/$job.yaml" || return 0
-  kubectl -n "$namespace" delete job "$job" --ignore-not-found --wait >/dev/null
-  apply "$state/$job.yaml"
+  grep -q '^kind: Job' "$state/$1.yaml" || return 0
+  kubectl -n "$namespace" delete job --selector "$label" --ignore-not-found --wait >/dev/null
+  apply "$state/$1.yaml"
   local deadline=$((SECONDS + 300))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    result="$(kubectl -n "$namespace" get job "$job" --output json |
-      jq -r '[.status.conditions[]? | select(.status == "True" and (.type | IN("Complete", "Failed"))) | .type][0] // empty')"
+    result="$(kubectl -n "$namespace" get job --selector "$label" --output json |
+      jq -r '[.items[].status.conditions[]? | select(.status == "True" and (.type | IN("Complete", "Failed"))) | .type][0] // empty')"
     [ -z "$result" ] || break
     sleep 1
   done
-  kubectl -n "$namespace" logs "job/$job" --tail=20 || true
-  [ "$result" = Complete ] || fail "the hook $job ended with '${result:-no result}'; no workload was changed"
+  kubectl -n "$namespace" logs --selector "$label" --tail=20 || true
+  [ "$result" = Complete ] || fail "the hook $1 ended with '${result:-no result}'; no workload was changed"
 }
 
 # wave <early|rest>: applies the objects of wave -3, which the Jobs need, or all the others but the Jobs.

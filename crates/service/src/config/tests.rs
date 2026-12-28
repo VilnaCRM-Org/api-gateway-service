@@ -795,6 +795,7 @@ fn the_migrate_wait_timeout_defaults_to_thirty_seconds() {
 #[case("r".repeat(63), true)]
 #[case(String::new(), false)]
 #[case("r".repeat(64), false)]
+#[case("public".to_owned(), false)]
 fn the_runtime_role_of_migrate_is_a_name_that_postgresql_keeps_whole(
     #[case] name: String,
     #[case] accepted: bool,

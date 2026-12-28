@@ -16,10 +16,15 @@ tests:
           iamHost: iam.vilnacrm.com,
         }
     documentSelector:
-      path: '$[?(@.kind == "Job")].metadata.name'
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
       value: iam-migrate
     asserts:
+      - matchRegex: { path: metadata.name, pattern: '^iam-migrate-[0-9a-f]{10}$' }
       - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: Sync }
+      - equal:
+          path: 'metadata.annotations["argocd.argoproj.io/hook-delete-policy"]'
+          value: HookSucceeded,BeforeHookCreation
+      - equal: { path: spec.ttlSecondsAfterFinished, value: 86400 }
       - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '-2' }
       - equal: { path: 'spec.template.spec.containers[0].args', value: [migrate] }
       - contains:
@@ -65,9 +70,10 @@ tests:
           iamHost: iam.vilnacrm.com,
         }
     documentSelector:
-      path: '$[?(@.kind == "Job")].metadata.name'
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
       value: iam-bootstrap
     asserts:
+      - matchRegex: { path: metadata.name, pattern: '^iam-bootstrap-[0-9a-f]{10}$' }
       - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: Sync }
       - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '-1' }
       - equal:
@@ -118,7 +124,7 @@ tests:
           iamHost: iam.vilnacrm.com,
         }
     documentSelector:
-      path: '$[?(@.kind == "Job")].metadata.name'
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
       value: iam-migrate
     asserts:
       - lengthEqual: { path: spec.template.spec.containers, count: 1 }
@@ -150,7 +156,7 @@ tests:
           iamHost: iam.vilnacrm.com,
         }
     documentSelector:
-      path: '$[?(@.kind == "Job")].metadata.name'
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
       value: iam-bootstrap
     asserts:
       - lengthEqual: { path: spec.template.spec.containers, count: 1 }
@@ -174,7 +180,7 @@ tests:
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     documentSelector:
-      path: '$[?(@.kind == "Job")].metadata.name'
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
       value: iam-bootstrap
     asserts:
       - notContains: { path: 'spec.template.spec.containers[0].args', content: --iam-host }

@@ -61,29 +61,39 @@ app.kubernetes.io/managed-by: {{ .ctx.root.Release.Service }}
 app.kubernetes.io/part-of: vilnacrm
 {{- end -}}
 
+{{/*
+The Job has a new name in each release (`vilna-service.hookname`). Argo CD finds a hook by its name in a
+cache that is a little late, so with a fixed name it can take the result of an earlier Job for this one, or hang.
+*/}}
 {{- define "api-gateway.job" -}}
-{{- $v := .ctx.v -}}
-{{- $labels := include "api-gateway.jobLabels" . | fromYaml -}}
+{{- $spec := include "api-gateway.jobSpec" . -}}
 {{ include "api-gateway.early" (dict "ctx" .ctx "kind" "ServiceAccount" "name" .name "fields" (dict "automountServiceAccountToken" false)) }}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .name }}
+  name: {{ include "vilna-service.hookname" (dict "root" .ctx.root "name" .name "spec" $spec) | quote }}
   namespace: {{ .ctx.root.Release.Namespace | quote }}
   labels:
-    {{- toYaml $labels | nindent 4 }}
+    {{- include "api-gateway.jobLabels" . | nindent 4 }}
   annotations:
     argocd.argoproj.io/hook: Sync
-    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded,BeforeHookCreation
     argocd.argoproj.io/sync-wave: {{ .wave | quote }}
+{{ $spec }}
+{{- end -}}
+
+{{/* Apart from the rest, because the name of the Job has a hash of it. */}}
+{{- define "api-gateway.jobSpec" -}}
+{{- $v := .ctx.v -}}
 spec:
   backoffLimit: 2
   activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
   template:
     metadata:
       labels:
-        {{- toYaml $labels | nindent 8 }}
+        {{- include "api-gateway.jobLabels" . | nindent 8 }}
         vilna.io/egress-api-server: "true"
         vilna.io/egress-databases: "true"
     spec:

@@ -338,6 +338,8 @@ const MAX_ROLE_BYTES: usize = 63;
 
 fn role(value: Option<&str>) -> Parsed<Option<String>> {
     match value {
+        // PostgreSQL reads this name as every login, even when it is quoted.
+        Some("public") => Err("must name one role, not public".to_owned()),
         Some(name) if name.is_empty() || name.len() > MAX_ROLE_BYTES => {
             Err("must be a role name of 1 to 63 bytes".to_owned())
         }
