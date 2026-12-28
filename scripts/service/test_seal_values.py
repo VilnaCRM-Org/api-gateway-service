@@ -32,6 +32,11 @@ PLACES = {
     "test": ("kafka-test", "valkey-test", "rediss://", "@valkey-0.valkey-test.svc.cluster.local:6379/0"),
     "prod": ("kafka", "valkey", "rediss+sentinel://", "@valkey-sentinel.valkey.svc.cluster.local:{}/valkey".format(26379)),
 }
+# The key in the add-on `databases`, its Secret there, and the Secret of the gateway with the same password.
+DATABASE_VALUES = (
+    ("encryptedPassword", "gateway-login", "iam-migrate-database"),
+    ("runtime.encryptedPassword", "gateway-runtime-login", "iam-control-database"),
+)
 KAFKA = "vilna-service.kafka.sealedUsers.platform."
 
 
@@ -82,9 +87,8 @@ class Sealing(unittest.TestCase):
                     wanted = (kafka, "kafka-user-api-gateway-service", own[user][2])
                     self.assertEqual(found[KAFKA + user], wanted)
                     self.assertRegex(own[user][2], r"^[0-9a-f]{64}$")
-                for login, secret in (("iam_owner", "iam-migrate-database"), ("iam_runtime", "iam-control-database")):
-                    name = login.replace("_", "-") + "-login"
-                    there = found[f"databases, the login {login} (Secret {name})"]
+                for key, name, secret in DATABASE_VALUES:
+                    there = found[f"databases, databases.gateway.{key}"]
                     self.assertEqual(there, ("databases", name, own[secret][2]))
                 url = own["iam-valkey"][2]
                 self.assertTrue(url.startswith(scheme + "api-gateway-service:") and url.endswith(address), environment)
@@ -92,7 +96,10 @@ class Sealing(unittest.TestCase):
                 there = found["valkey, sealed.acl.api-gateway-service"]
                 self.assertEqual(there, (valkey, "valkey-acl", digest))
                 values = {value for _, _, value in found.values()}
-                self.assertEqual(len(values), 9)
+                if environment == "prod":
+                    there = found["logs, proxy.encryptedPassword"]
+                    self.assertEqual(there, ("logs", "victoria-logs-gateway-login", own["iam-control-log-store"][2]))
+                self.assertEqual(len(values), 10 if environment == "prod" else 9)
                 for value in values:
                     self.assertNotIn(value, out)
 
@@ -106,14 +113,15 @@ class Sealing(unittest.TestCase):
         users = yaml.safe_load(text)["vilna-service"]["kafka"]["users"]
         self.assertEqual({user["name"] for user in users}, set(SEAL.KAFKA_USERS))
 
-    def test_the_eight_secrets_are_those_that_the_chart_reads(self):
-        found = self.seal("prod")[1]
+    def test_the_secrets_are_those_that_the_chart_reads(self):
         chart = "".join(path.read_text(encoding="utf-8") for path in (REPO / "deploy/chart").glob("templates/*.tpl"))
         chart += (REPO / "deploy/chart/values.yaml").read_text(encoding="utf-8")
-        names = {name.split(".")[1] for name in found if name.startswith("secrets.")}
-        self.assertEqual(len(names), 8)
-        for name in names:
-            self.assertRegex(chart, rf"\b{name}(/|\b)")
+        for environment, count in (("test", 8), ("prod", 9)):
+            text = chart + (REPO / f"deploy/chart/values-{environment}.yaml").read_text(encoding="utf-8")
+            names = {name.split(".")[1] for name in self.seal(environment)[1] if name.startswith("secrets.")}
+            self.assertEqual(len(names), count)
+            for name in names:
+                self.assertRegex(text, rf"\b{name}(/|\b)")
 
     def test_a_second_run_makes_other_values(self):
         first, second = self.seal("test")[1], self.seal("test")[1]

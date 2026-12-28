@@ -28,12 +28,14 @@ CLUSTERS = {
         "kafka": "kafka-test",
         "valkey": "valkey-test",
         "store": ("rediss", "valkey-0.valkey-test.svc.cluster.local", 6379, "0"),
+        "log_proxy": False,
     },
     "prod": {
         "stack": "main",
         "kafka": "kafka",
         "valkey": "valkey",
         "store": ("rediss+sentinel", "valkey-sentinel.valkey.svc.cluster.local", 26379, "valkey"),
+        "log_proxy": True,
     },
 }
 # The gateway reads its Secrets there through the Kubernetes API (ADR 0041). The namespace has one name in both clusters.
@@ -41,6 +43,11 @@ SECRETS = "api-gateway-secrets"
 KAFKA_USERS = ("iam-control", "iam-control-probe", "iam-gateway", "iam-gateway-bootstrap")
 # Login of PostgreSQL and the Secret of the gateway that holds its password.
 LOGINS = {"iam_owner": "iam-migrate-database", "iam_runtime": "iam-control-database"}
+# The key and the Secret of each login in the add-on `databases`; a strict value opens under this name only.
+DATABASE_VALUES = {
+    "iam_owner": ("encryptedPassword", "gateway-login"),
+    "iam_runtime": ("runtime.encryptedPassword", "gateway-runtime-login"),
+}
 
 
 class Refused(Exception):
@@ -99,6 +106,8 @@ def lines(environment, cert):
     kafka = {user: secrets.token_hex(32) for user in KAFKA_USERS}
     logins = {login: secrets.token_hex(32) for login in LOGINS}
     valkey = secrets.token_hex(32)
+    # Only prod has a proxy with a login in front of the log store.
+    log_store = {"iam-control-log-store": secrets.token_hex(32)} if cluster["log_proxy"] else {}
     scheme, host, port, name = cluster["store"]
 
     yield f"# api-gateway-service, deploy/chart/values-{environment}.yaml"
@@ -112,14 +121,17 @@ def lines(environment, cert):
         "iam-control-access-log": secrets.token_hex(32),
         **{secret: logins[login] for login, secret in LOGINS.items()},
         "iam-valkey": f"{scheme}://api-gateway-service:{valkey}@{host}:{port}/{name}",
+        **log_store,
     }
     for secret, value in own.items():
         yield f"secrets.{secret}.encrypted: {sealed(cert, SECRETS, secret, value)}"
 
     yield f"# bootstrap-infrastructure, the values of the other add-ons for {environment}"
     for login, password in logins.items():
-        secret = f"{login.replace('_', '-')}-login"
-        yield f"databases, the login {login} (Secret {secret}): {sealed(cert, 'databases', secret, password)}"
+        key, secret = DATABASE_VALUES[login]
+        yield f"databases, databases.gateway.{key}: {sealed(cert, 'databases', secret, password)}"
+    for password in log_store.values():
+        yield f"logs, proxy.encryptedPassword: {sealed(cert, 'logs', 'victoria-logs-gateway-login', password)}"
     # Valkey knows only the hash of the password.
     digest = hashlib.sha256(valkey.encode()).hexdigest()
     yield f"valkey, sealed.acl.api-gateway-service: {sealed(cert, cluster['valkey'], 'valkey-acl', digest)}"

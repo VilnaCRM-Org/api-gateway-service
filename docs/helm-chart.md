@@ -79,6 +79,7 @@ The edge of the platform can read every Secret of a namespace with a route, so t
 | `iam-control-access-log` | `cursor-key` | `iam-control`, `iam-bootstrap` |
 | `iam-control-database` | `password` | `iam-control`, `iam-bootstrap` |
 | `iam-migrate-database` | `password` | `iam-migrate` |
+| `iam-control-log-store`, prod only | `password` | `iam-control` |
 
 A pod asks again for half a minute when a value cannot be read, and then stops with the exit status 2. So while the Kubernetes API is down no new pod starts, and the running ones go on. **A new password needs a restart of the pods that read it.**
 
@@ -128,7 +129,7 @@ The bootstrap Job accepts only the administrator that holds the platform role. W
 
 The store is VictoriaLogs at `victoria-logs.logs.svc:9428`. Each cluster is to have one of its own under this name (the platform [does not install it yet](platform-requests.md)), so test and prod do not share decisions although both run with `APP_ENV=prod`. Give each environment its own `LOKI_TENANT_ID` before two of them ever share one store.
 
-`iam-gateway` only prints its decisions. The log collector of the platform stores them and shortens the client address to its network, and `iam-control` reads them ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)). So the gateway has no way to the store and does not depend on it. `accessLog.queryLogin` names a user and a Secret with the key `password`, for a store behind a proxy with a login. It is empty until that proxy exists.
+`iam-gateway` only prints its decisions. The log collector of the platform stores them and shortens the client address to its network, and `iam-control` reads them ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)). So the gateway has no way to the store and does not depend on it. `accessLog.queryLogin` names a user and a Secret with the key `password`, for a store behind a proxy with a login. Prod has one: `victoria-logs-gateway.logs.svc:9428` answers only queries, and only for the lines of `iam-gateway` in `api-gateway`. Test reads the store directly.
 
 ## Database
 

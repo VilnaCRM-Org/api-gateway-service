@@ -35,7 +35,6 @@ A person runs the check. No workflow does, on purpose: the first image has to be
 | --- | --- |
 | `bootstrap.adminUserId` | The UUID of an existing user of User service in the same environment. The placeholder is nobody; the Job `iam-bootstrap` refuses it, and with it the whole sync. The Job runs in every release, so the value must always name a current permanent administrator: change it before that person loses the role, or no release and no rollback gets through |
 | `jwt.publicKeys` | The public half of the key with which User service signs in the same environment. It is no secret. Someone with access to the cluster prints it: `kubectl --namespace user-service[-test] get secret user-service-jwt-keys --output go-template='{{index .data "public.pem" \| base64decode}}'`. The schema refuses a private key, and the readiness script refuses a key that both environments have |
-| `accessLog.queryUrl` and `accessLog.queryLogin`, prod only | The address, the user name and the Secret of the proxy in front of the log store. The proxy does not exist yet ([platform-requests.md](platform-requests.md#still-missing-before-the-first-deploy)), and without it `iam-control` does not become ready in prod |
 | `vilna-service.kafka.sealedUsers.platform.*` | The output of the script below |
 
 To rotate the key of User service, add the new public key next to the old one here, release, and only then let User service sign with it. Remove the old key one token lifetime later.
@@ -53,12 +52,12 @@ The script compares the certificate with the checksum that bootstrap-infrastruct
 | Block | Holds |
 | --- | --- |
 | This repository | The passwords of the four Kafka users, for the namespace of Kafka |
-| `api-gateway-secrets` | The eight Secrets that the pods read ([Secrets](helm-chart.md#secrets)) |
-| Other add-ons | The passwords of the logins `iam_owner` and `iam_runtime`, and the hash of the password for Valkey |
+| `api-gateway-secrets` | The Secrets that the pods read ([Secrets](helm-chart.md#secrets)): eight in test, nine in prod |
+| Other add-ons | The passwords of the logins `iam_owner` and `iam_runtime`, the hash of the password for Valkey, and in prod the password of the proxy in front of the log store |
 
 Nobody sees a password, so there is nothing to note down. To replace one, run the script again and change all lines, then restart the pods, those of Valkey too. The cursor key changes too, which only ends the lists of decisions that somebody is paging through.
 
-The script makes no login for the log store in prod, because its proxy does not exist yet.
+In prod `iam-control` reads the log store through a proxy of the platform. It does not start without the Secret `iam-control-log-store` and does not become ready without the proxy, which the platform still has to switch on ([platform-requests.md](platform-requests.md#still-missing-before-the-first-deploy)).
 
 **Valkey reads its users only when it starts.** So the login of the gateway is refused until the three StatefulSets of Valkey have been restarted one after the other, as its [guide](https://github.com/VilnaCRM-Org/bootstrap-infrastructure/blob/main/docs/valkey.md) says. In prod the store already runs for other services, so the owner chooses the time ([decision 6](#decisions-of-the-owner)). Do it before `deploy.prod: true`.
 

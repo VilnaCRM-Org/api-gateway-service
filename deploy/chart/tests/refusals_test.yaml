@@ -285,6 +285,6 @@ tests:
 
   - it: refuses a login of the log store without its Secret
     set:
-      accessLog.queryLogin.username: iam-control
+      accessLog.queryLogin: { username: iam-control, secret: '' }
     asserts:
       - failedTemplate: { errorPattern: 'queryLogin' }

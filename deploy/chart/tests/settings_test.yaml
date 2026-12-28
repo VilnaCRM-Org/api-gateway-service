@@ -347,19 +347,18 @@ tests:
       - equal: { path: data.KUBERNETES_SECRETS_NAMESPACE, value: api-gateway-secrets }
       - equal:
           path: data.KUBERNETES_SECRETS
-          value: DATABASE_PASSWORD=iam-control-database/password,KAFKA_SASL_PASSWORD=iam-control/password,ACCESS_LOG_CURSOR_KEY=iam-control-access-log/cursor-key,KAFKA_PROBE_SASL_PASSWORD=iam-control-probe/password
-      - notExists: { path: data.ACCESS_LOG_QUERY_USERNAME }
+          value: DATABASE_PASSWORD=iam-control-database/password,KAFKA_SASL_PASSWORD=iam-control/password,ACCESS_LOG_CURSOR_KEY=iam-control-access-log/cursor-key,KAFKA_PROBE_SASL_PASSWORD=iam-control-probe/password,ACCESS_LOG_QUERY_PASSWORD=iam-control-log-store/password
+      - equal: { path: data.ACCESS_LOG_QUERY_USERNAME, value: iam-control }
+      - equal: { path: data.LOKI_QUERY_URL, value: 'http://victoria-logs-gateway.logs.svc:9428' }
 
-  - it: logs in to a log store behind a proxy
-    values: [../values-prod.yaml]
-    release: { name: api-gateway, namespace: api-gateway }
-    set: { accessLog.queryLogin: { username: iam-control, secret: iam-control-logs } }
+  - it: needs no login for the log store of test
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
     documentSelector: *control
     asserts:
-      - equal: { path: data.ACCESS_LOG_QUERY_USERNAME, value: iam-control }
-      - matchRegex:
-          path: data.KUBERNETES_SECRETS
-          pattern: ',ACCESS_LOG_QUERY_PASSWORD=iam-control-logs/password$'
+      - notExists: { path: data.ACCESS_LOG_QUERY_USERNAME }
+      - notMatchRegex: { path: data.KUBERNETES_SECRETS, pattern: ACCESS_LOG_QUERY_PASSWORD }
+      - equal: { path: data.LOKI_QUERY_URL, value: 'http://victoria-logs.logs.svc:9428' }
 
   - it: publishes the public keys of the tokens before anything needs them
     values: [../values-prod.yaml]

@@ -6,7 +6,9 @@ database:
   host: pg-rw.databases.svc
 
 accessLog:
-  queryUrl: http://victoria-logs.logs.svc:9428
+  # The proxy of the platform: it answers only queries, and only for the lines of iam-gateway.
+  queryUrl: http://victoria-logs-gateway.logs.svc:9428
+  queryLogin: { username: iam-control, secret: iam-control-log-store }
   # The store keeps three days in prod.
   queryMaxRange: 72h
 
