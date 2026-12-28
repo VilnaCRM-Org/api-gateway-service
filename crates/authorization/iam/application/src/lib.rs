@@ -195,6 +195,9 @@ pub use command::seed_iam_gateway::{
 pub use command::seed_service_principal::{
     SeedServicePrincipalCommand, SeedServicePrincipalCommandHandler,
 };
+pub use command::seed_service_upstream::{
+    SeedServiceUpstreamCommand, SeedServiceUpstreamCommandHandler,
+};
 pub use command::set_global_token_cutoff::{
     SetGlobalTokenCutoffCommand, SetGlobalTokenCutoffCommandHandler,
 };

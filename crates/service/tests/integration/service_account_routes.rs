@@ -2,6 +2,7 @@
 //! `ServiceAccount` token, reviewed by a stub of the Kubernetes API, applies the route set of its
 //! own service and nothing else, over the production wiring and PostgreSQL.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -14,8 +15,8 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::routing::post;
 use http_body_util::BodyExt as _;
 use iam_domain::{
-    AccessTokenVerifier, AutomationRole, ServiceAccountBinding, ServiceAccountTrust, ServiceName,
-    SubjectRef,
+    AccessTokenVerifier, AutomationRole, ReviewedRoutesDraft, ReviewedUpstream, RouteReview,
+    ServiceAccountBinding, ServiceAccountTrust, ServiceName, SubjectRef,
 };
 use iam_infrastructure::{
     JwtAccessTokenVerifier, KubernetesSettings, KubernetesTokenReviewer, PgRevocationView,
@@ -23,7 +24,7 @@ use iam_infrastructure::{
 use serde_json::{Value, json};
 use service::bootstrap::{
     Adapters, Bootstrapped, PrincipalSeed, ServiceAccountAdapters, bootstrap_administrator, router,
-    seed_principals, token_repository,
+    seed_principals, seed_upstreams, token_repository,
 };
 use shared_domain::Clock;
 use sqlx::PgPool;
@@ -37,6 +38,7 @@ use crate::support::{Scratch, database_url, stderr, stdout};
 const HOST: &str = "/api/route-configurations/users.example.test";
 const USERS: &str = "system:serviceaccount:users:route-register";
 const DRILL: &str = "system:serviceaccount:iam:policy-drill";
+const LOST: &str = "system:serviceaccount:lost:route-register";
 const NOTES: &str = "system:serviceaccount:notes:route-register";
 
 /// What the stub of the Kubernetes API answers.
@@ -138,8 +140,29 @@ fn seed(principal: &str, role: AutomationRole) -> PrincipalSeed {
     }
 }
 
-/// The application with an administrator, the route registrars `users` and `notes` and the policy
-/// drill `drill`.
+/// The reviewed routes of `users` and `notes`; `lost` is a registrar without an entry.
+fn reviewed() -> BTreeMap<String, ReviewedRoutesDraft> {
+    [("users", "POST /api/users"), ("notes", "GET /api/notes")]
+        .into_iter()
+        .map(|(name, anonymous)| {
+            let entry = ReviewedRoutesDraft {
+                hosts: vec!["users.example.test".to_owned()],
+                path_prefixes: vec![format!("/api/{name}")],
+                anonymous: vec![anonymous.to_owned()],
+                origins: vec!["https://app.example.test".to_owned()],
+                upstream: ReviewedUpstream {
+                    service: format!("{name}-web"),
+                    port: 8080,
+                    forward_credentials: true,
+                },
+            };
+            (name.to_owned(), entry)
+        })
+        .collect()
+}
+
+/// The application with an administrator, the route registrars `users`, `notes` and `lost` with
+/// the upstreams of the first two, and the policy drill `drill`.
 async fn fixture(pool: &PgPool, name: &str) -> Fixture {
     let mut config = config(name, &TestKey::generate());
     config.database.url = database_url(pool).await;
@@ -166,16 +189,24 @@ async fn fixture(pool: &PgPool, name: &str) -> Fixture {
         ca_file: None,
         watch_timeout: Duration::from_secs(1),
     };
-    let bindings = [("users", USERS), ("notes", NOTES), ("drill", DRILL)]
-        .map(|(name, account)| format!("{name}={account}"))
-        .iter()
-        .map(|entry| ServiceAccountBinding::parse(entry).unwrap())
-        .collect();
+    let bindings = [
+        ("users", USERS),
+        ("notes", NOTES),
+        ("lost", LOST),
+        ("drill", DRILL),
+    ]
+    .map(|(name, account)| format!("{name}={account}"))
+    .iter()
+    .map(|entry| ServiceAccountBinding::parse(entry).unwrap())
+    .collect();
+    let trust = ServiceAccountTrust::new("iam-control".to_owned(), bindings).unwrap();
+    let review = RouteReview::new(&trust, reviewed()).unwrap();
     let mut adapters = Adapters::connect(&config).unwrap();
     adapters.tokens = token_repository(&config, verifier, &clock, pool);
     adapters.clock = clock;
     adapters.service_accounts = Some(ServiceAccountAdapters {
-        trust: ServiceAccountTrust::new("iam-control".to_owned(), bindings).unwrap(),
+        trust,
+        routes: Arc::new(review.clone()),
         review: Arc::new(KubernetesTokenReviewer::new(&settings).unwrap()),
         revocations: Arc::new(PgRevocationView::new(pool.clone())),
     });
@@ -186,16 +217,18 @@ async fn fixture(pool: &PgPool, name: &str) -> Fixture {
     let seeds = [
         seed("users", AutomationRole::RouteRegistrar),
         seed("notes", AutomationRole::RouteRegistrar),
+        seed("lost", AutomationRole::RouteRegistrar),
         seed("drill", AutomationRole::PolicyDrill),
     ];
     assert_eq!(
         seed_principals(&adapters, &seeds).await.unwrap(),
-        [Bootstrapped::Now; 3]
+        [Bootstrapped::Now; 4]
     );
     assert_eq!(
         seed_principals(&adapters, &seeds).await.unwrap(),
-        [Bootstrapped::Before; 3]
+        [Bootstrapped::Before; 4]
     );
+    seed_upstreams(&adapters, &review).await.unwrap();
     adapters.write_unit_of_work = Arc::clone(&adapters.unit_of_work);
     Fixture {
         app: router(adapters, &config).unwrap(),
@@ -225,12 +258,6 @@ struct Reply {
     status: StatusCode,
     etag: Option<String>,
     text: String,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_str(&self.text).unwrap()
-    }
 }
 
 impl Fixture {
@@ -282,6 +309,17 @@ impl Fixture {
             .await
     }
 
+    /// The identifier of the upstream that the bootstrap declared for `service`.
+    async fn upstream_of(&self, service: &str) -> String {
+        sqlx::query_scalar(
+            "SELECT id::text FROM iam_upstreams WHERE name = $1 AND system AND deleted_at IS NULL",
+        )
+        .bind(service)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
     /// Reads the stored set of the host and applies `routes` over it, as the route Job does.
     async fn apply(&self, token: &str, routes: &Value) -> Reply {
         let stored = self.send((Method::GET, HOST), token, None, None).await;
@@ -309,13 +347,12 @@ async fn a_listed_account_applies_its_routes_and_a_repeat_creates_no_policy_vers
     let fixture = fixture(&pool, "account-routes").await;
     let token = projected(&claims(USERS));
 
-    let upstream = fixture.create_upstream("users", &token).await;
-    assert_eq!(upstream.status, StatusCode::CREATED, "{}", upstream.text);
+    let upstream = fixture.upstream_of("users").await;
     let routes = json!([{
         "methods": ["GET"],
         "pathPattern": "/api/users/{id}",
         "service": "users",
-        "upstreamId": upstream.json()["id"],
+        "upstreamId": upstream,
     }]);
     let first = fixture.apply(&token, &routes).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
@@ -332,6 +369,75 @@ async fn a_listed_account_applies_its_routes_and_a_repeat_creates_no_policy_vers
     .await
     .unwrap();
     assert_eq!(actor, "service:users");
+}
+
+/// A route of `users` that forwards to its upstream, changed by `change`.
+fn declared(upstream: &str, change: &Value) -> Value {
+    let mut route = json!({
+        "methods": ["GET"],
+        "pathPattern": "/api/users/{id}",
+        "service": "users",
+        "upstreamId": upstream,
+    });
+    for (name, value) in change.as_object().unwrap() {
+        route[name] = value.clone();
+    }
+    json!([route])
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_registrar_opens_the_reviewed_operations_and_no_other(pool: PgPool) {
+    let fixture = fixture(&pool, "account-anonymous").await;
+    let token = projected(&claims(USERS));
+    let upstream = fixture.upstream_of("users").await;
+    let version = fixture.policy_version().await;
+
+    for change in [
+        json!({"anonymous": true}),
+        json!({"anonymous": true, "methods": ["GET", "POST"], "pathPattern": "/api/users"}),
+        json!({"enforcement": "audit"}),
+        json!({"pathPattern": "/api/notes/{id}"}),
+        json!({"pathPattern": "/api/{rest:*}"}),
+        json!({"cors": {"origins": ["https://evil.example"], "methods": ["GET"], "headers": [],
+            "allowCredentials": true, "maxAgeSeconds": 60}}),
+    ] {
+        let refused = fixture.apply(&token, &declared(&upstream, &change)).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{change}");
+    }
+    assert_eq!(fixture.policy_version().await, version);
+    let reviewed = json!({"anonymous": true, "methods": ["POST"], "pathPattern": "/api/users"});
+    let applied = fixture.apply(&token, &declared(&upstream, &reviewed)).await;
+
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.text);
+    let anonymous: Vec<bool> =
+        sqlx::query_scalar("SELECT anonymous FROM iam_routes WHERE service = 'users'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(anonymous, [true]);
+}
+
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_registrar_writes_on_its_hosts_only_and_without_an_entry_nowhere(pool: PgPool) {
+    let fixture = fixture(&pool, "account-hosts").await;
+    let upstream = fixture.upstream_of("users").await;
+    let body = json!({ "routes": declared(&upstream, &json!({})) });
+    let elsewhere = "/api/route-configurations/admin.example.test";
+
+    for (account, path) in [(USERS, elsewhere), (LOST, HOST)] {
+        let token = projected(&claims(account));
+        let stored = fixture.send((Method::GET, path), &token, None, None).await;
+        let etag = stored.etag.as_deref();
+        let refused = fixture
+            .send((Method::PUT, path), &token, etag, Some(&body))
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let routes: i64 = sqlx::query_scalar("SELECT count(*) FROM iam_routes WHERE NOT system")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(routes, 0);
 }
 
 /// Runs `service route-register` for `users` with the route file and the token of `scratch`.
@@ -353,12 +459,10 @@ async fn route_register(scratch: &Arc<Scratch>, url: &str) -> std::process::Outp
 async fn the_command_changes_the_routes_of_its_service_on_a_shared_host_only(pool: PgPool) {
     let fixture = fixture(&pool, "account-command").await;
     let (users, notes) = (projected(&claims(USERS)), projected(&claims(NOTES)));
-    let foreign = fixture.create_upstream("notes", &notes).await;
-    let own = fixture.create_upstream("users", &users).await;
-    assert_eq!(own.status, StatusCode::CREATED, "{}", own.text);
+    let foreign = fixture.upstream_of("notes").await;
     let routes = json!([{
         "methods": ["GET"], "pathPattern": "/api/notes", "service": "notes",
-        "upstreamId": foreign.json()["id"], "requestTimeoutMs": 1234,
+        "upstreamId": foreign, "requestTimeoutMs": 1234,
     }]);
     let applied = fixture.apply(&notes, &routes).await;
     assert_eq!(applied.status, StatusCode::OK, "{}", applied.text);
@@ -395,9 +499,13 @@ async fn a_route_registrar_reaches_nothing_but_its_own_service(pool: PgPool) {
     let token = projected(&claims(USERS));
     let version = fixture.policy_version().await;
 
-    let foreign = fixture.create_upstream("notes", &token).await;
-    assert_eq!(foreign.status, StatusCode::FORBIDDEN, "{}", foreign.text);
+    for service in ["users", "notes"] {
+        let created = fixture.create_upstream(service, &token).await;
+        assert_eq!(created.status, StatusCode::FORBIDDEN, "{}", created.text);
+    }
+    let own = format!("/api/upstreams/{}", fixture.upstream_of("users").await);
     for (method, path) in [
+        (Method::PATCH, own.as_str()),
         (Method::POST, "/api/policy-resyncs"),
         (Method::GET, "/api/policy-status"),
         (Method::GET, "/api/roles"),
@@ -491,7 +599,10 @@ async fn an_unreachable_token_review_is_503_and_never_allows(pool: PgPool) {
     assert_eq!(fixture.policy_version().await, version);
     fixture.stub.set(Cluster::Accepting);
     assert_eq!(
-        fixture.create_upstream("users", &token).await.status,
-        StatusCode::CREATED
+        fixture
+            .send((Method::GET, HOST), &token, None, None)
+            .await
+            .status,
+        StatusCode::OK
     );
 }

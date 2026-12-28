@@ -7,7 +7,7 @@ setup() { cluster_setup; }
 
 # registrar <method> <path> <token> [<body> [<header>...]]: a call from the pod of the service, in its own namespace.
 registrar() {
-  request stub-test pod/route-register "$1" "http://iam-control.api-gateway-test.svc${2}" "${4:-}" "Authorization: Bearer $3" \
+  request stub-test pod/route-register "$1" "http://iam-control.api-gateway-test.svc:8081${2}" "${4:-}" "Authorization: Bearer $3" \
     'Content-Type: application/json' "${@:5}"
 }
 
@@ -84,7 +84,8 @@ for document in documents:
     if document["kind"] == "ConfigMap":
         listed = document["data"].get("KUBERNETES_SECRETS")
     if document["kind"] == "Job":
-        listed = {e["name"]: e.get("value") for e in document["spec"]["template"]["spec"]["containers"][0]["env"]}["KUBERNETES_SECRETS"]
+        pod = document["spec"]["template"]["spec"]
+        name, listed = pod["serviceAccountName"], {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}["KUBERNETES_SECRETS"]
     for entry in listed.split(",") if listed else []:
         print(name, entry.split("=")[1].split("/")[0])
 PY
@@ -115,16 +116,16 @@ PY
 
 @test "the broker holds exactly the Kafka rights of the chart" {
   local expected actual
-  expected="$(python3 - deploy/chart/values.yaml deploy/chart/values-test.yaml <<'PY'
+  expected="$(python3 - deploy/chart/values.yaml tests/k3d/kafka.yaml <<'PY'
 import sys
 import yaml
-kinds = {"topic": "TOPIC", "group": "GROUP", "transactionalId": "TRANSACTIONAL_ID", "cluster": "CLUSTER"}
-users = {}
+acls = []
 for path in sys.argv[1:]:
-    with open(path, encoding="utf-8") as values:
-        users |= yaml.safe_load(values)["kafka"].get("users", {})
-for line in sorted(f"{user} {kinds[acl['type']]} {acl.get('name', 'kafka-cluster')} {operation}".replace("_", "").upper()
-                   for user, entry in users.items() for acl in entry["acls"] for operation in acl["operations"]):
+    with open(path, encoding="utf-8") as file:
+        values = yaml.safe_load(file)
+    acls += values.get("vilna-service", {}).get("kafka", values)["acls"]
+for line in sorted(f"{acl['user']} {acl['type']} {acl['name']} {operation}".replace("_", "").upper().replace("TRANSACTIONAL-ID", "TRANSACTIONALID")
+                   for acl in acls for operation in acl["operations"]):
     print(line)
 PY
 )"
@@ -141,7 +142,7 @@ for line in sys.stdin:
 }
 
 @test "the login of the gateway cannot write the policy state" {
-  kubectl --namespace kafka-test exec --stdin deployment/kafka -- sh -c 'umask 077; cat >/tmp/gateway.properties' <<EOF
+  broker_file /tmp/gateway.properties <<EOF
 security.protocol=SASL_SSL
 sasl.mechanism=SCRAM-SHA-512
 sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="iam-gateway" password="$(cat "$STATE/kafka-iam-gateway")";
@@ -149,7 +150,7 @@ ssl.truststore.type=PEM
 ssl.truststore.location=/tmp/ca.pem
 enable.idempotence=false
 EOF
-  kubectl --namespace kafka-test exec --stdin deployment/kafka -- sh -c 'cat >/tmp/ca.pem' <"$STATE/ca.crt"
+  broker_file /tmp/ca.pem <"$STATE/ca.crt"
   run kubectl --namespace kafka-test exec deployment/kafka -- sh -c 'echo forged | KAFKA_HEAP_OPTS=-Xmx128m timeout 30 \
     /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka.kafka-test.svc:9093 \
     --command-config /tmp/gateway.properties --topic iam.policy.state.v1 2>&1'

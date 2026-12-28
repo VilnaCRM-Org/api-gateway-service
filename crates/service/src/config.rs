@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use axum::http::uri::PathAndQuery;
 use iam_application::{AntiEntropySettings, MaintenanceSettings, ParseBudgetSettings};
-use iam_domain::{BulkChunker, BulkPacing, ServiceAccountTrust};
+use iam_domain::{BulkChunker, BulkPacing, RouteReview, ServiceAccountTrust};
 use iam_domain::{
     CallerTokenRule, ClassBudgets, ConfigGates, DEFAULT_CHANNEL_CAPACITY, InvalidAccessLogSetting,
     RouteHost, SampleRate, TokenLifetimeRule, Zone, parse_channel_capacity,
@@ -59,7 +59,7 @@ use self::federated_plan_cache::federated_plan_cache_capacity;
 use self::router_ready_path::router_ready_path;
 use self::router_transport::{router_pool_idle, router_protocol};
 use self::router_url::router_url;
-use self::service_accounts::service_account_trust;
+use self::service_accounts::service_accounts;
 use self::sync_fence::sync_fence_settings;
 use self::user_events::user_events_settings;
 
@@ -165,6 +165,9 @@ pub struct Config {
     /// `SERVICE_ACCOUNT_AUDIENCE` and `SERVICE_ACCOUNT_ALLOWLIST`: the `ServiceAccount` tokens the
     /// management API accepts; none accepts no such token (Story 16.7).
     pub service_accounts: Option<ServiceAccountTrust>,
+    /// `SERVICE_ACCOUNT_ROUTES`: the hosts, paths and anonymous operations that each of these
+    /// accounts may register, and the upstream of its service.
+    pub route_review: RouteReview,
     /// The control-plane Kafka connection and the topics it works on.
     pub kafka: KafkaSettings,
     /// How often the maintenance task runs and how long orphaned grants are kept.
@@ -250,17 +253,14 @@ impl Config {
         let limits = limits(&mut collector, &args);
         let iam_namespace = iam_namespace(&mut collector, &args);
         let tokens = tokens(&mut collector, &args.tokens);
-        let service_accounts = service_account_trust(&mut collector, &args.service_accounts);
+        let (service_accounts, route_review) =
+            service_accounts(&mut collector, &args.service_accounts);
         let app_env = server.as_ref().map(|server| server.app_env);
         let kafka = kafka(&mut collector, &args.kafka, app_env);
         let user_events = user_events_settings(&mut collector, &args, kafka.as_ref());
         let access_log_query = access_log_query_settings(&mut collector, &args, app_env);
         collector.cross_field_rules(database.as_ref(), limits.as_ref());
-        let tasks = task_settings(
-            &mut collector,
-            &args,
-            database.as_ref().map(|settings| settings.url.as_str()),
-        );
+        let tasks = task_settings(&mut collector, &args, database.as_ref());
         match (
             (server, database, limits),
             (tokens, kafka, tasks, access_log_query, user_events),
@@ -280,6 +280,7 @@ impl Config {
                 shutdown_grace_period: limits.shutdown_grace_period,
                 tokens,
                 service_accounts,
+                route_review,
                 kafka,
                 maintenance: tasks.0,
                 relay: tasks.1,
@@ -303,10 +304,12 @@ pub struct MigrateSettings {
     pub database: PostgresSettings,
     /// How long to wait for the database, one attempt per second.
     pub wait_timeout: Duration,
+    /// The role that gets its rights on the tables after the migrations.
+    pub runtime_role: Option<String>,
 }
 
 impl MigrateSettings {
-    /// Parses and validates the database variables and `DATABASE_WAIT_TIMEOUT`.
+    /// Parses and validates the database variables, `DATABASE_WAIT_TIMEOUT` and `DATABASE_RUNTIME_ROLE`.
     ///
     /// # Errors
     ///
@@ -316,15 +319,31 @@ impl MigrateSettings {
         let database = database(&mut collector, &args.database);
         let wait = collector.collect(
             "DATABASE_WAIT_TIMEOUT",
-            duration(args.wait_timeout.as_deref(), Duration::from_secs(30)),
+            duration(args.wait_timeout.as_deref(), DEFAULT_DATABASE_WAIT_TIMEOUT),
         );
-        match (database, wait) {
-            (Some(database), Some(wait_timeout)) => Ok(Self {
+        let role = collector.collect("DATABASE_RUNTIME_ROLE", role(args.runtime_role.as_deref()));
+        match (database, wait, role) {
+            (Some(database), Some(wait_timeout), Some(runtime_role)) => Ok(Self {
                 database,
                 wait_timeout,
+                runtime_role,
             }),
             _ => Err(ConfigErrors(collector.problems)),
         }
+    }
+}
+
+/// The longest name of a role in PostgreSQL, in bytes.
+const MAX_ROLE_BYTES: usize = 63;
+
+fn role(value: Option<&str>) -> Parsed<Option<String>> {
+    match value {
+        // PostgreSQL reads this name as every login, even when it is quoted.
+        Some("public") => Err("must name one role, not public".to_owned()),
+        Some(name) if name.is_empty() || name.len() > MAX_ROLE_BYTES => {
+            Err("must be a role name of 1 to 63 bytes".to_owned())
+        }
+        name => Ok(name.map(str::to_owned)),
     }
 }
 
@@ -335,6 +354,20 @@ pub struct TlsFiles {
     pub cert: PathBuf,
     /// `GATEWAY_TLS_KEY_FILE`: the PEM private key.
     pub key: PathBuf,
+}
+
+/// The default `DATABASE_WAIT_TIMEOUT` of the commands that wait for the database.
+const DEFAULT_DATABASE_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `DATABASE_WAIT_TIMEOUT` as `service iam-bootstrap` reads it: a positive duration, `30s` when
+/// unset.
+///
+/// # Errors
+///
+/// The problem of the variable when the value is no positive duration.
+pub fn database_wait_timeout(value: Option<&str>) -> Result<Duration, ConfigErrors> {
+    duration(value, DEFAULT_DATABASE_WAIT_TIMEOUT)
+        .map_err(|reason| ConfigErrors::of("DATABASE_WAIT_TIMEOUT", reason))
 }
 
 /// The default `KAFKA_FETCH_MAX_WAIT`: how long one fetch of the policy tail waits for a record
@@ -2149,7 +2182,7 @@ fn maintenance_settings(
 fn task_settings(
     collector: &mut Collector,
     args: &ServeArgs,
-    database_url_fallback: Option<&str>,
+    database: Option<&PostgresSettings>,
 ) -> Option<(
     MaintenanceSettings,
     RelaySettings,
@@ -2158,7 +2191,8 @@ fn task_settings(
     SyncFenceSettings,
 )> {
     let maintenance = maintenance_settings(collector, &args.maintenance);
-    let relay = relay_settings(collector, &args.relay, database_url_fallback);
+    let database_url = database.map(|settings| settings.url.as_str());
+    let relay = relay_settings(collector, &args.relay, database_url);
     let anti_entropy = anti_entropy_settings(collector, &args.anti_entropy);
     let bulk = bulk_settings(collector, &args.bulk);
     let sync_fence = sync_fence_settings(collector, args);

@@ -41,7 +41,7 @@ impl RouteRegisterSettings {
         let file = collector.collect(ROUTE_FILE_VARIABLE, required(args.file.as_deref()));
         let gateway_url = required(args.gateway_url.as_deref()).and_then(|url| {
             plain_base_url(url).ok_or_else(|| {
-                "must be an http:// URL with a host and no path, such as http://iam-control.api-gateway.svc"
+                "must be an http:// URL with a host and no path, such as http://iam-control.api-gateway.svc:8081"
                     .to_owned()
             })
         });

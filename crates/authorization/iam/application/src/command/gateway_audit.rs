@@ -19,6 +19,9 @@ const SYSTEM_ENTRY_REASON: &str = "system_entry";
 /// catalogue service carries; the unit of work records the same reason for its own refusals.
 const ROUTE_SCOPE_REASON: &str = "route_scope.denied";
 
+/// The reason that the rejected record of a route outside the reviewed entry of its service carries.
+const ROUTE_REVIEW_REASON: &str = "route_review.denied";
+
 /// What the committed audit record of a change of one entry says.
 #[derive(Debug)]
 pub(crate) struct ChangeRecord<'a> {
@@ -79,7 +82,7 @@ pub(crate) fn committed(
 }
 
 /// The refusal of a change of an entry that IAM manages itself.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct SystemEntryRefusal<'a> {
     /// The audited action that was refused.
     pub action: &'static str,
@@ -136,6 +139,26 @@ pub(crate) fn refuse_anonymous_route(
         log,
         refusal,
         AnonymousRouteRefused::CODE,
+        IamError::PermissionDenied,
+    )
+}
+
+/// Offers the refusal of a route that the reviewed entry of its service does not allow to the
+/// buffer of the audit log and returns the error that answers the caller:
+/// [`IamError::PermissionDenied`].
+///
+/// # Errors
+///
+/// [`IamError::Internal`] when a value of the record breaks an invariant of the domain; the
+/// refusal is not recorded then.
+pub(crate) fn refuse_unreviewed_route(
+    log: &dyn RejectedAttemptLog,
+    refusal: SystemEntryRefusal<'_>,
+) -> IamError {
+    offer(
+        log,
+        refusal,
+        ROUTE_REVIEW_REASON,
         IamError::PermissionDenied,
     )
 }

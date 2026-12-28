@@ -111,7 +111,7 @@ fn types(change: &IamChange) -> Vec<&str> {
 #[case(
     AutomationRole::RouteRegistrar,
     "route-registrar-users",
-    "Registers the routes and the upstream of one service."
+    "Registers the routes of one service."
 )]
 #[case(
     AutomationRole::PolicyDrill,

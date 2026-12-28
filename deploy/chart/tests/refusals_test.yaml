@@ -128,31 +128,6 @@ tests:
     asserts:
       - failedTemplate: { errorPattern: 'configGates' }
 
-  - it: refuses one replica of a topic in prod
-    set:
-      kafka.topics: { iam.policy.state.v1: { replicas: 1 } }
-    asserts:
-      - failedTemplate: { errorPattern: 'replicas' }
-
-  - it: refuses one in-sync replica in prod
-    set:
-      kafka.topics: { iam.policy.state.v1: { config: { min.insync.replicas: '1' } } }
-    asserts:
-      - failedTemplate: { errorPattern: 'insync' }
-
-  - it: refuses a right for the user that must have none
-    set:
-      kafka.users.iam-control-probe.acls: [{ type: topic, name: iam.events.v1, operations: [Read] }]
-    asserts:
-      - failedTemplate: { errorPattern: 'iam-control-probe' }
-
-  - it: refuses a write right for the user of the state drill
-    set:
-      kafka.users.iam-state-drill.acls:
-        [{ type: topic, name: iam.policy.state.v1, operations: [Write] }]
-    asserts:
-      - failedTemplate: { errorPattern: 'iam-state-drill' }
-
   - it: refuses a client-address header that any peer could send
     set:
       clientAddress: { header: CF-Connecting-IP, trustedCidrs: [] }
@@ -202,30 +177,57 @@ tests:
 
   - it: refuses service accounts without an audience
     set:
-      serviceAccounts:
-        {
-          enabled: true,
-          principals: [{ name: a, namespace: a, serviceAccount: a, role: policy-drill }],
-        }
+      serviceAccounts.audience: ''
     asserts:
       - failedTemplate: { errorPattern: 'audience' }
 
   - it: refuses a role that the service does not know
     set:
-      serviceAccounts:
-        {
-          enabled: true,
-          audience: a,
-          principals: [{ name: a, namespace: a, serviceAccount: a, role: admin }],
-        }
+      serviceAccounts.principals.a: { namespace: a, serviceAccount: a, role: admin }
     asserts:
       - failedTemplate: { errorPattern: 'role' }
 
   - it: refuses a bootstrap without an administrator
     set:
-      bootstrap.enabled: true
+      bootstrap.adminUserId: ''
     asserts:
       - failedTemplate: { errorPattern: 'adminUserId' }
+
+  - it: refuses a route registrar without its reviewed routes
+    set:
+      serviceAccounts.principals.a: { namespace: a, serviceAccount: a, role: route-registrar }
+    asserts:
+      - failedTemplate: { errorPattern: 'routes' }
+
+  - it: refuses routes for a role that registers none
+    set:
+      serviceAccounts.principals.user-service.role: policy-drill
+    asserts:
+      - failedTemplate: { errorPattern: 'routes' }
+
+  - it: refuses a reviewed path that covers the whole host
+    set:
+      serviceAccounts.principals.user-service.routes.pathPrefixes: [/]
+    asserts:
+      - failedTemplate: { errorPattern: 'pathPrefixes' }
+
+  - it: refuses the reviewed host of the other environment
+    set:
+      serviceAccounts.principals.user-service.routes.hosts: [api.vilnacrmtest.com]
+    asserts:
+      - failedTemplate: { errorPattern: 'is no host of this release' }
+
+  - it: refuses a management host that belongs to a service
+    set:
+      bootstrap.iamHost: api.vilnacrm.com
+    asserts:
+      - failedTemplate: { errorPattern: 'takes every route of api.vilnacrm.com' }
+
+  - it: refuses a Kafka password in this namespace, whose Secrets the edge can read
+    set:
+      vilna-service.kafka.sealedUsers.service.iam-control: AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    asserts:
+      - failedTemplate: { errorPattern: 'sealedUsers' }
 
   - it: refuses fewer pods at most than at least
     set:
@@ -283,6 +285,6 @@ tests:
 
   - it: refuses a login of the log store without its Secret
     set:
-      accessLog.queryLogin.username: iam-control
+      accessLog.queryLogin: { username: iam-control, secret: '' }
     asserts:
       - failedTemplate: { errorPattern: 'queryLogin' }

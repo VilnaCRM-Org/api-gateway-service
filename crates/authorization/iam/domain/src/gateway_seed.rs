@@ -111,14 +111,14 @@ impl IamGatewaySeed {
     }
 
     /// The settings of the upstream `iam-control`: the Kubernetes Service `iam-control` of the
-    /// namespace IAM runs in, on port 80 over HTTP/1.1, which receives the caller's credentials.
+    /// namespace IAM runs in, on port 8081 over HTTP/1.1, which receives the caller's credentials.
     #[must_use]
     pub fn upstream_draft(&self) -> UpstreamSettingsDraft {
         UpstreamSettingsDraft {
             namespace: self.namespace.clone(),
             service_name: Self::UPSTREAM_NAME.to_owned(),
             catalog_service: "iam".to_owned(),
-            port: 80,
+            port: 8081,
             protocol: UpstreamProtocol::Http1,
             forward_credentials: true,
             connect_timeout_ms: 1_000,

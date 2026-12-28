@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iam_domain::{
-    Credential, ReviewedServiceAccount, RevocationView, ServiceAccountReview, ServiceAccountTrust,
-    TokenRejection, TokenRepository,
+    Credential, ReviewedServiceAccount, RevocationView, RouteReview, ServiceAccountReview,
+    ServiceAccountTrust, TokenRejection, TokenRepository,
 };
 use iam_infrastructure::{
     KubernetesSettings, KubernetesTokenReviewer, PgRevocationView, ServiceAccountPorts,
@@ -30,6 +30,8 @@ const MAX_CONCURRENT_REVIEWS: usize = 4;
 pub struct ServiceAccountAdapters {
     /// The audience and the allow-list.
     pub trust: ServiceAccountTrust,
+    /// Which routes each of these accounts may write.
+    pub routes: Arc<RouteReview>,
     /// Asks the cluster about a token.
     pub review: Arc<dyn ServiceAccountReview>,
     /// The revocation state that every call checks.
@@ -55,6 +57,7 @@ pub(super) fn wire(
         KubernetesTokenReviewer::new(settings).map_err(BootstrapError::ServiceAccounts)?;
     Ok(Some(ServiceAccountAdapters {
         trust,
+        routes: Arc::new(config.route_review.clone()),
         review: Arc::new(LimitedReview::new(Arc::new(reviewer), REVIEW_TIMEOUT)),
         revocations: Arc::new(PgRevocationView::new(pool.clone())),
     }))

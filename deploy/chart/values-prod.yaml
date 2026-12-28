@@ -1,19 +1,14 @@
 kafka:
   bootstrapServers: kafka.kafka.svc:9093
   configGates: enforce
-  topics:
-    iam.policy.state.v1:
-      replicas: 3
-      config: { min.insync.replicas: '2' }
-    iam.events.v1:
-      replicas: 3
-      config: { min.insync.replicas: '2' }
 
 database:
   host: pg-rw.databases.svc
 
 accessLog:
-  queryUrl: http://victoria-logs.logs.svc:9428
+  # The proxy of the platform: it answers only queries, and only for the lines of iam-gateway.
+  queryUrl: http://victoria-logs-gateway.logs.svc:9428
+  queryLogin: { username: iam-control, secret: iam-control-log-store }
   # The store keeps three days in prod.
   queryMaxRange: 72h
 
@@ -22,6 +17,18 @@ accessLog:
 clientAddress: { header: CF-Connecting-IP, trustedCidrs: [10.42.0.0/16] }
 
 tokenMemoCapacity: 50000
+
+# The public keys that check the tokens of User service in this environment (docs/platform.md, "Values that people fill in").
+jwt:
+  publicKeys: ''
+
+serviceAccounts:
+  principals:
+    user-service:
+      namespace: user-service
+      routes:
+        hosts: [api.vilnacrm.com]
+        origins: ['https://app.vilnacrm.com']
 
 control:
   replicas: 2
@@ -53,3 +60,11 @@ vilna-service:
       - analysis: *measured
   httpRoute:
     hostnames: [api.vilnacrm.com]
+  kafka:
+    sealedUsers:
+      # Ciphertext for the namespace `kafka`, written by scripts/service/seal-values.py.
+      platform:
+        iam-control: &unsealed PlaceholderRunScriptsServiceSealValuesPyForThisEnvironmentAndPutItsOutputHere
+        iam-control-probe: *unsealed
+        iam-gateway: *unsealed
+        iam-gateway-bootstrap: *unsealed

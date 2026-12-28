@@ -1,0 +1,87 @@
+suite: The declaration in the namespace of Kafka
+templates:
+  - templates/all.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+tests:
+  - it: renders the declaration, the passwords and the Job only, in test
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: kafka-test }
+    asserts:
+      - hasDocuments: { count: 3 }
+      - equal: { path: metadata.namespace, value: kafka-test }
+
+  - it: seals the four passwords into one Secret in test
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: kafka-test }
+    documentSelector:
+      path: kind
+      value: SealedSecret
+    asserts:
+      - equal: { path: metadata.name, value: kafka-user-api-gateway-service }
+      - exists: { path: spec.encryptedData.iam-control }
+      - exists: { path: spec.encryptedData.iam-gateway }
+      - exists: { path: spec.encryptedData.iam-gateway-bootstrap }
+      - exists: { path: spec.encryptedData.iam-control-probe }
+
+  - it: renders the declaration, the passwords and the Job only, in prod
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: kafka }
+    asserts:
+      - hasDocuments: { count: 3 }
+      - equal: { path: metadata.namespace, value: kafka }
+
+  - it: seals the four passwords into one Secret in prod
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: kafka }
+    documentSelector:
+      path: kind
+      value: SealedSecret
+    asserts:
+      - equal: { path: metadata.name, value: kafka-user-api-gateway-service }
+      - exists: { path: spec.encryptedData.iam-control }
+      - exists: { path: spec.encryptedData.iam-gateway }
+      - exists: { path: spec.encryptedData.iam-gateway-bootstrap }
+      - exists: { path: spec.encryptedData.iam-control-probe }
+
+  - it: refuses a right for the user that must have none
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: kafka }
+    set:
+      vilna-service.kafka.acls:
+        [
+          {
+            user: iam-control-probe,
+            type: topic,
+            name: iam.events.v1,
+            pattern: literal,
+            operations: [Read],
+          },
+        ]
+    asserts:
+      - failedTemplate: { errorPattern: 'acls' }
+
+  - it: refuses a user without a sealed password
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: kafka }
+    set:
+      vilna-service.kafka.sealedUsers.platform.iam-control-probe: null
+    asserts:
+      - failedTemplate: { errorPattern: 'iam-control-probe' }
+
+  - it: refuses a user that the service does not have
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: kafka }
+    set:
+      vilna-service.kafka.users: [{ name: iam-other }]
+    asserts:
+      - failedTemplate: { errorPattern: 'users' }
+
+  - it: refuses a number of in-sync replicas, which the brokers decide
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: kafka }
+    set:
+      vilna-service.kafka.topics:
+        [{ name: iam.events.v1, partitions: 1, config: { min.insync.replicas: '1' } }]
+    asserts:
+      - failedTemplate: { errorPattern: 'insync' }

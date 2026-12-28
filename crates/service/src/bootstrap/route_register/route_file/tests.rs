@@ -111,17 +111,23 @@ fn a_file_that_cannot_be_read_is_a_problem_of_its_variable() {
     assert!(errors.problems()[0].reason.starts_with("cannot be read: "));
 }
 
-#[test]
-fn the_reference_file_of_the_user_service_is_a_route_file() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../deploy/routes/user-service.json"
+#[rstest]
+#[case("test", "api.vilnacrmtest.com")]
+#[case("prod", "api.vilnacrm.com")]
+fn the_reference_file_of_the_user_service_is_a_route_file(
+    #[case] environment: &str,
+    #[case] host: &str,
+) {
+    let path = format!(
+        "{}/../../deploy/routes/{environment}/user-service.json",
+        env!("CARGO_MANIFEST_DIR")
     );
     let service = ServiceName::new("user-service").unwrap();
 
-    let file = RouteFile::read(Path::new(path), &service).unwrap();
+    let file = RouteFile::read(Path::new(&path), &service).unwrap();
 
+    assert_eq!(file.host().as_str(), host);
     let routes = file.resolved(&[entry("user-service")], &[]).unwrap();
-    assert_eq!(routes.len(), 11);
+    assert_eq!(routes.len(), 37);
     assert!(routes.iter().all(|route| route.upstream_id == ID));
 }

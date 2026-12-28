@@ -164,6 +164,9 @@ pub use policy::rest_spec_diff::{
     RemovedRestGrant, RestFlagDowngrade, RestSpecDiff, RestWildcardGain,
 };
 pub use policy::route_conflict_guard::RouteConflictGuard;
+pub use policy::route_review::{
+    InvalidRouteReview, ReviewedRoutesDraft, ReviewedUpstream, RouteReview,
+};
 pub use policy::route_revocation_rule::{RouteChangeClass, RouteRevocationRule};
 pub use policy::route_scope_guard::{RouteScopeGuard, RouteScopeRefused};
 pub use policy::route_set_diff::{ChangedRoute, RouteSetDiff};

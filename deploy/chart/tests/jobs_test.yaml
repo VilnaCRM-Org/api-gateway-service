@@ -13,13 +13,18 @@ tests:
         {
           enabled: true,
           adminUserId: 11111111-1111-4111-8111-111111111111,
-          iamHost: api.vilnacrm.com,
+          iamHost: iam.vilnacrm.com,
         }
     documentSelector:
-      path: '$[?(@.kind == "Job")].metadata.name'
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
       value: iam-migrate
     asserts:
+      - matchRegex: { path: metadata.name, pattern: '^iam-migrate-[0-9a-f]{10}$' }
       - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: Sync }
+      - equal:
+          path: 'metadata.annotations["argocd.argoproj.io/hook-delete-policy"]'
+          value: HookSucceeded,BeforeHookCreation
+      - equal: { path: spec.ttlSecondsAfterFinished, value: 86400 }
       - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '-2' }
       - equal: { path: 'spec.template.spec.containers[0].args', value: [migrate] }
       - contains:
@@ -27,6 +32,15 @@ tests:
           content:
             name: DATABASE_URL
             value: postgres://iam_owner@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATABASE_RUNTIME_ROLE, value: iam_runtime }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATABASE_WAIT_TIMEOUT, value: 60s }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: RES_OPTIONS, value: 'ndots:3 timeout:1 attempts:3' }
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -46,22 +60,20 @@ tests:
     release: { name: api-gateway, namespace: api-gateway }
     set:
       serviceAccounts:
-        enabled: true
-        audience: api-gateway
         principals:
-          - { name: users, namespace: user-service, serviceAccount: routes, role: route-registrar }
-          - { name: drill, namespace: api-gateway-test, serviceAccount: drill, role: policy-drill }
+          drill: { namespace: api-gateway-test, serviceAccount: drill, role: policy-drill }
       migrate.enabled: true
       bootstrap:
         {
           enabled: true,
           adminUserId: 11111111-1111-4111-8111-111111111111,
-          iamHost: api.vilnacrm.com,
+          iamHost: iam.vilnacrm.com,
         }
     documentSelector:
-      path: '$[?(@.kind == "Job")].metadata.name'
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
       value: iam-bootstrap
     asserts:
+      - matchRegex: { path: metadata.name, pattern: '^iam-bootstrap-[0-9a-f]{10}$' }
       - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: Sync }
       - equal: { path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: '-1' }
       - equal:
@@ -71,15 +83,20 @@ tests:
             - --admin-user
             - 11111111-1111-4111-8111-111111111111
             - --iam-host
-            - api.vilnacrm.com
-            - --principal
-            - users=system:serviceaccount:user-service:routes
-            - --role
-            - users=route-registrar
+            - iam.vilnacrm.com
             - --principal
             - drill=system:serviceaccount:api-gateway-test:drill
             - --role
             - drill=policy-drill
+            - --principal
+            - user-service=system:serviceaccount:user-service:user-service
+            - --role
+            - user-service=route-registrar
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICE_ACCOUNT_ALLOWLIST
+            value: drill=system:serviceaccount:api-gateway-test:drill,user-service=system:serviceaccount:user-service:user-service
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -104,10 +121,10 @@ tests:
         {
           enabled: true,
           adminUserId: 11111111-1111-4111-8111-111111111111,
-          iamHost: api.vilnacrm.com,
+          iamHost: iam.vilnacrm.com,
         }
     documentSelector:
-      path: '$[?(@.kind == "Job")].metadata.name'
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
       value: iam-migrate
     asserts:
       - lengthEqual: { path: spec.template.spec.containers, count: 1 }
@@ -136,10 +153,10 @@ tests:
         {
           enabled: true,
           adminUserId: 11111111-1111-4111-8111-111111111111,
-          iamHost: api.vilnacrm.com,
+          iamHost: iam.vilnacrm.com,
         }
     documentSelector:
-      path: '$[?(@.kind == "Job")].metadata.name'
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
       value: iam-bootstrap
     asserts:
       - lengthEqual: { path: spec.template.spec.containers, count: 1 }
@@ -159,19 +176,27 @@ tests:
             value: ghcr.io/vilnacrm-org/api-gateway-service@sha256:abababababababababababababababababababababababababababababababab,
           }
 
-  - it: adds two Jobs with an account each, and only when they are switched on
+  - it: names no management host when none is set
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
-    set:
-      migrate.enabled: true
-      bootstrap:
-        {
-          enabled: true,
-          adminUserId: 11111111-1111-4111-8111-111111111111,
-          iamHost: api.vilnacrm.com,
-        }
+    documentSelector:
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
+      value: iam-bootstrap
     asserts:
-      - hasDocuments: { count: 25 }
+      - notContains: { path: 'spec.template.spec.containers[0].args', content: --iam-host }
+
+  - it: adds two Jobs with an account each
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    asserts:
+      - hasDocuments: { count: 28 }
+
+  - it: leaves out the Jobs that are switched off
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { migrate.enabled: false, bootstrap.enabled: false }
+    asserts:
+      - hasDocuments: { count: 24 }
 
   - it: makes the accounts of the Jobs before the Jobs
     values: [../values-prod.yaml]

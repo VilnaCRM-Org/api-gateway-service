@@ -213,7 +213,7 @@ tests:
           content: { name: kafka-ca, configMap: { name: kafka-ca } }
       - contains:
           path: spec.template.spec.volumes
-          content: { name: database-ca, configMap: { name: iam-database-ca } }
+          content: { name: database-ca, configMap: { name: databases-ca } }
 
   - it: trusts no client-address header without an edge
     values: [../values-prod.yaml]
@@ -260,6 +260,7 @@ tests:
   - it: admits no service account by default
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
+    set: { serviceAccounts.enabled: false }
     documentSelector:
       path: '$[?(@.kind == "ConfigMap")].metadata.name'
       value: iam-control
@@ -271,12 +272,8 @@ tests:
     values: [../values-test.yaml]
     release: { name: api-gateway, namespace: api-gateway-test }
     set:
-      serviceAccounts:
-        enabled: true
-        audience: api-gateway
-        principals:
-          - { name: users, namespace: user-service, serviceAccount: routes, role: route-registrar }
-          - { name: drill, namespace: api-gateway-test, serviceAccount: drill, role: policy-drill }
+      serviceAccounts.principals:
+        drill: { namespace: api-gateway-test, serviceAccount: drill, role: policy-drill }
     documentSelector:
       path: '$[?(@.kind == "ConfigMap")].metadata.name'
       value: iam-control
@@ -284,7 +281,10 @@ tests:
       - equal: { path: data.SERVICE_ACCOUNT_AUDIENCE, value: api-gateway }
       - equal:
           path: data.SERVICE_ACCOUNT_ALLOWLIST
-          value: users=system:serviceaccount:user-service:routes,drill=system:serviceaccount:api-gateway-test:drill
+          value: drill=system:serviceaccount:api-gateway-test:drill,user-service=system:serviceaccount:user-service-test:user-service
+      - matchRegex:
+          path: data.SERVICE_ACCOUNT_ROUTES
+          pattern: '^{"user-service":{"anonymous":\["GET /api/health".*"hosts":\["api.vilnacrmtest.com"\].*"upstream":{"forwardCredentials":true,"port":8080,"service":"user-service-web"}}}$'
 
   - it: lets iam-gateway print its access log and push it nowhere
     values: [../values-prod.yaml]
@@ -297,6 +297,24 @@ tests:
       - equal: { path: data.TOKEN_MEMO_CAPACITY, value: '50000' }
       - notExists: { path: data.LOKI_TENANT_ID }
       - notExists: { path: data.LOKI_PUSH_URL }
+
+  - it: lets iam-gateway resend a lost DNS packet within the time limits of the connections
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: data.RES_OPTIONS, value: 'ndots:3 timeout:1 attempts:3' }
+
+  - it: lets iam-control resend a lost DNS packet within the time limits of the connections
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal: { path: data.RES_OPTIONS, value: 'ndots:3 timeout:1 attempts:3' }
 
   - it: ends a silent stream before Cloudflare cuts it after 100 seconds
     values: [../values-prod.yaml]
@@ -329,19 +347,18 @@ tests:
       - equal: { path: data.KUBERNETES_SECRETS_NAMESPACE, value: api-gateway-secrets }
       - equal:
           path: data.KUBERNETES_SECRETS
-          value: DATABASE_PASSWORD=iam-control-database/password,KAFKA_SASL_PASSWORD=iam-control/password,ACCESS_LOG_CURSOR_KEY=iam-control-access-log/cursor-key,KAFKA_PROBE_SASL_PASSWORD=iam-control-probe/password
-      - notExists: { path: data.ACCESS_LOG_QUERY_USERNAME }
+          value: DATABASE_PASSWORD=iam-control-database/password,KAFKA_SASL_PASSWORD=iam-control/password,ACCESS_LOG_CURSOR_KEY=iam-control-access-log/cursor-key,KAFKA_PROBE_SASL_PASSWORD=iam-control-probe/password,ACCESS_LOG_QUERY_PASSWORD=iam-control-log-store/password
+      - equal: { path: data.ACCESS_LOG_QUERY_USERNAME, value: iam-control }
+      - equal: { path: data.LOKI_QUERY_URL, value: 'http://victoria-logs-gateway.logs.svc:9428' }
 
-  - it: logs in to a log store behind a proxy
-    values: [../values-prod.yaml]
-    release: { name: api-gateway, namespace: api-gateway }
-    set: { accessLog.queryLogin: { username: iam-control, secret: iam-control-logs } }
+  - it: needs no login for the log store of test
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
     documentSelector: *control
     asserts:
-      - equal: { path: data.ACCESS_LOG_QUERY_USERNAME, value: iam-control }
-      - matchRegex:
-          path: data.KUBERNETES_SECRETS
-          pattern: ',ACCESS_LOG_QUERY_PASSWORD=iam-control-logs/password$'
+      - notExists: { path: data.ACCESS_LOG_QUERY_USERNAME }
+      - notMatchRegex: { path: data.KUBERNETES_SECRETS, pattern: ACCESS_LOG_QUERY_PASSWORD }
+      - equal: { path: data.LOKI_QUERY_URL, value: 'http://victoria-logs.logs.svc:9428' }
 
   - it: publishes the public keys of the tokens before anything needs them
     values: [../values-prod.yaml]

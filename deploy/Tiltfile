@@ -19,7 +19,7 @@ local_resource(
 )
 local_resource(
     'iam-control ports',
-    serve_cmd='kubectl -n %s port-forward service/iam-control 8081:80' % NAMESPACE,
+    serve_cmd='kubectl -n %s port-forward service/iam-control 8081:8081' % NAMESPACE,
     links=[link('http://127.0.0.1:8081/api/health', 'management API')],
     labels=['gateway'],
 )

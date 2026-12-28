@@ -1102,6 +1102,16 @@ pub struct ServiceAccountArgs {
         hide_env_values = true
     )]
     pub allowlist: Option<String>,
+    /// The reviewed routes of the accounts, a JSON object with one entry per service principal:
+    /// `hosts`, `pathPrefixes`, `anonymous`, `origins` and `upstream` (default: none, so no accepted account
+    /// may write a route).
+    #[arg(
+        id = "service_account_routes",
+        long = "service-account-routes",
+        env = "SERVICE_ACCOUNT_ROUTES",
+        hide_env_values = true
+    )]
+    pub routes: Option<String>,
 }
 
 /// Settings of `migrate` and `migrate revert`.
@@ -1120,6 +1130,14 @@ pub struct MigrateArgs {
         hide_env_values = true
     )]
     pub wait_timeout: Option<String>,
+    /// The database role of `serve`: after the migrations it gets its rights on the tables (default: no
+    /// right is changed).
+    #[arg(
+        long = "runtime-role",
+        env = "DATABASE_RUNTIME_ROLE",
+        hide_env_values = true
+    )]
+    pub runtime_role: Option<String>,
     /// Revert instead of apply.
     #[command(subcommand)]
     pub action: Option<MigrateAction>,
@@ -1131,6 +1149,14 @@ pub struct IamBootstrapArgs {
     /// Settings of the service: the bootstrap connects as `serve` does.
     #[command(flatten)]
     pub service: ServeArgs,
+    /// How long to wait for a database that cannot be reached yet, one attempt per second
+    /// (default 30s).
+    #[arg(
+        long = "wait-timeout",
+        env = "DATABASE_WAIT_TIMEOUT",
+        hide_env_values = true
+    )]
+    pub wait_timeout: Option<String>,
     /// UUID of the user who becomes the first administrator; exactly one of `--admin-user` and
     /// `--admin-service` is required.
     #[arg(long = "admin-user")]
@@ -1222,7 +1248,7 @@ pub struct RouteRegisterArgs {
     /// The JSON file with the public host and the routes of the service.
     #[arg(long = "route-file", env = "ROUTE_FILE", hide_env_values = true)]
     pub file: Option<String>,
-    /// The `http://` address of the management API, such as `http://iam-control.api-gateway.svc`.
+    /// The `http://` address of the management API, such as `http://iam-control.api-gateway.svc:8081`.
     #[arg(
         long = "route-gateway-url",
         env = "ROUTE_GATEWAY_URL",

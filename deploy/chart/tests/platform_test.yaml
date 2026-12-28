@@ -4,22 +4,22 @@ templates:
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
 tests:
-  - it: adds two ServiceMonitors and one PrometheusRule once the platform allows them
+  - it: adds two ServiceMonitors and one PrometheusRule unless the platform refuses them
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
-    set: { platformGrants.monitoring: true }
+    set: { platformGrants.monitoring: false }
     asserts:
-      - hasDocuments: { count: 24 }
+      - hasDocuments: { count: 25 }
 
   - it: scrapes iam-gateway
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
-    set: { platformGrants.monitoring: true }
     documentSelector:
       path: '$[?(@.kind == "ServiceMonitor")].metadata.name'
       value: iam-gateway
     asserts:
-      - equal: { path: spec.endpoints, value: [{ port: probe, path: /metrics }] }
+      - equal:
+          { path: spec.endpoints, value: [{ port: probe, path: /metrics, followRedirects: false }] }
       - equal:
           path: spec.selector.matchLabels
           value: { app.kubernetes.io/name: iam-gateway, app.kubernetes.io/instance: api-gateway }
@@ -27,12 +27,12 @@ tests:
   - it: scrapes iam-control
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
-    set: { platformGrants.monitoring: true }
     documentSelector:
       path: '$[?(@.kind == "ServiceMonitor")].metadata.name'
       value: iam-control
     asserts:
-      - equal: { path: spec.endpoints, value: [{ port: http, path: /metrics }] }
+      - equal:
+          { path: spec.endpoints, value: [{ port: http, path: /metrics, followRedirects: false }] }
       - equal:
           path: spec.selector.matchLabels
           value: { app.kubernetes.io/name: iam-control, app.kubernetes.io/instance: api-gateway }
@@ -40,7 +40,6 @@ tests:
   - it: alerts on missing replicas of both workloads in prod, with a severity and a runbook
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
-    set: { platformGrants.monitoring: true }
     documentSelector:
       path: '$[?(@.kind == "PrometheusRule")].metadata.name'
       value: iam-gateway
@@ -65,7 +64,6 @@ tests:
   - it: does not alert on replicas where one is declared
     values: [../values-test.yaml]
     release: { name: api-gateway, namespace: api-gateway-test }
-    set: { platformGrants.monitoring: true }
     documentSelector:
       path: '$[?(@.kind == "PrometheusRule")].metadata.name'
       value: iam-gateway
@@ -102,7 +100,7 @@ tests:
     release: { name: api-gateway, namespace: api-gateway }
     set: { platformGrants.endpointSlices: true }
     asserts:
-      - hasDocuments: { count: 23 }
+      - hasDocuments: { count: 30 }
 
   - it: scales the gateway from its replicas to a maximum that fits the budget
     values: [../values-prod.yaml]

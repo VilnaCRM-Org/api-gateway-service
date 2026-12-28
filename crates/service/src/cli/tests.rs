@@ -438,6 +438,7 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "POD_IP",
         "SERVICE_ACCOUNT_ALLOWLIST",
         "SERVICE_ACCOUNT_AUDIENCE",
+        "SERVICE_ACCOUNT_ROUTES",
         "ACCESS_LOG_QUERY_USERNAME",
         "ACCESS_LOG_QUERY_PASSWORD",
         "ACCESS_LOG_QUERY_MAX_RANGE",
@@ -496,6 +497,11 @@ fn the_migrate_and_healthcheck_settings_are_bound_to_their_variables() {
         .unwrap();
     assert_eq!(wait.get_env().unwrap(), "DATABASE_WAIT_TIMEOUT");
     assert!(wait.is_hide_env_values_set());
+    let role = migrate
+        .get_arguments()
+        .find(|argument| argument.get_id() == "runtime_role")
+        .unwrap();
+    assert_eq!(role.get_env().unwrap(), "DATABASE_RUNTIME_ROLE");
     let host = healthcheck
         .get_arguments()
         .find(|argument| argument.get_id() == "host")

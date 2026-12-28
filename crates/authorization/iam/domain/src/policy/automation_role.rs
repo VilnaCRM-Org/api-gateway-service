@@ -4,15 +4,14 @@
 use crate::value_object::reserved_permission::{ReservedPermission, ServiceScope};
 use crate::value_object::service_name::ServiceName;
 
-/// What the route Job of a service calls: it reads and applies the route set of its hosts, keeps
-/// the upstream those routes name and looks up the rate policies they name.
-const ROUTE_REGISTRAR: [&str; 7] = [
+/// What the route Job of a service calls: it reads and applies the route set of its hosts and
+/// looks up the upstream and the rate policies those routes name. The upstream itself comes from
+/// the reviewed entry of the service (`RouteReview`), so no Job can point it elsewhere.
+const ROUTE_REGISTRAR: [&str; 5] = [
     "rest:iam:GET /api/route-configurations/{}",
     "rest:iam:PUT /api/route-configurations/{}",
     "rest:iam:GET /api/upstreams",
     "rest:iam:GET /api/upstreams/{}",
-    "rest:iam:POST /api/upstreams",
-    "rest:iam:PATCH /api/upstreams/{}",
     "rest:iam:GET /api/rate-policies",
 ];
 
@@ -32,7 +31,7 @@ pub struct UnscopedPrincipal(pub ServiceName);
 /// A role of an automated service principal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutomationRole {
-    /// Registers the routes and the upstream of the catalogue service of the principal's name.
+    /// Registers the routes of the catalogue service of the principal's name.
     RouteRegistrar,
     /// Starts a policy resync and reads its progress and the policy status.
     PolicyDrill,
@@ -61,7 +60,7 @@ impl AutomationRole {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::RouteRegistrar => "Registers the routes and the upstream of one service.",
+            Self::RouteRegistrar => "Registers the routes of one service.",
             Self::PolicyDrill => "Starts a policy resync and reads the policy status.",
         }
     }

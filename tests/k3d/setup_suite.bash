@@ -5,7 +5,7 @@ setup_suite() {
   # shellcheck source=/dev/null
   source "${BATS_TEST_DIRNAME:-$(dirname "${BASH_SOURCE[0]}")}/helper.bash"
   cluster_setup || return 1
-  k port-forward service/iam-control 18081:80 >/dev/null 2>&1 3>&- 4>&- &
+  k port-forward service/iam-control 18081:8081 >/dev/null 2>&1 3>&- 4>&- &
   FORWARD=$!
   token "$ADMINISTRATOR" >"$STATE/administrator"
   eventually 20 curl --silent --output /dev/null http://localhost:18081/api/health || return 1

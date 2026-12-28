@@ -4,7 +4,7 @@ use std::fs::File;
 use std::process::Stdio;
 use std::time::Duration;
 
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use tokio::time::Instant;
 
 use crate::support::{DEAD_DATABASE_URL, Scratch, database_url, silent_listener, stderr, stdout};
@@ -173,6 +173,104 @@ async fn revert_removes_the_newest_table_first_and_migrate_creates_all_again(poo
     assert_eq!(tables(&pool).await, applied(MIGRATIONS.len()));
 }
 
+/// The rights of `role` on the relation, in the order select, insert, update, delete, truncate.
+async fn rights(pool: &PgPool, role: &str, relation: &str) -> Vec<bool> {
+    sqlx::query_scalar(
+        "SELECT has_table_privilege($1, $2, right_name) FROM \
+         unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) \
+         WITH ORDINALITY AS wanted (right_name, place) ORDER BY place",
+    )
+    .bind(role)
+    .bind(relation)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Roles belong to the whole server, so each test takes a name of its own and drops it.
+#[sqlx::test(migrations = false)]
+async fn migrate_gives_the_runtime_role_its_rights_and_takes_back_all_others(pool: PgPool) {
+    let url = database_url(&pool).await;
+    let scratch = Scratch::new();
+    let role = "Migrate runtime-role";
+    let statement = |sql: String| sqlx::raw_sql(AssertSqlSafe(sql)).execute(&pool);
+    statement(format!(
+        r#"DROP ROLE IF EXISTS "{role}"; CREATE ROLE "{role}""#
+    ))
+    .await
+    .unwrap();
+    let plain = scratch.run(&["migrate"], &[("DATABASE_URL", &url)]);
+    let before = rights(&pool, role, "iam_roles").await;
+    statement(format!(
+        r#"GRANT ALL ON iam_security_audit_events TO "{role}""#
+    ))
+    .await
+    .unwrap();
+    let variables = [
+        ("DATABASE_URL", url.as_str()),
+        ("DATABASE_RUNTIME_ROLE", role),
+    ];
+
+    let runs = [(); 2].map(|()| scratch.run(&["migrate"], &variables));
+
+    assert!(plain.status.success());
+    assert_eq!(before, [false; 5]);
+    for run in &runs {
+        assert!(run.status.success(), "{}", stderr(run));
+        assert_eq!(stdout(run), "applied 0 migration(s)\n");
+    }
+    for (relation, expected) in [
+        ("iam_roles", [true, true, true, true, false]),
+        (
+            "iam_security_audit_events",
+            [true, true, false, false, false],
+        ),
+        (
+            "iam_security_audit_chain_head",
+            [true, false, true, false, false],
+        ),
+        ("_sqlx_migrations", [true, false, false, false, false]),
+    ] {
+        assert_eq!(rights(&pool, role, relation).await, expected, "{relation}");
+    }
+    let sequences: Vec<bool> = sqlx::query_scalar(
+        "SELECT has_sequence_privilege($1, oid, 'USAGE') FROM pg_class \
+         WHERE relkind = 'S' AND relnamespace = current_schema()::regnamespace",
+    )
+    .bind(role)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(!sequences.is_empty() && sequences.iter().all(|usage| *usage));
+    statement(format!(r#"DROP OWNED BY "{role}"; DROP ROLE "{role}""#))
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn migrate_refuses_a_runtime_role_that_owns_the_tables_or_does_not_exist(pool: PgPool) {
+    let url = database_url(&pool).await;
+    let owner: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    for (role, reason) in [
+        (owner.as_str(), "owns the tables"),
+        ("nobody-of-migrate", "does not exist"),
+    ] {
+        let output = Scratch::new().run(
+            &["migrate"],
+            &[("DATABASE_URL", &url), ("DATABASE_RUNTIME_ROLE", role)],
+        );
+
+        let log = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{log}");
+        assert!(log.starts_with("error: ") && log.contains(reason), "{log}");
+        assert_eq!(rights(&pool, &owner, "iam_roles").await, [true; 5]);
+    }
+}
+
 /// Every object the migrations own in the current schema, sorted.
 async fn schema_snapshot(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(SCHEMA_SNAPSHOT)
@@ -300,6 +398,28 @@ fn an_unreachable_database_is_retried_once_per_second_and_then_fails() {
     );
     assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
     assert!(elapsed < Duration::from_secs(2) + MARGIN, "{elapsed:?}");
+}
+
+/// A database that answers and refuses the login will refuse it again, so the command says so at
+/// once instead of hiding it behind the wait.
+#[sqlx::test(migrations = false)]
+async fn a_refused_login_ends_the_wait_at_once(pool: PgPool) {
+    let url = database_url(&pool).await;
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let (_login, address) = rest.rsplit_once('@').unwrap();
+    let wrong = format!("{scheme}://nobody:wrong@{address}");
+    let started = Instant::now();
+
+    let output = Scratch::new().run(
+        &["migrate"],
+        &[("DATABASE_URL", &wrong), ("DATABASE_WAIT_TIMEOUT", "30s")],
+    );
+
+    let log = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{log}");
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(log.contains("\nerror: "), "{log}");
+    assert!(started.elapsed() < Duration::from_secs(10), "{log}");
 }
 
 #[test]

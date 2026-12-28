@@ -209,8 +209,6 @@ async fn a_repeat_with_the_same_arguments_exits_0_and_changes_nothing(pool: PgPo
             "rest:iam:GET /api/route-configurations/{}",
             "rest:iam:GET /api/upstreams",
             "rest:iam:GET /api/upstreams/{}",
-            "rest:iam:PATCH /api/upstreams/{}",
-            "rest:iam:POST /api/upstreams",
             "rest:iam:PUT /api/route-configurations/{}",
         ]
     );
@@ -327,26 +325,37 @@ async fn a_custom_role_with_the_name_of_a_seeded_one_stops_the_run_and_names_the
     );
 }
 
-/// The pod of the bootstrap Job mounts no service account token.
-#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
-async fn a_listed_principal_is_seeded_in_a_pod_without_a_service_account_token(pool: PgPool) {
-    let url = database_url(&pool).await;
+/// The principal of the tests that declare a reviewed service.
+const REGISTRAR: &str = "users=system:serviceaccount:users:route-registrar";
+
+/// Runs the bootstrap with one listed registrar and the reviewed entry of its service.
+async fn bootstrap_a_reviewed_service(pool: &PgPool) -> Output {
+    let url = database_url(pool).await;
     let owned = variables(&url);
     let mut variables = pairs(&owned);
-    let principal = "users=system:serviceaccount:users:route-registrar";
     variables.push(("SERVICE_ACCOUNT_AUDIENCE", "iam-control"));
-    variables.push(("SERVICE_ACCOUNT_ALLOWLIST", principal));
-
-    let output = Scratch::new().run(
+    variables.push(("SERVICE_ACCOUNT_ALLOWLIST", REGISTRAR));
+    variables.push((
+        "SERVICE_ACCOUNT_ROUTES",
+        r#"{"users": {"hosts": ["api.example.test"], "pathPrefixes": ["/api/users"],
+            "upstream": {"service": "users-web", "port": 8080, "forwardCredentials": true}}}"#,
+    ));
+    Scratch::new().run(
         &[
             "iam-bootstrap",
             "--admin-user",
             USER,
             "--principal",
-            principal,
+            REGISTRAR,
         ],
         &variables,
-    );
+    )
+}
+
+/// The pod of the bootstrap Job mounts no service account token.
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_listed_principal_is_seeded_in_a_pod_without_a_service_account_token(pool: PgPool) {
+    let output = bootstrap_a_reviewed_service(&pool).await;
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let seeded = number(
@@ -355,6 +364,37 @@ async fn a_listed_principal_is_seeded_in_a_pod_without_a_service_account_token(p
     )
     .await;
     assert_eq!(seeded, 1);
+    assert!(
+        stdout(&output).ends_with("declared the upstream users\n"),
+        "{}",
+        stdout(&output)
+    );
+    let upstream = number(
+        &pool,
+        "SELECT count(*) FROM iam_upstreams WHERE name = 'users' AND service_name = 'users-web' \
+         AND namespace = 'users' AND port = 8080 AND forward_credentials AND system",
+    )
+    .await;
+    assert_eq!(upstream, 1);
+}
+
+/// The name of the upstream belongs to another service of the catalog.
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn an_upstream_of_another_service_is_a_conflict_with_exit_1(pool: PgPool) {
+    bootstrap_a_reviewed_service(&pool).await;
+    sqlx::query("UPDATE iam_upstreams SET catalog_service = 'orders' WHERE name = 'users'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let output = bootstrap_a_reviewed_service(&pool).await;
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("the upstream users could not be declared"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 /// A principal that the allow-list of the service lacks is refused before any connection.
@@ -548,7 +588,7 @@ async fn an_iam_host_seeds_the_system_upstream_and_routes_with_their_state_recor
     );
     assert_eq!(
         (port, protocol.as_str(), forward, system),
-        (80, "http1", true, true)
+        (8081, "http1", true, true)
     );
     let six_mebibytes = 6 * 1024 * 1024;
     assert_eq!(
@@ -748,4 +788,26 @@ async fn repair_without_an_iam_host_exits_2(pool: PgPool) {
         stderr(&repair)
     );
     assert_eq!(number(&pool, "SELECT count(*) FROM iam_routes").await, 0);
+}
+
+/// The network of a new pod may come some seconds after its container.
+#[test]
+fn an_unreachable_database_is_waited_for_and_then_fails() {
+    let owned = variables("postgres://app:unused@127.0.0.1:1/app");
+    let mut variables = pairs(&owned);
+    variables.push(("DATABASE_WAIT_TIMEOUT", "2s"));
+
+    let output = Scratch::new().run(&["iam-bootstrap", "--admin-user", USER], &variables);
+
+    let log = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{log}");
+    assert!(log.contains("waiting for database (attempt 2): "), "{log}");
+    assert!(
+        log.contains("\nerror: the database cannot be used: "),
+        "{log}"
+    );
+    assert!(
+        !log.contains("unused"),
+        "the password is not printed: {log}"
+    );
 }

@@ -1,0 +1,10 @@
+# What the cluster tests need in Kafka besides the declaration of the chart.
+topics:
+  # User service owns it; iam-control only reads it.
+  - { name: user.events.v1, partitions: 1 }
+users:
+  # The reader of the state drill (docs/operations.md, "The state drill"). The clusters have none yet.
+  - { name: iam-state-drill, producerByteRate: 1024, consumerByteRate: 33554432 }
+acls:
+  - { user: iam-state-drill, type: topic, name: iam.policy.state.v1, operations: [Read, Describe] }
+  - { user: iam-state-drill, type: topic, name: iam.events.v1, operations: [Read, Describe] }

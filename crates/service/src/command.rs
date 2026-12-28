@@ -16,6 +16,7 @@ use crate::graphql::schema;
 use crate::openapi;
 
 pub mod check_config;
+mod database;
 pub mod drain;
 pub mod export;
 pub mod gateway;

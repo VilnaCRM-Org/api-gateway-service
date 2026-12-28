@@ -108,39 +108,35 @@ PY
   apply "$root/tests/k3d/platform-requests.yaml"
 }
 
-# The users, ACLs and topics of the values of the chart, as commands of the Kafka tools.
+# The users, ACLs and topics of the values of the chart, as commands of the Kafka tools. In the clusters the library
+# chart renders the same declaration into a Job.
 kafka_commands() {
-  python3 - "$root/deploy/chart/values.yaml" "$root/deploy/chart/values-test.yaml" "$state" <<'PY'
+  python3 - "$root/deploy/chart/values.yaml" "$root/tests/k3d/kafka.yaml" "$state" <<'PY'
 import pathlib
 import shlex
 import sys
 import yaml
-base, test = (yaml.safe_load(pathlib.Path(path).read_text(encoding="utf-8"))["kafka"] for path in sys.argv[1:3])
+chart, fixture = (yaml.safe_load(pathlib.Path(path).read_text(encoding="utf-8")) for path in sys.argv[1:3])
+declared = [chart["vilna-service"]["kafka"], fixture]
 state = pathlib.Path(sys.argv[3])
 bin_, server = "/opt/kafka/bin/", "--bootstrap-server 127.0.0.1:9092"
 print("set -eu\nexport KAFKA_HEAP_OPTS=-Xmx128m")
-topics = {name: {**topic, **{k: v for k, v in test["topics"].get(name, {}).items() if k != "config"},
-                 "config": {**topic["config"], **test["topics"].get(name, {}).get("config", {})}}
-          for name, topic in base["topics"].items()}
-# The User service owns this topic; iam-control only reads it.
-topics["user.events.v1"] = {"partitions": 1, "replicas": 1, "config": {}}
-for name, topic in topics.items():
-    settings = " ".join(f"--config {shlex.quote(f'{k}={v}')}" for k, v in topic["config"].items())
-    print(f"{bin_}kafka-topics.sh {server} --create --if-not-exists --topic {name} --partitions {topic['partitions']} "
-          f"--replication-factor {topic['replicas']} {settings} >/dev/null")
-flags = {"topic": "--topic", "group": "--group", "transactionalId": "--transactional-id"}
-for user, settings in {**base["users"], **test.get("users", {})}.items():
-    secret = (state / f"kafka-{user}").read_text(encoding="utf-8").strip()
-    print(f"{bin_}kafka-configs.sh {server} --alter --entity-type users --entity-name {user} "
-          f"--add-config 'SCRAM-SHA-512=[password={secret}]' >/dev/null")
-    for quota, key in (("consumerByteRate", "consumer_byte_rate"),):
-        if quota in settings.get("quotas", {}):
-            print(f"{bin_}kafka-configs.sh {server} --alter --entity-type users --entity-name {user} "
-                  f"--add-config {key}={settings['quotas'][quota]} >/dev/null")
-    for acl in settings["acls"]:
-        target = "--cluster" if acl["type"] == "cluster" else f"{flags[acl['type']]} {acl['name']}"
-        operations = " ".join(f"--operation {operation}" for operation in acl["operations"])
-        print(f"{bin_}kafka-acls.sh {server} --add --allow-principal User:{user} {operations} {target} >/dev/null")
+for topic in (topic for part in declared for topic in part["topics"]):
+    settings = " ".join(f"--config {shlex.quote(f'{k}={v}')}" for k, v in topic.get("config", {}).items())
+    print(f"{bin_}kafka-topics.sh {server} --create --if-not-exists --topic {topic['name']} "
+          f"--partitions {topic['partitions']} {settings} >/dev/null")
+for user in (user for part in declared for user in part["users"]):
+    secret = (state / f"kafka-{user['name']}").read_text(encoding="utf-8").strip()
+    quotas = f"producer_byte_rate={user['producerByteRate']},consumer_byte_rate={user['consumerByteRate']}"
+    # Kafka refuses a password and a quota in one command.
+    for config in (f"SCRAM-SHA-512=[password={secret}]", quotas):
+        print(f"{bin_}kafka-configs.sh {server} --alter --entity-type users --entity-name {user['name']} "
+              f"--add-config '{config}' >/dev/null")
+flags = {"topic": "--topic", "group": "--group", "transactional-id": "--transactional-id"}
+for acl in (acl for part in declared for acl in part["acls"]):
+    target = "--cluster" if acl["type"] == "cluster" else f"{flags[acl['type']]} {acl['name']}"
+    operations = " ".join(f"--operation {operation}" for operation in acl["operations"])
+    print(f"{bin_}kafka-acls.sh {server} --add --allow-principal User:{acl['user']} {operations} {target} >/dev/null")
 PY
 }
 
@@ -175,7 +171,7 @@ dependencies() {
   secret "$secrets" iam-valkey --from-literal=url="$url"
   secret "$secrets" iam-control-access-log --from-literal=cursor-key="$(password cursor-key)$(openssl rand -hex 16)"
   local ca
-  for ca in kafka-ca valkey-ca iam-database-ca; do config "$namespace" "$ca" --from-file="$state/ca.crt"; done
+  for ca in kafka-ca valkey-ca databases-ca; do config "$namespace" "$ca" --from-file="$state/ca.crt"; done
 
   config logs vector --from-file=collect.yaml="$root/tests/k3d/collector.yaml"
   apply "$root/tests/k3d/dependencies.yaml"
@@ -224,27 +220,27 @@ render() {
     --set-file "jwt.publicKeys=$state/jwt-public-keys.pem" "$@" >"$state/chart.yaml"
 }
 
-# hook <job>: replaces the Job, as the hook policy BeforeHookCreation does, and waits for its end.
+# hook <name>: replaces the Job with this label, whose own name changes with each release, and waits for its end.
 hook() {
-  local job="$1" result=""
-  python3 - "$state/chart.yaml" "$job" >"$state/$job.yaml" <<'PY'
+  local label="app.kubernetes.io/name=$1" result=""
+  python3 - "$state/chart.yaml" "$1" >"$state/$1.yaml" <<'PY'
 import sys
 import yaml
 with open(sys.argv[1], encoding="utf-8") as rendered:
-    print(yaml.safe_dump_all(d for d in yaml.safe_load_all(rendered) if d and d["kind"] == "Job" and d["metadata"]["name"] == sys.argv[2]))
+    print(yaml.safe_dump_all(d for d in yaml.safe_load_all(rendered) if d and d["kind"] == "Job" and d["metadata"]["labels"]["app.kubernetes.io/name"] == sys.argv[2]))
 PY
-  grep -q '^kind: Job' "$state/$job.yaml" || return 0
-  kubectl -n "$namespace" delete job "$job" --ignore-not-found --wait >/dev/null
-  apply "$state/$job.yaml"
+  grep -q '^kind: Job' "$state/$1.yaml" || return 0
+  kubectl -n "$namespace" delete job --selector "$label" --ignore-not-found --wait >/dev/null
+  apply "$state/$1.yaml"
   local deadline=$((SECONDS + 300))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    result="$(kubectl -n "$namespace" get job "$job" --output json |
-      jq -r '[.status.conditions[]? | select(.status == "True" and (.type | IN("Complete", "Failed"))) | .type][0] // empty')"
+    result="$(kubectl -n "$namespace" get job --selector "$label" --output json |
+      jq -r '[.items[].status.conditions[]? | select(.status == "True" and (.type | IN("Complete", "Failed"))) | .type][0] // empty')"
     [ -z "$result" ] || break
     sleep 1
   done
-  kubectl -n "$namespace" logs "job/$job" --tail=20 || true
-  [ "$result" = Complete ] || fail "the hook $job ended with '${result:-no result}'; no workload was changed"
+  kubectl -n "$namespace" logs --selector "$label" --tail=20 || true
+  [ "$result" = Complete ] || fail "the hook $1 ended with '${result:-no result}'; no workload was changed"
 }
 
 # wave <early|rest>: applies the objects of wave -3, which the Jobs need, or all the others but the Jobs.
@@ -264,11 +260,6 @@ install() {
   render "$@"
   wave early
   hook iam-migrate
-  # In a cluster an operator does this once, after the first migration (docs/operations.md, "Database roles").
-  # shellcheck disable=SC2016 # the shell of the pod expands it
-  kubectl -n databases exec --stdin deployment/postgres -- sh -c \
-    'PGPASSWORD="$OWNER_PASSWORD" psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 --host 127.0.0.1 --username iam_owner --dbname gateway' \
-    <"$root/deploy/database/runtime-grants.sql" || fail 'the rights of the runtime login'
   hook iam-bootstrap
   wave rest
   local rollout generation
