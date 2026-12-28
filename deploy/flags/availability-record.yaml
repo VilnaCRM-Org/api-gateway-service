@@ -3,9 +3,9 @@
 # date in the future.
 # To sign: check the two targets, then set `signed: true`, `signed_by` (the GitHub login) and `signed_at` (the date in
 # UTC, in quotes, "YYYY-MM-DD"). To take the signature back, set `signed: false`.
-signed: false
-signed_by: ''
-signed_at: ''
+signed: true
+signed_by: Kravalg
+signed_at: '2026-12-28'
 # How long the service may be down after a failure (the recovery time), and how much of the latest data may be lost.
 # PROPOSED, NOT MEASURED: the planning values of the platform (bootstrap-infrastructure,
 # specs/issue-307-k8s-native-platform/migration-strategy.md), which user-service uses as well. Roles, routes and audit
