@@ -304,6 +304,13 @@ tests:
             errorPattern: 'https://app.vilnacrmtest.com of user-service is not on the site of its hosts',
           }
 
+  - it: refuses a reviewed host whose site would be a whole top-level domain
+    set:
+      vilna-service.httpRoute.hostnames: [vilnacrm.com]
+      serviceAccounts.principals.user-service.routes.hosts: [vilnacrm.com]
+    asserts:
+      - failedTemplate: { errorPattern: 'httpRoute/hostnames' }
+
   - it: refuses a foreign origin for one operation
     set:
       serviceAccounts.principals.user-service.routes.operationOrigins:

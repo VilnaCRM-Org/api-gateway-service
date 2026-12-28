@@ -110,6 +110,8 @@ First everything in test. Prod starts after the same step has worked there.
 8. Sign `deploy/flags/availability-record.yaml` and merge that. The promotion reads the record from the released commit, so the signature needs one more release.
 9. When that release has been healthy in test for 30 minutes, promote it.
 
+Release User service only while the Rollout `iam-control` is `Healthy`, never during a release of the gateway. Old and new pods of `iam-control` both answer the registration of the routes, and an old one can refuse with 403 what the new one admits. One 403 ends the registration and with it the release of User service. After an aborted rollout of `iam-control`, first retry or revert it.
+
 The upstream of User service needs no step: `iam-bootstrap` declares it from the reviewed list of the chart.
 
 ## Way back
