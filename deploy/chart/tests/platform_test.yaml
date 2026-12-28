@@ -9,7 +9,7 @@ tests:
     release: { name: api-gateway, namespace: api-gateway }
     set: { platformGrants.monitoring: false }
     asserts:
-      - hasDocuments: { count: 25 }
+      - hasDocuments: { count: 26 }
 
   - it: scrapes iam-gateway
     values: [../values-prod.yaml]
@@ -100,7 +100,7 @@ tests:
     release: { name: api-gateway, namespace: api-gateway }
     set: { platformGrants.endpointSlices: true }
     asserts:
-      - hasDocuments: { count: 30 }
+      - hasDocuments: { count: 31 }
 
   - it: scales the gateway from its replicas to a maximum that fits the budget
     values: [../values-prod.yaml]

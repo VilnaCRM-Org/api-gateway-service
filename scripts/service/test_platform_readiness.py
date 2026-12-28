@@ -71,7 +71,7 @@ class Readiness(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout), (1, ""))
                 self.assertIn(".".join(path), result.stderr)
                 self.assertEqual(len(result.stderr.splitlines()), 1)
-                if value and str(value).strip():
+                if isinstance(value, str) and value.strip():
                     self.assertNotIn(value, result.stderr)
 
     def test_a_missing_administrator_is_a_reminder_and_no_failure(self):

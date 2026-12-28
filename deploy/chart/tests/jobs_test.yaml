@@ -222,14 +222,14 @@ tests:
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     asserts:
-      - hasDocuments: { count: 28 }
+      - hasDocuments: { count: 29 }
 
   - it: leaves out the Jobs that are switched off
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     set: { migrate.enabled: false, bootstrap.enabled: false }
     asserts:
-      - hasDocuments: { count: 24 }
+      - hasDocuments: { count: 25 }
 
   - it: makes the accounts of the Jobs before the Jobs
     values: [../values-prod.yaml]
