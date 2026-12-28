@@ -20,7 +20,16 @@ tokenMemoCapacity: 50000
 
 # The public keys that check the tokens of User service in this environment (docs/platform.md, "Values that people fill in").
 jwt:
-  publicKeys: ''
+  publicKeys: |
+    -----BEGIN PUBLIC KEY-----
+    MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAivkrYDfZx0U75fiJ90Pu
+    TCM+NJB2Mlr4tjXn3TiJzCctPQf2U/M/dwNiY9J0FMSEGWpLIxlERQuZMiih1kUQ
+    GtYrnpAVll25cBBwl4osSg2nZ3ecUeN9jyD7dPkxOyM1ybKAQXmumBTeh0K9p+fr
+    hs8OgX+wHxbRctGB0c06rxm65x0d6sBtrrTAMkg85iS+d5D/W1nI6CeqB0PWOKW8
+    Odf0kzkG5RRwC/HXtiEVUSxpe3uSa9WoX6XsWcnws2PCewO2p3oWiQNhA7i0qSm4
+    gV7bwm/fY/BxTp/GL6q29UbHqJtDkl2B/Rc4VXepKqjgBHqbPINWqA9ewNNjtZme
+    rQIDAQAB
+    -----END PUBLIC KEY-----
 
 serviceAccounts:
   principals:
