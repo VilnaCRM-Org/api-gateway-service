@@ -50,11 +50,11 @@ Sign-up goes through the gateway, so before the first release no user exists. Th
 
 In prod, one command per step:
 
-1. The person signs up in the CRM or on the website and confirms the address.
-2. Someone with access to the prod cluster prints the UUID. Put the address in place of `person@example.com`, in lower case. It must print one line that ends with `t`; otherwise stop.
+1. The person signs up in the CRM or on the website, confirms the address, signs in once and switches on the second factor. Stop if the address is already registered, or if a confirmation mail came that nobody asked for: somebody else may know the password of that account.
+2. Someone with access to the prod cluster prints the UUID. Put the login in place of `<login>` in the file name, which names the cluster: test has the same database names, and a UUID from there locks everybody out of the gateway in prod. Put the address in place of `person@example.com`, in lower case. It must print one line that ends with `t`; otherwise stop.
 
    ```bash
-   echo "SELECT id, confirmed FROM users WHERE normalized_email = 'person@example.com';" | kubectl -n databases exec -i pg-1 -c postgres -- psql -XAt -v ON_ERROR_STOP=1 -d users
+   echo "SELECT id, confirmed FROM users WHERE normalized_email = 'person@example.com';" | kubectl --kubeconfig ~/.config/vilna-kube/prod-<login>.yaml -n databases exec -i pg-1 -c postgres -- psql -XAt -v ON_ERROR_STOP=1 -d users
    ```
 
 3. A pull request sets the UUID in `bootstrap.adminUserId` of `values-prod.yaml`. A UUID is no secret, the address stays out of Git. The owner compares it with the line of step 2 and merges.
@@ -62,7 +62,7 @@ In prod, one command per step:
 5. Once the release runs in prod, this prints the UUID and nothing else. The Job itself is gone by then, because Argo CD deletes it when it succeeds.
 
    ```bash
-   echo "SELECT u.subject_id FROM iam_user_roles u JOIN iam_roles r ON r.id = u.role_id WHERE r.name = 'iam-platform-admin' AND u.revoked_at IS NULL;" | kubectl -n databases exec -i pg-1 -c postgres -- psql -XAt -v ON_ERROR_STOP=1 -d gateway
+   echo "SELECT u.subject_id FROM iam_user_roles u JOIN iam_roles r ON r.id = u.role_id WHERE r.name = 'iam-platform-admin' AND u.subject_kind = 'user' AND u.scope_kind = 'global' AND u.expires_at IS NULL AND u.revoked_at IS NULL;" | kubectl --kubeconfig ~/.config/vilna-kube/prod-<login>.yaml -n databases exec -i pg-1 -c postgres -- psql -XAt -v ON_ERROR_STOP=1 -d gateway
    ```
 
 **In prod do this before real users arrive.** Until then nobody can give a role, end a session through the management API or read the audit log, and every route that needs a role answers 403.
@@ -115,7 +115,7 @@ The upstream of User service needs no step: `iam-bootstrap` declares it from the
 
 1. **The first administrator** of each environment: who it is, and in prod [before real users arrive](#the-first-administrator).
 2. **A role for signed-in users.** The gateway checks every route that is not anonymous. A user without a role gets 403 on it, for example on `GET /api/users/{id}`. Anonymous routes, among them `/api/graphql`, work without a role. The CRM calls four others: sign-out, upload and removal of the avatar, and the link of a social account. See [the options](#a-signed-in-user-without-a-role).
-3. **Social sign-in.** User service lists `GET /api/auth/social/{provider}`, its callback and `GET /api/oauth/authorize` as not anonymous. A browser sends no bearer token when it follows a link, so these answer 401 through the gateway. The launch does not need them: neither environment has a provider configured in User service on 2026-12-28. Without the callback the link of a social account cannot end either, so its route stays closed too. To open the first two, User service changes its route file, and the reviewed list of this chart changes with it.
+3. **Social sign-in.** User service lists `GET /api/auth/social/{provider}`, its callback and `GET /api/oauth/authorize` as not anonymous. A browser sends no bearer token when it follows a link, so these answer 401 through the gateway. The launch does not need them: the chart of User service names no provider in either environment on 2026-12-28. Without the callback the link of a social account cannot end either, so its route stays closed too. To open the first two, User service changes its route file, and the reviewed list of this chart changes with it.
 4. **The management API for people.** `bootstrap.iamHost` is empty, so administrators reach the API inside the cluster only. A public name needs a host of its own, because the seeded routes take the whole host.
 5. **The availability record**: the targets, and the signature.
 6. **The restart of Valkey in prod**: when, because the other services lose their connections for a moment.
