@@ -84,7 +84,8 @@ for document in documents:
     if document["kind"] == "ConfigMap":
         listed = document["data"].get("KUBERNETES_SECRETS")
     if document["kind"] == "Job":
-        listed = {e["name"]: e.get("value") for e in document["spec"]["template"]["spec"]["containers"][0]["env"]}["KUBERNETES_SECRETS"]
+        pod = document["spec"]["template"]["spec"]
+        name, listed = pod["serviceAccountName"], {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}["KUBERNETES_SECRETS"]
     for entry in listed.split(",") if listed else []:
         print(name, entry.split("=")[1].split("/")[0])
 PY
@@ -141,7 +142,7 @@ for line in sys.stdin:
 }
 
 @test "the login of the gateway cannot write the policy state" {
-  kubectl --namespace kafka-test exec --stdin deployment/kafka -- sh -c 'umask 077; cat >/tmp/gateway.properties' <<EOF
+  broker_file /tmp/gateway.properties <<EOF
 security.protocol=SASL_SSL
 sasl.mechanism=SCRAM-SHA-512
 sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="iam-gateway" password="$(cat "$STATE/kafka-iam-gateway")";
@@ -149,7 +150,7 @@ ssl.truststore.type=PEM
 ssl.truststore.location=/tmp/ca.pem
 enable.idempotence=false
 EOF
-  kubectl --namespace kafka-test exec --stdin deployment/kafka -- sh -c 'cat >/tmp/ca.pem' <"$STATE/ca.crt"
+  broker_file /tmp/ca.pem <"$STATE/ca.crt"
   run kubectl --namespace kafka-test exec deployment/kafka -- sh -c 'echo forged | KAFKA_HEAP_OPTS=-Xmx128m timeout 30 \
     /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka.kafka-test.svc:9093 \
     --command-config /tmp/gateway.properties --topic iam.policy.state.v1 2>&1'

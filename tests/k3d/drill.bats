@@ -21,8 +21,8 @@ drill_reader() {
   local tool
   mkdir -p "$BATS_TEST_TMPDIR/bin"
   for tool in kafka-get-offsets.sh kafka-console-consumer.sh; do ln -sf "$REPO_ROOT/tests/k3d/kafka-tool.sh" "$BATS_TEST_TMPDIR/bin/$tool"; done
-  kubectl --namespace kafka-test exec --stdin deployment/kafka -- sh -c 'cat >/tmp/ca.pem' <"$STATE/ca.crt"
-  kubectl --namespace kafka-test exec --stdin deployment/kafka -- sh -c 'umask 077; cat >/tmp/drill.properties' <<EOF
+  broker_file /tmp/ca.pem <"$STATE/ca.crt"
+  broker_file /tmp/drill.properties <<EOF
 security.protocol=SASL_SSL
 sasl.mechanism=SCRAM-SHA-512
 sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="iam-state-drill" password="$(cat "$STATE/kafka-iam-state-drill")";

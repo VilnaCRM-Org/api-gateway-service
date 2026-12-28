@@ -69,6 +69,20 @@ eventually() {
   done
 }
 
+# broker_file <path>: writes its input to a file in the pod of the broker that only its user can read. `kubectl exec`
+# sometimes loses the input and still succeeds, and Kafka takes empty settings as a connection without TLS, so it
+# compares the checksum.
+broker_file() {
+  local content sum
+  content="$(cat)"
+  sum="$(sha256sum <<<"$content" | cut -d' ' -f1)"
+  eventually 30 write_broker_file "$1" "$content" "$sum"
+}
+write_broker_file() {
+  kubectl --namespace kafka-test exec --stdin deployment/kafka -- sh -c "umask 077; cat >'$1'" <<<"$2" || return 1
+  [ "$(kubectl --namespace kafka-test exec deployment/kafka -- sha256sum "$1" | cut -d' ' -f1)" = "$3" ]
+}
+
 healthy() { k wait --for=jsonpath='{.status.phase}'=Healthy "rollout/$1" --timeout="${2:-120}s"; }
 
 # account <namespace> <ServiceAccount> [<audience>]: a token as a projected volume of the pod of that name holds it.
