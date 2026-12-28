@@ -246,6 +246,19 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
 }
 
 #[test]
+fn the_uuid_of_nobody_is_refused_in_every_form() {
+    for nobody in [
+        super::NIL_USER,
+        "00000000000000000000000000000000",
+        "{00000000-0000-0000-0000-000000000000}",
+        "urn:uuid:00000000-0000-0000-0000-000000000000",
+    ] {
+        let message = subject_of(Some(nobody), None, false).unwrap_err();
+        assert!(message.starts_with("--admin-user: "), "{message}");
+    }
+}
+
+#[test]
 fn the_report_without_an_administrator_says_so_and_keeps_the_names_of_the_principals() {
     let plan = plan_of(&IamBootstrapArgs {
         admin_user: None,

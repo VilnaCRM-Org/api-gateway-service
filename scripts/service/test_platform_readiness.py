@@ -54,6 +54,10 @@ class Readiness(unittest.TestCase):
         platform = ("vilna-service", "kafka", "sealedUsers", "platform")
         for path, value in (
             (("bootstrap", "adminUserId"), "00000000-0000-0000-0000-000000000000"),
+            (("bootstrap", "adminUserId"), " "),
+            (("bootstrap", "adminUserId"), "nonsense"),
+            (("bootstrap", "adminUserId"), None),
+            (("bootstrap", "adminUserId"), 0),
             (("jwt", "publicKeys"), ""),
             (("jwt", "publicKeys"), KEY.replace("PUBLIC", "PRIVATE")),
             ((*platform, "iam-gateway"), "Placeholder" * 7),
@@ -67,7 +71,7 @@ class Readiness(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout), (1, ""))
                 self.assertIn(".".join(path), result.stderr)
                 self.assertEqual(len(result.stderr.splitlines()), 1)
-                if value and isinstance(value, str):
+                if value and str(value).strip():
                     self.assertNotIn(value, result.stderr)
 
     def test_a_missing_administrator_is_a_reminder_and_no_failure(self):

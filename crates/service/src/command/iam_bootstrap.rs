@@ -37,8 +37,9 @@ const NIL_USER: &str = "00000000-0000-0000-0000-000000000000";
 /// Runs `iam-bootstrap`: creates the first administrator or repairs the seeded IAM routes.
 ///
 /// It prints `bootstrapped <subject>`, or `already bootstrapped <subject>` when a run before it did
-/// the same, or `no administrator named: --without-admin is set`, one such line for each principal, and a line that says whether the IAM routes were
-/// seeded; with `--repair-routes` it restores the seeded upstream and routes and prints
+/// the same, one such line for each principal, and a line that says whether the IAM routes were
+/// seeded. With `--without-admin` the first line is `no administrator named: --without-admin is set`.
+/// With `--repair-routes` it restores the seeded upstream and routes and prints
 /// `repaired the IAM upstream and routes of <host>`.
 ///
 /// Returns 0 on success, 1 when only other subjects are permanent administrators, `--role` names an unknown
@@ -432,12 +433,7 @@ fn subject_of(
     without: bool,
 ) -> Result<Option<SubjectRef>, String> {
     match (user, service, without) {
-        (Some(NIL_USER), None, false) => Err(format!(
-            "--admin-user: {NIL_USER} is the placeholder of the chart; name the first administrator"
-        )),
-        (Some(id), None, false) => SubjectRef::new(SubjectKind::User, id)
-            .map(Some)
-            .map_err(|_error| format!("--admin-user: {id:?} is not a UUID")),
+        (Some(id), None, false) => user_of(id).map(Some),
         (None, Some(name), false) => SubjectRef::new(SubjectKind::Service, name)
             .map(Some)
             .map_err(|_error| format!("--admin-service: {name:?} is not a service name")),
@@ -449,6 +445,18 @@ fn subject_of(
             "--admin-user, --admin-service and --without-admin cannot be used together".to_owned(),
         ),
     }
+}
+
+/// The user with the UUID `id`, in any form of a UUID, unless it is the one that stands for nobody.
+fn user_of(id: &str) -> Result<SubjectRef, String> {
+    let subject = SubjectRef::new(SubjectKind::User, id)
+        .map_err(|_error| format!("--admin-user: {id:?} is not a UUID"))?;
+    if subject.id().to_string() == NIL_USER {
+        return Err(format!(
+            "--admin-user: {NIL_USER} is the placeholder of the chart; name the first administrator"
+        ));
+    }
+    Ok(subject)
 }
 
 #[cfg(test)]

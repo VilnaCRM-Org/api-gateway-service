@@ -6,6 +6,7 @@ What the owner sets, fills in and checks before this service runs on the platfor
 
 - [Settings of the repository](#settings-of-the-repository)
 - [Values that people fill in](#values-that-people-fill-in)
+- [The first administrator](#the-first-administrator)
 - [Seal all values of an environment](#seal-all-values-of-an-environment)
 - [Order](#order)
 - [Decisions of the owner](#decisions-of-the-owner)
@@ -43,7 +44,7 @@ To rotate the key of User service, add the new public key next to the old one he
 
 Sign-up goes through the gateway, so before the first release no user exists. Therefore `bootstrap.adminUserId` starts empty in test and prod. The Job `iam-bootstrap` then runs with `--without-admin`: it gives User service its right to register routes and names no administrator.
 
-1. Release with the empty value. Sign-up works.
+1. Release with the empty value. Sign-up works once User service has registered its routes ([step 5](#order)).
 2. The person who is to administer the gateway signs up and gets their UUID from User service.
 3. Set it in `bootstrap.adminUserId` and release. This change needs a review like any other: no sign-up makes anybody an administrator.
 
@@ -51,7 +52,9 @@ Sign-up goes through the gateway, so before the first release no user exists. Th
 
 Check the UUID before the release: the Job cannot ask User service whether the user exists. With a wrong one, nobody can administer the gateway, and the Job refuses every other name. Only a change in the database helps then.
 
-Once set, the value must always name a current permanent administrator, because the Job runs in every release. To hand over, give the new person the role through the management API first and change the value before the old one loses it. Otherwise no release and no rollback gets through. An empty value changes no administrator that exists.
+Once set, the value must always name a current permanent administrator, because the Job runs in every release. To hand over, give the new person the role through the management API first and change the value before the old one loses it. Otherwise no release gets through.
+
+A rollback to a release from before the hand-over brings the old name back, and the Job refuses it. Then put the current administrator into the values, or leave them empty: an empty value changes no administrator that exists, so it also frees a release that is stuck. Do not leave it empty for long, because the Job then no longer adds permissions that a new version gives to the administrator role.
 
 ## Seal all values of an environment
 
@@ -84,9 +87,10 @@ First everything in test. Prod starts after the same step has worked there.
 3. Seal the values and fill in the others, until the readiness script passes. Restart Valkey once the new hash is in the cluster.
 4. Set `kafka: true` and then `deploy.test: true` in the tenant. The Application of Kafka comes first: without its topics and users no pod becomes ready.
 5. Switch on the route registration of User service with `deploy/routes/<env>/user-service.json` of this repository and `ROUTE_GATEWAY_URL=http://iam-control.api-gateway[-test].svc:8081`.
-6. Import the operations of User service into the catalogue and give its users a role ([decision 2](#decisions-of-the-owner)).
-7. Sign `deploy/flags/availability-record.yaml` and merge that. The promotion reads the record from the released commit, so the signature needs one more release.
-8. When that release has been healthy in test for 30 minutes, promote it.
+6. Name [the first administrator](#the-first-administrator) and release.
+7. Import the operations of User service into the catalogue and give its users a role ([decision 2](#decisions-of-the-owner)).
+8. Sign `deploy/flags/availability-record.yaml` and merge that. The promotion reads the record from the released commit, so the signature needs one more release.
+9. When that release has been healthy in test for 30 minutes, promote it.
 
 The upstream of User service needs no step: `iam-bootstrap` declares it from the reviewed list of the chart.
 
