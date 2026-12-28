@@ -472,6 +472,7 @@
           "type": "boolean"
         },
         "adminUserId": {
+          "description": "The UUID of the first administrator, or empty while the environment has no user yet.",
           "type": "string"
         },
         "iamHost": {
@@ -491,7 +492,7 @@
         "properties": {
           "adminUserId": {
             "type": "string",
-            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            "pattern": "^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?$"
           }
         }
       }

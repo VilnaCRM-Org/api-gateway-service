@@ -65,8 +65,8 @@ def findings(values, others, environment):
     for path, value in leaves(values):
         if PLACEHOLDER.search(str(value or "")):
             yield f"{'.'.join(path)} holds a placeholder"
-    if str(at(values, "bootstrap", "adminUserId") or NOBODY) == NOBODY:
-        yield "bootstrap.adminUserId names nobody: set the UUID of the first administrator"
+    if str(at(values, "bootstrap", "adminUserId")) == NOBODY:
+        yield "bootstrap.adminUserId holds the placeholder: set the UUID of the first administrator, or '' while there is no user"
     if not KEYS.fullmatch(str(at(values, "jwt", "publicKeys") or "")):
         yield "jwt.publicKeys holds no public key: set the one of User service"
     if keys(values) & keys(others):
@@ -75,6 +75,12 @@ def findings(values, others, environment):
     if environment == "prod" and not (login.get("username") and login.get("secret")):
         yield "accessLog.queryLogin is empty: prod reads the log store only through the proxy with a login"
     yield from unsealed(values)
+
+
+def reminders(values, environment):
+    if not at(values, "bootstrap", "adminUserId"):
+        when = "before real users arrive" if environment == "prod" else "after the first sign-up"
+        yield f"bootstrap.adminUserId is empty, so nobody can administer the gateway: name a person {when}"
 
 
 def main():
@@ -91,9 +97,12 @@ def main():
     except (OSError, yaml.YAMLError):
         print(f"platform-readiness: cannot read {path}", file=sys.stderr)
         return 2
-    found = list(findings(merged(base, over), merged(base, others), options.env))
+    values = merged(base, over)
+    found = list(findings(values, merged(base, others), options.env))
     for line in found:
         print(f"platform-readiness: {options.env}: {line}", file=sys.stderr)
+    for line in reminders(values, options.env):
+        print(f"platform-readiness: {options.env}: reminder: {line}", file=sys.stderr)
     if found:
         return 1
     print(f"platform-readiness: the values of {options.env} are complete")

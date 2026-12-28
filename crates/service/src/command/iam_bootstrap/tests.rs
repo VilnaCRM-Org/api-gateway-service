@@ -29,8 +29,10 @@ fn run_with(args: IamBootstrapArgs) -> (std::process::ExitCode, String, String) 
 
 #[test]
 fn a_user_is_named_by_a_uuid_and_a_service_by_its_name() {
-    let user = subject_of(Some(USER), None).unwrap();
-    let service = subject_of(None, Some("schemathesis")).unwrap();
+    let user = subject_of(Some(USER), None, false).unwrap().unwrap();
+    let service = subject_of(None, Some("schemathesis"), false)
+        .unwrap()
+        .unwrap();
 
     assert_eq!(user.kind(), SubjectKind::User);
     assert_eq!(user.to_string(), format!("user:{USER}"));
@@ -41,20 +43,20 @@ fn a_user_is_named_by_a_uuid_and_a_service_by_its_name() {
 #[test]
 fn neither_both_or_an_invalid_value_is_a_message() {
     assert_eq!(
-        subject_of(None, None).unwrap_err(),
-        "one of --admin-user and --admin-service is required"
+        subject_of(None, None, false).unwrap_err(),
+        "one of --admin-user, --admin-service and --without-admin is required"
     );
     assert_eq!(
-        subject_of(Some(USER), Some("schemathesis")).unwrap_err(),
-        "--admin-user and --admin-service cannot be used together"
+        subject_of(Some(USER), Some("schemathesis"), false).unwrap_err(),
+        "--admin-user, --admin-service and --without-admin cannot be used together"
     );
     assert!(
-        subject_of(Some("nope"), None)
+        subject_of(Some("nope"), None, false)
             .unwrap_err()
             .starts_with("--admin-user: ")
     );
     assert!(
-        subject_of(None, Some("Not A Service"))
+        subject_of(None, Some("Not A Service"), false)
             .unwrap_err()
             .starts_with("--admin-service: ")
     );
@@ -68,7 +70,7 @@ fn a_rejected_subject_exits_with_2_and_a_message_before_any_connection() {
     assert_eq!(stdout, "");
     assert_eq!(
         stderr,
-        "one of --admin-user and --admin-service is required\n"
+        "one of --admin-user, --admin-service and --without-admin is required\n"
     );
 }
 
@@ -171,7 +173,7 @@ fn the_subject_is_checked_before_the_host() {
 
     assert_eq!(
         message,
-        "one of --admin-user and --admin-service is required"
+        "one of --admin-user, --admin-service and --without-admin is required"
     );
 }
 
@@ -186,7 +188,7 @@ fn repair_needs_a_host_and_takes_no_subject() {
     );
     assert_eq!(
         refused(&args(Some(USER), Some("iam.example.test"), true)),
-        "--repair-routes cannot be used with --admin-user or --admin-service"
+        "--repair-routes cannot be used with --admin-user, --admin-service or --without-admin"
     );
     assert!(refused(&args(None, Some("Nope!"), true)).starts_with("--iam-host: "));
 }
@@ -211,7 +213,7 @@ fn an_invalid_host_exits_with_2_before_any_connection() {
 
 #[test]
 fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
-    let subject = subject_of(Some(USER), None).unwrap();
+    let subject = subject_of(Some(USER), None, false).unwrap().unwrap();
     let host = host_of(Some("iam.example.test")).unwrap().unwrap();
     let render = |plan: &Plan| {
         let mut stdout = Vec::new();
@@ -221,7 +223,7 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
 
     assert_eq!(
         render(&Plan::Create {
-            subject: subject.clone(),
+            subject: Some(subject.clone()),
             iam_host: Some(host.clone()),
             principals: Vec::new(),
         }),
@@ -231,7 +233,7 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
     );
     assert_eq!(
         render(&Plan::Create {
-            subject,
+            subject: Some(subject),
             iam_host: None,
             principals: Vec::new(),
         }),
@@ -240,6 +242,67 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
     assert_eq!(
         render(&Plan::Repair { iam_host: host }),
         "repaired the IAM upstream and routes of iam.example.test\n"
+    );
+}
+
+#[test]
+fn the_report_without_an_administrator_says_so_and_keeps_the_names_of_the_principals() {
+    let plan = plan_of(&IamBootstrapArgs {
+        admin_user: None,
+        without_admin: true,
+        ..declaring(&[USERS], &[])
+    })
+    .unwrap();
+    let mut stdout = Vec::new();
+
+    report(&plan, &[Bootstrapped::Before], &mut stdout).unwrap();
+
+    assert_eq!(
+        String::from_utf8(stdout).unwrap(),
+        "no administrator named: --without-admin is set\n\
+         already bootstrapped service:users as route-registrar\n\
+         no IAM routes seeded: --iam-host is absent\n"
+    );
+}
+
+#[test]
+fn without_admin_names_nobody_and_excludes_every_subject_and_the_repair() {
+    let without = |user: Option<&str>, service: Option<&str>, repair| {
+        plan_of(&IamBootstrapArgs {
+            admin_service: service.map(str::to_owned),
+            without_admin: true,
+            ..args(user, Some("iam.example.test"), repair)
+        })
+    };
+
+    assert!(matches!(
+        without(None, None, false).unwrap(),
+        Plan::Create {
+            subject: None,
+            iam_host: Some(_),
+            ..
+        }
+    ));
+    for (user, service) in [
+        (Some(USER), None),
+        (Some(super::NIL_USER), None),
+        (None, Some("schemathesis")),
+        (Some(USER), Some("schemathesis")),
+    ] {
+        assert_eq!(
+            without(user, service, false).unwrap_err(),
+            PlanRefusal::Options(
+                "--admin-user, --admin-service and --without-admin cannot be used together"
+                    .to_owned()
+            )
+        );
+    }
+    assert_eq!(
+        without(None, None, true).unwrap_err(),
+        PlanRefusal::Options(
+            "--repair-routes cannot be used with --admin-user, --admin-service or --without-admin"
+                .to_owned()
+        )
     );
 }
 

@@ -22,6 +22,10 @@ tokenMemoCapacity: 10000
 jwt:
   publicKeys: ''
 
+bootstrap:
+  # Nobody can sign up before the first release, so it names no administrator.
+  adminUserId: ''
+
 serviceAccounts:
   principals:
     user-service:

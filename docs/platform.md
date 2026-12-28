@@ -29,15 +29,29 @@ Only the owner can do these. No agent changes a setting.
 
 A person runs the check. No workflow does, on purpose: the first image has to be published before most of these values can exist, so a check in `publish.yml` would block the start.
 
-`scripts/service/platform-readiness.py --env test|prod` names each value that is still missing, and shows none. It must pass before the tenant of the environment gets its deploy switch.
+`scripts/service/platform-readiness.py --env test|prod` names each value that is still missing, and shows none. An empty administrator is only a reminder. The script must pass before the tenant of the environment gets its deploy switch.
 
 | Value, in `deploy/chart/values-<env>.yaml` | Where it comes from |
 | --- | --- |
-| `bootstrap.adminUserId` | The UUID of an existing user of User service in the same environment. The placeholder is nobody; the Job `iam-bootstrap` refuses it, and with it the whole sync. The Job runs in every release, so the value must always name a current permanent administrator: change it before that person loses the role, or no release and no rollback gets through |
+| `bootstrap.adminUserId` | Empty (`''`) until the environment has a user, see [the first administrator](#the-first-administrator). Then the UUID of an existing user of User service in the same environment. The placeholder of the chart is nobody; the Job `iam-bootstrap` refuses it, and with it the whole sync |
 | `jwt.publicKeys` | The public half of the key with which User service signs in the same environment. It is no secret. Someone with access to the cluster prints it: `kubectl --namespace user-service[-test] get secret user-service-jwt-keys --output go-template='{{index .data "public.pem" \| base64decode}}'`. The schema refuses a private key, and the readiness script refuses a key that both environments have |
 | `vilna-service.kafka.sealedUsers.platform.*` | The output of the script below |
 
 To rotate the key of User service, add the new public key next to the old one here, release, and only then let User service sign with it. Remove the old key one token lifetime later.
+
+## The first administrator
+
+Sign-up goes through the gateway, so before the first release no user exists. Therefore `bootstrap.adminUserId` starts empty in test and prod. The Job `iam-bootstrap` then runs with `--without-admin`: it gives User service its right to register routes and names no administrator.
+
+1. Release with the empty value. Sign-up works.
+2. The person who is to administer the gateway signs up and gets their UUID from User service.
+3. Set it in `bootstrap.adminUserId` and release. This change needs a review like any other: no sign-up makes anybody an administrator.
+
+**In prod do this before real users arrive.** Until then nobody can give a role, end a session through the management API or read the audit log, and every route that needs a role answers 403.
+
+Check the UUID before the release: the Job cannot ask User service whether the user exists. With a wrong one, nobody can administer the gateway, and the Job refuses every other name. Only a change in the database helps then.
+
+Once set, the value must always name a current permanent administrator, because the Job runs in every release. To hand over, give the new person the role through the management API first and change the value before the old one loses it. Otherwise no release and no rollback gets through. An empty value changes no administrator that exists.
 
 ## Seal all values of an environment
 
@@ -78,7 +92,7 @@ The upstream of User service needs no step: `iam-bootstrap` declares it from the
 
 ## Decisions of the owner
 
-1. **The first administrator** of each environment.
+1. **The first administrator** of each environment: who it is, and in prod [before real users arrive](#the-first-administrator).
 2. **A role for signed-in users.** The gateway checks every route that is not anonymous. A user without a role gets 403 on it, for example on `GET /api/users/{id}`. Either an administrator assigns a role with the operations of User service, or the routes stay closed at first. Anonymous routes, among them `/api/graphql`, work without a role.
 3. **Social sign-in.** User service lists `GET /api/auth/social/{provider}`, its callback and `GET /api/oauth/authorize` as not anonymous. A browser sends no bearer token when it follows a link, so these answer 401 through the gateway. To open the first two, User service changes its route file, and the reviewed list of this chart changes with it.
 4. **The management API for people.** `bootstrap.iamHost` is empty, so administrators reach the API inside the cluster only. A public name needs a host of its own, because the seeded routes take the whole host.

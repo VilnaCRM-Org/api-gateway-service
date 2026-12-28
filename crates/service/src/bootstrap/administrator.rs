@@ -150,6 +150,35 @@ pub async fn bootstrap_with_routes(
     Ok(outcome)
 }
 
+/// Does the work of [`bootstrap_with_routes`] without an administrator.
+///
+/// It registers IAM's own specifications and, when `iam_host` is given, seeds the IAM routes, both
+/// under the bootstrap lock. It neither creates the role `iam-platform-admin` nor reads or changes
+/// an assignment of it, so it also succeeds where an administrator exists.
+///
+/// # Errors
+///
+/// [`AdministratorError::Lock`] when the lock cannot be taken,
+/// [`AdministratorError::Registration`] when the specifications cannot be registered and
+/// [`AdministratorError::GatewaySeed`] when the seed cannot be written.
+pub async fn bootstrap_without_administrator(
+    adapters: &Adapters,
+    iam_host: Option<RouteHost>,
+) -> Result<(), AdministratorError> {
+    let _lock = adapters
+        .startup_lock
+        .acquire(BOOTSTRAP_LOCK)
+        .await
+        .map_err(AdministratorError::Lock)?;
+    register_iam_specs(adapters)
+        .await
+        .map_err(AdministratorError::Registration)?;
+    if let Some(host) = iam_host {
+        seed_gateway(adapters, host, SeedMode::Seed).await?;
+    }
+    Ok(())
+}
+
 /// Gives every principal of `seeds` its role, under the bootstrap lock, and says for each whether
 /// that changed anything.
 ///

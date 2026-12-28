@@ -2,7 +2,8 @@
 //!
 //! The command connects as `serve` does, so it reads the same configuration. It registers IAM's own
 //! specifications, creates the system role `iam-platform-admin` and assigns it globally to the
-//! subject named by `--admin-user <uuid>` or `--admin-service <service-name>`. With
+//! subject named by `--admin-user <uuid>` or `--admin-service <service-name>`. `--without-admin`
+//! leaves the administrator out, for an environment that has no user yet. With
 //! `--iam-host <host>` it also seeds the upstream `iam-control` and the routes of IAM's management
 //! API on that host; `--repair-routes --iam-host <host>` restores that seed and creates no
 //! administrator. Each `--principal <name>=system:serviceaccount:<namespace>:<account>` seeds a
@@ -23,7 +24,7 @@ use shared_infrastructure::persistence::connect_lazy;
 
 use crate::bootstrap::{
     Adapters, AdministratorError, Bootstrapped, PrincipalSeed, bootstrap_with_routes,
-    repair_gateway_routes, seed_principals, seed_upstreams,
+    bootstrap_without_administrator, repair_gateway_routes, seed_principals, seed_upstreams,
 };
 use crate::cli::IamBootstrapArgs;
 use crate::command::database::{Wait, wait_for_database};
@@ -36,7 +37,7 @@ const NIL_USER: &str = "00000000-0000-0000-0000-000000000000";
 /// Runs `iam-bootstrap`: creates the first administrator or repairs the seeded IAM routes.
 ///
 /// It prints `bootstrapped <subject>`, or `already bootstrapped <subject>` when a run before it did
-/// the same, one such line for each principal, and a line that says whether the IAM routes were
+/// the same, or `no administrator named: --without-admin is set`, one such line for each principal, and a line that says whether the IAM routes were
 /// seeded; with `--repair-routes` it restores the seeded upstream and routes and prints
 /// `repaired the IAM upstream and routes of <host>`.
 ///
@@ -123,9 +124,10 @@ fn failure_status(failure: &CreateError, stderr: &mut dyn Write) -> ExitCode {
 /// What the command does.
 #[derive(Debug, Clone)]
 enum Plan {
-    /// Creates the first administrator and, with a host, seeds the IAM routes.
+    /// Creates the first administrator, unless there is no subject, and, with a host, seeds the
+    /// IAM routes.
     Create {
-        subject: SubjectRef,
+        subject: Option<SubjectRef>,
         iam_host: Option<RouteHost>,
         principals: Vec<Principal>,
     },
@@ -173,8 +175,8 @@ impl From<String> for PlanRefusal {
     }
 }
 
-/// Prints what the successful `plan` did: `outcomes` are those of the administrator and of the
-/// principals, in their order.
+/// Prints what the successful `plan` did: `outcomes` are those of the administrator, when the plan
+/// names one, and of the principals, in their order.
 fn report(plan: &Plan, outcomes: &[Bootstrapped], stdout: &mut dyn Write) -> io::Result<()> {
     match plan {
         Plan::Create {
@@ -182,13 +184,17 @@ fn report(plan: &Plan, outcomes: &[Bootstrapped], stdout: &mut dyn Write) -> io:
             iam_host,
             principals,
         } => {
-            let names = std::iter::once(subject.to_string()).chain(principals.iter().map(|seed| {
+            if subject.is_none() {
+                writeln!(stdout, "no administrator named: --without-admin is set")?;
+            }
+            let seeded = principals.iter().map(|seed| {
                 format!(
                     "service:{} as {}",
                     seed.binding.principal(),
                     seed.role.name()
                 )
-            }));
+            });
+            let names = subject.iter().map(ToString::to_string).chain(seeded);
             for (name, outcome) in names.zip(outcomes) {
                 let done = match outcome {
                     Bootstrapped::Now => "bootstrapped",
@@ -217,8 +223,8 @@ fn report(plan: &Plan, outcomes: &[Bootstrapped], stdout: &mut dyn Write) -> io:
 fn plan_of(args: &IamBootstrapArgs) -> Result<Plan, PlanRefusal> {
     let (user, service) = (args.admin_user.as_deref(), args.admin_service.as_deref());
     if args.repair_routes {
-        if user.is_some() || service.is_some() {
-            let message = "--repair-routes cannot be used with --admin-user or --admin-service";
+        if user.is_some() || service.is_some() || args.without_admin {
+            let message = "--repair-routes cannot be used with --admin-user, --admin-service or --without-admin";
             return Err(message.to_owned().into());
         }
         if !args.principals.is_empty() || !args.roles.is_empty() {
@@ -229,7 +235,7 @@ fn plan_of(args: &IamBootstrapArgs) -> Result<Plan, PlanRefusal> {
             .map(|iam_host| Plan::Repair { iam_host })
             .ok_or_else(|| "--repair-routes requires --iam-host".to_owned().into());
     }
-    let subject = subject_of(user, service)?;
+    let subject = subject_of(user, service, args.without_admin)?;
     let iam_host = host_of(args.iam_host.as_deref())?;
     let principals = principals_of(&args.principals, &args.roles)?;
     Ok(Plan::Create {
@@ -396,8 +402,12 @@ fn carry_out(
                         role: seed.role,
                     })
                     .collect();
-                let administrator = bootstrap_with_routes(&adapters, subject, iam_host).await?;
-                let mut outcomes = vec![administrator];
+                let mut outcomes = Vec::new();
+                if let Some(subject) = subject {
+                    outcomes.push(bootstrap_with_routes(&adapters, subject, iam_host).await?);
+                } else {
+                    bootstrap_without_administrator(&adapters, iam_host).await?;
+                }
                 outcomes.extend(seed_principals(&adapters, &seeds).await?);
                 seed_upstreams(&adapters, &config.route_review).await?;
                 Ok(outcomes)
@@ -410,25 +420,34 @@ fn carry_out(
     })
 }
 
-/// The subject that exactly one of the two options names.
+/// The subject that exactly one of the two options names, or none with `--without-admin`.
 ///
 /// # Errors
 ///
-/// The message to print when neither or both are given, or the value is no UUID (`--admin-user`)
-/// or no service name (`--admin-service`).
-fn subject_of(user: Option<&str>, service: Option<&str>) -> Result<SubjectRef, String> {
-    match (user, service) {
-        (Some(NIL_USER), None) => Err(format!(
+/// The message to print when none or more than one of the three options is given, or the value is
+/// no UUID (`--admin-user`) or no service name (`--admin-service`).
+fn subject_of(
+    user: Option<&str>,
+    service: Option<&str>,
+    without: bool,
+) -> Result<Option<SubjectRef>, String> {
+    match (user, service, without) {
+        (Some(NIL_USER), None, false) => Err(format!(
             "--admin-user: {NIL_USER} is the placeholder of the chart; name the first administrator"
         )),
-        (Some(id), None) => SubjectRef::new(SubjectKind::User, id)
+        (Some(id), None, false) => SubjectRef::new(SubjectKind::User, id)
+            .map(Some)
             .map_err(|_error| format!("--admin-user: {id:?} is not a UUID")),
-        (None, Some(name)) => SubjectRef::new(SubjectKind::Service, name)
+        (None, Some(name), false) => SubjectRef::new(SubjectKind::Service, name)
+            .map(Some)
             .map_err(|_error| format!("--admin-service: {name:?} is not a service name")),
-        (None, None) => Err("one of --admin-user and --admin-service is required".to_owned()),
-        (Some(_), Some(_)) => {
-            Err("--admin-user and --admin-service cannot be used together".to_owned())
+        (None, None, true) => Ok(None),
+        (None, None, false) => {
+            Err("one of --admin-user, --admin-service and --without-admin is required".to_owned())
         }
+        _ => Err(
+            "--admin-user, --admin-service and --without-admin cannot be used together".to_owned(),
+        ),
     }
 }
 

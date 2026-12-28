@@ -330,6 +330,11 @@ const REGISTRAR: &str = "users=system:serviceaccount:users:route-registrar";
 
 /// Runs the bootstrap with one listed registrar and the reviewed entry of its service.
 async fn bootstrap_a_reviewed_service(pool: &PgPool) -> Output {
+    declare_a_reviewed_service(pool, &["--admin-user", USER]).await
+}
+
+/// Runs the bootstrap of the reviewed service with the options that name the administrator.
+async fn declare_a_reviewed_service(pool: &PgPool, administrator: &[&str]) -> Output {
     let url = database_url(pool).await;
     let owned = variables(&url);
     let mut variables = pairs(&owned);
@@ -340,16 +345,70 @@ async fn bootstrap_a_reviewed_service(pool: &PgPool) -> Output {
         r#"{"users": {"hosts": ["api.example.test"], "pathPrefixes": ["/api/users"],
             "upstream": {"service": "users-web", "port": 8080, "forwardCredentials": true}}}"#,
     ));
-    Scratch::new().run(
-        &[
-            "iam-bootstrap",
-            "--admin-user",
-            USER,
-            "--principal",
-            REGISTRAR,
-        ],
-        &variables,
-    )
+    let mut command = vec!["iam-bootstrap", "--principal", REGISTRAR];
+    command.extend_from_slice(administrator);
+    Scratch::new().run(&command, &variables)
+}
+
+/// The first release of an environment has no user yet: the services get what they need, nobody
+/// becomes an administrator, and a later run names the person.
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_run_without_an_administrator_seeds_the_rest_and_a_later_run_names_one(pool: PgPool) {
+    let first = declare_a_reviewed_service(&pool, &["--without-admin"]).await;
+
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(
+        stdout(&first),
+        "no administrator named: --without-admin is set\n\
+         bootstrapped service:users as route-registrar\n\
+         no IAM routes seeded: --iam-host is absent\n\
+         declared the upstream users\n"
+    );
+    assert_eq!(number(&pool, ADMINISTRATORS).await, 0);
+    let roles: Vec<String> = sqlx::query_scalar("SELECT name FROM iam_roles")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(roles.len(), 1, "{roles:?}");
+    assert_ne!(roles, ["iam-platform-admin"]);
+    let before = state(&pool).await;
+    let repeat = declare_a_reviewed_service(&pool, &["--without-admin"]).await;
+    assert_eq!(repeat.status.code(), Some(0), "{}", stderr(&repeat));
+    assert_eq!(state(&pool).await, before);
+
+    let named = declare_a_reviewed_service(&pool, &["--admin-user", USER]).await;
+
+    assert_eq!(named.status.code(), Some(0), "{}", stderr(&named));
+    assert!(
+        stdout(&named).starts_with(&format!("bootstrapped user:{USER}\n")),
+        "{}",
+        stdout(&named)
+    );
+    assert_eq!(number(&pool, ADMINISTRATORS).await, 1);
+}
+
+/// A run without an administrator never touches the one that exists.
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_run_without_an_administrator_leaves_an_existing_one_alone(pool: PgPool) {
+    bootstrap(&pool, &["--admin-user", USER]).await;
+    let before = state(&pool).await;
+
+    let output = bootstrap(&pool, &["--without-admin"]).await;
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(state(&pool).await, before);
+    assert_eq!(number(&pool, ADMINISTRATORS).await, 1);
+}
+
+/// The management host is seeded without an administrator too.
+#[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
+async fn a_run_without_an_administrator_seeds_the_iam_routes(pool: PgPool) {
+    let output = bootstrap(&pool, &["--without-admin", "--iam-host", IAM_HOST]).await;
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(number(&pool, ROUTES).await > 0);
+    assert_eq!(number(&pool, UPSTREAMS).await, 1);
+    assert_eq!(number(&pool, ADMINISTRATORS).await, 0);
 }
 
 /// The pod of the bootstrap Job mounts no service account token.
