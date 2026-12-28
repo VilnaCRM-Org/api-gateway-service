@@ -42,7 +42,9 @@ The tests under `deploy/chart/tests/` hold the retained invariants of ADR 0028 w
 
 The two Rollouts carry their settings as literal variables in the pod template, as the Jobs do. Argo Rollouts keeps the pod template of the old version. So when a rollout is aborted, a pod of the old version that starts again has the settings it was released with. Before, both versions read one ConfigMap, and an old pod could stop with exit status 2 because it did not know a new setting.
 
-The ConfigMaps `iam-gateway` and `iam-control` are still there. Only pods of a release from before this change read them, and no new pod does. They hold no secret, and neither does the pod template.
+The ConfigMaps `iam-gateway` and `iam-control` are still there for the pods of a release from before this change, which read them when they start. No new pod does. In `iam-control`, `SERVICE_ACCOUNT_ROUTES` has only the fields that the first release knows, so such a pod also starts again when the first release after it is aborted. Until the rollout ends or is repeated, it refuses a registration of User service that has origins for one operation; the stored routes stay. A new setting that an older image cannot read belongs in the pod template only. Once every environment runs a release with this change, the ConfigMaps can go.
+
+Neither the ConfigMaps nor the pod template hold a secret.
 
 ## Port and TLS
 

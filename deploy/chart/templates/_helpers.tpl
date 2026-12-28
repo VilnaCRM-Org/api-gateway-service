@@ -153,6 +153,23 @@ them. The platform knows the service there under its repository name.
 {{- end -}}
 {{- end -}}
 
+{{/*
+iam-control with the settings that a pod of a release from before "Settings of a revision" (docs/helm-chart.md) can
+read. Such a pod reads the ConfigMap when it starts, also after this release aborted, and stops at a field that it
+does not know. So the reviewed routes here have only the fields of the first release. Args: the context of iam-control.
+*/}}
+{{- define "api-gateway.controlBefore" -}}
+{{- $v := deepCopy .v -}}
+{{- with $v.config.SERVICE_ACCOUNT_ROUTES -}}
+{{- $routes := dict -}}
+{{- range $name, $reviewed := fromJson . -}}
+{{- $_ := set $routes $name (pick $reviewed "hosts" "pathPrefixes" "anonymous" "origins" "upstream") -}}
+{{- end -}}
+{{- $_ := set $v.config "SERVICE_ACCOUNT_ROUTES" (toJson $routes) -}}
+{{- end -}}
+{{- toYaml (dict "v" $v) -}}
+{{- end -}}
+
 {{- define "api-gateway.workloads" -}}
 {{- include "api-gateway.validate" . -}}
 {{- $gateway := dict "root" . "v" (include "api-gateway.gateway" . | fromYaml) -}}
@@ -163,7 +180,8 @@ them. The platform knows the service there under its repository name.
 {{- range $component := list "vilna-service.serviceaccount" "vilna-service.configmap" "vilna-service.service" "vilna-service.canaryservice" "api-gateway.services" "vilna-service.httproute" "vilna-service.loadroute" "api-gateway.endpointslices" "vilna-service.analysistemplates" "vilna-service.loadscript" "vilna-service.loadtemplate" "vilna-service.loadcronjob" "api-gateway.gatewayRollout" "vilna-service.hpa" "vilna-service.pdb" -}}
 {{- $docs = append $docs (include $component $gateway | trim) -}}
 {{- end -}}
-{{- range $component := list "vilna-service.serviceaccount" "vilna-service.configmap" "vilna-service.service" "api-gateway.controlRollout" "vilna-service.pdb" -}}
+{{- $docs = append $docs (include "vilna-service.configmap" (include "api-gateway.controlBefore" $control | fromYaml | merge (dict "root" .)) | trim) -}}
+{{- range $component := list "vilna-service.serviceaccount" "vilna-service.service" "api-gateway.controlRollout" "vilna-service.pdb" -}}
 {{- $docs = append $docs (include $component $control | trim) -}}
 {{- end -}}
 {{- $docs = append $docs (include "api-gateway.jobs" $control | trim) -}}

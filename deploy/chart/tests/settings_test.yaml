@@ -20,6 +20,20 @@ tests:
           path: spec.template.spec.containers[0].env[?(@.name == "SERVICE_ACCOUNT_ROUTES")].value
           pattern: '"operationOrigins":{"POST /api/graphql"'
 
+  - it: keeps the ConfigMap of iam-control readable for a pod of the release before
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      # Such a pod reads it when it starts, also after an aborted rollout, and stops at a field that it does not know.
+      - notMatchRegex: { path: data.SERVICE_ACCOUNT_ROUTES, pattern: operationOrigins }
+      - matchRegex:
+          path: data.SERVICE_ACCOUNT_ROUTES
+          pattern: '^{"user-service":{"anonymous":\[[^]]+\],"hosts":\[[^]]+\],"origins":\[[^]]+\],"pathPrefixes":\[[^]]+\],"upstream":{[^}]+}}}$'
+      - equal: { path: data.APP_PORT, value: '8081' }
+
   - it: gives each revision of iam-gateway its own settings
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
@@ -313,8 +327,16 @@ tests:
       - matchRegex:
           path: data.SERVICE_ACCOUNT_ROUTES
           pattern: '^{"user-service":{"anonymous":\["DELETE /api/users/{id}/avatar","GET /api/health".*"hosts":\["api.vilnacrmtest.com"\].*"upstream":{"forwardCredentials":true,"port":8080,"service":"user-service-web"}}}$'
+
+  - it: admits the website of test for GraphQL only
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
       - matchRegex:
-          path: data.SERVICE_ACCOUNT_ROUTES
+          path: spec.template.spec.containers[0].env[?(@.name == "SERVICE_ACCOUNT_ROUTES")].value
           pattern: '"operationOrigins":{"POST /api/graphql":\["https://vilnacrmtest.com","https://www.vilnacrmtest.com"\]},"origins":\["https://app.vilnacrmtest.com"\]'
 
   - it: lets iam-gateway print its access log and push it nowhere

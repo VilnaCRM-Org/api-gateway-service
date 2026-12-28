@@ -121,7 +121,7 @@ Go back in the opposite order of the release:
 
 Do not go back with the gateway alone when it is the release that brought `operationOrigins`. The stored routes stay, and the older gateway accepts the cookie of the CRM from the origins of the website on `/api/graphql`. The next registration of User service gets 403, and its release aborts.
 
-An aborted rollout needs no step for the pods of the old version, because [each revision keeps its settings](helm-chart.md#settings-of-a-revision). That holds from the first release after the change; before it, revert the configuration in Git.
+An aborted rollout needs no step for the pods of the old version, because [each revision keeps its settings](helm-chart.md#settings-of-a-revision). The release of `a5ca081` is the exception: the pods of the version before it cannot read its ConfigMap. When its rollout is aborted, revert the release in Git too.
 
 ## Decisions of the owner
 
