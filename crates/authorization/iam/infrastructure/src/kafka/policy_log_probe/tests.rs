@@ -12,8 +12,8 @@ use test_support::log::LogRecorder;
 use tokio::time::Instant;
 use tracing::Level;
 
-use super::join::{Ask, first_answers};
-use super::judge::Leadership;
+use super::join::{Asks, first_answers};
+use super::judge::{Leadership, agreed};
 use super::{KrafkaPolicyLogProbe, ask_broker, layout_of, leadership_of, report_close};
 use crate::kafka::settings::{KafkaSecurity, KafkaSettings};
 
@@ -45,10 +45,10 @@ fn seeded_with(broker: &FakeBroker, node: i32) -> KafkaSettings {
 
 /// The views of [`ASKS`] clients, asked at once, that are all seeded with the broker `node`.
 async fn asked(broker: &FakeBroker, node: i32) -> Vec<Option<Leadership>> {
-    let mut asks: Vec<Ask<Option<Leadership>>> = Vec::new();
+    let mut asks: Asks<Option<Leadership>> = Vec::new();
     for _ in 0..ASKS {
         let view = ask_broker(seeded_with(broker, node));
-        asks.push(Box::pin(async move { Some(view.await) }));
+        asks.push((node, Box::pin(async move { Some(view.await) })));
     }
     first_answers(asks, ASKS, Vec::new()).await.0
 }
@@ -239,6 +239,11 @@ async fn a_broker_is_asked_for_the_state_partition_of_the_state_topic_only() {
 /// A probe that is seeded with the broker 0 only, and its cluster of three brokers, all replicas of
 /// the state partition, which the broker 1 leads.
 async fn probed_cluster() -> (FakeBroker, KrafkaPolicyLogProbe) {
+    gated_cluster(ConfigGates::Relaxed).await
+}
+
+/// The same under `gates`.
+async fn gated_cluster(gates: ConfigGates) -> (FakeBroker, KrafkaPolicyLogProbe) {
     let broker = FakeBroker::start_cluster(3).await.unwrap();
     broker.with_state(|state| {
         assert!(state.create_topic(TOPIC, 1));
@@ -248,7 +253,11 @@ async fn probed_cluster() -> (FakeBroker, KrafkaPolicyLogProbe) {
         partition.isr = partition.replicas.clone();
     });
     let clock = FakeBootClock::starting_at(BootInstant::from_elapsed(Duration::from_secs(1)));
-    let probe = KrafkaPolicyLogProbe::new(seeded_with(&broker, 0), Arc::new(clock));
+    let settings = KafkaSettings {
+        gates,
+        ..seeded_with(&broker, 0)
+    };
+    let probe = KrafkaPolicyLogProbe::new(settings, Arc::new(clock));
     (broker, probe)
 }
 
@@ -308,4 +317,125 @@ async fn only_the_second_failure_in_a_row_closes_the_reader() {
     }
 
     assert_eq!(open, vec![true, true, true, false]);
+}
+
+#[tokio::test]
+async fn a_broker_that_hangs_over_many_probes_keeps_two_open_questions_at_most() {
+    let (broker, probe) = probed_cluster().await;
+    let consumer = probe.consumer().await.unwrap();
+    let layout = probe.layout(&consumer).await.unwrap();
+    drop(consumer);
+    let _handle = broker.inject(
+        Fault::new(ApiKey::Metadata)
+            .topic(TOPIC)
+            .node(2)
+            .then(Control::Silence),
+    );
+
+    let mut open = Vec::new();
+    for _ in 0..5 {
+        assert_eq!(probe.replica_views(&layout, 2).await.len(), 2);
+        open.push(probe.late().len());
+    }
+
+    assert_eq!(open, vec![1, 2, 2, 2, 2]);
+}
+
+#[tokio::test]
+async fn a_late_answer_with_an_old_epoch_does_not_reach_the_next_probe() {
+    let (broker, probe) = probed_cluster().await;
+    let consumer = probe.consumer().await.unwrap();
+    let layout = probe.layout(&consumer).await.unwrap();
+    drop(consumer);
+    let old_answer = Control::Delay(Duration::from_secs(1));
+    let fault = broker.inject(
+        Fault::new(ApiKey::Metadata)
+            .topic(TOPIC)
+            .node(2)
+            .then(Control::ApplyThen(Box::new(old_answer))),
+    );
+    assert_eq!(probe.replica_views(&layout, 2).await.len(), 2);
+    // Nothing carries a late question on between two probes, so this does until it is asked.
+    while fault.hits() == 0 {
+        let late = std::mem::take(&mut *probe.late());
+        let (_none, late) = first_answers(Vec::new(), 0, late).await;
+        *probe.late() = late;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    fault.remove();
+    assert!(broker.bump_leader_epoch(TOPIC, 0));
+    // The old answer has arrived by the time the next probe carries its question on.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let next = probe.probe().await;
+
+    assert!(next.is_ok(), "{next:?}");
+}
+
+#[tokio::test]
+async fn a_reassignment_that_lists_five_replicas_needs_four_answers_under_enforced_gates() {
+    let (broker, probe) = gated_cluster(ConfigGates::Enforce).await;
+    assert!(probe.probe().await.is_ok());
+    broker.with_state(|state| {
+        state.partition_mut(TOPIC, 0).unwrap().replicas = vec![0, 1, 2, 7, 8];
+    });
+
+    let outcome = probe.probe().await;
+
+    assert_eq!(
+        outcome,
+        Err(ProbeError::QuorumShort {
+            answered: 3,
+            needed: 4
+        })
+    );
+}
+
+/// What the probe concludes when it knows `own` and the replicas answer with `views`, each after
+/// its delay in milliseconds, and two answers are enough.
+async fn concluded(
+    own: Leadership,
+    views: [(u64, Leadership); 3],
+) -> Result<Leadership, ProbeError> {
+    let mut asks: Asks<Leadership> = Vec::new();
+    for (node, (millis, view)) in (0..).zip(views) {
+        asks.push((
+            node,
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(millis)).await;
+                Some(view)
+            }),
+        ));
+    }
+    let (first, _late) = first_answers(asks, 2, Vec::new()).await;
+    agreed(own, &first)
+}
+
+const STALE: Leadership = Leadership {
+    leader: 1,
+    epoch: 4,
+};
+const FRESH: Leadership = Leadership {
+    leader: 2,
+    epoch: 5,
+};
+
+#[tokio::test(start_paused = true)]
+async fn one_stale_view_in_the_first_majority_voids_the_proof() {
+    for own in [STALE, FRESH] {
+        let outcome = concluded(own, [(1, STALE), (2, FRESH), (3, FRESH)]).await;
+
+        assert_eq!(outcome, Err(ProbeError::LeaderDisagreement));
+    }
+}
+
+/// The condition of ADR 0024 (T15): no write was acknowledged under the new epoch while two of
+/// three replicas report the old one, so the slower fresh replica need not be waited for.
+#[tokio::test(start_paused = true)]
+async fn a_stale_leader_and_a_stale_follower_agree_before_a_slower_fresh_replica() {
+    let slow = concluded(STALE, [(1, STALE), (2, STALE), (3, FRESH)]).await;
+    let quick = concluded(STALE, [(2, STALE), (3, STALE), (1, FRESH)]).await;
+
+    assert_eq!(slow, Ok(STALE));
+    assert_eq!(quick, Err(ProbeError::LeaderDisagreement));
 }

@@ -8,7 +8,7 @@ use shared_domain::BoxError;
 use test_support::log::LogRecorder;
 use tracing::Level;
 
-use super::KrafkaTopicInspector;
+use super::{INSPECTIONS_PER_CONNECTION, KrafkaTopicInspector};
 use crate::kafka::cluster::{
     ClusterConnector, ClusterReader, ProbeOutcome, TopicLayout, TopicSettings,
 };
@@ -460,5 +460,49 @@ async fn a_failed_inspection_drops_the_connection_and_the_next_one_opens_another
 
     assert!(failed.is_err());
     assert!(next.is_ok());
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn the_connection_is_opened_anew_after_its_last_inspection() {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let inspector = inspector(
+        Counted {
+            failing: Vec::new(),
+            connections: Arc::clone(&connections),
+            inspections: Arc::default(),
+        },
+        ConfigGates::Enforce,
+    );
+
+    for _ in 0..INSPECTIONS_PER_CONNECTION {
+        assert!(inspector.inspect().await.is_ok());
+    }
+    let served = connections.load(Ordering::SeqCst);
+    assert!(inspector.inspect().await.is_ok());
+
+    assert_eq!(served, 1);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn the_gateway_keeps_no_connection() {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let gateway = KrafkaTopicInspector {
+        acl_checks: false,
+        ..inspector(
+            Counted {
+                failing: Vec::new(),
+                connections: Arc::clone(&connections),
+                inspections: Arc::default(),
+            },
+            ConfigGates::Enforce,
+        )
+    };
+
+    for _ in 0..2 {
+        assert!(gateway.inspect().await.is_ok());
+    }
+
     assert_eq!(connections.load(Ordering::SeqCst), 2);
 }

@@ -9,18 +9,29 @@ use std::task::{Context, Poll};
 /// A question to one broker: its answer, or `None` when it has none to give.
 pub(super) type Ask<T> = Pin<Box<dyn Future<Output = Option<T>> + Send>>;
 
-/// The questions that were still open when enough answers had come. They are carried on, never
-/// dropped, so that each reader closes its connections; their answers are discarded.
-pub(super) type Late<T> = Vec<Ask<T>>;
+/// Questions, each with the broker it goes to.
+pub(super) type Asks<T> = Vec<(i32, Ask<T>)>;
+
+/// How many late questions one broker may have. The slowest of the brokers often has one open for
+/// a moment when the next probe starts, which must not cost that probe its answer; a broker with
+/// two hangs and is not asked again until one of them has ended.
+const MAX_LATE: usize = 2;
+
+/// Whether `broker` has so many questions of `late` open that it is not asked again.
+pub(super) fn hangs<T>(late: &Asks<T>, broker: i32) -> bool {
+    late.iter().filter(|(asked, _ask)| *asked == broker).count() >= MAX_LATE
+}
 
 /// Polls `asks` until `needed` of them answered or none is open; the answers come in the order in
-/// which they arrived. The questions of `late` are carried on in the meantime and never waited
-/// for. Returns the answers and every question that is still open.
+/// which they arrived. The questions of `late`, which were still open when an earlier probe had
+/// enough answers, are carried on in the meantime, so that each reader closes its connections;
+/// they are never waited for and their answers are discarded. Returns the answers and every
+/// question that is still open.
 pub(super) async fn first_answers<T>(
-    asks: Vec<Ask<T>>,
+    asks: Asks<T>,
     needed: usize,
-    mut late: Late<T>,
-) -> (Vec<T>, Late<T>) {
+    mut late: Asks<T>,
+) -> (Vec<T>, Asks<T>) {
     let mut open = asks;
     let mut answers = Vec::new();
     poll_fn(|context| {
@@ -38,9 +49,9 @@ pub(super) async fn first_answers<T>(
 }
 
 /// Polls every question once, removes the finished ones and returns their answers.
-fn advance<T>(asks: &mut Vec<Ask<T>>, context: &mut Context<'_>) -> Vec<T> {
+fn advance<T>(asks: &mut Asks<T>, context: &mut Context<'_>) -> Vec<T> {
     let mut answers = Vec::new();
-    asks.retain_mut(|ask| match ask.as_mut().poll(context) {
+    asks.retain_mut(|(_broker, ask)| match ask.as_mut().poll(context) {
         Poll::Ready(answer) => {
             answers.extend(answer);
             false

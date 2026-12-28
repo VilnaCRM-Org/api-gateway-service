@@ -1,7 +1,7 @@
 //! The pure judgements of the freshness probe: what the replica brokers must agree on, what the
 //! probe must never see go backwards, and how a client error reads as a probe error (FR-73).
 
-use iam_domain::ProbeError;
+use iam_domain::{ConfigGates, ProbeError};
 use krafka::KrafkaError;
 use krafka::error::ErrorCode;
 
@@ -15,9 +15,17 @@ pub(super) struct Leadership {
 }
 
 /// The smallest number of replica brokers that must answer: a majority of the replica set.
+///
+/// Under [`ConfigGates::Enforce`] `min.insync.replicas` is 2, so an acknowledged write may be on
+/// two replicas only. While a reassignment lists more than three replicas, a majority could miss
+/// both of them; all replicas but one never do.
 #[must_use]
-pub(super) const fn quorum_needed(replicas: usize) -> usize {
-    (replicas / 2).saturating_add(1)
+pub(super) fn quorum_needed(replicas: usize, gates: ConfigGates) -> usize {
+    let majority = (replicas / 2).saturating_add(1);
+    match gates {
+        ConfigGates::Enforce => majority.max(replicas.saturating_sub(1)),
+        ConfigGates::SingleBroker | ConfigGates::Relaxed => majority,
+    }
 }
 
 /// The leadership every view agrees on.
