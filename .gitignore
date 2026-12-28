@@ -8,6 +8,7 @@ rustc-ice-*.txt
 # Tools and generated local files
 .tools/
 node_modules/
+__pycache__/
 tests/Load/config.json
 workspace.json
 .structurizr/
