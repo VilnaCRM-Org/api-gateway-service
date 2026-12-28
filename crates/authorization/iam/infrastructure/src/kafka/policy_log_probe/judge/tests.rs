@@ -11,11 +11,16 @@ const LEADER: Leadership = Leadership {
 
 #[test]
 fn a_majority_of_the_replicas_must_answer() {
-    for gates in [ConfigGates::Relaxed, ConfigGates::SingleBroker] {
-        let needed = [1, 2, 3, 5].map(|replicas| quorum_needed(replicas, gates));
+    let needed = [1, 2, 3, 5].map(|replicas| quorum_needed(replicas, ConfigGates::Relaxed));
 
-        assert_eq!(needed, [1, 2, 2, 3]);
-    }
+    assert_eq!(needed, [1, 2, 2, 3]);
+}
+
+#[test]
+fn under_the_gates_of_a_single_broker_every_replica_must_answer() {
+    let needed = [0, 1, 2, 3].map(|replicas| quorum_needed(replicas, ConfigGates::SingleBroker));
+
+    assert_eq!(needed, [1, 1, 2, 3]);
 }
 
 #[test]

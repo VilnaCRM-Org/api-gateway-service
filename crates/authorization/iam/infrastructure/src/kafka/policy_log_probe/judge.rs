@@ -18,13 +18,15 @@ pub(super) struct Leadership {
 ///
 /// Under [`ConfigGates::Enforce`] `min.insync.replicas` is 2, so an acknowledged write may be on
 /// two replicas only. While a reassignment lists more than three replicas, a majority could miss
-/// both of them; all replicas but one never do.
+/// both of them; all replicas but one never do. Under [`ConfigGates::SingleBroker`] it is 1, so
+/// every replica must answer.
 #[must_use]
 pub(super) fn quorum_needed(replicas: usize, gates: ConfigGates) -> usize {
     let majority = (replicas / 2).saturating_add(1);
     match gates {
         ConfigGates::Enforce => majority.max(replicas.saturating_sub(1)),
-        ConfigGates::SingleBroker | ConfigGates::Relaxed => majority,
+        ConfigGates::SingleBroker => majority.max(replicas),
+        ConfigGates::Relaxed => majority,
     }
 }
 

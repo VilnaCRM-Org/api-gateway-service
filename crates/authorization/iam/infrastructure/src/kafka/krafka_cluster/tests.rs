@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::time::Duration;
 
@@ -244,6 +245,15 @@ fn the_kafka_client_keeps_idle_connections_and_topic_metadata() {
     );
 }
 
+/// Every connection that ever sent a request to `broker`, closed ones included.
+fn connections(broker: &FakeBroker) -> BTreeSet<u64> {
+    broker
+        .requests()
+        .iter()
+        .map(|request| request.connection)
+        .collect()
+}
+
 #[tokio::test]
 async fn the_negative_probe_keeps_its_connection() {
     let broker = FakeBroker::start().await.unwrap();
@@ -255,13 +265,12 @@ async fn the_negative_probe_keeps_its_connection() {
     let cluster = KrafkaConnector::new(settings).connect().await.unwrap();
 
     let first = cluster.probe_principal_without_acl(&topic).await.unwrap();
-    let opened = broker.open_connections();
+    let opened = connections(&broker);
     let second = cluster.probe_principal_without_acl(&topic).await.unwrap();
 
     assert_eq!(
         (first, second),
         (ProbeOutcome::Answered, ProbeOutcome::Answered)
     );
-    assert!(opened > 0);
-    assert_eq!(broker.open_connections(), opened);
+    assert_eq!(connections(&broker), opened);
 }
