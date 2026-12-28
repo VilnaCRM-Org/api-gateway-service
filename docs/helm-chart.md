@@ -116,7 +116,7 @@ The Jobs are Sync hooks and no PreSync hooks, because those run before every wav
 
 The network of a new pod can come some seconds after its container, so both Jobs try to reach the database for a minute (`DATABASE_WAIT_TIMEOUT`). Only a failed connection and a server that is starting or stopping are tried again. A wrong password or certificate ends the Job at once with its reason.
 
-Every container sets `RES_OPTIONS` to `ndots:3 timeout:1 attempts:3`. The resolver of glibc sends a lost DNS packet again after 5 seconds by default, which is longer than the time limit of a connection to PostgreSQL (2 seconds) or Valkey (1.5 seconds). Short names such as `pg-rw.databases.svc` still go through the search domains.
+Every container of the service sets `RES_OPTIONS` to `ndots:3 timeout:1 attempts:3`. The resolver of glibc sends a lost DNS packet again after 5 seconds by default, which is longer than the time limit of a connection to PostgreSQL (2 seconds) or Valkey (1.5 seconds). Short names such as `pg-rw.databases.svc` still go through the search domains.
 
 ## The first administrator
 

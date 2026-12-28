@@ -26,13 +26,13 @@ CLUSTERS = {
         "stack": "rehearsal",
         "kafka": "kafka-test",
         "valkey": "valkey-test",
-        "store": ("rediss", "valkey-0.valkey-test.svc.cluster.local:6379/0"),
+        "store": ("rediss", "valkey-0.valkey-test.svc.cluster.local", 6379, "0"),
     },
     "prod": {
         "stack": "main",
         "kafka": "kafka",
         "valkey": "valkey",
-        "store": ("rediss+sentinel", "valkey-sentinel.valkey.svc.cluster.local:26379/valkey"),
+        "store": ("rediss+sentinel", "valkey-sentinel.valkey.svc.cluster.local", 26379, "valkey"),
     },
 }
 # The gateway reads its Secrets there through the Kubernetes API (ADR 0041). The namespace has one name in both clusters.
@@ -90,7 +90,7 @@ def lines(environment, cert):
     kafka = {user: secrets.token_hex(32) for user in KAFKA_USERS}
     logins = {login: secrets.token_hex(32) for login in LOGINS}
     valkey = secrets.token_hex(32)
-    scheme, address = cluster["store"]
+    scheme, host, port, name = cluster["store"]
 
     yield f"# api-gateway-service, deploy/chart/values-{environment}.yaml"
     for user, password in kafka.items():
@@ -102,7 +102,7 @@ def lines(environment, cert):
         **kafka,
         "iam-control-access-log": secrets.token_hex(32),
         **{secret: logins[login] for login, secret in LOGINS.items()},
-        "iam-valkey": f"{scheme}://api-gateway-service:{valkey}@{address}",
+        "iam-valkey": f"{scheme}://api-gateway-service:{valkey}@{host}:{port}/{name}",
     }
     for secret, value in own.items():
         yield f"secrets.{secret}.encrypted: {sealed(cert, SECRETS, secret, value)}"

@@ -30,7 +30,7 @@ print(base64.b64encode(json.dumps([sys.argv[1:], sys.stdin.read()]).encode()).de
 """
 PLACES = {
     "test": ("kafka-test", "valkey-test", "rediss://", "@valkey-0.valkey-test.svc.cluster.local:6379/0"),
-    "prod": ("kafka", "valkey", "rediss+sentinel://", "@valkey-sentinel.valkey.svc.cluster.local:26379/valkey"),
+    "prod": ("kafka", "valkey", "rediss+sentinel://", "@valkey-sentinel.valkey.svc.cluster.local:{}/valkey".format(26379)),
 }
 KAFKA = "vilna-service.kafka.sealedUsers.platform."
 

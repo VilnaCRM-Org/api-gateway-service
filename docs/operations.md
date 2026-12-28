@@ -1760,6 +1760,7 @@ Changes that need a protected file, each with its decision. A request is applied
 | PC-8: accept the unfixed finding CVE-2026-146838 of the production image until 2027-01-22 | `.trivyignore` | 2026-12-26 | approved by the owner on 2026-12-26, applied by pull request 76 | [Accepted findings](#accepted-findings-trivyignore-and-gitleaksignore) |
 | PC-10: let `service-diff.yml` and `service-rules.yml` be called without a timeout, and let only the pinned call of `service-diff.yml` write its comment | `scripts/check-invariants.sh`, `tests/CLI/bats/called_workflows.bats` | 2026-12-27 (issue 29) | approved by the owner on 2026-12-27, applied by pull request 83 | [Repository settings of the service](repository-settings-service.md) |
 | PC-11: keep the formatter off `/deploy/chart/release.yaml`, which only the release robot writes | `.prettierignore` | 2026-12-28 (issue #29) | open: the owner decides before the first release pull request | [The first deploy](platform.md) |
+| PC-12: accept two false alarms of the secret scan in commit `65cfb0b`, which read the address of Valkey (`…:26379/valkey`) as a key; the files no longer cause them, and only the history does | `.gitleaksignore` | 2026-12-28 (issue #29, pull request 88) | open: without it the check `Security policy` of pull request 88 stays red | [Accepted findings](#accepted-findings-trivyignore-and-gitleaksignore) |
 
 ## Accepted findings: `.trivyignore` and `.gitleaksignore`
 
