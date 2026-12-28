@@ -8,8 +8,8 @@
 //!
 //! The CSRF rule runs right after authentication: an unsafe method or a WebSocket upgrade that the
 //! `__Host-auth_token` cookie authenticated needs an `Origin`, or a `Referer`, that is the origin of
-//! the request or one of the route's allowed origins (403 `csrf_rejected`). A request that carries
-//! `Authorization` is exempt.
+//! the request or, when the policy of the route allows credentials, one of its origins (403
+//! `csrf_rejected`). A request that carries `Authorization` is exempt.
 
 use std::sync::Arc;
 
@@ -115,7 +115,8 @@ pub(super) fn simple(parts: &Parts, route: &RouteState, slot: &mut Option<Applie
     *slot = Some(granted.map_or(Applied::Withheld, Applied::Simple));
 }
 
-/// The CSRF rule for a request that has just been authenticated.
+/// The CSRF rule for a request that has just been authenticated. The origins of a policy without
+/// credentials may call the route, but not with the cookie.
 pub(super) fn csrf(parts: &Parts, method: HttpMethod, route: &RouteState) -> Result<(), Refusal> {
     let headers = &parts.headers;
     let own_origin = own_origin(parts);
@@ -130,6 +131,7 @@ pub(super) fn csrf(parts: &Parts, method: HttpMethod, route: &RouteState) -> Res
     let allowed = route
         .fields
         .cors()
+        .filter(|policy| policy.allow_credentials())
         .map_or(&[][..], |policy| policy.origins());
     if CsrfRule::admits(&request, allowed) {
         Ok(())

@@ -127,17 +127,23 @@ class ReviewedRoutes(unittest.TestCase):
 
     def test_the_route_files_and_the_reviewed_list_agree(self):
         reviewed = chart("values.yaml")["serviceAccounts"]["principals"]["user-service"]["routes"]
-        for environment, app in (("test", "https://app.vilnacrmtest.com"), ("prod", "https://app.vilnacrm.com")):
+        for environment, domain in (("test", "vilnacrmtest.com"), ("prod", "vilnacrm.com")):
             with self.subTest(environment):
                 values = chart(f"values-{environment}.yaml")
                 own = values["serviceAccounts"]["principals"]["user-service"]["routes"]
+                app, site = f"https://app.{domain}", [f"https://{domain}", f"https://www.{domain}"]
                 self.assertEqual(own["origins"], [app])
+                self.assertEqual(own["operationOrigins"], {"POST /api/graphql": site})
                 path = REPO / f"deploy/routes/{environment}/user-service.json"
                 declared = json.loads(path.read_text(encoding="utf-8"))
                 self.assertEqual([declared["host"]], own["hosts"])
                 routes = declared["routes"]
-                origins = {origin for route in routes for origin in (route.get("cors") or {"origins": []})["origins"]}
-                self.assertEqual(origins, {app})
+                for route in (route for route in routes if route.get("cors")):
+                    operations = [f"{method} {route['pathPattern']}" for method in route["methods"]]
+                    website = operations == ["POST /api/graphql"]
+                    with self.subTest(operations):
+                        self.assertEqual(route["cors"]["origins"], [app, *site] if website else [app])
+                        self.assertEqual(route["cors"]["allowCredentials"], not website)
                 anonymous = [f"{m} {route['pathPattern']}" for route in routes if route["anonymous"] for m in route["methods"]]
                 self.assertEqual(sorted(anonymous), reviewed["anonymous"])
                 prefixes = set()

@@ -285,6 +285,9 @@ tests:
       - matchRegex:
           path: data.SERVICE_ACCOUNT_ROUTES
           pattern: '^{"user-service":{"anonymous":\["GET /api/health".*"hosts":\["api.vilnacrmtest.com"\].*"upstream":{"forwardCredentials":true,"port":8080,"service":"user-service-web"}}}$'
+      - matchRegex:
+          path: data.SERVICE_ACCOUNT_ROUTES
+          pattern: '"operationOrigins":{"POST /api/graphql":\["https://vilnacrmtest.com","https://www.vilnacrmtest.com"\]},"origins":\["https://app.vilnacrmtest.com"\]'
 
   - it: lets iam-gateway print its access log and push it nowhere
     values: [../values-prod.yaml]

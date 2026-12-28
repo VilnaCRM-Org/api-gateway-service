@@ -19,6 +19,7 @@ use crate::value_object::upstream_name::UpstreamName;
 
 const HOST: &str = "api.example.com";
 const APP: &str = "https://app.example.com";
+const SITE: &str = "https://example.com";
 
 fn trust() -> ServiceAccountTrust {
     let bindings = ["users", "notes", "drill"]
@@ -35,6 +36,7 @@ fn entry(prefixes: &[&str], anonymous: &[&str]) -> ReviewedRoutesDraft {
         path_prefixes: prefixes.iter().map(|&text| text.to_owned()).collect(),
         anonymous: anonymous.iter().map(|&text| text.to_owned()).collect(),
         origins: vec![APP.to_owned()],
+        operation_origins: BTreeMap::new(),
         upstream: ReviewedUpstream {
             service: "users-web".to_owned(),
             port: 8080,
@@ -184,6 +186,75 @@ fn a_route_allows_reviewed_origins_only(#[case] origins: &[&str], #[case] admitt
     let route = guarded(origins, &[]);
 
     assert_eq!(review().admits(&service("users"), None, &route), admitted);
+}
+
+/// `methods` on `path` with a CORS policy for `origins`.
+fn shared(path: &str, methods: &[HttpMethod], origins: &[&str], credentials: bool) -> RouteFields {
+    let mut route = draft(HOST, path, methods);
+    route.cors = Some(CorsDraft {
+        origins: origins.iter().map(|&origin| origin.to_owned()).collect(),
+        methods: methods.to_vec(),
+        headers: Vec::new(),
+        allow_credentials: credentials,
+        max_age_seconds: 60,
+    });
+    RouteFields::new(&route).unwrap()
+}
+
+#[rstest]
+#[case::its_operation(shared("/api/users/{id}", &[HttpMethod::Post], &[APP, SITE], false), true)]
+#[case::with_credentials(shared("/api/users/{id}", &[HttpMethod::Post], &[APP, SITE], true), false)]
+#[case::another_method(shared("/api/users/{id}", &[HttpMethod::Get], &[SITE], false), false)]
+#[case::one_method_more(
+    shared("/api/users/{id}", &[HttpMethod::Get, HttpMethod::Post], &[SITE], false),
+    false
+)]
+#[case::another_path(shared("/api/users", &[HttpMethod::Post], &[SITE], false), false)]
+#[case::a_wider_path(shared("/api/users/{rest:*}", &[HttpMethod::Post], &[SITE], false), false)]
+#[case::another_origin(
+    shared("/api/users/{id}", &[HttpMethod::Post], &["https://evil.example"], false),
+    false
+)]
+fn an_origin_of_one_operation_is_allowed_there_only_and_without_credentials(
+    #[case] route: RouteFields,
+    #[case] admitted: bool,
+) {
+    let mut entry = entry(&["/api/users"], &[]);
+    entry.operation_origins =
+        BTreeMap::from([("POST /api/users/{key}".to_owned(), vec![SITE.to_owned()])]);
+    let review = reviewed([("users", entry)]).unwrap();
+
+    assert_eq!(review.admits(&service("users"), None, &route), admitted);
+}
+
+#[rstest]
+#[case(
+    "POST /api/orders",
+    SITE,
+    "\"POST /api/orders\" has origins and is not of the form <METHOD> <path> below a path prefix of the same entry"
+)]
+#[case(
+    "/api/users",
+    SITE,
+    "\"/api/users\" has origins and is not of the form <METHOD> <path> below a path prefix of the same entry"
+)]
+#[case(
+    "POST /api/users",
+    "http://example.com",
+    "\"http://example.com\" is not an exact https origin"
+)]
+fn an_unusable_origin_of_an_operation_is_refused(
+    #[case] operation: &str,
+    #[case] origin: &str,
+    #[case] message: &str,
+) {
+    let mut entry = entry(&["/api/users"], &[]);
+    entry.operation_origins = BTreeMap::from([(operation.to_owned(), vec![origin.to_owned()])]);
+
+    assert_eq!(
+        reviewed([("users", entry)]).unwrap_err().to_string(),
+        message
+    );
 }
 
 #[rstest]

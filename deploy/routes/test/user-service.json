@@ -125,10 +125,14 @@
       "idleTimeoutMs": 60000,
       "retryPolicy": "none",
       "cors": {
-        "origins": ["https://app.vilnacrmtest.com"],
+        "origins": [
+          "https://app.vilnacrmtest.com",
+          "https://vilnacrmtest.com",
+          "https://www.vilnacrmtest.com"
+        ],
         "methods": ["POST"],
         "headers": ["Accept", "Authorization", "Content-Type", "X-Correlation-Id", "X-Request-Id"],
-        "allowCredentials": true,
+        "allowCredentials": false,
         "maxAgeSeconds": 3600
       }
     },

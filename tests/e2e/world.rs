@@ -1042,6 +1042,7 @@ impl AppWorld {
             path_prefixes: vec!["/a".to_owned()],
             anonymous: vec!["POST /a/signin".to_owned()],
             origins: Vec::new(),
+            operation_origins: BTreeMap::new(),
             upstream: ReviewedUpstream {
                 service: service.to_owned(),
                 port: 8080,
