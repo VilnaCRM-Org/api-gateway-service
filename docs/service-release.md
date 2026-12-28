@@ -42,5 +42,5 @@ What bootstrap-infrastructure has to provide is one list: [What the platform has
 
 To the maintainers of this repository:
 
-- The arm64 image is built under emulation with a limit of 60 minutes. That was never timed for this service. If it is too slow, the build needs a native arm64 runner.
+- The compiler runs on the platform of the builder and cross-compiles the arm64 program (`Dockerfile`, stage `builder`), because an emulated build does not fit into the 60 minutes of the publish workflow.
 - The chart targets should join `make ci`. That needs a change of protected files and pinned versions of Helm and helm-unittest ([PC-2 and PC-4](operations.md#protected-change-requests)).
