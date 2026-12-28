@@ -1,7 +1,12 @@
 use std::io::{self, Write};
 
 use iam_application::IamError;
-use iam_domain::{ServiceAccountBinding, ServiceAccountTrust, SubjectKind};
+use std::collections::BTreeMap;
+
+use iam_domain::{
+    ReviewedRoutesDraft, ReviewedUpstream, RouteReview, ServiceAccountBinding, ServiceAccountTrust,
+    SubjectKind,
+};
 
 use super::{
     CreateError, Plan, PlanRefusal, failure_status, host_of, listed, plan_of, report, run,
@@ -369,17 +374,73 @@ fn a_principal_must_be_the_one_of_the_allow_list_when_there_is_one() {
     };
     let repair = plan_of(&args(None, Some("iam.example.test"), true)).unwrap();
 
-    assert_eq!(listed(&plan, None), Ok(()));
-    assert_eq!(listed(&plan, Some(&trust(USERS))), Ok(()));
-    assert_eq!(listed(&repair, Some(&trust(DRILL))), Ok(()));
+    let none = RouteReview::default();
+
+    assert_eq!(listed(&plan, None, &none), Ok(()));
+    assert_eq!(
+        listed(&plan, Some(&trust(USERS)), &reviewing(&trust(USERS))),
+        Ok(())
+    );
+    assert_eq!(listed(&repair, Some(&trust(DRILL)), &none), Ok(()));
     for other in [DRILL, "notes=system:serviceaccount:users:route-register"] {
         assert_eq!(
-            listed(&plan, Some(&trust(other))),
+            listed(&plan, Some(&trust(other)), &none),
             Err(PlanRefusal::Options(format!(
                 "--principal: SERVICE_ACCOUNT_ALLOWLIST does not hold {USERS}"
             )))
         );
     }
+}
+
+/// The review of `trust` with an entry for the principal `users`.
+fn reviewing(trust: &ServiceAccountTrust) -> RouteReview {
+    let entry = ReviewedRoutesDraft {
+        hosts: vec!["api.example.test".to_owned()],
+        path_prefixes: vec!["/api/users".to_owned()],
+        anonymous: Vec::new(),
+        origins: Vec::new(),
+        upstream: ReviewedUpstream {
+            service: "users".to_owned(),
+            port: 8080,
+            forward_credentials: false,
+        },
+    };
+    RouteReview::new(trust, BTreeMap::from([("users".to_owned(), entry)])).unwrap()
+}
+
+#[test]
+fn a_listed_registrar_needs_a_reviewed_entry_and_a_drill_needs_none() {
+    let trust = |entry: &str| {
+        let binding = ServiceAccountBinding::parse(entry).unwrap();
+        ServiceAccountTrust::new("iam-control".to_owned(), vec![binding]).unwrap()
+    };
+    let registrar = plan_of(&declaring(&[USERS], &[])).unwrap();
+    let drill = plan_of(&declaring(&[DRILL], &["drill=policy-drill"])).unwrap();
+
+    assert_eq!(
+        listed(&registrar, Some(&trust(USERS)), &RouteReview::default()),
+        Err(PlanRefusal::Options(
+            "--principal: SERVICE_ACCOUNT_ROUTES has no entry for users".to_owned()
+        ))
+    );
+    assert_eq!(
+        listed(&drill, Some(&trust(DRILL)), &RouteReview::default()),
+        Ok(())
+    );
+}
+
+#[test]
+fn the_placeholder_of_the_chart_is_no_administrator() {
+    let refusal = refused(&args(
+        Some("00000000-0000-0000-0000-000000000000"),
+        None,
+        false,
+    ));
+
+    assert!(
+        refusal.contains("is the placeholder of the chart"),
+        "{refusal}"
+    );
 }
 
 #[test]

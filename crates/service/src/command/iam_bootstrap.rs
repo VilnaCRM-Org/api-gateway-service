@@ -7,24 +7,31 @@
 //! API on that host; `--repair-routes --iam-host <host>` restores that seed and creates no
 //! administrator. Each `--principal <name>=system:serviceaccount:<namespace>:<account>` seeds a
 //! service principal with the role `route-registrar`, or with the one that `--role <name>=<role>`
-//! names (Story 16.7). A repeat with the same arguments changes nothing and succeeds.
+//! names (Story 16.7). For each entry of `SERVICE_ACCOUNT_ROUTES` it also declares the upstream of
+//! that service. A repeat with the same arguments changes nothing and succeeds.
 
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use iam_application::IamError;
 use iam_domain::{
-    AutomationRole, RouteHost, ServiceAccountBinding, ServiceAccountTrust, ServiceName,
-    SubjectKind, SubjectRef,
+    AutomationRole, RouteHost, RouteReview, ServiceAccountBinding, ServiceAccountTrust,
+    ServiceName, SubjectKind, SubjectRef,
 };
+use shared_infrastructure::persistence::connect_lazy;
 
 use crate::bootstrap::{
     Adapters, AdministratorError, Bootstrapped, PrincipalSeed, bootstrap_with_routes,
-    repair_gateway_routes, seed_principals,
+    repair_gateway_routes, seed_principals, seed_upstreams,
 };
 use crate::cli::IamBootstrapArgs;
+use crate::command::database::{Wait, wait_for_database};
 use crate::command::{self, REJECTED};
-use crate::config::Config;
+use crate::config::{Config, database_wait_timeout};
+
+/// The UUID that stands for "nobody", which a template may hold in place of the administrator.
+const NIL_USER: &str = "00000000-0000-0000-0000-000000000000";
 
 /// Runs `iam-bootstrap`: creates the first administrator or repairs the seeded IAM routes.
 ///
@@ -56,8 +63,10 @@ fn execute(
         Ok(plan) => plan,
         Err(refusal) => return refusal.report(stderr),
     };
-    let config = match command::with_secrets(args.service).and_then(Config::from_args) {
-        Ok(config) => config,
+    let wait = database_wait_timeout(args.wait_timeout.as_deref());
+    let config = command::with_secrets(args.service).and_then(Config::from_args);
+    let (wait, config) = match wait.and_then(|wait| Ok((wait, config?))) {
+        Ok(settings) => settings,
         Err(errors) => {
             for problem in errors.problems() {
                 writeln!(stderr, "{}: {}", problem.variable, problem.reason)?;
@@ -65,7 +74,11 @@ fn execute(
             return Ok(ExitCode::from(REJECTED));
         }
     };
-    if let Err(refusal) = listed(&plan, config.service_accounts.as_ref()) {
+    if let Err(refusal) = listed(
+        &plan,
+        config.service_accounts.as_ref(),
+        &config.route_review,
+    ) {
         return refusal.report(stderr);
     }
     // The command reviews no token, and the account of its Job may not ask the cluster to.
@@ -73,9 +86,14 @@ fn execute(
         service_accounts: None,
         ..config
     };
-    match carry_out(&config, plan.clone()) {
+    match carry_out(&config, plan.clone(), wait, stderr) {
         Ok(outcomes) => {
             report(&plan, &outcomes, stdout)?;
+            if matches!(plan, Plan::Create { .. }) {
+                for upstream in config.route_review.upstreams() {
+                    writeln!(stdout, "declared the upstream {}", upstream.name().as_str())?;
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Err(failure) => Ok(failure_status(&failure, stderr)),
@@ -278,19 +296,39 @@ fn role_of(option: &str) -> Result<(ServiceName, AutomationRole), PlanRefusal> {
 }
 
 /// Refuses a declared principal that the allow-list of the service, when there is one, does not
-/// map to the same account, because its tokens would not be accepted as that principal.
-fn listed(plan: &Plan, trust: Option<&ServiceAccountTrust>) -> Result<(), PlanRefusal> {
+/// map to the same account, because its tokens would not be accepted as that principal, and a
+/// route registrar without a reviewed entry, because it could register nothing.
+fn listed(
+    plan: &Plan,
+    trust: Option<&ServiceAccountTrust>,
+    review: &RouteReview,
+) -> Result<(), PlanRefusal> {
     let (Plan::Create { principals, .. }, Some(trust)) = (plan, trust) else {
         return Ok(());
+    };
+    let reviewed = |name: &ServiceName| {
+        review
+            .upstreams()
+            .any(|upstream| upstream.settings().catalog_service() == name)
     };
     let unlisted = principals
         .iter()
         .find(|seed| trust.principal_of(seed.binding.username()) != Some(seed.binding.principal()));
-    unlisted.map_or(Ok(()), |seed| {
-        Err(format!(
+    if let Some(seed) = unlisted {
+        return Err(format!(
             "--principal: SERVICE_ACCOUNT_ALLOWLIST does not hold {}={}",
             seed.binding.principal(),
             seed.binding.username()
+        )
+        .into());
+    }
+    let unreviewed = principals.iter().find(|seed| {
+        seed.role == AutomationRole::RouteRegistrar && !reviewed(seed.binding.principal())
+    });
+    unreviewed.map_or(Ok(()), |seed| {
+        Err(format!(
+            "--principal: SERVICE_ACCOUNT_ROUTES has no entry for {}",
+            seed.binding.principal()
         )
         .into())
     })
@@ -315,18 +353,34 @@ fn host_of(value: Option<&str>) -> Result<Option<RouteHost>, String> {
 enum CreateError {
     #[error("the runtime could not start: {0}")]
     Runtime(#[source] io::Error),
+    #[error("the database cannot be used: {0}")]
+    Database(Box<dyn std::error::Error>),
     #[error("the service could not be wired: {0}")]
     Wiring(#[source] crate::bootstrap::BootstrapError),
     #[error("{0}")]
     Administrator(#[from] AdministratorError),
 }
 
-/// Runs the plan on a runtime of its own and returns the outcomes that [`report`] prints.
-fn carry_out(config: &Config, plan: Plan) -> Result<Vec<Bootstrapped>, CreateError> {
+/// Runs the plan on a runtime of its own, once the database can be reached, and returns the
+/// outcomes that [`report`] prints.
+fn carry_out(
+    config: &Config,
+    plan: Plan,
+    wait: Duration,
+    stderr: &mut dyn Write,
+) -> Result<Vec<Bootstrapped>, CreateError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(CreateError::Runtime)?;
+    {
+        let _entered = runtime.enter();
+        let pool = connect_lazy(&config.database)
+            .map_err(Into::into)
+            .map_err(CreateError::Database)?;
+        let wait = Wait::new(wait, config.database.acquire_timeout);
+        wait_for_database(&runtime, &pool, wait, stderr).map_err(CreateError::Database)?;
+    }
     runtime.block_on(async {
         let adapters = Adapters::connect(config).map_err(CreateError::Wiring)?;
         match plan {
@@ -345,6 +399,7 @@ fn carry_out(config: &Config, plan: Plan) -> Result<Vec<Bootstrapped>, CreateErr
                 let administrator = bootstrap_with_routes(&adapters, subject, iam_host).await?;
                 let mut outcomes = vec![administrator];
                 outcomes.extend(seed_principals(&adapters, &seeds).await?);
+                seed_upstreams(&adapters, &config.route_review).await?;
                 Ok(outcomes)
             }
             Plan::Repair { iam_host } => {
@@ -363,6 +418,9 @@ fn carry_out(config: &Config, plan: Plan) -> Result<Vec<Bootstrapped>, CreateErr
 /// or no service name (`--admin-service`).
 fn subject_of(user: Option<&str>, service: Option<&str>) -> Result<SubjectRef, String> {
     match (user, service) {
+        (Some(NIL_USER), None) => Err(format!(
+            "--admin-user: {NIL_USER} is the placeholder of the chart; name the first administrator"
+        )),
         (Some(id), None) => SubjectRef::new(SubjectKind::User, id)
             .map_err(|_error| format!("--admin-user: {id:?} is not a UUID")),
         (None, Some(name)) => SubjectRef::new(SubjectKind::Service, name)

@@ -53,7 +53,7 @@ Migrations are plain SQL files in `migrations/` at the workspace root, written a
 | Create a new reversible pair | `make create-migration name=<snake_case_description>` | an empty `.up.sql` and `.down.sql` |
 | Refresh the committed query metadata after a query changed | `make sqlx-prepare` | updated files in `.sqlx/`, committed with the migration |
 
-Both migration commands wait for the database first: one attempt per second until `DATABASE_WAIT_TIMEOUT` elapses (default 30 seconds). Each failed attempt prints `waiting for database (attempt <n>): <error>` on stderr. When the database stays unreachable the command exits with status 1 and prints the connection error. An invalid configuration exits with status 2.
+Both migration commands and `iam-bootstrap` wait for the database first: one attempt per second until `DATABASE_WAIT_TIMEOUT` elapses (default 30 seconds). Only a failed connection, a server that starts or stops and a full server are tried again. Any other answer, such as a wrong password or an untrusted certificate, ends the command at once with status 1. Each failed attempt prints `waiting for database (attempt <n>): <error>` on stderr. When the database stays unreachable the command exits with status 1 and prints the connection error. An invalid configuration exits with status 2.
 
 Migrations run under `DATABASE_STATEMENT_TIMEOUT` like every statement of the service (default 5 seconds, accepted range 1 millisecond to 24 days; PostgreSQL treats 0 as "no limit", so 0 is rejected). A statement that runs longer is cancelled with `canceling statement due to statement timeout`, the command exits with status 1 and the compose service `app`, which waits for `migrate`, does not start. Before a long migration such as an index build or a backfill, raise the variable for the migrate step only, for example `DATABASE_STATEMENT_TIMEOUT=30m make migrate`, or set it in the environment of the `migrate` container.
 
@@ -102,11 +102,12 @@ Of two runs that start together on an empty database for two different administr
 
 ### Service principals for automation
 
-A Job that registers routes, or the state drill, calls the management API with the token of its own Kubernetes service account ([ADR 0036](adr/0036-kubernetes-service-account-tokens-for-automated-callers.md)). This is off by default and needs three things:
+A Job that registers routes, or the state drill, calls the management API with the token of its own Kubernetes service account ([ADR 0036](adr/0036-kubernetes-service-account-tokens-for-automated-callers.md)). The service has this off by default; the chart switches it on for User service. It needs four things:
 
 1. The platform allows `iam-control` to create a `tokenreviews.authentication.k8s.io` object and to reach the API server. The admission rules refuse both in the chart of a service.
-2. `iam-control` runs with `SERVICE_ACCOUNT_AUDIENCE=iam-control` and the accounts in `SERVICE_ACCOUNT_ALLOWLIST`.
-3. The bootstrap Job gives each principal its role. The chart fills the list and these options from one value.
+2. `iam-control` runs with `SERVICE_ACCOUNT_AUDIENCE=api-gateway` and the accounts in `SERVICE_ACCOUNT_ALLOWLIST`.
+3. `SERVICE_ACCOUNT_ROUTES` has the [reviewed routes](#the-reviewed-routes-of-a-service) of each route registrar.
+4. The bootstrap Job gives each principal its role and declares its upstream. The chart fills the variables and these options from one value, `serviceAccounts.principals`.
 
 ```bash
 service iam-bootstrap --admin-user <uuid> --principal users=system:serviceaccount:users:route-registrar
@@ -115,10 +116,37 @@ service iam-bootstrap --admin-user <uuid> --principal drill=system:serviceaccoun
 
 | Role | What it may do |
 | --- | --- |
-| `route-registrar` (the default) | Read and replace the route set of a host, list, read, create and change upstreams, and list rate policies. Writes are limited to the service that has the name of the principal. |
+| `route-registrar` (the default) | Read and replace the route set of a host, list and read upstreams, and list rate policies. Writes are limited to the service that has the name of the principal, and to its reviewed routes. |
 | `policy-drill` | Start a policy resync, read a bulk operation and read the policy status. |
 
-`--principal` and `--role` may be repeated. A run with the same options restores what it declares and changes nothing else: grants that the role lacks come back, and an assignment that expires or has expired becomes permanent. For the administrator this holds only while no other subject has a permanent assignment of `iam-platform-admin`; otherwise the run exits with 1 and changes no role, assignment or route. A new `--role` for a known principal adds that role and keeps the old one, so revoke the old one through the API. The command never removes a principal: to take one away, delete it from the allow-list and from the options of the bootstrap Job first, then revoke its role through the API; an expiry alone does not last, because the next run removes it.
+`--principal` and `--role` may be repeated. A run with the same options restores what it declares and changes nothing else: grants that the role lacks come back, and an assignment that expires or has expired becomes permanent. For the administrator this holds only while no other subject has a permanent assignment of `iam-platform-admin`; otherwise the run exits with 1 and changes no role, assignment or route. A new `--role` for a known principal adds that role and keeps the old one, so revoke the old one through the API. The command never removes a principal: to take one away, delete it from the allow-list and from the options of the bootstrap Job first, then revoke its role through the API. Remove its routes before that. The upstream that the Job declared stays as a system entry, which the API does not delete; without a route it gets no traffic. An expiry alone does not last, because the next run removes it.
+
+#### The reviewed routes of a service
+
+A token of a route registrar comes from the pipeline of another repository. So this repository says what that service may ever expose, and a change of it is a reviewed change here. `SERVICE_ACCOUNT_ROUTES` holds one entry per principal:
+
+```json
+{
+  "users": {
+    "hosts": ["users.example"],
+    "pathPrefixes": ["/api/users"],
+    "anonymous": ["POST /api/users"],
+    "origins": ["https://app.example"],
+    "upstream": { "service": "users-web", "port": 8080, "forwardCredentials": true }
+  }
+}
+```
+
+- The account may write a route only on one of the hosts, and only at or below one of the prefixes. `/api/users` covers `/api/users/{id}` and not `/api/users-export`. A pattern with a parameter or a rest before the end of the prefix is refused.
+- It may open exactly the operations in `anonymous` to callers without a token. An audit-only route and any other anonymous route still need `iam:route:anonymous`. It may close an open route of its own.
+- A CORS policy of its routes may name the browser origins in `origins` only.
+- It cannot take a rate policy off a route, and it cannot delete a route that has one. So when an administrator puts a limit on a route, the route file of the service has to name the policy too, or the next registration gets 403. An administrator can remove the limit again.
+- It may delete routes only where it may write them.
+- `upstream` is where the traffic goes. Its name is the name of the principal, and its namespace is that of the account, so no entry can point elsewhere. A route of the account forwards to this upstream and to no other of the same service. The bootstrap Job writes it as a system entry, which the API refuses to change. An upstream of the same name and service that a person created before becomes such an entry; one of another service stops the Job.
+- Without an entry a listed account can write no route, and `iam-bootstrap` refuses to give it the role `route-registrar`.
+- People and services with other roles are not limited by the list. An entry changes no route that exists: when an operation leaves the list, the stored route stays as it is, also when the same file is registered again. An administrator closes or deletes it.
+
+A refusal is 403 and an audit record with the reason `route_review.denied`. For User service the list is in `deploy/chart/values.yaml`, with the host in the file of each environment. A test compares it with `deploy/routes/<env>/user-service.json`, so neither changes alone.
 
 #### Register the routes of a service
 
@@ -132,7 +160,7 @@ containers:
     env:
       - { name: ROUTE_SERVICE, value: users }
       - { name: ROUTE_FILE, value: /routes/routes.json }
-      - { name: ROUTE_GATEWAY_URL, value: "http://iam-control.<namespace of the gateway>.svc" }
+      - { name: ROUTE_GATEWAY_URL, value: "http://iam-control.<namespace of the gateway>.svc:8081" }
       - { name: ROUTE_TOKEN_FILE, value: /var/run/secrets/gateway/token }
 ```
 
@@ -150,7 +178,8 @@ The token is a projected one for the audience `serviceAccounts.audience` of the 
 - A route has the form of `PUT /api/route-configurations/{host}`. It may name its upstream and its rate policies, as above, in place of `upstreamId` and `ratePolicyIds`. The upstream has to exist and to belong to the service; the file never holds an address.
 - An unknown field and a route of another service are refused before the first request.
 - A `PUT` replaces the whole set of a host. The command sends the routes of other services back as it read them, with `If-Match`, so they do not change. When another service wrote in between, it reads the set again.
-- A route registrar has no `iam:route:anonymous`. It gets 403 for a new anonymous or audit-only route. Somebody with that key has to run the command, or send the set, the first time; after that the route counts as unchanged.
+- A route registrar has no `iam:route:anonymous`. It gets 403 for an audit-only route and for an anonymous one that its [reviewed routes](#the-reviewed-routes-of-a-service) do not list.
+- A connection that fails is tried again for 200 seconds, so a late network of the pod is no error.
 - To take a service off a host, run the command with `"routes": []`. A service that moves to another host does this for the old one first.
 
 | Exit | Meaning |
@@ -159,14 +188,14 @@ The token is a projected one for the audience `serviceAccounts.audience` of the 
 | 1 | The API refused a request, which is never repeated, or gave no usable answer for 200 seconds, or not every gateway pod confirmed the new set |
 | 2 | A variable or the route file is invalid |
 
-After `the gateway did not confirm` the routes are stored. A new run then finds nothing to change and exits with 0, because the API has no proof for a set that it did not just write. So a Job needs `backoffLimit: 0`: a pod that Kubernetes starts again would hide the failure, and the command itself already tries for 200 seconds. If the gateway may be behind, an administrator looks at `GET /api/policy-status` ([Inspect policy propagation](#inspect-policy-propagation)).
+After `the gateway did not confirm` the routes are stored. A new run then finds nothing to change and exits with 0, because the API has no proof for a set that it did not just write. So a second pod of the same Job hides this failure. The Job of the library chart starts up to two more, which it needs for a pod that never got its token; `backoffLimit: 0` would be stricter, and the command itself already tries for 200 seconds. If the gateway may be behind, an administrator looks at `GET /api/policy-status` ([Inspect policy propagation](#inspect-policy-propagation)).
 
 When such a caller is refused:
 
 | Answer | Check |
 | --- | --- |
 | 401 | The projected token has the audience of `serviceAccounts.audience` in the chart, it belongs to a running pod, and the account is on the allow-list with the right namespace. |
-| 403 | The bootstrap Job ran after the account was added. A route registrar may write routes of its own service only. |
+| 403 | The bootstrap Job ran after the account was added. A route registrar may write routes of its own service only, on the hosts and paths of its reviewed entry; the audit record says `route_review.denied` when that is the reason. |
 | 409 | The set conflicts with a route of the host, or another service wrote at the same moment. In the second case run the Job again. |
 | 503 | `iam-control` cannot reach the API server or may not create a token review. Nobody is admitted in the meantime. Traffic through the gateway is not affected. |
 
@@ -176,7 +205,7 @@ With the optional `--iam-host <host>`, the run that creates the first administra
 
 | Entry | Configuration |
 | --- | --- |
-| Upstream `iam-control` | namespace `IAM_NAMESPACE` (default `iam`; the chart sets the namespace of the release), Service `iam-control`, port 80, protocol `http1`, `catalogService` `iam`, `forwardCredentials` true. |
+| Upstream `iam-control` | namespace `IAM_NAMESPACE` (default `iam`; the chart sets the namespace of the release), Service `iam-control`, port 8081, protocol `http1`, `catalogService` `iam`, `forwardCredentials` true. |
 | Route `/api/{rest:*}` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE`: the REST management paths under `/api`; body limit 1 MiB. |
 | Route `POST /api/graphql` | flagged `graphql`; body limit 6 MiB. |
 | Routes `POST /api/openapi-specs` and `POST /api/graphql-specs` | the specification uploads; body limit 6 MiB. |
@@ -223,25 +252,23 @@ Only a holder of `iam:route:anonymous` can make a route anonymous or change one 
 
 Only a holder of `iam:upstream:credentials` can create an upstream with `forwardCredentials` true or turn the flag on (403, recorded as a rejected attempt with the reason `forward_credentials_forbidden`); turning it off, or changing a tuning setting (timeouts, limits) of an upstream that already forwards, needs only the route key, while moving the destination (namespace, service name, port, protocol or catalogue service) of an upstream that forwards needs the credentials key too. A role that an earlier run of `iam-bootstrap` seeded does not hold the key: a re-run for the permanent administrator, or a break-glass run, replaces the grants of `iam-platform-admin` with the seeded ones. Every active holder gets the added keys, and each raises the privileged-role alert.
 
-The reference route configuration for User service is `deploy/routes/user-service.json`, a file for [`service route-register`](#register-the-routes-of-a-service). It declares exactly these routes, all anonymous, with the catalogue service `user-service`, a body limit of 64 KiB (1 KiB for the health probe and the social sign-in routes), a request timeout of 30 s and, except for the health probe and the social sign-in routes, the CORS policy of the CRM origin (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)):
+The routes of User service are `deploy/routes/test/user-service.json` and `deploy/routes/prod/user-service.json`, files for [`service route-register`](#register-the-routes-of-a-service). They differ in the host and in the origin of the CRM only. Each holds the 36 routes that User service generates from its API, read from its `main` on 2026-12-27, and `GET /version.json`. These operations are anonymous, all others need a token and a role:
 
 | Route | Methods |
 | --- | --- |
-| `/api/signin` | `POST` |
-| `/api/signin/2fa` | `POST` |
-| `/api/token` | `POST` |
-| `/api/oauth/token` | `POST` |
-| `/api/auth/social/{provider}` | `GET` (social sign-in, a top-level navigation without CORS) |
-| `/api/auth/social/{provider}/callback` | `GET` (the provider's redirect, without CORS) |
-| `/api/reset-password` | `POST` |
-| `/api/reset-password/confirm` | `POST` |
+| `/api/graphql` | `POST`; User service checks the token of each operation itself |
+| `/api/health`, `/version.json` | `GET` |
+| `/api/oauth/token`, `/api/token` | `POST` |
+| `/api/passkeys/signin/options`, `/api/passkeys/signin/complete` | `POST` |
+| `/api/passkeys/signup/options`, `/api/passkeys/signup/complete` | `POST` |
+| `/api/reset-password`, `/api/reset-password/confirm` | `POST` |
+| `/api/signin`, `/api/signin/2fa` | `POST` |
 | `/api/users` | `POST` (registration) |
-| `/api/users/confirm` | `POST` |
-| `/api/health` | `GET` |
+| `/api/users/confirm` | `PATCH` |
 
-`/api/oauth/authorize` is deliberately not anonymous: User service requires a signed-in user for it (its `^/api/` firewall rule), so it belongs to the authenticated routes of the host. User service exposes no other path under `/api/oauth/` (decided 2026-11-29 from its `security.yaml` and OpenAPI document; the earlier `/api/oauth/{rest:*}` wildcard made `authorize` anonymous too).
+A route without a CORS policy is one that no script of the CRM calls: a navigation, a picture or a probe (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)). Social sign-in is not anonymous in the list of User service, so it does not work through the gateway yet ([decision 3](platform.md#decisions-of-the-owner)).
 
-The upstream of the routes is the User service upstream, which must set `forwardCredentials` true, because User service re-checks the session of the routes it protects itself. Creating that upstream, or turning the flag on later, needs `iam:upstream:credentials` besides `iam:route:user-service` or `iam:route:*`, because the flag hands the callers' tokens to the backend ([ADR 0032](adr/0032-forwarding-client-credentials-needs-its-own-grant-key.md)). The file names that upstream `user-service` and the host `api.example.test`; set both to those of the environment. Every route is anonymous, so the first run needs a token of somebody with `iam:route:anonymous`. To see the difference before anything is written, send the set with `?dryRun=true` and the `If-Match` header of `GET /api/route-configurations/{host}`: `added` has to list the eleven routes above and `removed` nothing. The e2e scenario "The reference route configuration of User service validates in a dry run" runs this dry run against the file in the repository.
+The upstream forwards the credentials of the caller, because User service checks the session itself. The bootstrap Job declares it from the reviewed list ([ADR 0032](adr/0032-forwarding-client-credentials-needs-its-own-grant-key.md)). To see the difference before anything is written, send the set with `?dryRun=true` and the `If-Match` header of `GET /api/route-configurations/{host}`. The e2e scenario "The reference route configuration of User service validates in a dry run" does this with the file of prod.
 
 ## Migration notes for issue #23
 
@@ -754,7 +781,7 @@ It runs `make test-deployed-smoke`, and in prod `make test-deployed-smoke-prod-s
 
 The profile `verify` writes and needs the management API, which no runner outside the cluster reaches. Until the platform offers a way, an operator runs it in test after a release that changes routing, policy or the edge. This is not possible yet: the edge does not serve `verify.vilnacrmtest.com`, and the stub and the tokens are missing ([platform list](platform-requests.md#still-missing-later)).
 
-1. Forward the ports: `kubectl -n api-gateway-test port-forward service/iam-control 18083:80`, and the same for `service/iam-gateway-decision 19091:9091`. Give both their names in the test namespace on your machine, for the time of the run: the line `127.0.0.1 iam-control.api-gateway-test.svc iam-gateway-decision.api-gateway-test.svc` in `/etc/hosts`. The guard refuses a loopback address here, because it does not say which cluster is behind it. Never answer that with `VERIFY_DOMAIN=localhost`: that is for a local cluster, and with a forward to prod the profile would write there.
+1. Forward the ports: `kubectl -n api-gateway-test port-forward service/iam-control 18083:8081`, and the same for `service/iam-gateway-decision 19091:9091`. Give both their names in the test namespace on your machine, for the time of the run: the line `127.0.0.1 iam-control.api-gateway-test.svc iam-gateway-decision.api-gateway-test.svc` in `/etc/hosts`. The guard refuses a loopback address here, because it does not say which cluster is behind it. Never answer that with `VERIFY_DOMAIN=localhost`: that is for a local cluster, and with a forward to prod the profile would write there.
 2. Put the three tokens into files that only you can read. A token may live for 15 minutes at most (`MAX_TOKEN_LIFETIME`), and the profile takes less.
 3. Set the variables of the table above, with `VERIFY_BASE_URL=https://verify.vilnacrmtest.com` and `VERIFY_IAM_URL=http://iam-control.api-gateway-test.svc:18083` and `VERIFY_DECISION_URL=http://iam-gateway-decision.api-gateway-test.svc:19091`, and run `deploy/verify/run.sh verify`.
 4. Record the exit status and `reports/summary.json` in the release. Red means: do not promote.
@@ -831,7 +858,7 @@ The workflow adds each result to the issue `Kafka state drill: record`. A drill 
 
 Every Monday `.github/workflows/kafka-state-drill-watch.yml` looks for the last passed run on `main`. After more than 100 days, or when there never was one since the workflow came, it opens the issue `Kafka state drill: overdue` and comments on it each week. Start the drill by hand on the Actions page, look why its schedule did not run, and close the issue when it passed.
 
-For the drill in the test cluster, the principal needs the role `policy-drill`, and the Kafka user is `iam-state-drill`, which may only read. The platform refuses a CronJob in the namespace of a service, so nothing starts it there:
+For the drill in the test cluster, the principal needs the role `policy-drill`, and Kafka needs a user that may only read, as `iam-state-drill` of the cluster tests (`tests/k3d/kafka.yaml`). The chart declares none, because no pod of it is that user, so whoever starts the drill adds it first. The platform refuses a CronJob in the namespace of a service, so nothing starts it there:
 
 1. Forward `iam-control` with its name in `/etc/hosts` [as above](#after-every-release), set `DRILL_IAM_URL=http://iam-control.api-gateway-test.svc:18083`, and put a token of the principal into a file that only you can read.
 2. Run the script from a pod that reaches the brokers, or with a reader of your own in `DRILL_KAFKA_READER` (in a pod the URL has no port 18083), and set `DRILL_ENVIRONMENT=test`.

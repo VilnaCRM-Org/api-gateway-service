@@ -438,6 +438,7 @@ fn serve_declares_exactly_the_variables_of_the_configuration_table() {
         "POD_IP",
         "SERVICE_ACCOUNT_ALLOWLIST",
         "SERVICE_ACCOUNT_AUDIENCE",
+        "SERVICE_ACCOUNT_ROUTES",
         "ACCESS_LOG_QUERY_USERNAME",
         "ACCESS_LOG_QUERY_PASSWORD",
         "ACCESS_LOG_QUERY_MAX_RANGE",

@@ -15,8 +15,8 @@ use super::{CreateRouteCommand, CreateRouteCommandHandler};
 use crate::error::IamError;
 use crate::rate_policy_fixtures::{POLICY, rate_policy};
 use crate::route_fixtures::{
-    FakeRouteTableCompiler, RouteWorld, Stores, actor, at, change_id, numbered_id, policy_holding,
-    route_at, route_id, route_world, upstream_id,
+    FakeRouteTableCompiler, RouteWorld, Stores, actor, at, change_id, core_account, core_review,
+    core_upstreams, numbered_id, policy_holding, route_at, route_id, route_world, upstream_id,
 };
 use crate::upstream_fixtures::upstream_named;
 
@@ -516,4 +516,62 @@ async fn a_route_on_another_host_is_not_reserved_by_the_seeded_iam_routes() {
     handler(&world).handle(command(draft)).await.unwrap();
 
     assert_eq!(world.unit_of_work.committed().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reviewed_account_creates_its_reviewed_routes_only() {
+    let world = route_world(Stores {
+        review: core_review(),
+        upstreams: core_upstreams(),
+        ..Stores::default()
+    });
+    let by_core = |draft| CreateRouteCommand {
+        actor: core_account(),
+        ..command(draft)
+    };
+    let mut open = draft_of("core");
+    open.flags = RouteFlags::default().with(RouteFlag::Anonymous, true);
+    let mut elsewhere = draft_of("core");
+    elsewhere.path_pattern = "/api/users".to_owned();
+
+    handler(&world).handle(by_core(open)).await.unwrap();
+    let refused = handler(&world)
+        .handle(by_core(elsewhere))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(refused, IamError::PermissionDenied), "{refused:?}");
+    let committed = world.unit_of_work.committed();
+    let [change] = committed.as_slice() else {
+        panic!("one change expected: {committed:?}");
+    };
+    assert_eq!(
+        change.guard(),
+        Some(&GuardCheck::Route {
+            services: vec![ServiceName::new("core").unwrap()],
+            anonymous_key: false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_reviewed_account_forwards_to_no_upstream_that_a_person_created() {
+    let world = route_world(Stores {
+        review: core_review(),
+        ..Stores::default()
+    });
+    let command = CreateRouteCommand {
+        actor: core_account(),
+        ..command(draft_of("core"))
+    };
+
+    let refused = handler(&world).handle(command).await.unwrap_err();
+
+    assert!(matches!(refused, IamError::PermissionDenied), "{refused:?}");
+    let offered = world.attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.reason.as_str(), "route_review.denied");
+    assert_eq!(world.unit_of_work.committed(), Vec::new());
 }

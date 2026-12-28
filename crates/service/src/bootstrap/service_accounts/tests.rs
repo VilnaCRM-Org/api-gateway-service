@@ -115,6 +115,7 @@ async fn a_client_is_built_only_when_accounts_are_trusted_and_must_then_be_usabl
     args.service_accounts = ServiceAccountArgs {
         audience: Some("iam-control".to_owned()),
         allowlist: Some("users=system:serviceaccount:users:route-register".to_owned()),
+        routes: None,
     };
     let on = Config::from_args(args).unwrap();
     let broken = settings(Some("/nonexistent/ca.crt"));

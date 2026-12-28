@@ -108,39 +108,35 @@ PY
   apply "$root/tests/k3d/platform-requests.yaml"
 }
 
-# The users, ACLs and topics of the values of the chart, as commands of the Kafka tools.
+# The users, ACLs and topics of the values of the chart, as commands of the Kafka tools. In the clusters the library
+# chart renders the same declaration into a Job.
 kafka_commands() {
-  python3 - "$root/deploy/chart/values.yaml" "$root/deploy/chart/values-test.yaml" "$state" <<'PY'
+  python3 - "$root/deploy/chart/values.yaml" "$root/tests/k3d/kafka.yaml" "$state" <<'PY'
 import pathlib
 import shlex
 import sys
 import yaml
-base, test = (yaml.safe_load(pathlib.Path(path).read_text(encoding="utf-8"))["kafka"] for path in sys.argv[1:3])
+chart, fixture = (yaml.safe_load(pathlib.Path(path).read_text(encoding="utf-8")) for path in sys.argv[1:3])
+declared = [chart["vilna-service"]["kafka"], fixture]
 state = pathlib.Path(sys.argv[3])
 bin_, server = "/opt/kafka/bin/", "--bootstrap-server 127.0.0.1:9092"
 print("set -eu\nexport KAFKA_HEAP_OPTS=-Xmx128m")
-topics = {name: {**topic, **{k: v for k, v in test["topics"].get(name, {}).items() if k != "config"},
-                 "config": {**topic["config"], **test["topics"].get(name, {}).get("config", {})}}
-          for name, topic in base["topics"].items()}
-# The User service owns this topic; iam-control only reads it.
-topics["user.events.v1"] = {"partitions": 1, "replicas": 1, "config": {}}
-for name, topic in topics.items():
-    settings = " ".join(f"--config {shlex.quote(f'{k}={v}')}" for k, v in topic["config"].items())
-    print(f"{bin_}kafka-topics.sh {server} --create --if-not-exists --topic {name} --partitions {topic['partitions']} "
-          f"--replication-factor {topic['replicas']} {settings} >/dev/null")
-flags = {"topic": "--topic", "group": "--group", "transactionalId": "--transactional-id"}
-for user, settings in {**base["users"], **test.get("users", {})}.items():
-    secret = (state / f"kafka-{user}").read_text(encoding="utf-8").strip()
-    print(f"{bin_}kafka-configs.sh {server} --alter --entity-type users --entity-name {user} "
-          f"--add-config 'SCRAM-SHA-512=[password={secret}]' >/dev/null")
-    for quota, key in (("consumerByteRate", "consumer_byte_rate"),):
-        if quota in settings.get("quotas", {}):
-            print(f"{bin_}kafka-configs.sh {server} --alter --entity-type users --entity-name {user} "
-                  f"--add-config {key}={settings['quotas'][quota]} >/dev/null")
-    for acl in settings["acls"]:
-        target = "--cluster" if acl["type"] == "cluster" else f"{flags[acl['type']]} {acl['name']}"
-        operations = " ".join(f"--operation {operation}" for operation in acl["operations"])
-        print(f"{bin_}kafka-acls.sh {server} --add --allow-principal User:{user} {operations} {target} >/dev/null")
+for topic in (topic for part in declared for topic in part["topics"]):
+    settings = " ".join(f"--config {shlex.quote(f'{k}={v}')}" for k, v in topic.get("config", {}).items())
+    print(f"{bin_}kafka-topics.sh {server} --create --if-not-exists --topic {topic['name']} "
+          f"--partitions {topic['partitions']} {settings} >/dev/null")
+for user in (user for part in declared for user in part["users"]):
+    secret = (state / f"kafka-{user['name']}").read_text(encoding="utf-8").strip()
+    quotas = f"producer_byte_rate={user['producerByteRate']},consumer_byte_rate={user['consumerByteRate']}"
+    # Kafka refuses a password and a quota in one command.
+    for config in (f"SCRAM-SHA-512=[password={secret}]", quotas):
+        print(f"{bin_}kafka-configs.sh {server} --alter --entity-type users --entity-name {user['name']} "
+              f"--add-config '{config}' >/dev/null")
+flags = {"topic": "--topic", "group": "--group", "transactional-id": "--transactional-id"}
+for acl in (acl for part in declared for acl in part["acls"]):
+    target = "--cluster" if acl["type"] == "cluster" else f"{flags[acl['type']]} {acl['name']}"
+    operations = " ".join(f"--operation {operation}" for operation in acl["operations"])
+    print(f"{bin_}kafka-acls.sh {server} --add --allow-principal User:{acl['user']} {operations} {target} >/dev/null")
 PY
 }
 
@@ -175,7 +171,7 @@ dependencies() {
   secret "$secrets" iam-valkey --from-literal=url="$url"
   secret "$secrets" iam-control-access-log --from-literal=cursor-key="$(password cursor-key)$(openssl rand -hex 16)"
   local ca
-  for ca in kafka-ca valkey-ca iam-database-ca; do config "$namespace" "$ca" --from-file="$state/ca.crt"; done
+  for ca in kafka-ca valkey-ca databases-ca; do config "$namespace" "$ca" --from-file="$state/ca.crt"; done
 
   config logs vector --from-file=collect.yaml="$root/tests/k3d/collector.yaml"
   apply "$root/tests/k3d/dependencies.yaml"

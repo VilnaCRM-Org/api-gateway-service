@@ -7,7 +7,7 @@ setup() { cluster_setup; }
 
 # registrar <method> <path> <token> [<body> [<header>...]]: a call from the pod of the service, in its own namespace.
 registrar() {
-  request stub-test pod/route-register "$1" "http://iam-control.api-gateway-test.svc${2}" "${4:-}" "Authorization: Bearer $3" \
+  request stub-test pod/route-register "$1" "http://iam-control.api-gateway-test.svc:8081${2}" "${4:-}" "Authorization: Bearer $3" \
     'Content-Type: application/json' "${@:5}"
 }
 
@@ -115,16 +115,16 @@ PY
 
 @test "the broker holds exactly the Kafka rights of the chart" {
   local expected actual
-  expected="$(python3 - deploy/chart/values.yaml deploy/chart/values-test.yaml <<'PY'
+  expected="$(python3 - deploy/chart/values.yaml tests/k3d/kafka.yaml <<'PY'
 import sys
 import yaml
-kinds = {"topic": "TOPIC", "group": "GROUP", "transactionalId": "TRANSACTIONAL_ID", "cluster": "CLUSTER"}
-users = {}
+acls = []
 for path in sys.argv[1:]:
-    with open(path, encoding="utf-8") as values:
-        users |= yaml.safe_load(values)["kafka"].get("users", {})
-for line in sorted(f"{user} {kinds[acl['type']]} {acl.get('name', 'kafka-cluster')} {operation}".replace("_", "").upper()
-                   for user, entry in users.items() for acl in entry["acls"] for operation in acl["operations"]):
+    with open(path, encoding="utf-8") as file:
+        values = yaml.safe_load(file)
+    acls += values.get("vilna-service", {}).get("kafka", values)["acls"]
+for line in sorted(f"{acl['user']} {acl['type']} {acl['name']} {operation}".replace("_", "").upper().replace("TRANSACTIONAL-ID", "TRANSACTIONALID")
+                   for acl in acls for operation in acl["operations"]):
     print(line)
 PY
 )"

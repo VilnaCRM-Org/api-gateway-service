@@ -34,8 +34,6 @@ fn a_route_registrar_holds_exactly_the_keys_of_its_own_service() {
             "rest:iam:PUT /api/route-configurations/{}",
             "rest:iam:GET /api/upstreams",
             "rest:iam:GET /api/upstreams/{}",
-            "rest:iam:POST /api/upstreams",
-            "rest:iam:PATCH /api/upstreams/{}",
             "rest:iam:GET /api/rate-policies",
             "iam:route:users",
         ]
@@ -83,7 +81,7 @@ fn every_grant_is_a_permission_key_and_every_role_says_what_it_is_for() {
     assert_eq!(
         descriptions,
         [
-            "Registers the routes and the upstream of one service.",
+            "Registers the routes of one service.",
             "Starts a policy resync and reads the policy status.",
         ]
     );

@@ -30,6 +30,7 @@ Index of the documents in this directory. The PHP-to-Rust mappings are part of t
 | Document | Content |
 | --- | --- |
 | [Operations](operations.md) | migrations and rollback, the health-probe runbook, log schema, shutdown sequence, toolchain and tool-version updates, first measurements, scan exceptions |
+| [The first deploy](platform.md) | the settings, values, order and decisions of the owner before the first deploy to a cluster |
 | [What the platform has to provide](platform-requests.md) | the one list of what this service needs from bootstrap-infrastructure |
 | [Load testing](load-testing.md) | profiles, budgets, adding a scenario, the isolated environment |
 | [Repository settings](repository-settings.md) | required status checks, merge settings, secrets, variables and labels, code scanning, follow-ups |

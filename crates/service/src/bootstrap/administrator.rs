@@ -5,11 +5,12 @@ use std::sync::Arc;
 use iam_application::{
     BootstrapIamCommand, BootstrapIamCommandHandler, IamError, SeedIamGatewayCommand,
     SeedIamGatewayCommandHandler, SeedMode, SeedServicePrincipalCommand,
-    SeedServicePrincipalCommandHandler,
+    SeedServicePrincipalCommandHandler, SeedServiceUpstreamCommand,
+    SeedServiceUpstreamCommandHandler,
 };
 use iam_domain::{
-    AutomationRole, BOOTSTRAP_LOCK, ChangeId, RepositoryError, RoleId, RouteHost, ServiceName,
-    SubjectRef, UserRoleId,
+    AutomationRole, BOOTSTRAP_LOCK, ChangeId, RepositoryError, RoleId, RouteHost, RouteReview,
+    ServiceName, SubjectRef, UpstreamName, UserRoleId,
 };
 use shared_domain::CommandHandler as _;
 
@@ -42,6 +43,15 @@ pub enum AdministratorError {
         /// The principal.
         principal: ServiceName,
         /// Why it was not seeded.
+        #[source]
+        error: IamError,
+    },
+    /// The upstream of a reviewed service could not be declared.
+    #[error("the upstream {upstream} could not be declared: {error}")]
+    Upstream {
+        /// The name of the upstream.
+        upstream: UpstreamName,
+        /// Why it was not declared.
         #[source]
         error: IamError,
     },
@@ -172,6 +182,43 @@ pub async fn seed_principals(
         })?);
     }
     Ok(outcomes)
+}
+
+/// Declares the upstream of every reviewed service, under the bootstrap lock.
+///
+/// Each upstream is a change of its own; one that has its reviewed state already is not changed.
+///
+/// # Errors
+///
+/// [`AdministratorError::Lock`] when the lock cannot be taken and
+/// [`AdministratorError::Upstream`] for the first upstream that cannot be declared.
+pub async fn seed_upstreams(
+    adapters: &Adapters,
+    review: &RouteReview,
+) -> Result<(), AdministratorError> {
+    let _lock = adapters
+        .startup_lock
+        .acquire(BOOTSTRAP_LOCK)
+        .await
+        .map_err(AdministratorError::Lock)?;
+    let handler = SeedServiceUpstreamCommandHandler::new(
+        Arc::clone(&adapters.upstreams),
+        Arc::clone(&adapters.unit_of_work),
+        Arc::clone(&adapters.clock),
+        Arc::clone(&adapters.uuid_generator),
+    );
+    for fields in review.upstreams() {
+        let command = SeedServiceUpstreamCommand {
+            fields: fields.clone(),
+            iam_namespace: adapters.iam_namespace.clone(),
+        };
+        let upstream = fields.name().clone();
+        handler
+            .handle(command)
+            .await
+            .map_err(|error| AdministratorError::Upstream { upstream, error })?;
+    }
+    Ok(())
 }
 
 async fn seed_principal(

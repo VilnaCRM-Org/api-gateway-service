@@ -128,6 +128,19 @@ impl ServiceAccountTrust {
     pub fn principal_of(&self, username: &str) -> Option<&ServiceName> {
         self.principals.get(username)
     }
+
+    /// Each accepted principal with the namespace of its account.
+    pub fn accounts(&self) -> impl Iterator<Item = (&ServiceName, &str)> {
+        self.principals
+            .iter()
+            .filter_map(|(username, principal)| Some((principal, namespace_of(username)?)))
+    }
+}
+
+/// The namespace of the account with `username`.
+fn namespace_of(username: &str) -> Option<&str> {
+    let (namespace, _name) = username.strip_prefix(USERNAME_PREFIX)?.split_once(':')?;
+    Some(namespace)
 }
 
 /// Whether `username` is `system:serviceaccount:<namespace>:<name>`.

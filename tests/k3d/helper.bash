@@ -49,7 +49,7 @@ print(answer.read().decode())' "$3" "$4" "${5:-}" "${@:6}"
 
 # iam <method> <path> [<body> [<header>...]]: a call of the administrator to iam-control from its own namespace.
 iam() {
-  request "$NAMESPACE" pod/probe "$1" "http://iam-control${2}" "${3:-}" \
+  request "$NAMESPACE" pod/probe "$1" "http://iam-control:8081${2}" "${3:-}" \
     "Authorization: Bearer $(token "$ADMINISTRATOR")" 'Content-Type: application/json' "${@:4}"
 }
 
@@ -80,12 +80,12 @@ account() {
 # service, with the token of the listed ServiceAccount. Prints the status of the write.
 register_public_host() {
   in_pod stub-test pod/route-register 'import json, sys, urllib.request, urllib.error
-base, token = "http://iam-control.api-gateway-test.svc", sys.argv[1]
+base, token = "http://iam-control.api-gateway-test.svc:8081", sys.argv[1]
 def call(method, path, body=None, **headers):
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json", **headers}
     data = json.dumps(body).encode() if body else None
     return urllib.request.urlopen(urllib.request.Request(base + path, data=data, method=method, headers=headers), timeout=30)
-upstream = next(u["id"] for u in json.load(call("GET", "/api/upstreams?limit=100"))["items"] if u["name"] == "verify-stub")
+upstream = next(u["id"] for u in json.load(call("GET", "/api/upstreams?limit=100"))["items"] if u["name"] == "verify")
 path = "/api/route-configurations/api.vilnacrmtest.com"
 routes = {"routes": [{"methods": ["GET"], "pathPattern": "/v1/items", "service": "verify", "upstreamId": upstream}]}
 try:

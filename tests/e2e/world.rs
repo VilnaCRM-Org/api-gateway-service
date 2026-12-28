@@ -1,6 +1,7 @@
 //! The world of a scenario: injected faults, the last response, the created ids and the scenario
 //! database. A new application instance is built for every request.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::str::FromStr as _;
@@ -14,16 +15,17 @@ use clap::Parser as _;
 use health_check_domain::Dependency;
 use http_body_util::BodyExt as _;
 use iam_domain::{
-    ActorRef, AutomationRole, GlobalTokenCutoff, PolicyEpoch, RejectedAttemptLog, RevocationSource,
-    RouteHost, ServiceAccountBinding, ServiceAccountTrust, ServiceName, SessionId,
-    SessionRevocation, SessionRevocationId, SubjectRef, SystemComponent, UserTokenCutoff,
+    ActorRef, AutomationRole, GlobalTokenCutoff, PolicyEpoch, RejectedAttemptLog,
+    ReviewedRoutesDraft, ReviewedUpstream, RevocationSource, RouteHost, RouteReview,
+    ServiceAccountBinding, ServiceAccountTrust, ServiceName, SessionId, SessionRevocation,
+    SessionRevocationId, SubjectRef, SystemComponent, UserTokenCutoff,
 };
 use iam_infrastructure::{KrafkaPolicyLogProducer, PgRevocationView, RelayMode};
 use serde_json::Value;
 use service::bootstrap::{
     Adapters, PrincipalSeed, ServiceAccountAdapters, TaskMode, TaskSupervisor,
     bootstrap_administrator, bootstrap_with_routes, register_iam_specs, router, seed_principals,
-    singleton_set, start_tasks,
+    seed_upstreams, singleton_set, start_tasks,
 };
 use service::cli::{Cli, Command};
 use service::config::Config;
@@ -1013,7 +1015,9 @@ impl AppWorld {
         self.caller_token = Some(token_of(account));
     }
 
-    /// Lists `account` as the route registrar of `service` and seeds its principal, as the
+    /// Lists `account` as the route registrar of `service`, for the routes at `/a` of
+    /// `app.example.test` with `POST /a/signin` open to anybody, and seeds its principal and its
+    /// upstream, as the
     /// configuration of `service serve` and `service iam-bootstrap --principal` do.
     ///
     /// # Panics
@@ -1031,9 +1035,27 @@ impl AppWorld {
             .expect("seed the route registrar");
         let binding = ServiceAccountBinding::parse(&format!("{service}={account}"))
             .expect("a valid allow-list entry");
+        let trust = ServiceAccountTrust::new(AUDIENCE.to_owned(), vec![binding])
+            .expect("a valid allow-list");
+        let reviewed = ReviewedRoutesDraft {
+            hosts: vec!["app.example.test".to_owned()],
+            path_prefixes: vec!["/a".to_owned()],
+            anonymous: vec!["POST /a/signin".to_owned()],
+            origins: Vec::new(),
+            upstream: ReviewedUpstream {
+                service: service.to_owned(),
+                port: 8080,
+                forward_credentials: false,
+            },
+        };
+        let routes = RouteReview::new(&trust, BTreeMap::from([(service.to_owned(), reviewed)]))
+            .expect("a valid reviewed list");
+        seed_upstreams(&adapters, &routes)
+            .await
+            .expect("declare the reviewed upstream");
         self.service_accounts = Some(ServiceAccountAdapters {
-            trust: ServiceAccountTrust::new(AUDIENCE.to_owned(), vec![binding])
-                .expect("a valid allow-list"),
+            trust,
+            routes: Arc::new(routes),
             review: Arc::new(ScenarioCluster),
             revocations: Arc::new(PgRevocationView::new(
                 connect_lazy(&config.database).expect("a valid database URL"),

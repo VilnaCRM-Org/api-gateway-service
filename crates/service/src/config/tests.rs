@@ -978,7 +978,7 @@ type Mutator = fn(&mut ServeArgs);
 
 /// One row per variable of `ServeArgs`: the variable, a way to make it the only problem, and the
 /// variable that the problem names.
-const FIELDS: [(&str, Mutator, &str); 69] = [
+const FIELDS: [(&str, Mutator, &str); 70] = [
     ("APP_ENV", |a| a.app_env = some("x"), "APP_ENV"),
     ("APP_HOST", |a| a.app_host = some("x"), "APP_HOST"),
     ("APP_PORT", |a| a.app_port = some("x"), "APP_PORT"),
@@ -1225,6 +1225,11 @@ const FIELDS: [(&str, Mutator, &str); 69] = [
         "SERVICE_ACCOUNT_ALLOWLIST",
         |a| a.service_accounts.allowlist = some("a=system:serviceaccount:a:a"),
         "SERVICE_ACCOUNT_AUDIENCE",
+    ),
+    (
+        "SERVICE_ACCOUNT_ROUTES",
+        |a| a.service_accounts.routes = some("{}"),
+        "SERVICE_ACCOUNT_ROUTES",
     ),
     (
         "LOKI_TENANT_ID",
@@ -2940,4 +2945,26 @@ fn a_pod_ip_that_is_no_address_is_a_problem() {
         problems(args),
         [("POD_IP", "must be an IP address".to_owned())]
     );
+}
+
+#[rstest]
+#[case(None, Duration::from_secs(30))]
+#[case(Some("60s"), Duration::from_mins(1))]
+fn the_wait_for_the_database_is_a_duration(
+    #[case] value: Option<&str>,
+    #[case] expected: Duration,
+) {
+    assert_eq!(database_wait_timeout(value).unwrap(), expected);
+}
+
+#[test]
+fn a_wait_for_the_database_without_a_unit_names_its_variable() {
+    let refusal = database_wait_timeout(Some("soon")).unwrap_err();
+
+    let variables: Vec<&str> = refusal
+        .problems()
+        .iter()
+        .map(|problem| problem.variable)
+        .collect();
+    assert_eq!(variables, ["DATABASE_WAIT_TIMEOUT"]);
 }

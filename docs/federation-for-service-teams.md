@@ -92,6 +92,8 @@ Activation makes the operations grantable keys (`rest:core:GET /api/projects/{id
 
 ### 3. Create the upstream and the routes
 
+This section is for a person with the grants. The Job of a service writes routes only, within its [reviewed list](operations.md#the-reviewed-routes-of-a-service), and its upstream comes from that list.
+
 The gateway exposes only what a route covers, and the merged document lists only those operations. Create the upstream once, then one route per path pattern, or the whole route set of a host at once with `PUT /api/route-configurations/{host}` (see [the User service reference configuration](operations.md#anonymous-routes-and-the-user-service-reference-configuration)).
 
 ```http

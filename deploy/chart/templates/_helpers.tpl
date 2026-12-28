@@ -21,7 +21,7 @@ replicas: {{ int .Values.control.replicas }}
 resources: {{ toJson .Values.control.resources }}
 ports:
   - name: http
-    port: 80
+    port: 8081
     containerPort: 8081
     protocol: TCP
 probes:
@@ -44,6 +44,7 @@ canary:
   maxSurge: 1
   fastRollbackMinutes: 0
   trafficRouting: { enabled: false }
+  shadow: { enabled: false }
   steps:
     - setWeight: 50
     - pause: { duration: 60s }
@@ -70,6 +71,18 @@ canary:
 {{- range $name, $resources := dict "iam-gateway" $gateway.resources "iam-control" .Values.control.resources -}}
 {{- if ne $resources.requests.memory $resources.limits.memory -}}
 {{- fail (printf "api-gateway: the memory request (%s) and limit (%s) of %s must be equal" $resources.requests.memory $resources.limits.memory $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.serviceAccounts.enabled -}}
+{{- range $name, $principal := .Values.serviceAccounts.principals -}}
+{{- range $host := dig "routes" "hosts" list $principal -}}
+{{- if not (has $host $gateway.httpRoute.hostnames) -}}
+{{- fail (printf "api-gateway: the reviewed host %s of %s is no host of this release (vilna-service.httpRoute.hostnames)" $host $name) -}}
+{{- end -}}
+{{- if eq $host $.Values.bootstrap.iamHost -}}
+{{- fail (printf "api-gateway: bootstrap.iamHost takes every route of %s, so %s cannot have routes there" $host $name) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- /* With traffic routing the canary grows to the size of the running version before that one goes;
@@ -99,11 +112,31 @@ without it a canary adds maxSurge pods. The synthetic load adds one pod. */ -}}
 {{- end -}}
 {{- end -}}
 
-{{/* Every object of both workloads. */}}
+{{/*
+Everything of the release in the namespace of Kafka: the declaration, the sealed passwords and the Job that applies
+them. The platform knows the service there under its repository name.
+*/}}
+{{- define "api-gateway.kafkaObjects" -}}
+{{- $v := deepCopy (index .Values "vilna-service") -}}
+{{- $_ := set $v "name" "api-gateway-service" -}}
+{{- $ctx := dict "root" . "v" $v -}}
+{{- include "vilna-service.validate" $ctx -}}
+{{- include "vilna-service.kafkaall" $ctx -}}
+{{- end -}}
+
+{{/* Every object of both workloads, or those of Kafka in its namespace. */}}
 {{- define "api-gateway.objects" -}}
 {{- if not (hasKey .Subcharts "vilna-service") -}}
 {{- fail "api-gateway: the dependency vilna-service must not use an alias or a rename" -}}
 {{- end -}}
+{{- if include "vilna-service.inkafka" (dict "root" .) -}}
+{{- include "api-gateway.kafkaObjects" . -}}
+{{- else -}}
+{{- include "api-gateway.workloads" . -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "api-gateway.workloads" -}}
 {{- include "api-gateway.validate" . -}}
 {{- $gateway := dict "root" . "v" (include "api-gateway.gateway" . | fromYaml) -}}
 {{- $control := dict "root" . "v" (include "api-gateway.control" . | fromYaml) -}}

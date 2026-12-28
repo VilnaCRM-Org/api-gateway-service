@@ -4,25 +4,20 @@
 use std::error::Error;
 use std::io::{self, Write};
 use std::process::ExitCode;
-use std::time::Duration;
 
 use shared_infrastructure::persistence::{MIGRATOR, connect_lazy};
+use sqlx::PgPool;
 use sqlx::migrate::Migrate as _;
-use sqlx::{ConnectOptions as _, PgPool};
-use tokio::runtime::Runtime;
-use tokio::time::Instant;
 
 use crate::cli::{MigrateAction, MigrateArgs};
+use crate::command::database::{Wait, wait_for_database};
 use crate::command::{self, REJECTED};
 use crate::config::{ConfigErrors, MigrateSettings};
-
-/// Pause between two attempts to reach the database.
-const ATTEMPT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Applies the pending migrations (`applied <n> migration(s)`) or, with the action `revert`,
 /// reverts the most recent one (`reverted <version>` or `nothing to revert`).
 ///
-/// Returns 0 on success, 1 when the database stays unreachable or a migration fails (the error is
+/// Returns 0 on success, 1 when the database stays unreachable, refuses the login or a migration fails (the error is
 /// printed as `error: <message>`) and 2 for an invalid configuration, which is reported as one
 /// line `<VARIABLE>: <reason>` per problem.
 pub fn run(args: MigrateArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
@@ -69,11 +64,7 @@ fn execute(
         .build()?;
     let _entered = runtime.enter();
     let pool = connect_lazy(&settings.database)?;
-    let wait = Wait {
-        attempts: settings.wait_timeout.as_secs().max(1),
-        timeout: settings.wait_timeout,
-        limit: settings.database.acquire_timeout,
-    };
+    let wait = Wait::new(settings.wait_timeout, settings.database.acquire_timeout);
     wait_for_database(&runtime, &pool, wait, stderr)?;
     match action {
         None => {
@@ -86,70 +77,6 @@ fn execute(
         },
     }
     Ok(())
-}
-
-/// Tries to open a connection, one attempt per second, until the wait timeout has elapsed, and
-/// reports every failed attempt on `stderr`. The error of the last attempt is returned.
-///
-/// The timeout is a deadline measured from the first attempt: an attempt is limited to the time
-/// left, and no attempt starts once the deadline has passed. A wait shorter than a second still
-/// makes one attempt. An attempt is one connection, not a pool acquisition: a pool retries until
-/// its own timeout, so the attempts would no longer be a second apart. Each attempt lasts at most
-/// `Wait::limit`.
-fn wait_for_database(
-    runtime: &Runtime,
-    pool: &PgPool,
-    wait: Wait,
-    stderr: &mut dyn Write,
-) -> Result<(), Box<dyn Error>> {
-    let started = Instant::now();
-    for number in 1..wait.attempts {
-        let limit = wait.limit.min(time_left(started, wait.timeout));
-        let Err(error) = attempt(runtime, pool, limit, number, stderr) else {
-            return Ok(());
-        };
-        runtime.block_on(tokio::time::sleep(
-            ATTEMPT_INTERVAL.min(time_left(started, wait.timeout)),
-        ));
-        if time_left(started, wait.timeout).is_zero() {
-            return Err(error);
-        }
-    }
-    let limit = wait.limit.min(time_left(started, wait.timeout));
-    attempt(runtime, pool, limit, wait.attempts, stderr)
-}
-
-fn time_left(started: Instant, timeout: Duration) -> Duration {
-    timeout.saturating_sub(started.elapsed())
-}
-
-#[derive(Clone, Copy)]
-struct Wait {
-    /// The most attempts that fit into `timeout`, one per second, and at least one.
-    attempts: u64,
-    timeout: Duration,
-    limit: Duration,
-}
-
-fn attempt(
-    runtime: &Runtime,
-    pool: &PgPool,
-    limit: Duration,
-    number: u64,
-    stderr: &mut dyn Write,
-) -> Result<(), Box<dyn Error>> {
-    let options = pool.connect_options();
-    let connecting = tokio::time::timeout(limit, options.connect());
-    let error = match runtime.block_on(connecting) {
-        Ok(Ok(_connection)) => return Ok(()),
-        Ok(Err(error)) => error,
-        Err(_elapsed) => sqlx::Error::Io(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the connection attempt timed out",
-        )),
-    };
-    writeln!(stderr, "waiting for database (attempt {number}): {error}")?;
-    Err(error.into())
 }
 
 /// Applies every pending migration and returns how many were applied.

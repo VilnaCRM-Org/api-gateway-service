@@ -1,0 +1,14 @@
+# The availability record of the API gateway. Only the owner completes and signs it, in a reviewed pull request. The
+# promotion of bootstrap-infrastructure reads the signature only: it refuses a record that is unsigned or signed with a
+# date in the future.
+# To sign: check the two targets, then set `signed: true`, `signed_by` (the GitHub login) and `signed_at` (the date in
+# UTC, in quotes, "YYYY-MM-DD"). To take the signature back, set `signed: false`.
+signed: false
+signed_by: ''
+signed_at: ''
+# How long the service may be down after a failure (the recovery time), and how much of the latest data may be lost.
+# PROPOSED, NOT MEASURED: the planning values of the platform (bootstrap-infrastructure,
+# specs/issue-307-k8s-native-platform/migration-strategy.md), which user-service uses as well. Roles, routes and audit
+# records are in PostgreSQL. The policy state in Kafka is rebuilt from there (docs/operations.md, "The state drill").
+recovery_time: 5 minutes after the loss of one node, 4 hours after the loss of the whole site
+data_loss: none after the loss of one node, about 5 minutes after the loss of the whole site

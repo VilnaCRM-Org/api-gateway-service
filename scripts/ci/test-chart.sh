@@ -82,25 +82,21 @@ fi
 # Everything that the platform must allow first and everything that is off by default, so that no
 # template is left unrendered by the checks.
 cat >"${workdir}/everything.yaml" <<'YAML'
-platformGrants: { monitoring: true, endpointSlices: true }
+platformGrants: { endpointSlices: true }
 clientAddress: { header: CF-Connecting-IP, trustedCidrs: [10.42.0.0/16] }
 serviceAccounts:
-  enabled: true
-  audience: api-gateway
   principals:
-    - { name: example, namespace: example, serviceAccount: route-register, role: route-registrar }
+    example: { namespace: example, serviceAccount: drill, role: policy-drill }
 jwt:
   publicKeys: "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n"
 accessLog: { queryLogin: { username: iam-control, secret: iam-control-logs } }
-migrate: { enabled: true }
 testTraffic:
   enabled: true
   tokens: { verify-shadow: { current: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } }
   syntheticAccounts: { example: [service:example] }
 bootstrap:
-  enabled: true
   adminUserId: 00000000-0000-4000-8000-000000000000
-  iamHost: api.example.com
+  iamHost: iam.example.com
 YAML
 
 output="${CHART_OUTPUT_DIR:-${workdir}/render}"
@@ -109,7 +105,11 @@ mkdir -p "${output}"
 # Sets `values` and `namespace` for one environment. The digest stands in for the one of a release.
 use_environment() {
   namespace=api-gateway
-  [[ "$1" == prod ]] || namespace="api-gateway-$1"
+  kafka_namespace=kafka
+  if [[ "$1" != prod ]]; then
+    namespace+="-$1"
+    kafka_namespace+="-$1"
+  fi
   values=(-f "${chart}/values-$1.yaml" --set "vilna-service.image.digest=sha256:$(printf 'ab%.0s' {1..32})")
 }
 
@@ -140,6 +140,18 @@ for environment in test prod; do
       echo "ok  ${environment}${extra:+ with ${extra}} passes the admission rules"
     fi
   done
+  # The second Application of the platform installs the same chart in the namespace of Kafka.
+  if wants lint; then
+    "${helm}" lint --strict "${chart}" --namespace "${kafka_namespace}" "${values[@]}"
+  fi
+  if wants render; then
+    render="${output}/${environment}-kafka.yaml"
+    "${helm}" template api-gateway "${chart}" --namespace "${kafka_namespace}" "${values[@]}" >"${render}"
+    if [[ -n "${CHART_ADMISSION_CHECKER:-}" ]]; then
+      "${python}" "${CHART_ADMISSION_CHECKER}" check "${render}" --namespace "${kafka_namespace}"
+      echo "ok  the Kafka declaration of ${environment} passes the admission rules"
+    fi
+  fi
 done
 
 if wants rules; then

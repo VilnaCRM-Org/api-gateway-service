@@ -46,12 +46,12 @@ Cloudflare ends TLS, and the edge behind its tunnel sends plain HTTP to port 808
 
 ## Platform grants
 
-Some objects need a right that the tenancy of the platform does not give to this service yet. They are off, so that a sync does not fail:
+Some objects need a right from the tenancy of the platform. The first and the last two rows are on, because the platform admits them now:
 
 | Value | Renders | Without it |
 | --- | --- | --- |
 | `platformGrants.monitoring` | ServiceMonitor for both workloads, PrometheusRule | No metrics and no [alerts](alerts.md) |
-| `platformGrants.endpointSlices` | Role and RoleBinding of `iam-gateway` for the EndpointSlices of its own namespace | The gateway cannot find its peers |
+| `platformGrants.endpointSlices` | Role and RoleBinding of `iam-gateway` for the EndpointSlices of its own namespace. Off: the add-on `api-gateway-access` has the Role | The gateway cannot find its peers |
 | `migrate.enabled` | The Job `iam-migrate` and its account | Somebody runs `service migrate` before the sync |
 | `bootstrap.enabled` | The Job `iam-bootstrap` and its account | Somebody runs `service iam-bootstrap` |
 
@@ -59,7 +59,7 @@ These rights are never part of the chart, because the admission rules refuse the
 
 - `iam-gateway`: `get`, `list` and `watch` on EndpointSlices in the namespace of every upstream;
 - `iam-control`: `get` and `list` on pods in its own namespace, for the Sync-Fence;
-- `iam-control`: `create` on `tokenreviews`, once `serviceAccounts.enabled` is on;
+- `iam-control`: `create` on `tokenreviews`, for `serviceAccounts`;
 - all four accounts: `get` on their own [Secrets](#secrets), by name, in the namespace `api-gateway-secrets`;
 - all pods and Jobs: egress to the Kubernetes API, for the label `vilna.io/egress-api-server`;
 - `iam-control`: egress to the log store, for the label `vilna.io/egress-logs`. The chart sets both labels.
@@ -68,7 +68,7 @@ The [cluster tests](k3d.md) run with exactly these rights. Draft 910 of bootstra
 
 ## Secrets
 
-The edge of the platform can read every Secret of a namespace with a route, so there is none in the namespace of the gateway. The Secrets are in a namespace of their own, `secrets.namespace` (`api-gateway-secrets` on both clusters). Each pod reads its own through the Kubernetes API when it starts and keeps the values in memory ([ADR 0041](adr/0041-secrets-through-the-kubernetes-api.md)). The chart names them and never writes one; the owner seals them:
+The edge of the platform can read every Secret of a namespace with a route, so there is none in the namespace of the gateway. The Secrets are in a namespace of their own, `secrets.namespace` (`api-gateway-secrets` on both clusters). Each pod reads its own through the Kubernetes API when it starts and keeps the values in memory ([ADR 0041](adr/0041-secrets-through-the-kubernetes-api.md)). The chart names them and never writes one; the owner [seals them in one run](platform.md#seal-all-values-of-an-environment):
 
 | Secret | Keys | Read by |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ The edge of the platform can read every Secret of a namespace with a route, so t
 
 A pod asks again for half a minute when a value cannot be read, and then stops with the exit status 2. So while the Kubernetes API is down no new pod starts, and the running ones go on. **A new password needs a restart of the pods that read it.**
 
-The public keys of the User service are no secret. Set them as `jwt.publicKeys`, up to three PEM blocks; the schema refuses a private key. Without them the pods wait for the ConfigMap `iam-jwt-public-keys`.
+The public keys of the User service are no secret. Set them as `jwt.publicKeys` in the values of each environment, up to three PEM blocks; the schema refuses a private key. Without them the pods wait for the ConfigMap `iam-jwt-public-keys`.
 
 `iam-valkey` holds the whole URL, `<scheme>://<user>:<password>@<host>:<port>`. The platform serves Valkey only over TLS, with the user `api-gateway-service`, and lets this service use database 0 and only keys that begin with `rl:`.
 
@@ -97,7 +97,7 @@ The certificate authorities are public, so they are ConfigMaps with the key `ca.
 | --- | --- | --- | --- |
 | `kafka-ca` | `kafka.caConfigMap` | gateway, control, bootstrap | the tenancy of the platform, once its `authorities.kafka` holds the certificate |
 | `valkey-ca` | `valkey.caConfigMap` | gateway | the tenancy of the platform, once its `authorities.valkey` holds the certificate |
-| `iam-database-ca` | `database.caConfigMap` | control, both Jobs | nobody yet: the platform publishes no authority of the database cluster |
+| `databases-ca` | `database.caConfigMap` | control, both Jobs | the tenancy of the platform, once its `authorities.databases` holds the certificate |
 
 These volumes are not optional: a pod does not start before its ConfigMaps exist.
 
@@ -114,7 +114,11 @@ These volumes are not optional: a pod does not start before its ConfigMaps exist
 
 The Jobs are Sync hooks and no PreSync hooks, because those run before every wave, so before their accounts exist. A Job that fails stops the sync before a workload changes.
 
+The network of a new pod can come some seconds after its container, so both Jobs try to reach the database for a minute (`DATABASE_WAIT_TIMEOUT`). Only a failed connection and a server that is starting or stopping are tried again. A wrong password or certificate ends the Job at once with its reason.
+
 ## The first administrator
+
+`bootstrap.adminUserId` names them. Its default is nobody, and the Job refuses it, so the first sync fails until the [owner has set it](platform.md#values-that-people-fill-in). `bootstrap.iamHost` is empty by default: then the management API has no public name.
 
 The bootstrap Job accepts only the administrator that holds the platform role. When another user or service takes over, set `bootstrap` to them in the same change. Otherwise the Job fails and stops every later sync.
 
@@ -130,11 +134,11 @@ The store is VictoriaLogs at `victoria-logs.logs.svc:9428`. Each cluster is to h
 
 ## Kafka
 
-`kafka.topics` and `kafka.users` declare what the platform must create: topics, users, rights and the quota of the bootstrap user. **The chart does not create them.** The platform will read them from a different place and in a different form; see the [open requests](platform-requests.md). Test has one broker, prod three.
+`vilna-service.kafka` declares the topics, users, rights and quotas in the form of the library chart. The platform installs this chart a second time, in the namespace `kafka-test` or `kafka`. There it renders only the declaration, the Secret `kafka-user-api-gateway-service` with the sealed password of each user, and the Job that applies them. In the namespace of the service the declaration renders nothing, and the schema refuses a sealed password for it: the pods read theirs from [`api-gateway-secrets`](#secrets).
 
-The schema ties the gate level to the replication. `enforce` needs three replicas with two in sync, and prod accepts nothing else. `single-broker` needs one of each and is for test. `relaxed` is refused.
+The number of replicas and of in-sync replicas are defaults of the brokers, so the schema refuses them here. The service checks them when it starts. `kafka.configGates` says how strictly: prod accepts only `enforce`, which needs three replicas with two in sync, and test has `single-broker` ([ADR 0037](adr/0037-single-broker-kafka-gate-level.md)). `relaxed` is refused.
 
-The user `iam-state-drill` may only read. The [state drill](operations.md#the-state-drill) uses it, and no pod of the chart does.
+`iam-control-probe` has no right at all: with it the service proves that the broker refuses a user without rights. The schema refuses any right for it, and any fifth user. The [state drill](operations.md#the-state-drill) therefore has its user in the cluster tests only (`tests/k3d/kafka.yaml`).
 
 ## Client address
 

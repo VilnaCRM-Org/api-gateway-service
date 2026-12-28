@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use iam_domain::{
-    ChangeStatement, EntityVersion, EventValue, GatewayPrecondition, GatewayStatement, GuardCheck,
-    HttpMethod, IamChange, RouteConflict, RouteDraft, RouteFlag, RouteFlags, RouteParts,
-    RouteSetVersion, ServiceName,
+    ChangeStatement, EnforcementMode, EntityVersion, EventValue, GatewayPrecondition,
+    GatewayStatement, GuardCheck, HttpMethod, IamChange, RatePolicyId, RouteConflict, RouteDraft,
+    RouteFields, RouteFlag, RouteFlags, RouteParts, RouteSetVersion, ServiceName,
 };
 use shared_domain::{Command as _, CommandHandler as _};
 use test_support::clock::FixedClock;
@@ -13,8 +13,8 @@ use test_support::route::route_draft;
 use super::{ApplyRouteConfigurationCommand, ApplyRouteConfigurationCommandHandler};
 use crate::error::IamError;
 use crate::route_fixtures::{
-    FakeRouteTableCompiler, HOST, RouteWorld, Stores, actor, at, change_id, numbered_id,
-    policy_holding, route_at, route_world, upstream_id,
+    FakeRouteTableCompiler, HOST, RouteWorld, Stores, actor, at, change_id, core_account,
+    core_review, core_upstreams, numbered_id, policy_holding, route_at, route_world, upstream_id,
 };
 use crate::upstream_fixtures::upstream_named;
 
@@ -632,8 +632,7 @@ async fn a_route_whose_service_differs_from_its_upstream_is_a_violation_of_servi
 async fn services_of_removed_and_changed_routes_are_all_guarded_once() {
     let mut billing = route_at(numbered_id(2), "/b", GET, 3);
     billing.fields =
-        iam_domain::RouteFields::new(&route_draft(HOST, "/b", GET, "billing", upstream_id()))
-            .unwrap();
+        RouteFields::new(&route_draft(HOST, "/b", GET, "billing", upstream_id())).unwrap();
     let stored = vec![route_at(numbered_id(1), "/a", GET, 3), billing];
     let world = world_with(stored.clone());
 
@@ -676,7 +675,7 @@ async fn a_set_that_clears_anonymous_defaults_to_the_propagated_mode() {
     let mut open = draft("/a");
     open.flags = RouteFlags::default().with(RouteFlag::Anonymous, true);
     let mut stored_open = route_at(numbered_id(1), "/a", GET, 3);
-    stored_open.fields = iam_domain::RouteFields::new(&open).unwrap();
+    stored_open.fields = RouteFields::new(&open).unwrap();
     let stored = vec![stored_open];
     let world = world_with(stored.clone());
 
@@ -707,4 +706,101 @@ async fn a_set_that_only_adds_or_sets_anonymous_stays_in_the_published_mode() {
         world.unit_of_work.modes(),
         [iam_domain::WriteMode::Published]
     );
+}
+
+/// The outcome of the set of the one route `route`, applied by the reviewed account `core` over
+/// `stored`: whether the change needs `iam:route:anonymous`, or the refusal and its audited reason.
+async fn applied_by_core(
+    route: RouteDraft,
+    stored: Vec<RouteParts>,
+) -> Result<bool, (IamError, String)> {
+    let version = current(&stored);
+    let world = route_world(Stores {
+        routes: stored,
+        review: core_review(),
+        upstreams: core_upstreams(),
+        ..Stores::default()
+    });
+    let command = ApplyRouteConfigurationCommand {
+        actor: core_account(),
+        ..command(vec![route], version)
+    };
+    if let Err(error) = handler(&world, 10).handle(command).await {
+        let attempts = world.attempts.offered();
+        let [attempt] = attempts.as_slice() else {
+            panic!("one refusal expected: {attempts:?}");
+        };
+        return Err((error, attempt.reason.as_str().to_owned()));
+    }
+    let committed = world.unit_of_work.committed();
+    let Some(GuardCheck::Route { anonymous_key, .. }) = only(&committed).guard() else {
+        panic!("a route guard expected");
+    };
+    Ok(*anonymous_key)
+}
+
+fn anonymous(path: &str) -> RouteDraft {
+    let mut route = draft(path);
+    route.flags = RouteFlags::default().with(RouteFlag::Anonymous, true);
+    route
+}
+
+#[tokio::test]
+async fn a_reviewed_account_needs_no_key_for_its_anonymous_operations_only() {
+    let reviewed = anonymous("/api/orders/{id}");
+    let mut audited = draft("/api/orders/{id}");
+    audited.enforcement = EnforcementMode::Audit;
+
+    assert!(!applied_by_core(reviewed, Vec::new()).await.unwrap());
+    assert!(
+        applied_by_core(anonymous("/api/orders"), Vec::new())
+            .await
+            .unwrap()
+    );
+    assert!(applied_by_core(audited, Vec::new()).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_reviewed_account_changes_its_open_route_without_the_key() {
+    let stored = vec![route_at(numbered_id(1), "/api/orders/{id}", GET, 3)];
+
+    let opened = applied_by_core(anonymous("/api/orders/{id}"), stored.clone()).await;
+    let mut closed = draft("/api/orders/{id}");
+    closed.body_limit = 1_024;
+
+    assert!(!opened.unwrap());
+    assert!(!applied_by_core(closed, stored).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_route_outside_the_reviewed_entry_refuses_the_set() {
+    let (error, reason) = applied_by_core(draft("/api/users"), Vec::new())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, IamError::PermissionDenied), "{error:?}");
+    assert_eq!(reason, "route_review.denied");
+}
+
+#[tokio::test]
+async fn a_reviewed_account_removes_no_rate_policy_and_no_route_outside_its_entry() {
+    let limit = RatePolicyId::parse("0190f2a8-7b3c-7d4e-8f10-0000000000a1").unwrap();
+    let limited = |path: &str| {
+        let mut route = draft(path);
+        route.rate_policies = vec![limit];
+        let mut parts = route_at(numbered_id(1), path, GET, 3);
+        parts.fields = RouteFields::new(&route).unwrap();
+        parts
+    };
+    let kept = draft("/api/orders");
+    let outside = route_at(numbered_id(1), "/api/users", GET, 3);
+
+    for stored in [limited("/api/orders"), limited("/api/orders/{id}"), outside] {
+        let (error, reason) = applied_by_core(kept.clone(), vec![stored])
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, IamError::PermissionDenied), "{error:?}");
+        assert_eq!(reason, "route_review.denied");
+    }
 }

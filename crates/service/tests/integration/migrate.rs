@@ -302,6 +302,28 @@ fn an_unreachable_database_is_retried_once_per_second_and_then_fails() {
     assert!(elapsed < Duration::from_secs(2) + MARGIN, "{elapsed:?}");
 }
 
+/// A database that answers and refuses the login will refuse it again, so the command says so at
+/// once instead of hiding it behind the wait.
+#[sqlx::test(migrations = false)]
+async fn a_refused_login_ends_the_wait_at_once(pool: PgPool) {
+    let url = database_url(&pool).await;
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let (_login, address) = rest.rsplit_once('@').unwrap();
+    let wrong = format!("{scheme}://nobody:wrong@{address}");
+    let started = Instant::now();
+
+    let output = Scratch::new().run(
+        &["migrate"],
+        &[("DATABASE_URL", &wrong), ("DATABASE_WAIT_TIMEOUT", "30s")],
+    );
+
+    let log = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{log}");
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(log.contains("\nerror: "), "{log}");
+    assert!(started.elapsed() < Duration::from_secs(10), "{log}");
+}
+
 #[test]
 fn a_wait_shorter_than_a_second_still_makes_one_attempt() {
     let output = Scratch::new().run(

@@ -21,6 +21,7 @@ pub mod platform_administrator;
 pub mod rest_operation_matcher;
 pub mod rest_spec_diff;
 pub mod route_conflict_guard;
+pub mod route_review;
 pub mod route_revocation_rule;
 pub mod route_scope_guard;
 pub mod route_set_diff;

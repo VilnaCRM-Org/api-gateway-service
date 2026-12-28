@@ -11,7 +11,7 @@ setup_file() {
   ln -s "$REPO_ROOT/tests/k3d/container-tool.sh" "$BATS_FILE_TMPDIR/bin/k6"
   ln -s "$REPO_ROOT/tests/k3d/container-tool.sh" "$BATS_FILE_TMPDIR/bin/schemathesis"
   : >"$BATS_FILE_TMPDIR/forwards"
-  for listener in 'iam-control 18083:80' 'iam-gateway 18080:8080' 'iam-gateway-decision 19091:9091'; do
+  for listener in 'iam-control 18083:8081' 'iam-gateway 18080:8080' 'iam-gateway-decision 19091:9091'; do
     # shellcheck disable=SC2086 # a name and a pair of ports
     kubectl --namespace "$NAMESPACE" port-forward service/${listener} >/dev/null 2>&1 3>&- 4>&- &
     echo $! >>"$BATS_FILE_TMPDIR/forwards"
@@ -31,7 +31,7 @@ mend() {
   while read -r id version; do
     k exec pod/probe -- python3 -c 'import sys, urllib.request
 urllib.request.urlopen(urllib.request.Request(sys.argv[1], method="DELETE", headers=dict(h.split(": ", 1) for h in sys.argv[2:])))' \
-      "http://iam-control/api/user-roles/${id}" "Authorization: Bearer $(token "$ADMINISTRATOR")" "If-Match: \"${version}\"" </dev/null
+      "http://iam-control:8081/api/user-roles/${id}" "Authorization: Bearer $(token "$ADMINISTRATOR")" "If-Match: \"${version}\"" </dev/null
   done < <(iam GET '/api/user-roles?subjectKind=service&subjectId=verify-stranger' | tail -n +2 | jq -r '.items[] | "\(.id) \(.version)"')
 }
 

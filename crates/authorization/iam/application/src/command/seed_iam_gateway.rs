@@ -5,23 +5,17 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iam_domain::{
-    ActorRef, ChangeId, DecisionEffect, EntityVersion, IamChange, IamChangeParts, IamGatewaySeed,
+    ChangeId, DecisionEffect, EntityVersion, IamChange, IamChangeParts, IamGatewaySeed,
     IamUnitOfWork, Route, RouteConflictGuard, RouteFields, RouteHost, RouteId, RoutePageQuery,
-    RouteParts, RouteRepository, RouteStamp, RouteStatement, SystemComponent, Upstream,
-    UpstreamFields, UpstreamId, UpstreamParts, UpstreamRepository, UpstreamStamp,
-    UpstreamStatement, WriteMode,
+    RouteParts, RouteRepository, RouteStamp, RouteStatement, Upstream, UpstreamFields, UpstreamId,
+    UpstreamRepository, WriteMode,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
 use super::gateway_audit::{ChangeRecord, committed};
 use super::route_checks::summary_of;
+use super::system_upstream::{SystemUpstreamWriter, actor};
 use crate::error::IamError;
-
-/// The audited action of a seeded upstream.
-const UPSTREAM_CREATE: &str = "upstream.create";
-
-/// The audited action of a restored upstream.
-const UPSTREAM_UPDATE: &str = "upstream.update";
 
 /// The audited action of a seeded route.
 const ROUTE_CREATE: &str = "route.create";
@@ -95,11 +89,6 @@ pub struct SeedIamGatewayCommandHandler {
     unit_of_work: Arc<dyn IamUnitOfWork>,
     clock: Arc<dyn Clock>,
     uuid_generator: Arc<dyn UuidGenerator>,
-}
-
-/// The actor of every change of the seed.
-const fn actor() -> ActorRef {
-    ActorRef::System(SystemComponent::Bootstrap)
 }
 
 /// The effect of a change in `mode`.
@@ -280,6 +269,15 @@ impl SeedIamGatewayCommandHandler {
         Ok(())
     }
 
+    /// Writes the seeded upstream.
+    fn system_upstreams(&self) -> SystemUpstreamWriter<'_> {
+        SystemUpstreamWriter {
+            unit_of_work: self.unit_of_work.as_ref(),
+            clock: self.clock.as_ref(),
+            uuid_generator: self.uuid_generator.as_ref(),
+        }
+    }
+
     fn change_id(&self) -> ChangeId {
         ChangeId::from_uuid(self.uuid_generator.generate())
     }
@@ -294,7 +292,11 @@ impl SeedIamGatewayCommandHandler {
         let draft = seed.upstream_draft();
         let fields = UpstreamFields::new(IamGatewaySeed::UPSTREAM_NAME, &draft)?;
         match self.upstreams.find_by_name(fields.name()).await? {
-            None => self.insert_upstream(fields, mode).await,
+            None => {
+                self.system_upstreams()
+                    .insert(fields, effect_of(mode))
+                    .await
+            }
             Some(stored) => {
                 let id = stored.parts().id;
                 let seeded = stored.parts().system && stored.parts().settings == *fields.settings();
@@ -302,100 +304,12 @@ impl SeedIamGatewayCommandHandler {
                     if !stored.parts().system {
                         self.retire_referencing(id).await?;
                     }
-                    self.update_upstream(stored, fields).await?;
+                    self.system_upstreams()
+                        .update(stored, fields, effect_of(mode))
+                        .await?;
                 }
                 Ok(id)
             }
-        }
-    }
-
-    async fn insert_upstream(
-        &self,
-        fields: UpstreamFields,
-        mode: SeedMode,
-    ) -> Result<UpstreamId, IamError> {
-        let now = self.clock.now();
-        let id = UpstreamId::from_uuid(self.uuid_generator.generate());
-        let service = fields.settings().catalog_service().clone();
-        let stamp = self.upstream_stamp(now);
-        let mut upstream = Upstream::create(id, fields, true, stamp);
-        let events = upstream.pull_envelopes()?;
-        let record = ChangeRecord {
-            action: UPSTREAM_CREATE,
-            kind: "upstream",
-            target_id: id.to_string(),
-            actor: &actor(),
-            occurred_at: now,
-            before: None,
-            after: format!("catalogService={service} version=1 system=true"),
-            idempotency: None,
-        };
-        let audit = committed(self.uuid_generator.as_ref(), record)?;
-        let change = IamChange::new(IamChangeParts {
-            change_id: self.change_id(),
-            effect: effect_of(mode),
-            statements: vec![UpstreamStatement::insert(&upstream).into()],
-            events,
-            audit,
-            entity_version: EntityVersion::INITIAL,
-            idempotency: None,
-        })?;
-        self.commit(change).await?;
-        Ok(id)
-    }
-
-    /// Updates the stored upstream to the seeded settings and sets `system` explicitly, so that a
-    /// non-system occupant becomes the system entry.
-    async fn update_upstream(
-        &self,
-        upstream: Upstream,
-        fields: UpstreamFields,
-    ) -> Result<(), IamError> {
-        let now = self.clock.now();
-        let before = upstream.parts().clone();
-        let mut upstream = Upstream::restore(UpstreamParts {
-            system: true,
-            ..before.clone()
-        });
-        upstream.update(Some(before.version), fields, self.upstream_stamp(now))?;
-        let events = upstream.pull_envelopes()?;
-        let record = ChangeRecord {
-            action: UPSTREAM_UPDATE,
-            kind: "upstream",
-            target_id: before.id.to_string(),
-            actor: &actor(),
-            occurred_at: now,
-            before: Some(format!(
-                "catalogService={} version={} system={}",
-                before.settings.catalog_service(),
-                before.version.value(),
-                before.system
-            )),
-            after: format!(
-                "catalogService={} version={} system=true",
-                upstream.parts().settings.catalog_service(),
-                upstream.parts().version.value()
-            ),
-            idempotency: None,
-        };
-        let audit = committed(self.uuid_generator.as_ref(), record)?;
-        let change = IamChange::new(IamChangeParts {
-            change_id: self.change_id(),
-            effect: effect_of(SeedMode::Repair),
-            statements: vec![UpstreamStatement::update(&upstream, before.version).into()],
-            events,
-            audit,
-            entity_version: upstream.parts().version,
-            idempotency: None,
-        })?;
-        self.commit(change).await
-    }
-
-    fn upstream_stamp(&self, occurred_at: SystemTime) -> UpstreamStamp {
-        UpstreamStamp {
-            event_id: self.uuid_generator.generate(),
-            actor: actor(),
-            occurred_at,
         }
     }
 

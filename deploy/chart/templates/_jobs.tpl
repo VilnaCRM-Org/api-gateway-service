@@ -20,20 +20,25 @@ which would run before any wave. The settings are literal, because the ConfigMap
 {{- if $values.migrate.enabled -}}
 {{- $database := list (list "database-ca" $values.database.caConfigMap "/etc/service/database-ca") -}}
 {{- $secrets := include "api-gateway.secretConfig" (dict "root" .root "entries" (list (printf "DATABASE_PASSWORD=%s/password" $values.database.owner.secret))) | fromYaml -}}
-{{- $config := merge (dict "APP_ENV" "prod" "DATABASE_URL" (include "api-gateway.databaseUrl" (dict "root" .root "login" $values.database.owner))) $secrets -}}
+{{- /* The network of a new pod can come some seconds after its container. */ -}}
+{{- $config := merge (dict "APP_ENV" "prod" "DATABASE_WAIT_TIMEOUT" "60s" "DATABASE_URL" (include "api-gateway.databaseUrl" (dict "root" .root "login" $values.database.owner))) $secrets -}}
 {{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-migrate" "wave" "-2" "args" (list "migrate") "config" $config "files" $database)) -}}
 {{- end -}}
 {{- if $values.bootstrap.enabled -}}
-{{- $args := list "iam-bootstrap" "--admin-user" $values.bootstrap.adminUserId "--iam-host" $values.bootstrap.iamHost -}}
+{{- $args := list "iam-bootstrap" "--admin-user" $values.bootstrap.adminUserId -}}
+{{- with $values.bootstrap.iamHost -}}
+{{- $args = concat $args (list "--iam-host" .) -}}
+{{- end -}}
 {{- if $values.serviceAccounts.enabled -}}
-{{- range $values.serviceAccounts.principals -}}
-{{- $args = concat $args (list "--principal" (include "api-gateway.principal" .) "--role" (printf "%s=%s" .name .role)) -}}
+{{- range $name, $principal := $values.serviceAccounts.principals -}}
+{{- $args = concat $args (list "--principal" (include "api-gateway.principal" (dict "name" $name "principal" $principal)) "--role" (printf "%s=%s" $name $principal.role)) -}}
 {{- end -}}
 {{- end -}}
 {{- /* The command writes to PostgreSQL only. The Kafka, log store and fence settings are checked at
 the start and never dialled, so the Job has no egress to them. */ -}}
 {{- $config := include "api-gateway.controlCommon" .root | fromYaml -}}
 {{- $config = merge $config (include "api-gateway.secretConfig" (dict "root" .root "entries" (include "api-gateway.controlSecrets" .root | fromYamlArray)) | fromYaml) -}}
+{{- $_ := set $config "DATABASE_WAIT_TIMEOUT" "60s" -}}
 {{- $_ := set $config "SYNC_FENCE_POD_DISCOVERY" "static" -}}
 {{- $_ := set $config "SYNC_FENCE_STATIC_PODS" "iam-gateway=iam-gateway-internal:9090" -}}
 {{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-bootstrap" "wave" "-1" "args" $args "config" $config "files" (include "api-gateway.controlFiles" . | fromYamlArray))) -}}

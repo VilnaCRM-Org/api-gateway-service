@@ -6,12 +6,13 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    AssignmentScope, AuditTarget, ChangeReceipt, CompiledRoleSet, EntityVersion, HttpMethod,
-    IamUnitOfWork, PermissionGrant, PermissionGrantSet, PolicyReadRepository, PolicyVersion,
-    RatePolicyParts, RatePolicyRepository, RejectedAttemptLog, RoleAssignment, RoleId,
-    RouteConflict, RouteConflictGuard, RouteFields, RouteHost, RouteId, RouteMatcher, RouteParts,
-    RouteRepository, RouteTableCompiler, SubjectPolicy, SubjectRef, UpstreamId, UpstreamParts,
-    UpstreamRepository,
+    ActorRef, AssignmentScope, AuditTarget, ChangeReceipt, CompiledRoleSet, EntityVersion,
+    HttpMethod, IamUnitOfWork, PermissionGrant, PermissionGrantSet, PolicyReadRepository,
+    PolicyVersion, RatePolicyParts, RatePolicyRepository, RejectedAttemptLog, ReviewedRoutesDraft,
+    ReviewedUpstream, RoleAssignment, RoleId, RouteConflict, RouteConflictGuard, RouteFields,
+    RouteHost, RouteId, RouteMatcher, RouteParts, RouteRepository, RouteReview, RouteTableCompiler,
+    ServiceAccountBinding, ServiceAccountTrust, ServiceName, SubjectPolicy, SubjectRef, UpstreamId,
+    UpstreamParts, UpstreamRepository,
 };
 use shared_domain::{CommandBus, QueryBus, Uuid};
 use test_support::bus::{FakeCommandBus, FakeQueryBus};
@@ -310,6 +311,8 @@ pub(crate) struct Stores {
     pub policy: Option<SubjectPolicy>,
     /// The unit of work that commits.
     pub unit_of_work: FakeIamUnitOfWork,
+    /// The reviewed routes of the trusted accounts; none is under review by default.
+    pub review: RouteReview,
 }
 
 impl Default for Stores {
@@ -322,6 +325,7 @@ impl Default for Stores {
             compiler: FakeRouteTableCompiler::new(),
             policy: None,
             unit_of_work: FakeIamUnitOfWork::new(),
+            review: RouteReview::default(),
         }
     }
 }
@@ -334,6 +338,37 @@ pub(crate) struct RouteWorld {
     pub attempts: Arc<FakeRejectedAttemptLog>,
     /// The ports for the handler under test.
     pub ports: RoutePorts,
+}
+
+/// The review of the account `core` that may write routes at or below `/api/orders` on the host of
+/// the fixtures and open `GET /api/orders/{id}` to callers without a token.
+pub(crate) fn core_review() -> RouteReview {
+    let binding = ServiceAccountBinding::parse("core=system:serviceaccount:core:web").unwrap();
+    let trust = ServiceAccountTrust::new("iam-control".to_owned(), vec![binding]).unwrap();
+    let entry = ReviewedRoutesDraft {
+        hosts: vec![HOST.to_owned()],
+        path_prefixes: vec!["/api/orders".to_owned()],
+        anonymous: vec!["GET /api/orders/{id}".to_owned()],
+        origins: Vec::new(),
+        upstream: ReviewedUpstream {
+            service: "core-web".to_owned(),
+            port: 8080,
+            forward_credentials: true,
+        },
+    };
+    RouteReview::new(&trust, BTreeMap::from([("core".to_owned(), entry)])).unwrap()
+}
+
+/// The upstream `core` as the bootstrap declares it from [`core_review`].
+pub(crate) fn core_upstreams() -> Vec<UpstreamParts> {
+    let mut upstream = upstream_named(upstream_id(), "core", "core", 1);
+    upstream.system = true;
+    vec![upstream]
+}
+
+/// The account that [`core_review`] reviews.
+pub(crate) fn core_account() -> ActorRef {
+    ActorRef::Service(ServiceName::new("core").unwrap())
 }
 
 /// The world of a route command over `stores`.
@@ -363,6 +398,7 @@ pub(crate) fn route_world(stores: Stores) -> RouteWorld {
             policies,
             unit_of_work: committing,
             rejected_attempts: log,
+            review: Arc::new(stores.review),
         },
     }
 }

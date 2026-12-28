@@ -35,7 +35,7 @@ fn the_upstream_is_iam_control_on_port_80_with_credentials_forwarded() {
     assert_eq!(settings.namespace(), "iam");
     assert_eq!(settings.service_name(), "iam-control");
     assert!(settings.catalog_service().is_iam());
-    assert_eq!(settings.port(), 80);
+    assert_eq!(settings.port(), 8081);
     assert_eq!(settings.protocol(), UpstreamProtocol::Http1);
     assert!(settings.forward_credentials());
 }

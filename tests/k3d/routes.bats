@@ -28,8 +28,8 @@ register() {
   kubectl --namespace stub-test create configmap verify-routes --dry-run=client --output yaml --from-literal=routes.json='{
     "host": "api.vilnacrmtest.com",
     "routes": [
-      { "methods": ["GET"], "pathPattern": "/v1/items", "service": "verify", "upstream": "verify-stub" },
-      { "methods": ["POST"], "pathPattern": "/graphql", "service": "verify", "upstream": "verify-stub", "graphql": true }
+      { "methods": ["GET"], "pathPattern": "/v1/items", "service": "verify", "upstream": "verify" },
+      { "methods": ["POST"], "pathPattern": "/graphql", "service": "verify", "upstream": "verify", "graphql": true }
     ]
   }' | kubectl apply --server-side --force-conflicts --filename - >/dev/null
   kubectl apply --filename - >/dev/null <<EOF
@@ -48,7 +48,7 @@ spec:
       env:
         - { name: ROUTE_SERVICE, value: verify }
         - { name: ROUTE_FILE, value: /routes/routes.json }
-        - { name: ROUTE_GATEWAY_URL, value: http://iam-control.api-gateway-test.svc }
+        - { name: ROUTE_GATEWAY_URL, value: http://iam-control.api-gateway-test.svc:8081 }
         - { name: ROUTE_TOKEN_FILE, value: /var/run/secrets/gateway/token }
       securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
       volumeMounts:

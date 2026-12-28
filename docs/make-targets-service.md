@@ -19,7 +19,7 @@ The targets that api-gateway-service adds to the template's Makefile. They are d
 | `schemathesis-iam` | TOOL | Docker | no | Run Schemathesis with an ephemeral ROLE_SERVICE token so it reaches the IAM operations past the 401; never part of make ci |
 | `stop` | HOST | Docker | no | Stop the development environment; `make/service.mk` exports `COMPOSE_PROFILES=*` for this target so that the profiled services (iam-gateway, gateway-stub, federation-stub, federation-router) stop too |
 | `test-chart` | TOOL | Docker, Helm with helm-unittest, Python with PyYAML | no | Lint, unit-test and render deploy/chart, check the renders and test the alert rules; never part of make ci |
-| `test-delivery-scripts` | TOOL | Bats (`make bootstrap`), Python, curl, jq, openssl | no | Run the tests of the migration, verify and drill scripts against local stubs; never part of make ci |
+| `test-delivery-scripts` | TOOL | Bats (`make bootstrap`), Python with PyYAML, curl, jq, openssl | no | Run the tests of the migration, verify, drill and platform scripts against local stubs; never part of make ci |
 | `test-deployed-smoke` | TOOL | curl, jq | no | Check the gateway at SITE_URL with read-only requests; never part of make ci |
 | `test-deployed-smoke-prod-safe` | TOOL | curl, jq | no | The same check under the name that the shared workflow uses for prod; never part of make ci |
 | `verify-image` | TOOL | Docker | no | Build the image that verifies a deployed gateway (VERIFY_STAGE=verify or drill); it is never pushed; never part of make ci |
@@ -50,7 +50,7 @@ Runs the four chart targets `chart-lint`, `chart-test`, `chart-render` and `char
 
 ## `test-delivery-scripts`
 
-Runs the Bats files of `tests/delivery/`: the migration check, the guard, the seed, the read-only checks and the lane runner of the deployed verification, the search in the archive, the loss of a pod and the Kafka state drill. The scripts talk to a stub HTTP server and stand-in tools on the loopback interface, never to a real environment. The files live outside `tests/CLI/bats/`, because that directory is protected.
+Runs the Bats files of `tests/delivery/`: the migration check, the guard, the seed, the read-only checks and the lane runner of the deployed verification, the search in the archive, the loss of a pod and the Kafka state drill. Then it runs the Python tests of `scripts/service/`: the sealing of the values of an environment, the check for values that are still missing, and the agreement of the reviewed routes with the route files ([platform.md](platform.md)). The scripts talk to a stub HTTP server and stand-in tools on the loopback interface, never to a real environment. The files live outside `tests/CLI/bats/`, because that directory is protected.
 
 ## `test-deployed-smoke` and `test-deployed-smoke-prod-safe`
 

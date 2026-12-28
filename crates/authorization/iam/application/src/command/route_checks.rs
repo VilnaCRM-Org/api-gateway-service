@@ -7,13 +7,14 @@ use std::time::SystemTime;
 use iam_domain::{
     ActorRef, AnonymousRouteGuard, ChangeStatement, GatewayPrecondition, IamUnitOfWork,
     PolicyReadRepository, RatePolicyRepository, RejectedAttemptLog, ReservedPermission, Route,
-    RouteConflictGuard, RouteFields, RouteHost, RouteParts, RouteRepository, RouteScopeGuard,
-    RouteScopeRefused, RouteTableCompiler, ServiceName, ServiceScope, SubjectRef,
+    RouteConflictGuard, RouteFields, RouteHost, RouteParts, RouteRepository, RouteReview,
+    RouteScopeGuard, RouteScopeRefused, RouteTableCompiler, ServiceName, ServiceScope, SubjectRef,
     UpstreamRepository,
 };
 
 use super::gateway_audit::{
     SystemEntryRefusal, refuse_anonymous_route, refuse_route_scope, refuse_system_entry,
+    refuse_unreviewed_route,
 };
 use crate::error::IamError;
 
@@ -34,9 +35,55 @@ pub struct RoutePorts {
     pub unit_of_work: Arc<dyn IamUnitOfWork>,
     /// The buffer that receives the refusals.
     pub rejected_attempts: Arc<dyn RejectedAttemptLog>,
+    /// Which routes the trusted `ServiceAccounts` may write.
+    pub review: Arc<RouteReview>,
 }
 
 impl RoutePorts {
+    /// Lets a change that writes the route `after` over `before` through when the review of the
+    /// actor admits it; an actor that is not under review passes. A refusal is offered to the
+    /// buffer of the audit log.
+    ///
+    /// # Errors
+    ///
+    /// [`IamError::PermissionDenied`] for a route outside the reviewed entry.
+    pub(super) fn admit_review(
+        &self,
+        before: Option<&RouteFields>,
+        after: &RouteFields,
+        refusal: SystemEntryRefusal<'_>,
+    ) -> Result<(), IamError> {
+        let admitted = self.review.admits(refusal.actor, before, after);
+        self.reviewed(admitted, refusal)
+    }
+
+    /// Lets the deletion of `route` through when the review of the actor releases it; an actor
+    /// that is not under review passes. A refusal is offered to the buffer of the audit log.
+    ///
+    /// # Errors
+    ///
+    /// [`IamError::PermissionDenied`] for a route outside the reviewed entry, or one with a rate
+    /// policy.
+    pub(super) fn admit_removal(
+        &self,
+        route: &RouteFields,
+        refusal: SystemEntryRefusal<'_>,
+    ) -> Result<(), IamError> {
+        let admitted = self.review.releases(refusal.actor, route);
+        self.reviewed(admitted, refusal)
+    }
+
+    fn reviewed(&self, admitted: bool, refusal: SystemEntryRefusal<'_>) -> Result<(), IamError> {
+        if admitted {
+            Ok(())
+        } else {
+            Err(refuse_unreviewed_route(
+                self.rejected_attempts.as_ref(),
+                refusal,
+            ))
+        }
+    }
+
     /// Lets a change of a route of `service` through when the service is one that the API may
     /// change; a route of the `iam` service is refused with 403 for an actor without
     /// `iam:route:iam` and with 409 `system_entry` for one that holds it, and the refusal is
@@ -149,13 +196,18 @@ impl RoutePorts {
             || RouteScopeGuard::check_policy(&policy, now, service).is_ok())
     }
 
-    /// Lets a route through when its upstream exists and serves the route's service and every
-    /// rate policy it names exists.
+    /// Lets a route through when its upstream exists, serves the route's service and is one that
+    /// the review of the actor allows, and every rate policy it names exists.
     ///
     /// # Errors
     ///
-    /// [`IamError::Invalid`] with a violation of `upstreamId`, `service` or `ratePolicyIds`.
-    pub(super) async fn admit_references(&self, fields: &RouteFields) -> Result<(), IamError> {
+    /// [`IamError::PermissionDenied`] for an upstream outside the review of the actor, which is
+    /// offered to the buffer of the audit log; [`IamError::Invalid`] with a violation of `upstreamId`, `service` or `ratePolicyIds`.
+    pub(super) async fn admit_references(
+        &self,
+        fields: &RouteFields,
+        refusal: SystemEntryRefusal<'_>,
+    ) -> Result<(), IamError> {
         let upstream = self
             .upstreams
             .find_by_id(fields.upstream_id())
@@ -175,6 +227,8 @@ impl RoutePorts {
             }
             .into());
         }
+        let forwards = self.review.forwards(refusal.actor, upstream.parts());
+        self.reviewed(forwards, refusal)?;
         let wanted = fields.rate_policies();
         if self.rate_policies.find_many(wanted).await?.len() != wanted.len() {
             return Err(IamError::invalid_property(

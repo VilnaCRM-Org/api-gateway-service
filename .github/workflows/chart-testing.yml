@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: VilnaCRM-Org/bootstrap-infrastructure
-          ref: 00b52820a374c253bdd2f6f7be67a42ae9b40fd6
+          ref: a880dde82a2e68b2906f88f8a68fbc5c6f577e66
           path: .bootstrap-infrastructure
           sparse-checkout: scripts/platform_chart_admission.py
           sparse-checkout-cone-mode: false
@@ -96,7 +96,9 @@ jobs:
       # The Bats call and not `make test-delivery-scripts`, for the same reason.
       - name: Test the delivery scripts against local stubs
         if: ${{ !cancelled() }}
-        run: BATS_LIB_PATH="$PWD/.tools/bats/lib" .tools/bats/core/bin/bats tests/delivery
+        run: |
+          BATS_LIB_PATH="$PWD/.tools/bats/lib" .tools/bats/core/bin/bats tests/delivery
+          python3 -B -m unittest discover --start-directory scripts/service
 
   # Migrations run before the new version, while the old one still serves.
   migrations:

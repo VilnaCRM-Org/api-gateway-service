@@ -97,17 +97,14 @@ impl CreateRouteCommandHandler {
             actor: &command.actor,
             occurred_at: now,
         };
-        self.ports.admit_service(&service, refusal).await?;
-        let reserved = SystemEntryRefusal {
-            action: AUDIT_ACTION,
-            kind: AUDIT_KIND,
-            target_id: command.route_id.to_string(),
-            actor: &command.actor,
-            occurred_at: now,
-        };
-        self.ports.admit_hosts(&[fields.host()], reserved).await?;
-        self.ports.admit_references(&fields).await?;
-        let anonymous_key = AnonymousRouteGuard::needs_key_on_create(&fields);
+        self.ports.admit_service(&service, refusal.clone()).await?;
+        self.ports.admit_review(None, &fields, refusal.clone())?;
+        self.ports
+            .admit_hosts(&[fields.host()], refusal.clone())
+            .await?;
+        self.ports.admit_references(&fields, refusal).await?;
+        let anonymous_key = AnonymousRouteGuard::needs_key_on_create(&fields)
+            && !self.ports.review.opens(&command.actor, None, &fields);
         let stamp = RouteStamp {
             event_id: self.uuid_generator.generate(),
             actor: command.actor.clone(),

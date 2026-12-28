@@ -1,21 +1,7 @@
-# One broker, so one replica of each topic and the gate level made for it (ADR 0037).
+# One broker, so the gate level made for it (ADR 0037).
 kafka:
   bootstrapServers: kafka.kafka-test.svc:9093
   configGates: single-broker
-  topics:
-    iam.policy.state.v1:
-      replicas: 1
-      config: { min.insync.replicas: '1' }
-    iam.events.v1:
-      replicas: 1
-      config: { min.insync.replicas: '1' }
-  users:
-    # Reads both topics for the state drill (docs/operations.md, "The state drill"). No workload of the chart uses it,
-    # and prod has no such user, because the drill refuses prod.
-    iam-state-drill:
-      acls:
-        - { type: topic, name: iam.policy.state.v1, operations: [Read, Describe] }
-        - { type: topic, name: iam.events.v1, operations: [Read, Describe] }
 
 # Test and prod are clusters of their own, and the databases have one namespace name on both.
 database:
@@ -31,6 +17,18 @@ accessLog:
 clientAddress: { header: CF-Connecting-IP, trustedCidrs: [10.42.0.0/16] }
 
 tokenMemoCapacity: 10000
+
+# The public keys that check the tokens of User service in this environment (docs/platform.md, "Values that people fill in").
+jwt:
+  publicKeys: ''
+
+serviceAccounts:
+  principals:
+    user-service:
+      namespace: user-service-test
+      routes:
+        hosts: [api.vilnacrmtest.com]
+        origins: ['https://app.vilnacrmtest.com']
 
 control:
   replicas: 1
@@ -59,3 +57,11 @@ vilna-service:
             - templateName: restarts
   httpRoute:
     hostnames: [api.vilnacrmtest.com]
+  kafka:
+    sealedUsers:
+      # Ciphertext for the namespace `kafka-test`, written by scripts/service/seal-values.py.
+      platform:
+        iam-control: &unsealed PlaceholderRunScriptsServiceSealValuesPyForThisEnvironmentAndPutItsOutputHere
+        iam-control-probe: *unsealed
+        iam-gateway: *unsealed
+        iam-gateway-bootstrap: *unsealed

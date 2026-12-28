@@ -35,8 +35,9 @@ chart-rules-test: ## Test that the alert rules of deploy/chart fire and stay qui
 	$(REQUIRE_DOCKER)
 	scripts/ci/test-chart.sh rules
 
-test-delivery-scripts: ## Run the tests of the migration, verify and drill scripts against local stubs; never part of make ci
+test-delivery-scripts: ## Run the tests of the migration, verify, drill and platform scripts against local stubs; never part of make ci
 	BATS_LIB_PATH="$(CURDIR)/.tools/bats/lib:/opt/bats/lib:/usr/lib/bats" $(BATS) $(BATS_ARGS) tests/delivery
+	python3 -B -m unittest discover --start-directory scripts/service
 
 check-additive-migrations: ## Fail when a new migration drops, renames, truncates or retypes something without a reason, against base_ref; never part of make ci
 	scripts/ci/check-additive-migrations.sh --base "$(base_ref)"

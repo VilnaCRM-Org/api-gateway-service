@@ -284,21 +284,17 @@ fn dry_run_lists_the_reference_routes(world: &mut AppWorld, file: String) {
     assert_eq!(reply["removed"].as_array().map(Vec::len), Some(0));
 }
 
-#[then(expr = "every route of the reference route configuration {string} should be anonymous")]
+#[then(expr = "{int} routes of the reference route configuration {string} should be anonymous")]
 #[expect(
     clippy::needless_pass_by_value,
     reason = "cucumber fixes the step signature"
 )]
-fn every_reference_route_is_anonymous(_world: &mut AppWorld, file: String) {
+fn some_reference_routes_are_anonymous(_world: &mut AppWorld, expected: usize, file: String) {
     let declared: Value = serde_json::from_str(&reference_text(&file)).expect("valid JSON");
     let routes = declared["routes"].as_array().expect("a list of routes");
-    assert_ne!(routes.len(), 0);
-    for route in routes {
-        assert_eq!(
-            route["anonymous"],
-            Value::Bool(true),
-            "route: {}",
-            route["pathPattern"]
-        );
-    }
+    let anonymous = routes
+        .iter()
+        .filter(|route| route["anonymous"] == Value::Bool(true))
+        .count();
+    assert_eq!(anonymous, expected);
 }

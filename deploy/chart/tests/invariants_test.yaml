@@ -332,8 +332,9 @@ tests:
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     asserts:
-      # 2 ServiceAccounts, 3 ConfigMaps, 6 Services, 2 HTTPRoutes, 4 AnalysisTemplates, 2 Rollouts, 2 PDBs.
-      - hasDocuments: { count: 21 }
+      # 4 ServiceAccounts, 3 ConfigMaps, 6 Services, 2 HTTPRoutes, 4 AnalysisTemplates, 2 Rollouts, 2 PDBs, 2 Jobs,
+      # 2 ServiceMonitors, 1 PrometheusRule.
+      - hasDocuments: { count: 28 }
 
   - it: labels both workloads for the way to the Kubernetes API
     values: [../values-prod.yaml]

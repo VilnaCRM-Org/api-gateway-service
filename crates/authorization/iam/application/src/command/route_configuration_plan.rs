@@ -138,7 +138,8 @@ impl<'a> RouteConfigurationPlanner<'a> {
     /// 422 for a set larger than the limit or a route with invalid values, 412 for a stale
     /// version, 409 `system_entry` for a route that IAM manages itself, 403 for a service of the
     /// `iam` catalogue the actor cannot change, 422 for an unknown upstream, rate policy or a
-    /// service that differs from the upstream's, 409 for a conflict of the set or a route table
+    /// service that differs from the upstream's, 403 for a route outside the reviewed entry of
+    /// the actor, 409 for a conflict of the set or a route table
     /// that the gateway could not build, and the storage failures.
     pub(crate) async fn plan(
         &self,
@@ -173,7 +174,7 @@ impl<'a> RouteConfigurationPlanner<'a> {
             version,
             stored_count: stored.len(),
             services: services_of(&diff),
-            anonymous_key: needs_anonymous_key(&diff),
+            anonymous_key: self.needs_anonymous_key(&diff, request.actor),
             diff,
             routes,
             table,
@@ -207,6 +208,7 @@ impl<'a> RouteConfigurationPlanner<'a> {
         self.admit_host(diff, stored, refusal)?;
         for route in diff.removed() {
             self.admit_stored(route, refusal)?;
+            self.ports.admit_removal(&route.fields, refusal.build())?;
         }
         for changed in diff.changed() {
             self.admit_stored(&changed.before, refusal)?;
@@ -214,20 +216,21 @@ impl<'a> RouteConfigurationPlanner<'a> {
         let written = diff
             .changed()
             .iter()
-            .map(|changed| &changed.after)
-            .chain(diff.added());
+            .map(|changed| (Some(&changed.before.fields), &changed.after))
+            .chain(diff.added().iter().map(|added| (None, added)));
         let mut checked: Vec<(UpstreamId, ServiceName, Vec<RatePolicyId>)> = Vec::new();
-        for fields in written {
+        for (before, fields) in written {
             self.ports
                 .admit_service(fields.service(), refusal.build())
                 .await?;
+            self.ports.admit_review(before, fields, refusal.build())?;
             let references = (
                 fields.upstream_id(),
                 fields.service().clone(),
                 fields.rate_policies().to_vec(),
             );
             if !checked.contains(&references) {
-                self.ports.admit_references(fields).await?;
+                self.ports.admit_references(fields, refusal.build()).await?;
                 checked.push(references);
             }
         }
@@ -262,6 +265,19 @@ impl<'a> RouteConfigurationPlanner<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Whether the set creates or changes a route that is anonymous or audit-only and that the
+    /// review of the actor does not open.
+    fn needs_anonymous_key(&self, diff: &RouteSetDiff, actor: &ActorRef) -> bool {
+        let review = &self.ports.review;
+        diff.added().iter().any(|fields| {
+            AnonymousRouteGuard::needs_key_on_create(fields) && !review.opens(actor, None, fields)
+        }) || diff.changed().iter().any(|changed| {
+            let before = &changed.before.fields;
+            AnonymousRouteGuard::needs_key_on_update(before, &changed.after)
+                && !review.opens(actor, Some(before), &changed.after)
+        })
     }
 
     /// The deleted, the updated and the created routes, each with its recorded event.
@@ -405,17 +421,6 @@ fn services_of(diff: &RouteSetDiff) -> Vec<ServiceName> {
         }
     }
     services
-}
-
-/// Whether the set creates an anonymous or audit-only route or changes `anonymous` or
-/// `enforcement` of a route.
-fn needs_anonymous_key(diff: &RouteSetDiff) -> bool {
-    diff.added()
-        .iter()
-        .any(AnonymousRouteGuard::needs_key_on_create)
-        || diff.changed().iter().any(|changed| {
-            AnonymousRouteGuard::needs_key_on_update(&changed.before.fields, &changed.after)
-        })
 }
 
 #[cfg(test)]

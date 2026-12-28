@@ -1,0 +1,89 @@
+# The first deploy
+
+What the owner sets, fills in and checks before this service runs on the platform clusters, first in test, then in prod. [What the platform has to provide](platform-requests.md) lists the work of bootstrap-infrastructure, [Helm chart](helm-chart.md) explains the values.
+
+## Contents
+
+- [Settings of the repository](#settings-of-the-repository)
+- [Values that people fill in](#values-that-people-fill-in)
+- [Seal all values of an environment](#seal-all-values-of-an-environment)
+- [Order](#order)
+- [Decisions of the owner](#decisions-of-the-owner)
+
+## Settings of the repository
+
+Only the owner can do these. No agent changes a setting.
+
+| Setting | Value |
+| --- | --- |
+| Environment `publish` | With the signing key of the organisation and a rule that admits `main` only, as in user-service |
+| Variable `API_GATEWAY_PUBLISH_ENABLED` | `true`, last: from then on each push to `main` publishes the image and the chart |
+| Ruleset for `release/*` and `deploy/prod` | Only the release App may write, as in user-service. The App must have this repository in its installation |
+| Rules of `main` | The checks of [repository-settings.md](repository-settings.md), `release / Release shape` as one more check, and "Require review from Code Owners". Without that rule `.github/CODEOWNERS` only asks for your review of the availability record and requires none |
+| Ruleset `main: history` | Without any exception: nobody deletes `main` or force-pushes it |
+| Label `hold-prod` | Create it. It stops a promotion |
+
+[service-release.md](service-release.md) explains what the workflows then do.
+
+## Values that people fill in
+
+A person runs the check. No workflow does, on purpose: the first image has to be published before most of these values can exist, so a check in `publish.yml` would block the start.
+
+`scripts/service/platform-readiness.py --env test|prod` names each value that is still missing, and shows none. It must pass before the tenant of the environment gets its deploy switch.
+
+| Value, in `deploy/chart/values-<env>.yaml` | Where it comes from |
+| --- | --- |
+| `bootstrap.adminUserId` | The UUID of an existing user of User service in the same environment. The placeholder is nobody; the Job `iam-bootstrap` refuses it, and with it the whole sync. The Job runs in every release, so the value must always name a current permanent administrator: change it before that person loses the role, or no release and no rollback gets through |
+| `jwt.publicKeys` | The public half of the key with which User service signs in the same environment. It is no secret. Someone with access to the cluster prints it: `kubectl --namespace user-service[-test] get secret user-service-jwt-keys --output go-template='{{index .data "public.pem" \| base64decode}}'`. The schema refuses a private key, and the readiness script refuses a key that both environments have |
+| `accessLog.queryUrl` and `accessLog.queryLogin`, prod only | The address, the user name and the Secret of the proxy in front of the log store. The proxy does not exist yet ([platform-requests.md](platform-requests.md#still-missing-before-the-first-deploy)), and without it `iam-control` does not become ready in prod |
+| `vilna-service.kafka.sealedUsers.platform.*` | The output of the script below |
+
+To rotate the key of User service, add the new public key next to the old one here, release, and only then let User service sign with it. Remove the old key one token lifetime later.
+
+## Seal all values of an environment
+
+On a computer with `kubeseal` and `openssl`, with the public certificate of the cluster in a file ([bootstrap-infrastructure](https://github.com/VilnaCRM-Org/bootstrap-infrastructure/blob/main/docs/backend-launch.md) says how to fetch it):
+
+```bash
+scripts/service/seal-values.py --env test --cert sealing-test.crt
+```
+
+The script compares the certificate with the checksum that bootstrap-infrastructure names for the cluster, makes every password itself and prints ciphertext only. All of it or nothing: one run makes the two or three copies of a password, so never mix the lines of two runs. The heading of each block names the file for its lines.
+
+| Block | Holds |
+| --- | --- |
+| This repository | The passwords of the four Kafka users, for the namespace of Kafka |
+| `api-gateway-secrets` | The eight Secrets that the pods read ([Secrets](helm-chart.md#secrets)) |
+| Other add-ons | The passwords of the logins `iam_owner` and `iam_runtime`, and the hash of the password for Valkey |
+
+Nobody sees a password, so there is nothing to note down. To replace one, run the script again and change all lines, then restart the pods, those of Valkey too. The cursor key changes too, which only ends the lists of decisions that somebody is paging through.
+
+The script makes no login for the log store in prod, because its proxy does not exist yet.
+
+**Valkey reads its users only when it starts.** So the login of the gateway is refused until the three StatefulSets of Valkey have been restarted one after the other, as its [guide](https://github.com/VilnaCRM-Org/bootstrap-infrastructure/blob/main/docs/valkey.md) says. In prod the store already runs for other services, so the owner chooses the time ([decision 6](#decisions-of-the-owner)). Do it before `deploy.prod: true`.
+
+## Order
+
+First everything in test. Prod starts after the same step has worked there.
+
+1. Merge the preparation of this repository and switch publishing on.
+2. Bootstrap-infrastructure provides the [rows "before the first deploy"](platform-requests.md#still-missing-before-the-first-deploy).
+3. Seal the values and fill in the others, until the readiness script passes. Restart Valkey once the new hash is in the cluster.
+4. Set `kafka: true` and then `deploy.test: true` in the tenant. The Application of Kafka comes first: without its topics and users no pod becomes ready.
+5. After the first `iam-migrate`, run `deploy/database/runtime-grants.sql` once ([database roles](operations.md#database-roles)).
+6. Switch on the route registration of User service with `deploy/routes/<env>/user-service.json` of this repository and `ROUTE_GATEWAY_URL=http://iam-control.api-gateway[-test].svc:8081`.
+7. Import the operations of User service into the catalogue and give its users a role ([decision 2](#decisions-of-the-owner)).
+8. Sign `deploy/flags/availability-record.yaml` and merge that. The promotion reads the record from the released commit, so the signature needs one more release.
+9. When that release has been healthy in test for 30 minutes, promote it.
+
+The upstream of User service needs no step: `iam-bootstrap` declares it from the reviewed list of the chart.
+
+## Decisions of the owner
+
+1. **The first administrator** of each environment.
+2. **A role for signed-in users.** The gateway checks every route that is not anonymous. A user without a role gets 403 on it, for example on `GET /api/users/{id}`. Either an administrator assigns a role with the operations of User service, or the routes stay closed at first. Anonymous routes, among them `/api/graphql`, work without a role.
+3. **Social sign-in.** User service lists `GET /api/auth/social/{provider}`, its callback and `GET /api/oauth/authorize` as not anonymous. A browser sends no bearer token when it follows a link, so these answer 401 through the gateway. To open the first two, User service changes its route file, and the reviewed list of this chart changes with it.
+4. **The management API for people.** `bootstrap.iamHost` is empty, so administrators reach the API inside the cluster only. A public name needs a host of its own, because the seeded routes take the whole host.
+5. **The availability record**: the targets, and the signature.
+6. **The restart of Valkey in prod**: when, because the other services lose their connections for a moment.
+7. **GraphQL without a check at the gateway.** `POST /api/graphql` is anonymous, because the sign-in and the registration go through it and User service lists it so. The gateway then checks no operation of it: a user without a role, or one whose session was ended in IAM, is judged by User service alone. The alternative is to close the route until the operations of User service are in the catalogue.

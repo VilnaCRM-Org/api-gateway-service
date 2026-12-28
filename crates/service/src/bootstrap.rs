@@ -179,7 +179,7 @@ pub use access_log_query::{HyperLokiQueryTransport, access_log_query};
 pub use access_log_store_probe::AccessLogStoreProbe;
 pub use administrator::{
     AdministratorError, Bootstrapped, PrincipalSeed, bootstrap_administrator,
-    bootstrap_with_routes, repair_gateway_routes, seed_principals,
+    bootstrap_with_routes, repair_gateway_routes, seed_principals, seed_upstreams,
 };
 pub use anti_entropy::AntiEntropyAdapters;
 pub use outbox_relay::{OutboxRelayAdapters, forward_notifications};
@@ -757,6 +757,10 @@ fn route_ports(adapters: &Adapters, unit_of_work: &Arc<dyn IamUnitOfWork>) -> Ro
         policies: Arc::clone(&adapters.policy_reads),
         unit_of_work: Arc::clone(unit_of_work),
         rejected_attempts: Arc::clone(&adapters.rejected_attempts),
+        review: adapters
+            .service_accounts
+            .as_ref()
+            .map_or_else(Arc::default, |accounts| Arc::clone(&accounts.routes)),
     }
 }
 

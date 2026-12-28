@@ -54,7 +54,7 @@ EOF
   k delete pod --selector app.kubernetes.io/name=iam-gateway --wait=true
 
   drill_reader
-  k port-forward service/iam-control 18082:80 >/dev/null 2>&1 3>&- 4>&- &
+  k port-forward service/iam-control 18082:8081 >/dev/null 2>&1 3>&- 4>&- &
   echo $! >"$BATS_TEST_TMPDIR/processes"
   # The script reads the file again for every request, as it would read a projected token.
   (umask 077; token "$ADMINISTRATOR" >"$BATS_TEST_TMPDIR/token")

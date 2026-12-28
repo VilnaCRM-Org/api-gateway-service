@@ -12,8 +12,9 @@ use test_support::unit_of_work::FakeIamUnitOfWork;
 use super::{CorsChange, RoutePatch, UpdateRouteCommand, UpdateRouteCommandHandler};
 use crate::error::IamError;
 use crate::route_fixtures::{
-    FakeRouteTableCompiler, RouteWorld, Stores, actor, at, change_id, numbered_id, policy_holding,
-    route, route_at, route_id, route_world, upstream_id,
+    FakeRouteTableCompiler, RouteWorld, Stores, actor, at, change_id, core_account, core_review,
+    core_upstreams, numbered_id, policy_holding, route, route_at, route_id, route_world,
+    upstream_id,
 };
 use crate::upstream_fixtures::upstream_named;
 
@@ -544,4 +545,42 @@ async fn setting_anonymous_and_changing_other_members_stay_in_the_published_mode
         mode_of(open_audited_route(), timeout).await,
         iam_domain::WriteMode::Published
     );
+}
+
+#[tokio::test]
+async fn a_reviewed_account_updates_its_route_within_its_entry_only() {
+    let world = route_world(Stores {
+        review: core_review(),
+        upstreams: core_upstreams(),
+        ..stored()
+    });
+    let by_core = |patch| UpdateRouteCommand {
+        actor: core_account(),
+        ..command(3, patch)
+    };
+    let open = RoutePatch {
+        path_pattern: Some("/api/orders/{id}".to_owned()),
+        methods: Some(vec![HttpMethod::Get]),
+        anonymous: Some(true),
+        ..RoutePatch::default()
+    };
+    let elsewhere = RoutePatch {
+        path_pattern: Some("/api/users".to_owned()),
+        ..RoutePatch::default()
+    };
+
+    handler(&world).handle(by_core(open)).await.unwrap();
+    let refused = handler(&world)
+        .handle(by_core(elsewhere))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(refused, IamError::PermissionDenied), "{refused:?}");
+    assert!(matches!(
+        only(&world.unit_of_work.committed()).guard(),
+        Some(GuardCheck::Route {
+            anonymous_key: false,
+            ..
+        })
+    ));
 }

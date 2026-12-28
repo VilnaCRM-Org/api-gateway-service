@@ -216,7 +216,11 @@ impl UpdateRouteCommandHandler {
         let draft = command.patch.clone().applied(&before);
         let fields = RouteFields::revised(&draft, before.fields.cors())?;
         let after_service = fields.service().clone();
-        let anonymous_key = AnonymousRouteGuard::needs_key_on_update(&before.fields, &fields);
+        let anonymous_key = AnonymousRouteGuard::needs_key_on_update(&before.fields, &fields)
+            && !self
+                .ports
+                .review
+                .opens(&command.actor, Some(&before.fields), &fields);
         let stamp = RouteStamp {
             event_id: self.uuid_generator.generate(),
             actor: command.actor.clone(),
@@ -230,18 +234,7 @@ impl UpdateRouteCommandHandler {
             actor: &command.actor,
             occurred_at: now,
         };
-        self.ports.admit_service(&after_service, refusal).await?;
-        let reserved = SystemEntryRefusal {
-            action: AUDIT_ACTION,
-            kind: AUDIT_KIND,
-            target_id: command.route_id.to_string(),
-            actor: &command.actor,
-            occurred_at: now,
-        };
-        let hosts = hosts_of(before.fields.host(), route.parts().fields.host());
-        self.ports.admit_hosts(&hosts, reserved).await?;
-        self.ports.admit_references(&route.parts().fields).await?;
-        self.ports.admit_table(route.parts()).await?;
+        self.admit(&before.fields, route.parts(), refusal).await?;
         let services = services_of(before.fields.service(), &after_service);
         let change = self.record(route, &before, command, now)?;
         let mode = WriteMode::revoking(class == RouteChangeClass::Revocation);
@@ -252,6 +245,25 @@ impl UpdateRouteCommandHandler {
             }),
             mode,
         ))
+    }
+
+    /// Lets the update of `before` to `after` through: the service, the review of the actor, the
+    /// hosts, the entries that the route names and the route table of its host.
+    async fn admit(
+        &self,
+        before: &RouteFields,
+        after: &RouteParts,
+        refusal: SystemEntryRefusal<'_>,
+    ) -> Result<(), IamError> {
+        let (ports, fields) = (&self.ports, &after.fields);
+        ports
+            .admit_service(fields.service(), refusal.clone())
+            .await?;
+        ports.admit_review(Some(before), fields, refusal.clone())?;
+        let hosts = hosts_of(before.host(), fields.host());
+        ports.admit_hosts(&hosts, refusal.clone()).await?;
+        ports.admit_references(fields, refusal).await?;
+        ports.admit_table(after).await
     }
 
     /// The change of the checked route: the update, the event and the audit record.
