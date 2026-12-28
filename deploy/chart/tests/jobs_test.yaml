@@ -29,6 +29,9 @@ tests:
             value: postgres://iam_owner@pg-rw.databases.svc:5432/gateway?sslmode=verify-full&sslrootcert=/etc/service/database-ca/ca.crt
       - contains:
           path: spec.template.spec.containers[0].env
+          content: { name: DATABASE_RUNTIME_ROLE, value: iam_runtime }
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: { name: DATABASE_WAIT_TIMEOUT, value: 60s }
       - contains:
           path: spec.template.spec.containers[0].env

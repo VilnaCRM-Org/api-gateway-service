@@ -21,6 +21,7 @@ A service that adds variables for its own adapters adds their rows here. The syn
 | `DATABASE_ACQUIRE_TIMEOUT` | duration | `2s` | no | `service` | none |
 | `DATABASE_STATEMENT_TIMEOUT` | duration, `1ms` to `24d` (`0`, a value below `1ms` and a value above `24d` are rejected) | `5s` | no | `service`, including `service migrate` (see [Migrations and rollback](operations.md#migrations-and-rollback)) | none |
 | `DATABASE_WAIT_TIMEOUT` | duration | `30s` (the Jobs of the chart: `60s`) | no | `service migrate` and `service iam-bootstrap` (one attempt per second until it elapses) | entrypoint loop, 60 tries |
+| `DATABASE_RUNTIME_ROLE` | name of a database role, 1 to 63 bytes | none (the chart: `iam_runtime`) | no | `service migrate`: after the migrations this role gets exactly the rights that `serve` needs ([Database roles](operations.md#database-roles)). Without it no right is changed | none |
 | `HEALTH_PROBE_TIMEOUT` | duration | `3s` | no | `service` | none |
 | `HTTP_REQUEST_TIMEOUT` | duration | `10s` | no | `service` | none |
 | `HTTP_MAX_BODY_BYTES` | integer 1 024 to 10 485 760 | `65536` | no | `service` | none |

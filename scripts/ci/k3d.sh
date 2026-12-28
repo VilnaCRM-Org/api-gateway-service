@@ -260,11 +260,6 @@ install() {
   render "$@"
   wave early
   hook iam-migrate
-  # In a cluster an operator does this once, after the first migration (docs/operations.md, "Database roles").
-  # shellcheck disable=SC2016 # the shell of the pod expands it
-  kubectl -n databases exec --stdin deployment/postgres -- sh -c \
-    'PGPASSWORD="$OWNER_PASSWORD" psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 --host 127.0.0.1 --username iam_owner --dbname gateway' \
-    <"$root/deploy/database/runtime-grants.sql" || fail 'the rights of the runtime login'
   hook iam-bootstrap
   wave rest
   local rollout generation

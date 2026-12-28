@@ -304,10 +304,12 @@ pub struct MigrateSettings {
     pub database: PostgresSettings,
     /// How long to wait for the database, one attempt per second.
     pub wait_timeout: Duration,
+    /// The role that gets its rights on the tables after the migrations.
+    pub runtime_role: Option<String>,
 }
 
 impl MigrateSettings {
-    /// Parses and validates the database variables and `DATABASE_WAIT_TIMEOUT`.
+    /// Parses and validates the database variables, `DATABASE_WAIT_TIMEOUT` and `DATABASE_RUNTIME_ROLE`.
     ///
     /// # Errors
     ///
@@ -319,13 +321,27 @@ impl MigrateSettings {
             "DATABASE_WAIT_TIMEOUT",
             duration(args.wait_timeout.as_deref(), DEFAULT_DATABASE_WAIT_TIMEOUT),
         );
-        match (database, wait) {
-            (Some(database), Some(wait_timeout)) => Ok(Self {
+        let role = collector.collect("DATABASE_RUNTIME_ROLE", role(args.runtime_role.as_deref()));
+        match (database, wait, role) {
+            (Some(database), Some(wait_timeout), Some(runtime_role)) => Ok(Self {
                 database,
                 wait_timeout,
+                runtime_role,
             }),
             _ => Err(ConfigErrors(collector.problems)),
         }
+    }
+}
+
+/// The longest name of a role in PostgreSQL, in bytes.
+const MAX_ROLE_BYTES: usize = 63;
+
+fn role(value: Option<&str>) -> Parsed<Option<String>> {
+    match value {
+        Some(name) if name.is_empty() || name.len() > MAX_ROLE_BYTES => {
+            Err("must be a role name of 1 to 63 bytes".to_owned())
+        }
+        name => Ok(name.map(str::to_owned)),
     }
 }
 

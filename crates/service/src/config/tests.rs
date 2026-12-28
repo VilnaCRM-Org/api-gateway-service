@@ -783,10 +783,38 @@ fn the_migrate_wait_timeout_defaults_to_thirty_seconds() {
     let settings = MigrateSettings::from_args(&args).unwrap();
 
     assert_eq!(settings.wait_timeout, Duration::from_secs(30));
+    assert_eq!(settings.runtime_role, None);
     assert_eq!(
         settings.database.url,
         "postgres://app:secret@localhost:5432/app"
     );
+}
+
+#[rstest]
+#[case("r".to_owned(), true)]
+#[case("r".repeat(63), true)]
+#[case(String::new(), false)]
+#[case("r".repeat(64), false)]
+fn the_runtime_role_of_migrate_is_a_name_that_postgresql_keeps_whole(
+    #[case] name: String,
+    #[case] accepted: bool,
+) {
+    let args = MigrateArgs {
+        database: valid().database,
+        runtime_role: Some(name.clone()),
+        ..MigrateArgs::default()
+    };
+
+    match MigrateSettings::from_args(&args) {
+        Ok(settings) => assert_eq!((settings.runtime_role, accepted), (Some(name), true)),
+        Err(errors) => {
+            let variables: Vec<_> = errors.problems().iter().map(|one| one.variable).collect();
+            assert_eq!(
+                (variables, accepted),
+                (vec!["DATABASE_RUNTIME_ROLE"], false)
+            );
+        }
+    }
 }
 
 #[rstest]

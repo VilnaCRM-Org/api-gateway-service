@@ -69,11 +69,10 @@ First everything in test. Prod starts after the same step has worked there.
 2. Bootstrap-infrastructure provides the [rows "before the first deploy"](platform-requests.md#still-missing-before-the-first-deploy).
 3. Seal the values and fill in the others, until the readiness script passes. Restart Valkey once the new hash is in the cluster.
 4. Set `kafka: true` and then `deploy.test: true` in the tenant. The Application of Kafka comes first: without its topics and users no pod becomes ready.
-5. After the first `iam-migrate`, run `deploy/database/runtime-grants.sql` once ([database roles](operations.md#database-roles)).
-6. Switch on the route registration of User service with `deploy/routes/<env>/user-service.json` of this repository and `ROUTE_GATEWAY_URL=http://iam-control.api-gateway[-test].svc:8081`.
-7. Import the operations of User service into the catalogue and give its users a role ([decision 2](#decisions-of-the-owner)).
-8. Sign `deploy/flags/availability-record.yaml` and merge that. The promotion reads the record from the released commit, so the signature needs one more release.
-9. When that release has been healthy in test for 30 minutes, promote it.
+5. Switch on the route registration of User service with `deploy/routes/<env>/user-service.json` of this repository and `ROUTE_GATEWAY_URL=http://iam-control.api-gateway[-test].svc:8081`.
+6. Import the operations of User service into the catalogue and give its users a role ([decision 2](#decisions-of-the-owner)).
+7. Sign `deploy/flags/availability-record.yaml` and merge that. The promotion reads the record from the released commit, so the signature needs one more release.
+8. When that release has been healthy in test for 30 minutes, promote it.
 
 The upstream of User service needs no step: `iam-bootstrap` declares it from the reviewed list of the chart.
 

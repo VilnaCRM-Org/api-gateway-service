@@ -6,16 +6,21 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use shared_infrastructure::persistence::{MIGRATOR, connect_lazy};
-use sqlx::PgPool;
 use sqlx::migrate::Migrate as _;
+use sqlx::{Connection as _, PgConnection, PgPool};
 
 use crate::cli::{MigrateAction, MigrateArgs};
 use crate::command::database::{Wait, wait_for_database};
 use crate::command::{self, REJECTED};
 use crate::config::{ConfigErrors, MigrateSettings};
 
+/// Reads the role from the setting `service.runtime_role` of its transaction.
+const RUNTIME_RIGHTS: &str = include_str!("migrate/runtime_rights.sql");
+
 /// Applies the pending migrations (`applied <n> migration(s)`) or, with the action `revert`,
 /// reverts the most recent one (`reverted <version>` or `nothing to revert`).
+///
+/// With `DATABASE_RUNTIME_ROLE` the first also sets the rights of that role on the tables.
 ///
 /// Returns 0 on success, 1 when the database stays unreachable, refuses the login or a migration fails (the error is
 /// printed as `error: <message>`) and 2 for an invalid configuration, which is reported as one
@@ -68,7 +73,7 @@ fn execute(
     wait_for_database(&runtime, &pool, wait, stderr)?;
     match action {
         None => {
-            let applied = runtime.block_on(apply(&pool))?;
+            let applied = runtime.block_on(apply(&pool, settings.runtime_role.as_deref()))?;
             writeln!(stdout, "applied {applied} migration(s)")?;
         }
         Some(MigrateAction::Revert) => match runtime.block_on(revert(&pool))? {
@@ -79,8 +84,8 @@ fn execute(
     Ok(())
 }
 
-/// Applies every pending migration and returns how many were applied.
-async fn apply(pool: &PgPool) -> Result<usize, Box<dyn Error>> {
+/// Applies every pending migration, sets the rights of the runtime role, and returns how many were applied.
+async fn apply(pool: &PgPool, runtime_role: Option<&str>) -> Result<usize, Box<dyn Error>> {
     let mut connection = pool.acquire().await?;
     connection
         .ensure_migrations_table(&MIGRATOR.table_name)
@@ -94,7 +99,23 @@ async fn apply(pool: &PgPool) -> Result<usize, Box<dyn Error>> {
         .list_applied_migrations(&MIGRATOR.table_name)
         .await?
         .len();
+    if let Some(role) = runtime_role {
+        set_rights(&mut connection, role).await?;
+    }
     Ok(after.saturating_sub(before))
+}
+
+/// Gives `role` exactly the rights that the service needs, all or none of them.
+async fn set_rights(connection: &mut PgConnection, role: &str) -> Result<(), sqlx::Error> {
+    let mut transaction = connection.begin().await?;
+    sqlx::query("SELECT set_config('service.runtime_role', $1, true)")
+        .bind(role)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::raw_sql(RUNTIME_RIGHTS)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await
 }
 
 /// Reverts the most recently applied migration and returns its version, or `None` when no

@@ -21,7 +21,7 @@ which would run before any wave. The settings are literal, because the ConfigMap
 {{- $database := list (list "database-ca" $values.database.caConfigMap "/etc/service/database-ca") -}}
 {{- $secrets := include "api-gateway.secretConfig" (dict "root" .root "entries" (list (printf "DATABASE_PASSWORD=%s/password" $values.database.owner.secret))) | fromYaml -}}
 {{- /* The network of a new pod can come some seconds after its container. */ -}}
-{{- $config := merge (dict "APP_ENV" "prod" "RES_OPTIONS" (include "api-gateway.resolverOptions" .root) "DATABASE_WAIT_TIMEOUT" "60s" "DATABASE_URL" (include "api-gateway.databaseUrl" (dict "root" .root "login" $values.database.owner))) $secrets -}}
+{{- $config := merge (dict "APP_ENV" "prod" "RES_OPTIONS" (include "api-gateway.resolverOptions" .root) "DATABASE_WAIT_TIMEOUT" "60s" "DATABASE_RUNTIME_ROLE" $values.database.runtime.user "DATABASE_URL" (include "api-gateway.databaseUrl" (dict "root" .root "login" $values.database.owner))) $secrets -}}
 {{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-migrate" "wave" "-2" "args" (list "migrate") "config" $config "files" $database)) -}}
 {{- end -}}
 {{- if $values.bootstrap.enabled -}}

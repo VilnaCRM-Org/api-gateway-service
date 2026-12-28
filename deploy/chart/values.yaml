@@ -34,7 +34,8 @@ database:
   # ConfigMap with the certificate authority of PostgreSQL, key `ca.crt`; the connection is
   # `sslmode=verify-full`.
   caConfigMap: databases-ca
-  # The login of iam-control and of the bootstrap Job. It cannot change the schema.
+  # The login of iam-control and of the bootstrap Job. It cannot change the schema; the migration Job
+  # gives it its rights on the tables.
   runtime:
     user: iam_runtime
     secret: iam-control-database

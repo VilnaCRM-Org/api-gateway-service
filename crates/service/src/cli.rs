@@ -1130,6 +1130,14 @@ pub struct MigrateArgs {
         hide_env_values = true
     )]
     pub wait_timeout: Option<String>,
+    /// The database role of `serve`: after the migrations it gets its rights on the tables (default: no
+    /// right is changed).
+    #[arg(
+        long = "runtime-role",
+        env = "DATABASE_RUNTIME_ROLE",
+        hide_env_values = true
+    )]
+    pub runtime_role: Option<String>,
     /// Revert instead of apply.
     #[command(subcommand)]
     pub action: Option<MigrateAction>,
