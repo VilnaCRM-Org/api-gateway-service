@@ -26,4 +26,4 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-ci.yml@92758210fdeda425e106ff46a3d26993e4ea5e24 # v0.70.0
+    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-ci.yml@b67da6eb4eacf17a7cbfd7f40cd1f139f27ea390 # v0.80.0
