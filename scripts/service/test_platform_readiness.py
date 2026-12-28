@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,23 @@ class Readiness(unittest.TestCase):
             with self.subTest(text):
                 lines = list(readiness.findings(values, {"jwt": {"publicKeys": text}}, "prod"))
                 self.assertEqual(len(lines), found, lines)
+
+    def test_a_key_in_the_values_of_both_environments_is_shared(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copy = pathlib.Path(folder)
+            shutil.copytree(REPO / "deploy/chart", copy / "deploy/chart")
+            script = copy / "scripts/service" / SCRIPT.name
+            script.parent.mkdir(parents=True)
+            shutil.copy(SCRIPT, script)
+            for name, keys in (("values.yaml", KEY), ("values-test.yaml", None), ("values-prod.yaml", None)):
+                path = copy / "deploy/chart" / name
+                values = yaml.safe_load(path.read_text(encoding="utf-8"))
+                values.setdefault("jwt", {}).pop("publicKeys", None)
+                if keys:
+                    values["jwt"]["publicKeys"] = keys
+                path.write_text(yaml.safe_dump(values), encoding="utf-8")
+            result = subprocess.run((sys.executable, str(script), "--env", "prod"), capture_output=True, text=True, check=False)
+        self.assertIn("jwt.publicKeys holds a key of the other environment", result.stderr)
 
     def test_a_file_that_cannot_be_read_is_a_usage_error(self):
         command = (sys.executable, str(SCRIPT), "--env", "test", "--values", "/nonexistent.yaml")

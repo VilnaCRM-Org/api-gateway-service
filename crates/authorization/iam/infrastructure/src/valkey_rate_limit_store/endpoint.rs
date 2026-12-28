@@ -16,8 +16,9 @@ use rustls_pki_types::pem::PemObject as _;
 /// The port Sentinel listens on when a node of `redis+sentinel://` names none.
 const DEFAULT_SENTINEL_PORT: u16 = 26379;
 
-/// The longest the store waits to open a connection, a Sentinel lookup included.
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(1);
+/// The longest the store waits to open a connection, a Sentinel lookup included. It is above the
+/// second after which the resolver of the chart (`RES_OPTIONS`) sends a lost DNS packet again.
+const CONNECTION_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// The longest the store waits for the reply to one command, so a connection that hangs fails by
 /// itself even when nobody drops the call; the application bounds each call far below it.

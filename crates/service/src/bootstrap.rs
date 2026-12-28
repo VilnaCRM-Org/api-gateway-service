@@ -105,6 +105,7 @@ use iam_domain::RatePolicyRepository;
 use iam_domain::RestPermissionRepository;
 use iam_domain::RoleRepository;
 use iam_domain::RouteRepository;
+use iam_domain::RouteReview;
 use iam_domain::SingletonLeadership;
 use iam_domain::StartupLock;
 use iam_domain::SubgraphRegistrationRepository;
@@ -757,11 +758,16 @@ fn route_ports(adapters: &Adapters, unit_of_work: &Arc<dyn IamUnitOfWork>) -> Ro
         policies: Arc::clone(&adapters.policy_reads),
         unit_of_work: Arc::clone(unit_of_work),
         rejected_attempts: Arc::clone(&adapters.rejected_attempts),
-        review: adapters
-            .service_accounts
-            .as_ref()
-            .map_or_else(Arc::default, |accounts| Arc::clone(&accounts.routes)),
+        review: route_review(adapters),
     }
+}
+
+/// The reviewed routes of the trusted `ServiceAccounts`; none without a trusted account.
+fn route_review(adapters: &Adapters) -> Arc<RouteReview> {
+    adapters
+        .service_accounts
+        .as_ref()
+        .map_or_else(Arc::default, |accounts| Arc::clone(&accounts.routes))
 }
 
 /// Registers the command handlers of the routes of the gateway configuration; a route
@@ -794,6 +800,7 @@ fn register_route_commands(
             routes: Arc::clone(&adapters.routes),
             unit_of_work: Arc::clone(unit_of_work),
             rejected_attempts: Arc::clone(&adapters.rejected_attempts),
+            review: route_review(adapters),
         },
         Arc::clone(&adapters.clock),
         Arc::clone(&adapters.uuid_generator),

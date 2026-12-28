@@ -32,6 +32,9 @@ tests:
           content: { name: DATABASE_WAIT_TIMEOUT, value: 60s }
       - contains:
           path: spec.template.spec.containers[0].env
+          content: { name: RES_OPTIONS, value: 'ndots:3 timeout:1 attempts:3' }
+      - contains:
+          path: spec.template.spec.containers[0].env
           content:
             { name: KUBERNETES_SECRETS, value: DATABASE_PASSWORD=iam-migrate-database/password }
       - contains:

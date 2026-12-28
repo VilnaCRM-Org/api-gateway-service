@@ -18,7 +18,7 @@ Only the owner can do these. No agent changes a setting.
 | --- | --- |
 | Environment `publish` | With the signing key of the organisation and a rule that admits `main` only, as in user-service |
 | Variable `API_GATEWAY_PUBLISH_ENABLED` | `true`, last: from then on each push to `main` publishes the image and the chart |
-| Ruleset for `release/*` and `deploy/prod` | Only the release App may write, as in user-service. The App must have this repository in its installation |
+| Ruleset for `release/*` and deploy/prod | Only the release App may write, as in user-service. The App must have this repository in its installation |
 | Rules of `main` | The checks of [repository-settings.md](repository-settings.md), `release / Release shape` as one more check, and "Require review from Code Owners". Without that rule `.github/CODEOWNERS` only asks for your review of the availability record and requires none |
 | Ruleset `main: history` | Without any exception: nobody deletes `main` or force-pushes it |
 | Label `hold-prod` | Create it. It stops a promotion |

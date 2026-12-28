@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use iam_domain::{
-    AuditSummary, ChangeStatement, EntityVersion, GatewayStatement, GuardCheck, IamUnitOfWork,
-    RejectedAttemptLog, RouteParts, RouteRepository, ServiceName,
+    AuditSummary, ChangeStatement, EntityVersion, GatewayStatement, GuardCheck, HttpMethod,
+    IamUnitOfWork, RejectedAttemptLog, RouteParts, RouteRepository, RouteReview, ServiceName,
 };
 use shared_domain::{Command as _, CommandHandler as _};
 use test_support::clock::FixedClock;
@@ -13,7 +13,9 @@ use test_support::unit_of_work::FakeIamUnitOfWork;
 use super::{DeleteRouteCommand, DeleteRouteCommandHandler, DeleteRoutePorts};
 use crate::error::IamError;
 use crate::rejected_attempt_fixtures::FakeRejectedAttemptLog;
-use crate::route_fixtures::{actor, at, change_id, numbered_id, route, route_id};
+use crate::route_fixtures::{
+    actor, at, change_id, core_account, core_review, numbered_id, route, route_at, route_id,
+};
 
 struct World {
     unit_of_work: Arc<FakeIamUnitOfWork>,
@@ -22,6 +24,14 @@ struct World {
 }
 
 fn world_with(routes: FakeRouteRepository, unit_of_work: FakeIamUnitOfWork) -> World {
+    reviewed_world(routes, unit_of_work, RouteReview::default())
+}
+
+fn reviewed_world(
+    routes: FakeRouteRepository,
+    unit_of_work: FakeIamUnitOfWork,
+    review: RouteReview,
+) -> World {
     let unit_of_work = Arc::new(unit_of_work);
     let attempts = Arc::new(FakeRejectedAttemptLog::new());
     let committing: Arc<dyn IamUnitOfWork> = Arc::<FakeIamUnitOfWork>::clone(&unit_of_work);
@@ -32,6 +42,7 @@ fn world_with(routes: FakeRouteRepository, unit_of_work: FakeIamUnitOfWork) -> W
             routes,
             unit_of_work: committing,
             rejected_attempts: log,
+            review: Arc::new(review),
         },
         Arc::new(FixedClock::at(at())),
         Arc::new(SequenceUuidGenerator::starting_at(1)),
@@ -173,4 +184,44 @@ async fn a_deletion_defaults_to_the_propagated_mode() {
         world.unit_of_work.modes(),
         [iam_domain::WriteMode::Propagated]
     );
+}
+
+/// Deletes `stored` as the account that the review of the fixtures lists.
+async fn deleted_by_core(stored: RouteParts) -> (Result<(), IamError>, World) {
+    let world = reviewed_world(
+        FakeRouteRepository::holding(vec![stored]),
+        FakeIamUnitOfWork::new(),
+        core_review(),
+    );
+    let deletion = DeleteRouteCommand {
+        actor: core_account(),
+        ..command(3)
+    };
+    let result = world.handler.handle(deletion).await;
+    (result, world)
+}
+
+#[tokio::test]
+async fn a_reviewed_account_deletes_a_route_of_its_entry() {
+    let (result, world) = deleted_by_core(route(3)).await;
+
+    result.unwrap();
+    assert_eq!(world.unit_of_work.committed().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reviewed_account_deletes_no_route_outside_its_entry() {
+    let stored = route_at(route_id(), "/api/users", &[HttpMethod::Get], 3);
+
+    let (result, world) = deleted_by_core(stored).await;
+
+    let refused = result.unwrap_err();
+    assert!(matches!(refused, IamError::PermissionDenied), "{refused:?}");
+    assert_eq!(world.unit_of_work.committed(), Vec::new());
+    let offered = world.attempts.offered();
+    let [attempt] = offered.as_slice() else {
+        panic!("one attempt expected: {offered:?}");
+    };
+    assert_eq!(attempt.action.as_str(), "route.delete");
+    assert_eq!(attempt.reason.as_str(), "route_review.denied");
 }

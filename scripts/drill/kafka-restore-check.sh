@@ -53,7 +53,7 @@ hard_bound_ms="${DRILL_HARD_BOUND_MS:-15000}"
 for number in "$operation_timeout" "$head_timeout" "$pods_timeout" "$anchor_timeout" "$poll_interval" "$hard_bound_ms"; do
   [[ "$number" =~ ^[1-9][0-9]*$ ]] || refuse "a timeout, the interval and the bound are positive whole numbers, not '${number}'"
 done
-[[ "$iam_url" =~ ^https?://([a-z0-9.-]+)(:[0-9]+)?$ ]] || refuse "DRILL_IAM_URL is not a base URL such as http://iam-control.api-gateway-test.svc"
+[[ "$iam_url" =~ ^https?://([a-z0-9.-]+)(:[0-9]+)?$ ]] || refuse "DRILL_IAM_URL is not a base URL such as http://iam-control.api-gateway-test.svc:8081"
 iam_host="${BASH_REMATCH[1]}"
 [ -r "$token_file" ] || refuse "DRILL_TOKEN_FILE does not name a readable file"
 

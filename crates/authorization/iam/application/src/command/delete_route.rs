@@ -5,13 +5,15 @@ use std::time::SystemTime;
 
 use iam_domain::{
     ActorRef, ChangeId, DecisionEffect, EntityVersion, GuardCheck, IamChange, IamChangeParts,
-    IamUnitOfWork, IdempotencyRequest, RejectedAttemptLog, RouteId, RouteRepository,
+    IamUnitOfWork, IdempotencyRequest, RejectedAttemptLog, RouteId, RouteRepository, RouteReview,
     RouteScopeGuard, RouteStamp, RouteStatement, WriteMode,
 };
 use shared_domain::{Clock, Command, CommandHandler, UuidGenerator};
 
 use super::create_route::AUDIT_KIND;
-use super::gateway_audit::{ChangeRecord, SystemEntryRefusal, committed, refuse_system_entry};
+use super::gateway_audit::{
+    ChangeRecord, SystemEntryRefusal, committed, refuse_system_entry, refuse_unreviewed_route,
+};
 use super::route_checks::summary_of;
 use crate::error::IamError;
 
@@ -51,12 +53,15 @@ pub struct DeleteRoutePorts {
     pub unit_of_work: Arc<dyn IamUnitOfWork>,
     /// The buffer that receives the refusal of a system entry.
     pub rejected_attempts: Arc<dyn RejectedAttemptLog>,
+    /// Which routes the trusted `ServiceAccounts` may delete.
+    pub review: Arc<RouteReview>,
 }
 
 /// Handles [`DeleteRouteCommand`].
 ///
 /// It reads the route, refuses a system route and one of the `iam` service (409 `system_entry`,
-/// audited as a rejected attempt), lets the aggregate check the version, and commits the deletion
+/// audited as a rejected attempt) and one that the review of the actor does not release (403,
+/// audited as well), lets the aggregate check the version, and commits the deletion
 /// (a tombstone state record), its `iam.route.deleted` event and its audit record through the
 /// unit of work in one transaction. The change asks the unit of work to check `RouteScopeGuard`
 /// for the service of the route.
@@ -116,7 +121,10 @@ impl DeleteRouteCommandHandler {
         let before = route.parts().clone();
         let service = before.fields.service().clone();
         if RouteScopeGuard::check_changeable(&service, before.system).is_err() {
-            return Err(self.refuse(route_id, &actor, now));
+            return Err(self.refuse(route_id, &actor, now, refuse_system_entry));
+        }
+        if !self.ports.review.releases(&actor, &before.fields) {
+            return Err(self.refuse(route_id, &actor, now, refuse_unreviewed_route));
         }
         let stamp = RouteStamp {
             event_id: self.uuid_generator.generate(),
@@ -151,9 +159,15 @@ impl DeleteRouteCommandHandler {
         }))
     }
 
-    /// The refusal of a change of a system entry, offered to the buffer of the audit log.
-    fn refuse(&self, id: RouteId, actor: &ActorRef, occurred_at: SystemTime) -> IamError {
-        refuse_system_entry(
+    /// The refusal that `refuse` makes and offers to the buffer of the audit log.
+    fn refuse(
+        &self,
+        id: RouteId,
+        actor: &ActorRef,
+        occurred_at: SystemTime,
+        refuse: fn(&dyn RejectedAttemptLog, SystemEntryRefusal<'_>) -> IamError,
+    ) -> IamError {
+        refuse(
             self.ports.rejected_attempts.as_ref(),
             SystemEntryRefusal {
                 action: AUDIT_ACTION,

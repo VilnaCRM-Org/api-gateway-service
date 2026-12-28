@@ -87,7 +87,7 @@ def main():
     except (OSError, yaml.YAMLError):
         print(f"platform-readiness: cannot read {path}", file=sys.stderr)
         return 2
-    found = list(findings(merged(base, over), others, options.env))
+    found = list(findings(merged(base, over), merged(base, others), options.env))
     for line in found:
         print(f"platform-readiness: {options.env}: {line}", file=sys.stderr)
     if found:

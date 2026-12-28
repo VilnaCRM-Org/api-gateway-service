@@ -298,6 +298,24 @@ tests:
       - notExists: { path: data.LOKI_TENANT_ID }
       - notExists: { path: data.LOKI_PUSH_URL }
 
+  - it: lets iam-gateway resend a lost DNS packet within the time limits of the connections
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - equal: { path: data.RES_OPTIONS, value: 'ndots:3 timeout:1 attempts:3' }
+
+  - it: lets iam-control resend a lost DNS packet within the time limits of the connections
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      - equal: { path: data.RES_OPTIONS, value: 'ndots:3 timeout:1 attempts:3' }
+
   - it: ends a silent stream before Cloudflare cuts it after 100 seconds
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
