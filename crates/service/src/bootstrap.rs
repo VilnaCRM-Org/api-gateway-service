@@ -180,7 +180,8 @@ pub use access_log_query::{HyperLokiQueryTransport, access_log_query};
 pub use access_log_store_probe::AccessLogStoreProbe;
 pub use administrator::{
     AdministratorError, Bootstrapped, PrincipalSeed, bootstrap_administrator,
-    bootstrap_with_routes, repair_gateway_routes, seed_principals, seed_upstreams,
+    bootstrap_with_routes, bootstrap_without_administrator, repair_gateway_routes, seed_principals,
+    seed_upstreams,
 };
 pub use anti_entropy::AntiEntropyAdapters;
 pub use outbox_relay::{OutboxRelayAdapters, forward_notifications};

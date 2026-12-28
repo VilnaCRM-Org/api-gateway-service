@@ -128,6 +128,7 @@ migrate:
 bootstrap:
   enabled: true
   # The UUID of the user who becomes the first administrator. This one is nobody, and the Job refuses it.
+  # Empty, the Job names no administrator and does the rest: for an environment without a user yet.
   adminUserId: 00000000-0000-0000-0000-000000000000
   # The public host of the management API. Its seed takes the whole host, so it can never be the host of a service.
   # Empty, administrators reach the API inside the cluster only (docs/operations.md, "Bootstrap").

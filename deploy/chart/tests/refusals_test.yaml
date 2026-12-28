@@ -187,9 +187,9 @@ tests:
     asserts:
       - failedTemplate: { errorPattern: 'role' }
 
-  - it: refuses a bootstrap without an administrator
+  - it: refuses an administrator that is no UUID
     set:
-      bootstrap.adminUserId: ''
+      bootstrap.adminUserId: administrator
     asserts:
       - failedTemplate: { errorPattern: 'adminUserId' }
 

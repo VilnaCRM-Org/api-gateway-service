@@ -176,6 +176,39 @@ tests:
             value: ghcr.io/vilnacrm-org/api-gateway-service@sha256:abababababababababababababababababababababababababababababababab,
           }
 
+  - it: names no administrator while the environment has none
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { bootstrap.adminUserId: '' }
+    documentSelector:
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
+      value: iam-bootstrap
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - iam-bootstrap
+            - --without-admin
+            - --principal
+            - user-service=system:serviceaccount:user-service:user-service
+            - --role
+            - user-service=route-registrar
+
+  - it: hands the placeholder on, which the Job refuses
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    set: { bootstrap.adminUserId: 00000000-0000-0000-0000-000000000000 }
+    documentSelector:
+      path: '$[?(@.kind == "Job")].spec.template.spec.serviceAccountName'
+      value: iam-bootstrap
+    asserts:
+      - contains:
+          {
+            path: 'spec.template.spec.containers[0].args',
+            content: 00000000-0000-0000-0000-000000000000,
+          }
+      - notContains: { path: 'spec.template.spec.containers[0].args', content: --without-admin }
+
   - it: names no management host when none is set
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
@@ -189,14 +222,14 @@ tests:
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     asserts:
-      - hasDocuments: { count: 28 }
+      - hasDocuments: { count: 29 }
 
   - it: leaves out the Jobs that are switched off
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
     set: { migrate.enabled: false, bootstrap.enabled: false }
     asserts:
-      - hasDocuments: { count: 24 }
+      - hasDocuments: { count: 25 }
 
   - it: makes the accounts of the Jobs before the Jobs
     values: [../values-prod.yaml]

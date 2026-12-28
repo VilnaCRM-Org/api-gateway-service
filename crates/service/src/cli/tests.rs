@@ -541,6 +541,7 @@ fn iam_bootstrap_takes_the_service_settings_and_one_subject_option() {
     );
     assert_eq!(service.admin_service.as_deref(), Some("schemathesis"));
     assert_eq!(service.admin_user, None);
+    assert!(!service.without_admin);
 }
 
 #[test]
@@ -576,6 +577,17 @@ fn iam_bootstrap_takes_an_iam_host_and_the_repair_flag() {
     assert!(repair.repair_routes);
     assert_eq!(plain.iam_host, None);
     assert!(!plain.repair_routes);
+}
+
+#[test]
+fn iam_bootstrap_takes_the_flag_for_no_administrator() {
+    let parsed = parse(&["iam-bootstrap", "--without-admin"]).unwrap();
+
+    let Command::IamBootstrap(parsed) = parsed.command else {
+        panic!("expected iam-bootstrap");
+    };
+    assert!(parsed.without_admin);
+    assert_eq!(parsed.admin_user, None);
 }
 
 #[test]

@@ -25,7 +25,12 @@ which would run before any wave. The settings are literal, because the ConfigMap
 {{- $docs = append $docs (include "api-gateway.job" (dict "ctx" . "name" "iam-migrate" "wave" "-2" "args" (list "migrate") "config" $config "files" $database)) -}}
 {{- end -}}
 {{- if $values.bootstrap.enabled -}}
-{{- $args := list "iam-bootstrap" "--admin-user" $values.bootstrap.adminUserId -}}
+{{- $args := list "iam-bootstrap" -}}
+{{- if $values.bootstrap.adminUserId -}}
+{{- $args = concat $args (list "--admin-user" $values.bootstrap.adminUserId) -}}
+{{- else -}}
+{{- $args = append $args "--without-admin" -}}
+{{- end -}}
 {{- with $values.bootstrap.iamHost -}}
 {{- $args = concat $args (list "--iam-host" .) -}}
 {{- end -}}

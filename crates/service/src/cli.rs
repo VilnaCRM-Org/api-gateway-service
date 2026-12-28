@@ -1143,7 +1143,7 @@ pub struct MigrateArgs {
     pub action: Option<MigrateAction>,
 }
 
-/// Settings of `iam-bootstrap`: the settings of `serve` and the subject of the first administrator.
+/// Settings of `iam-bootstrap`: the settings of `serve` and who becomes the first administrator.
 #[derive(Debug, Clone, Default, Args)]
 pub struct IamBootstrapArgs {
     /// Settings of the service: the bootstrap connects as `serve` does.
@@ -1157,14 +1157,18 @@ pub struct IamBootstrapArgs {
         hide_env_values = true
     )]
     pub wait_timeout: Option<String>,
-    /// UUID of the user who becomes the first administrator; exactly one of `--admin-user` and
-    /// `--admin-service` is required.
+    /// UUID of the user who becomes the first administrator; exactly one of `--admin-user`,
+    /// `--admin-service` and `--without-admin` is required.
     #[arg(long = "admin-user")]
     pub admin_user: Option<String>,
     /// Service name of the service principal that becomes the first administrator; exactly one of
-    /// `--admin-user` and `--admin-service` is required.
+    /// `--admin-user`, `--admin-service` and `--without-admin` is required.
     #[arg(long = "admin-service")]
     pub admin_service: Option<String>,
+    /// Creates no administrator and changes none, for an environment without a user yet; the rest
+    /// of the bootstrap runs, and a later run names the administrator.
+    #[arg(long = "without-admin")]
+    pub without_admin: bool,
     /// Host of IAM's management routes: the bootstrap also seeds the upstream `iam-control` and
     /// the routes of IAM's management API on it; without the option the seed is skipped.
     #[arg(long = "iam-host")]

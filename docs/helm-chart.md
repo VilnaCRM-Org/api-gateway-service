@@ -121,7 +121,7 @@ Every container of the service sets `RES_OPTIONS` to `ndots:3 timeout:1 attempts
 
 ## The first administrator
 
-`bootstrap.adminUserId` names them. Its default is nobody, and the Job refuses it, so the first sync fails until the [owner has set it](platform.md#values-that-people-fill-in). `bootstrap.iamHost` is empty by default: then the management API has no public name.
+`bootstrap.adminUserId` names them. Its default is nobody, and the Job refuses it. Empty, as in test and prod until [the first person has signed up](platform.md#the-first-administrator), the Job names no administrator (`--without-admin`) and does the rest. `bootstrap.iamHost` is empty by default: then the management API has no public name.
 
 The bootstrap Job accepts only the administrator that holds the platform role. When another user or service takes over, set `bootstrap` to them in the same change. Otherwise the Job fails and stops every later sync.
 

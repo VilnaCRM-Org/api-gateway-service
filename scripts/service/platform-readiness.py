@@ -3,8 +3,8 @@
 
 Usage: scripts/service/platform-readiness.py --env test|prod [--values FILE]
 Reads the values of the chart with the file of the environment on top. The Kafka passwords must be real blobs of
-`kubeseal`, the public keys of User service and the first administrator must be set, and no setting may hold a
-`<placeholder>`. The two environments may share no key, and prod needs the login of the log store. The missing digest of the image is no finding: the release record brings it. It prints the names of the
+`kubeseal`, the public keys of User service must be set, and no setting may hold a `<placeholder>`. An administrator who is
+not named yet (an empty value) is only a reminder. The two environments may share no key, and prod needs the login of the log store. The missing digest of the image is no finding: the release record brings it. It prints the names of the
 values, never a value. Exit status: 0 the values are complete; 1 a finding; 2 usage error.
 """
 import argparse
@@ -16,6 +16,7 @@ import yaml
 
 CHART = Path(__file__).resolve().parents[2] / "deploy/chart"
 NOBODY = "00000000-0000-0000-0000-000000000000"
+USER = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PLACEHOLDER = re.compile(r"<[a-z][a-z0-9-]*>")
 # A blob of kubeseal is base64 and holds at least a 4096-bit wrapped key.
 BLOB = re.compile(r"Ag[A-Za-z0-9+/]{598,}={0,2}")
@@ -65,8 +66,9 @@ def findings(values, others, environment):
     for path, value in leaves(values):
         if PLACEHOLDER.search(str(value or "")):
             yield f"{'.'.join(path)} holds a placeholder"
-    if str(at(values, "bootstrap", "adminUserId") or NOBODY) == NOBODY:
-        yield "bootstrap.adminUserId names nobody: set the UUID of the first administrator"
+    person = at(values, "bootstrap", "adminUserId")
+    if person != "" and (person == NOBODY or not USER.fullmatch(str(person))):
+        yield "bootstrap.adminUserId is no user: set the UUID of the first administrator, or '' while there is none"
     if not KEYS.fullmatch(str(at(values, "jwt", "publicKeys") or "")):
         yield "jwt.publicKeys holds no public key: set the one of User service"
     if keys(values) & keys(others):
@@ -75,6 +77,12 @@ def findings(values, others, environment):
     if environment == "prod" and not (login.get("username") and login.get("secret")):
         yield "accessLog.queryLogin is empty: prod reads the log store only through the proxy with a login"
     yield from unsealed(values)
+
+
+def reminders(values, environment):
+    if at(values, "bootstrap", "adminUserId") == "":
+        when = "before real users arrive" if environment == "prod" else "after the first sign-up"
+        yield f"bootstrap.adminUserId is empty: if the gateway has no administrator yet, name one {when}"
 
 
 def main():
@@ -91,9 +99,12 @@ def main():
     except (OSError, yaml.YAMLError):
         print(f"platform-readiness: cannot read {path}", file=sys.stderr)
         return 2
-    found = list(findings(merged(base, over), merged(base, others), options.env))
+    values = merged(base, over)
+    found = list(findings(values, merged(base, others), options.env))
     for line in found:
         print(f"platform-readiness: {options.env}: {line}", file=sys.stderr)
+    for line in reminders(values, options.env):
+        print(f"platform-readiness: {options.env}: reminder: {line}", file=sys.stderr)
     if found:
         return 1
     print(f"platform-readiness: the values of {options.env} are complete")

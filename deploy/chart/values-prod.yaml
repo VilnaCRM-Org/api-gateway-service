@@ -20,7 +20,21 @@ tokenMemoCapacity: 50000
 
 # The public keys that check the tokens of User service in this environment (docs/platform.md, "Values that people fill in").
 jwt:
-  publicKeys: ''
+  publicKeys: |
+    -----BEGIN PUBLIC KEY-----
+    MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAivkrYDfZx0U75fiJ90Pu
+    TCM+NJB2Mlr4tjXn3TiJzCctPQf2U/M/dwNiY9J0FMSEGWpLIxlERQuZMiih1kUQ
+    GtYrnpAVll25cBBwl4osSg2nZ3ecUeN9jyD7dPkxOyM1ybKAQXmumBTeh0K9p+fr
+    hs8OgX+wHxbRctGB0c06rxm65x0d6sBtrrTAMkg85iS+d5D/W1nI6CeqB0PWOKW8
+    Odf0kzkG5RRwC/HXtiEVUSxpe3uSa9WoX6XsWcnws2PCewO2p3oWiQNhA7i0qSm4
+    gV7bwm/fY/BxTp/GL6q29UbHqJtDkl2B/Rc4VXepKqjgBHqbPINWqA9ewNNjtZme
+    rQIDAQAB
+    -----END PUBLIC KEY-----
+
+bootstrap:
+  # Nobody can sign up before the first release, so it names no administrator.
+  # Name the administrator before real users arrive (docs/platform.md, "The first administrator").
+  adminUserId: ''
 
 serviceAccounts:
   principals:
@@ -64,7 +78,7 @@ vilna-service:
     sealedUsers:
       # Ciphertext for the namespace `kafka`, written by scripts/service/seal-values.py.
       platform:
-        iam-control: &unsealed PlaceholderRunScriptsServiceSealValuesPyForThisEnvironmentAndPutItsOutputHere
-        iam-control-probe: *unsealed
-        iam-gateway: *unsealed
-        iam-gateway-bootstrap: *unsealed
+        iam-control: AgCkUkSYlSw4KkVz4TC2337rHNHyd518cDFDbl4JnW4wxt8kI+TDfyLLEvGkyz88G/nC8VMzbQZsU/CN6L6bn0irOIjmIkDA1Q1VaJVNUg0WIQQydnLwC/XiyLXa72eaSX3CY4CMQFG4npzNWZjvduUwcVcnwkmj0i30SEaNPl2hn4xHl+OouYhvhbO/nRIt8XUJXpCAUEl4h6itioegLMEDHIuPmtDGj8z59pyf1uKonQaY0bFhFSUxeQ/3eZCV022ThC0Y33cyNsKIV6CmX6Uu8dLEyC5F7adaTSuzcVLxkLdy8R31ymeIIeKdTJTOZKVGtSwYJv5ruaupwMWD3Tc+DCsc7743dAK8b7hWDB2BQpWJb3HsdbkLanbj+6CpR0gG9D5OdI2NWij1ghTsJjtSiS6fsLkPrM5Tuu10Xp5+1MSefni1lVNR8it0YtovLUt3DcYAK89pj7cIOJ1lmIst69q1GFSa/yOdOTmQs7gNZVwKtvPX1oO8YMCHAogRBG6FFywlghBuB2qimcv36KTyTZc+2uo5FpPubEoyjPLr1zxkTIrRa74nQnSal3ySgeA6o3kIs0RD55ywj1DQTIVLRAR9Mt405i649tHYoIKMzFGeO1iTj7zGtTcHgdCexFz/xEVef9tXGvHeht8q5a5ZAdB41PVQ8z7LmwAmc9d95R7TbnXYQp/356ylshoDWlMFLmiqQEXpeJtVtL8XdagOlnjNOyFTmPtJAC4h+or4NEkvf4rEXUd93J4VXFsIxuc9iltfDZ0Vwq4htM1QZHh3
+        iam-control-probe: AgA2VYz90a2j49K4UoXKuvaAddcO/Rvkd471autOruECqegrcfXKB92h5DuSz+Ekwmy+uXT91Jxl7tMDhk/s2cAIuMpY4mt1/TjWeNywM2oFTrXD313Ubp6xNemVdXw1dNue10z7Kv0HJ4lLo5nIlE/TEznZwuFotqef7VRltNw2JwHcjbmyR1jDzWhjzFgETGZEkrxiGNuu9GjNp6WFKb4sIJeibo1sLwogq6Uc5Ae45LR0eaZYI31uTA8LclOidq5w/bzb/Tpld+81e/TLOasJwfXZTmasbWl3IChea9I3V+dGVHZWniUhimSvfkvS7RvmOl/248Tawo80PZU2EaMAYySJKray2tzyw+IKRb9vztkAZiEJsRSY7/tb6fnBdCvpWGpzWLB8+ezhRp1wxgcsRGxrsnCgNwHt+7grjlNcil0GuWTQ8pPa5xfFka1pOBBOWXPBxixVQog9O60NX7YPEXY9Ld6yBGnjiNAvUEVvUB0eu9GbtHtOpUnlYbMOSg5xjClSVNrO6o/uVTUbnHAW5RcHD/WcRl6rG4n0JkHCyNIbUVXxZ2/S9GhrdLO47FtfiHome8TuLbCwp9en812nKRfxNn3JYJ+wZbGP1AbiszfrNrIskJhAU2Ww6jSLv13JkTZNZmhTw7t7cUWn0IQhrd+2qVTLrACoJ5RvotLq8tpEWruEQ+WgT/S42tKs+xpyr74A2Busp6+VTT3lJOA64kxcuDxw1IPZVxfqiqCdGMWDkedFF78goQ5QIKzbkPx54bLllOXiOU+DmThp0zBz
+        iam-gateway: AgBHTex6s1ZbGC7ZhoZZ69WvmW6/p3/NvoFNWyyeN8KqQK5Lu/dk74k2iRm3lRDwPoqfemT5aKPXati+DG496KULkOKW/7NTnUgQSe6un5n8VAxTnF8owDJc2wqJNNAJ5ag/BqSw2/JelaZOayJFoigwuQsY3dqwCm2zCwYa8/FooYbgGnrOyt8bjwxEcXGywowu+TUO7iOB2R4CxrQZnUXvBsXC/MZ0NH8VHuftynGrpDC4wIU4aiDjEtcIGwNo0SXD/qk7mILc4ohFnyT+FFWhNr8JWpXnXJ5yodKGKq2BilKb+FnIaI61foZF5lfa2gVuzziIoFp6vUVGeQrhEQBPM+zyWgbnGw3tdNQKYgQpxbwC+BCd4ZI8gDPPmjEiIRQ502UFdjyhWYXSI0A6xowcfSSg0L0B8JvVIxJ7qVOdRI5nLtu/hZ17iU19WOUQ0+29lq59zfm7a0J+eHBCONXYexWAtTWDLNRGNLfR8FnwtsxysGirPvUqn7870D3o+NRMY8nw/HW9GRc1U4e9UXaB/VcAr7aC1o3mSFnQqPvmO5yxE+CQv3paoxZ9btIR+QIduRAyKZY0YrrbGHp3sk+uyDQQYMyUSDdPPwRKYb4O2w6PBPkzA7jNiPEQGVtT5cySq86bkktj9+H+033odA4utxi0+kFsaa8NXJYmkluMA48Rs01bZTr6FqWceQA+KN9LRzfRwBTfNSIff5zOGG3bMpF/I1LTiv7jEEdIqQDPa4b2O0iGe+Q5WgIs77HWDJdaFjh3SGlRM2XXTi9ygDn6
+        iam-gateway-bootstrap: AgBy2UfspCUbXDscIqb+2yXw1rKO6o6/vMK3hcnKlz4xr3na9yYCo3F53H+aQe8/gkfJw99t0Bh+dX6UePAyliqyWJDCwM2s4x2IQw6HNA2WVSr+GtHY9stQi/6UCDuFJ3L+dN5WJVXswbeV+oPadO51gmHSkxTbPqx4cOU5l2+sH3F91ONZmVstyX1lUD4VWZcwZLM+URxX3XeTvcE96MHLD/zG0/Iqq1996SZSMHI+ys9wrwc+6vIJMy1Jr5wE9VArojTJzBisb4fXRkrWnM7fkqS9QQ07xrsR+K528BXoswDgufv7KVaTk5R97C+isz/sdK0pHefri8jzUAWkdCB9VQVhdmG/eE40mvyHHATqYqMrXJUzjeZA5MDvcKyWayq+SqsoFdZgq4ERK9b6tOmmqcE4pEwy94BbPg39nM3X7TJY/EWNhbGo/IvBcIIJEvVzhyp+otU23AOuYCUJEm8QF87Z0sbkRsrcXw04nBsS8ArE7WK0Gvpo5iV1wy6EKztueBbcvhvVGlN9h/ujofwFr7Fwp87wFHqpbOuJNXh1Q33b11fKCCgVThlS8nr90p79rvbtVn84UKn8TdehbJ8J5ee6eHkh2iiSbl3dVzVBkGYcr/lkv6YZFHUw8f6WhEkvTe10Ahesm90HMAHqHOke0tmMGVHbVO+4MKB/GwK/yAJlgGQcSG/ycYNlhEXoH6f9U6iZ85PmUty5kfC6ddTYsbvAm+3kc45lznfyVsp4CadaoKsKVqwmPTe8FHumi6ZEbNk49XCSimwxv5IbHBuK
