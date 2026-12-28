@@ -2,7 +2,9 @@
 # Stages: base -> chef -> planner -> builder -> prod   (production image)
 #         base -> dev                                  (development image)
 # The tag of this image is the toolchain version: it equals rust-toolchain.toml and rust-version (G31 rule (c)).
-FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS base
+# The compiler always runs on the platform of the builder, also for an image of another platform (stage builder):
+# emulated, the arm64 build does not end within the 60 minutes of the publish workflow (docs/service-release.md).
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS base
 WORKDIR /app
 ENV CARGO_TERM_COLOR=always \
     CARGO_NET_RETRY=10 \
@@ -20,14 +22,32 @@ COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
+# The Rust target of the image. For another platform than that of the builder it also installs the C cross compiler.
+# `build.target` in the configuration of cargo holds for `cargo build` below, so it writes to target/<triple>/.
+ARG BUILDARCH
+ARG TARGETARCH
+# hadolint ignore=DL3008 # build stage only: the cross compiler follows the Debian suite of the base image, and an exact version would break the build when the mirror drops it
+RUN case "${TARGETARCH}" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "unsupported platform: ${TARGETARCH}" >&2; exit 1 ;; esac \
+ && target="${arch}-unknown-linux-gnu" \
+ && echo "${target}" > /rust-target \
+ && echo "${arch}-linux-gnu-gcc" > /c-compiler \
+ && printf '[build]\ntarget = "%s"\n' "${target}" > "${CARGO_HOME}/config.toml" \
+ && if [ "${TARGETARCH}" != "${BUILDARCH}" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends "crossbuild-essential-${TARGETARCH}" \
+      && rm -rf /var/lib/apt/lists/* \
+      && rustup target add "${target}" \
+      && printf '[target.%s]\nlinker = "%s-linux-gnu-gcc"\n' "${target}" "${arch}" >> "${CARGO_HOME}/config.toml"; \
+    fi
 COPY --from=planner /app/recipe.json recipe.json
-# Dependency layer: rebuilt only when a manifest or Cargo.lock changes.
-RUN cargo chef cook --release --locked --package service --recipe-path recipe.json
+# Dependency layer: rebuilt only when a manifest or Cargo.lock changes. cargo-chef does not read
+# `build.target`: without the option it leaves its dummy libraries in target/<triple>/.
+RUN cargo chef cook --release --locked --package service --recipe-path recipe.json --target "$(cat /rust-target)"
 # Application layer. `.sqlx/` and `migrations/` arrive with this COPY.
 COPY . .
 RUN cargo build --release --locked --package service --bin service \
- && install -D target/release/service /out/service \
- && install -D "$(gcc -print-file-name=libgcc_s.so.1)" /out/lib/libgcc_s.so.1
+ && install -D target/*/release/service /out/service \
+ && install -D "$("$(cat /c-compiler)" -print-file-name=libgcc_s.so.1)" /out/lib/libgcc_s.so.1
 
 FROM base AS dev
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
