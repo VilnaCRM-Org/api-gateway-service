@@ -11,3 +11,12 @@ traefik:
   providers:
     kubernetesGateway:
       namespaces: [edge, api-gateway-test]
+    file:
+      content:
+        http:
+          middlewares:
+            # The edge wants it as soon as `api` is a listener. Only the entry point of the load uses it, which is off here.
+            drop-client-address:
+              headers:
+                customRequestHeaders:
+                  CF-Connecting-IP: ''
