@@ -20,7 +20,16 @@ tokenMemoCapacity: 10000
 
 # The public keys that check the tokens of User service in this environment (docs/platform.md, "Values that people fill in").
 jwt:
-  publicKeys: ''
+  publicKeys: |
+    -----BEGIN PUBLIC KEY-----
+    MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApIBvP8AYCHmMaSP3gNpR
+    myZMIoLpibxsCOuSd4U40nI5sG/ayD6PwTKobhA+WaJJBF660ieTyvcxtCI1WqYn
+    mmdfR7i0was08zytr7wwfId7Cl0RWGNmrbI8mI+96XnL/wuOeEtQJ2pUMLWlwgUY
+    cENtufUDedGRbtiyyKrUJydYu/GxoTKVDh0HXsbloWrFo4dJ+NR1UmNgOG9dfdkO
+    CayhxeueLPLH+Xe4d3x6BmxdZfOTj/MM1BnYcZm87pv69bUDmbb+rNOhpeZee7cw
+    LtqGfSEmhj4jO22ypYB9HQzvtS8aSMm3mAn+lA+c7mfv/zAXJiTZ8FBHTF7mGR3o
+    DQIDAQAB
+    -----END PUBLIC KEY-----
 
 bootstrap:
   # Nobody can sign up before the first release, so it names no administrator.
