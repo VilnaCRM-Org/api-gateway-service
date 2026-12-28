@@ -1,17 +1,20 @@
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
-use iam_domain::{ConfigGates, ProbeError};
+use iam_domain::{BootInstant, ConfigGates, PolicyLogProbe as _, ProbeError};
 use krafka::consumer::FetchMetadataResult;
 use krafka::error::ErrorCode;
 use krafka::testing::{ApiKey, Control, FakeBroker, Fault};
 use krafka::{KrafkaError, PartitionInfo};
+use test_support::boot_clock::FakeBootClock;
 use test_support::log::LogRecorder;
+use tokio::time::Instant;
 use tracing::Level;
 
-use super::join::{Pending, join_all};
+use super::join::{Ask, first_answers};
 use super::judge::Leadership;
-use super::{ask_broker, layout_of, leadership_of, report_close};
+use super::{KrafkaPolicyLogProbe, ask_broker, layout_of, leadership_of, report_close};
 use crate::kafka::settings::{KafkaSecurity, KafkaSettings};
 
 const TOPIC: &str = "iam-state-unit";
@@ -42,11 +45,12 @@ fn seeded_with(broker: &FakeBroker, node: i32) -> KafkaSettings {
 
 /// The views of [`ASKS`] clients, asked at once, that are all seeded with the broker `node`.
 async fn asked(broker: &FakeBroker, node: i32) -> Vec<Option<Leadership>> {
-    let mut asks: Vec<Pending<'_, Option<Leadership>>> = Vec::new();
+    let mut asks: Vec<Ask<Option<Leadership>>> = Vec::new();
     for _ in 0..ASKS {
-        asks.push(Box::pin(ask_broker(seeded_with(broker, node))));
+        let view = ask_broker(seeded_with(broker, node));
+        asks.push(Box::pin(async move { Some(view.await) }));
     }
-    join_all(asks).await
+    first_answers(asks, ASKS, Vec::new()).await.0
 }
 
 /// Makes the broker `node` answer a request for the state topic with an error, so that its view
@@ -230,4 +234,78 @@ async fn a_broker_is_asked_for_the_state_partition_of_the_state_topic_only() {
 
     assert!(listed.is_some(), "{listed:?}");
     assert_eq!(unlisted, None);
+}
+
+/// A probe that is seeded with the broker 0 only, and its cluster of three brokers, all replicas of
+/// the state partition, which the broker 1 leads.
+async fn probed_cluster() -> (FakeBroker, KrafkaPolicyLogProbe) {
+    let broker = FakeBroker::start_cluster(3).await.unwrap();
+    broker.with_state(|state| {
+        assert!(state.create_topic(TOPIC, 1));
+        let partition = state.partition_mut(TOPIC, 0).unwrap();
+        partition.leader = 1;
+        partition.replicas = vec![0, 1, 2];
+        partition.isr = partition.replicas.clone();
+    });
+    let clock = FakeBootClock::starting_at(BootInstant::from_elapsed(Duration::from_secs(1)));
+    let probe = KrafkaPolicyLogProbe::new(seeded_with(&broker, 0), Arc::new(clock));
+    (broker, probe)
+}
+
+#[tokio::test]
+async fn a_replica_broker_that_hangs_does_not_delay_the_views_of_the_majority() {
+    let (broker, probe) = probed_cluster().await;
+    let consumer = probe.consumer().await.unwrap();
+    let layout = probe.layout(&consumer).await.unwrap();
+    drop(consumer);
+    let hang = Duration::from_secs(4);
+    let _handle = broker.inject(
+        Fault::new(ApiKey::Metadata)
+            .topic(TOPIC)
+            .node(2)
+            .then(Control::Delay(hang)),
+    );
+    let started = Instant::now();
+
+    let views = probe.replica_views(&layout, 2).await;
+
+    assert_eq!(views, vec![leadership_of(&layout.partition).unwrap(); 2]);
+    assert!(started.elapsed() < hang, "{:?}", started.elapsed());
+    assert_eq!(probe.late().len(), 1);
+}
+
+#[tokio::test]
+async fn one_failure_keeps_the_reader_which_still_knows_the_other_brokers() {
+    let (broker, probe) = probed_cluster().await;
+    assert!(probe.probe().await.is_ok());
+    broker.with_state(|state| state.partition_mut(TOPIC, 0).unwrap().leader = -1);
+    let failed = probe.probe().await;
+    broker.with_state(|state| state.partition_mut(TOPIC, 0).unwrap().leader = 1);
+    broker.crash(0);
+    // Lets the reader see its connection to the crashed broker close.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let next = probe.probe().await;
+
+    assert!(
+        matches!(failed, Err(ProbeError::Unavailable(_))),
+        "{failed:?}"
+    );
+    assert!(next.is_ok(), "{next:?}");
+}
+
+#[tokio::test]
+async fn only_the_second_failure_in_a_row_closes_the_reader() {
+    let (broker, probe) = probed_cluster().await;
+    let lead = |leader| {
+        broker.with_state(|state| state.partition_mut(TOPIC, 0).unwrap().leader = leader);
+    };
+    let mut open = Vec::new();
+    for leader in [-1, 1, -1, -1] {
+        lead(leader);
+        assert_eq!(probe.probe().await.is_ok(), leader == 1);
+        open.push(probe.consumer.lock().unwrap().is_some());
+    }
+
+    assert_eq!(open, vec![true, true, true, false]);
 }
