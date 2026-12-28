@@ -41,3 +41,7 @@ docs/requests.http:generic-api-key:654
 docs/requests.http:generic-api-key:668
 f6fe10de3f59805393120453dede9df4ee51818b:docs/requests.http:generic-api-key:367
 f6fe10de3f59805393120453dede9df4ee51818b:docs/requests.http:generic-api-key:378
+
+# 2026-12-28: the in-cluster host name of the Valkey Sentinel, followed by its port and the name of the store, in the sealing script and its test; it is an address, not a credential. Review by 2027-03-28.
+65cfb0bc475b1c39e3969c326b2462eb5fc44fc0:scripts/service/seal-values.py:generic-api-key:35
+65cfb0bc475b1c39e3969c326b2462eb5fc44fc0:scripts/service/test_seal_values.py:generic-api-key:33
