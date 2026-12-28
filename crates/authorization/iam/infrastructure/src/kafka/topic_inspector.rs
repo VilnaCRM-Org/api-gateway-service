@@ -1,6 +1,6 @@
 //! `KrafkaTopicInspector`: reads the state topic and its cluster and judges them (FR-72).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use iam_domain::{
     AllowEveryoneEvidence, ConfigGates, ConfigurationRules, ConfigurationVerdict,
@@ -21,8 +21,10 @@ const NOT_INSPECTED_WARNING: &str = "the Kafka cluster could not be inspected";
 
 /// Checks the configuration and the ACLs of the state topic.
 ///
-/// Every inspection opens its own connection, so a cluster that was down is found again as soon as
-/// it is back. Under [`ConfigGates::Relaxed`] every inspection logs a warning that names the
+/// The connection stays open between two inspections, because `iam-control` inspects every few
+/// seconds and each new connection costs a TLS handshake and a login. Every inspection still asks
+/// the cluster anew. One that fails drops the connection, so a cluster that was down is found
+/// again as soon as it is back. Under [`ConfigGates::Relaxed`] every inspection logs a warning that names the
 /// relaxed gate.
 #[derive(Debug)]
 pub struct KrafkaTopicInspector {
@@ -31,6 +33,7 @@ pub struct KrafkaTopicInspector {
     gates: ConfigGates,
     /// Whether the ACLs are read and judged: `iam-control` does, the gateway does not.
     acl_checks: bool,
+    open: Mutex<Option<Arc<dyn ClusterReader>>>,
 }
 
 impl KrafkaTopicInspector {
@@ -68,6 +71,7 @@ impl KrafkaTopicInspector {
             topic,
             gates,
             acl_checks: true,
+            open: Mutex::new(None),
         }
     }
 
@@ -114,9 +118,28 @@ impl KrafkaTopicInspector {
         )
     }
 
-    async fn verdict(&self) -> Result<ConfigurationVerdict, BoxError> {
+    /// The open connection to the cluster, or a new one.
+    async fn cluster(&self) -> Result<Arc<dyn ClusterReader>, BoxError> {
+        let open = self.open().clone();
+        if let Some(cluster) = open {
+            return Ok(cluster);
+        }
         let cluster = self.connector.connect().await?;
-        let observation = self.observe(cluster.as_ref()).await?;
+        *self.open() = Some(Arc::clone(&cluster));
+        Ok(cluster)
+    }
+
+    fn open(&self) -> std::sync::MutexGuard<'_, Option<Arc<dyn ClusterReader>>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn verdict(&self) -> Result<ConfigurationVerdict, BoxError> {
+        let cluster = self.cluster().await?;
+        let observed = self.observe(cluster.as_ref()).await;
+        if observed.is_err() {
+            *self.open() = None;
+        }
+        let observation = observed?;
         let verdict = ConfigurationRules::new(self.gates).evaluate(&observation);
         Ok(if self.acl_checks {
             verdict

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iam_domain::{
     CONTROL_PRINCIPAL, CheckSource, ConfigGates, KafkaInspectionError, KafkaTopicInspector as _,
@@ -364,4 +365,100 @@ async fn the_gateway_still_fails_a_topic_that_breaks_a_topic_rule() {
     let verdict = gateway.inspect().await.unwrap();
 
     assert!(verdict.describe().contains("partitions"));
+}
+
+/// Counts its connections; the inspections whose number is in `failing` get no answer.
+#[derive(Debug)]
+struct Counted {
+    failing: Vec<usize>,
+    connections: Arc<AtomicUsize>,
+    inspections: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl ClusterConnector for Counted {
+    async fn connect(&self) -> Result<Arc<dyn ClusterReader>, BoxError> {
+        self.connections.fetch_add(1, Ordering::SeqCst);
+        Ok(Arc::new(Session {
+            failing: self.failing.clone(),
+            inspections: Arc::clone(&self.inspections),
+        }))
+    }
+}
+
+/// One connection of [`Counted`]: the topic has as many partitions as inspections were made.
+#[derive(Debug)]
+struct Session {
+    failing: Vec<usize>,
+    inspections: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl ClusterReader for Session {
+    async fn topic_settings(&self, _topic: &str) -> Result<TopicSettings, BoxError> {
+        let number = self.inspections.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.failing.contains(&number) {
+            return Err(broken("the connection broke"));
+        }
+        Ok(Cluster::compliant().settings)
+    }
+
+    async fn topic_layout(&self, _topic: &str) -> Result<TopicLayout, BoxError> {
+        Ok(TopicLayout {
+            partitions: self.inspections.load(Ordering::SeqCst),
+            replication_factor: 3,
+        })
+    }
+
+    async fn topic_writers(&self, _topic: &str) -> Result<Vec<String>, BoxError> {
+        Ok(Cluster::compliant().writers)
+    }
+
+    async fn allow_everyone(&self) -> Result<Option<String>, BoxError> {
+        Ok(Cluster::compliant().allow_everyone)
+    }
+
+    async fn probe_principal_without_acl(&self, _topic: &str) -> Result<ProbeOutcome, BoxError> {
+        Ok(ProbeOutcome::Refused)
+    }
+}
+
+#[tokio::test]
+async fn the_connection_stays_open_and_every_inspection_asks_the_cluster_anew() {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let inspector = inspector(
+        Counted {
+            failing: Vec::new(),
+            connections: Arc::clone(&connections),
+            inspections: Arc::default(),
+        },
+        ConfigGates::Enforce,
+    );
+
+    let compliant = inspector.inspect().await.unwrap();
+    let changed = inspector.inspect().await.unwrap();
+
+    assert!(compliant.passed(), "{}", compliant.describe());
+    assert!(!changed.passed());
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_failed_inspection_drops_the_connection_and_the_next_one_opens_another() {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let inspector = inspector(
+        Counted {
+            failing: vec![1],
+            connections: Arc::clone(&connections),
+            inspections: Arc::default(),
+        },
+        ConfigGates::Enforce,
+    );
+
+    let failed = inspector.inspect().await;
+    let next = inspector.inspect().await;
+
+    assert!(failed.is_err());
+    assert!(next.is_ok());
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
 }
