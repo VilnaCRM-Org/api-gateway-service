@@ -1,9 +1,9 @@
 # Written only by release-pr.yml of bootstrap-infrastructure. Do not edit.
 schemaVersion: 1
 service: api-gateway-service
-source-sha: "577bf79528a7561d677126a4bbda11c64ef4fedf"
+source-sha: "9efa8b5b0b6f8296c25f86847e12f69b9ebc9e22"
 image:
-  digest: sha256:ace863b1e45e8a48bafd437f3a19258b094cfdb87dc60bc3b225bb5b1eaf8d8b
+  digest: sha256:bbd2f9466441471d5e0f754017eacb1f5644f449fca1ffc55a1861924af1a3d3
 chart:
   version: "0.1.0"
-  digest: sha256:b1c09cf8e3e6e046a04f3efdae0c5acc80079a8e185d884f7353d1d14223341b
+  digest: sha256:1b4a10b11073045c157ea57d587c753b8f7b96378c5152bc08544fd2ef936420
