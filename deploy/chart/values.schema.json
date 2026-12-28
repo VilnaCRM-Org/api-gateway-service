@@ -394,6 +394,22 @@
                       "pattern": "^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]+$"
                     }
                   },
+                  "operationOrigins": {
+                    "description": "More origins for one operation each. A route with one of them allows no credentials.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "patternProperties": {
+                      "^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) /": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]+$"
+                        }
+                      }
+                    }
+                  },
                   "upstream": {
                     "type": "object",
                     "additionalProperties": false,

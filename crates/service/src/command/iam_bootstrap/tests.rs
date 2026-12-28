@@ -475,6 +475,7 @@ fn reviewing(trust: &ServiceAccountTrust) -> RouteReview {
         path_prefixes: vec!["/api/users".to_owned()],
         anonymous: Vec::new(),
         origins: Vec::new(),
+        operation_origins: BTreeMap::new(),
         upstream: ReviewedUpstream {
             service: "users".to_owned(),
             port: 8080,

@@ -350,6 +350,7 @@ pub(crate) fn core_review() -> RouteReview {
         path_prefixes: vec!["/api/orders".to_owned()],
         anonymous: vec!["GET /api/orders/{id}".to_owned()],
         origins: Vec::new(),
+        operation_origins: BTreeMap::new(),
         upstream: ReviewedUpstream {
             service: "core-web".to_owned(),
             port: 8080,

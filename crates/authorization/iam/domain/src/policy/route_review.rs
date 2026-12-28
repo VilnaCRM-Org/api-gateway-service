@@ -33,6 +33,11 @@ pub enum InvalidRouteReview {
     /// The operation is no `<METHOD> <path pattern>` below a prefix of the entry.
     #[error("{0:?} is not of the form <METHOD> <path> below a path prefix of the same entry")]
     Anonymous(String),
+    /// The operation with origins of its own is no `<METHOD> <path pattern>` below a prefix.
+    #[error(
+        "{0:?} has origins and is not of the form <METHOD> <path> below a path prefix of the same entry"
+    )]
+    Operation(String),
     /// The origin is no exact `https` origin.
     #[error("{0:?} is not an exact https origin")]
     Origin(String),
@@ -67,17 +72,24 @@ pub struct ReviewedRoutesDraft {
     pub anonymous: Vec<String>,
     /// The browser origins that its routes may allow, exact and with `https`.
     pub origins: Vec<String>,
+    /// More browser origins for one operation each, `<METHOD> <path pattern>`. A route that allows
+    /// one of them allows no credentials.
+    pub operation_origins: BTreeMap<String, Vec<String>>,
     /// Where its routes forward to.
     pub upstream: ReviewedUpstream,
 }
+
+/// A method and the path pattern it is used on.
+type Operation = (HttpMethod, PathPattern);
 
 /// What one principal may register.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReviewedRoutes {
     hosts: Vec<RouteHost>,
     prefixes: Vec<PathPattern>,
-    anonymous: Vec<(HttpMethod, PathPattern)>,
+    anonymous: Vec<Operation>,
     origins: Vec<String>,
+    operation_origins: Vec<(Operation, Vec<String>)>,
     upstream: UpstreamFields,
 }
 
@@ -214,13 +226,26 @@ impl ReviewedRoutes {
         let anonymous = draft
             .anonymous
             .iter()
-            .map(|text| operation(text, &prefixes))
+            .map(|text| {
+                operation(text, &prefixes)
+                    .ok_or_else(|| InvalidRouteReview::Anonymous(text.clone()))
+            })
+            .collect::<Result<_, _>>()?;
+        let operation_origins = draft
+            .operation_origins
+            .iter()
+            .map(|(text, own)| {
+                let operation = operation(text, &prefixes)
+                    .ok_or_else(|| InvalidRouteReview::Operation(text.clone()))?;
+                Ok((operation, origins(own)?))
+            })
             .collect::<Result<_, _>>()?;
         Ok(Self {
             hosts,
             prefixes,
             anonymous,
             origins: origins(&draft.origins)?,
+            operation_origins,
             upstream: upstream(principal, namespace, &draft.upstream)?,
         })
     }
@@ -234,23 +259,40 @@ impl ReviewedRoutes {
                 .any(|prefix| starts_with(fields.path_pattern(), prefix))
     }
 
-    /// Whether the route allows reviewed browser origins only.
+    /// Whether the route allows reviewed browser origins only: those of the entry, and without
+    /// credentials also those that every operation of the route has of its own.
     fn allows_origins_of(&self, fields: &RouteFields) -> bool {
         fields.cors().is_none_or(|cors| {
-            cors.origins()
-                .iter()
-                .all(|origin| self.origins.contains(origin))
+            cors.origins().iter().all(|origin| {
+                self.origins.contains(origin)
+                    || (!cors.allow_credentials() && self.is_own_origin(fields, origin))
+            })
+        })
+    }
+
+    /// Whether `origin` is reviewed for every operation of the route.
+    fn is_own_origin(&self, fields: &RouteFields, origin: &String) -> bool {
+        fields.methods().iter().all(|&method| {
+            self.operation_origins.iter().any(|(operation, origins)| {
+                is_operation(operation, method, fields) && origins.contains(origin)
+            })
         })
     }
 
     /// Whether every operation of the route is reviewed as anonymous.
     fn is_anonymous(&self, fields: &RouteFields) -> bool {
-        fields.methods().iter().all(|method| {
+        fields.methods().iter().all(|&method| {
             self.anonymous
                 .iter()
-                .any(|(known, path)| known == method && path.same_shape(fields.path_pattern()))
+                .any(|operation| is_operation(operation, method, fields))
         })
     }
+}
+
+/// Whether `operation` is `method` on the path of the route.
+fn is_operation(operation: &Operation, method: HttpMethod, fields: &RouteFields) -> bool {
+    let (known, path) = operation;
+    *known == method && path.same_shape(fields.path_pattern())
 }
 
 /// Whether `after` still has every rate policy of `before`.
@@ -294,20 +336,13 @@ fn is_plain_text(text: &str) -> bool {
     !matches!(text, "." | "..") && !text.contains('%')
 }
 
-/// The operation `<METHOD> <path pattern>` that lies below one of `prefixes`.
-fn operation(
-    text: &str,
-    prefixes: &[PathPattern],
-) -> Result<(HttpMethod, PathPattern), InvalidRouteReview> {
-    let refused = || InvalidRouteReview::Anonymous(text.to_owned());
-    let (method, path) = text.split_once(' ').ok_or_else(refused)?;
-    let method = HttpMethod::parse(method).ok_or_else(refused)?;
-    let path = PathPattern::new(path).map_err(|_error| refused())?;
-    if prefixes.iter().any(|prefix| starts_with(&path, prefix)) {
-        Ok((method, path))
-    } else {
-        Err(refused())
-    }
+/// The operation `<METHOD> <path pattern>`, when it lies below one of `prefixes`.
+fn operation(text: &str, prefixes: &[PathPattern]) -> Option<Operation> {
+    let (method, path) = text.split_once(' ')?;
+    let method = HttpMethod::parse(method)?;
+    let path = PathPattern::new(path).ok()?;
+    let below = prefixes.iter().any(|prefix| starts_with(&path, prefix));
+    below.then_some((method, path))
 }
 
 /// Whether `path` is `prefix` or lies below it: its first segments are those of the prefix, as

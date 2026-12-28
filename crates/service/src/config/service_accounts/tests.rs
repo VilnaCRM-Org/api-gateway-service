@@ -1,6 +1,6 @@
 use iam_domain::{
-    ActorRef, EnforcementMode, HttpMethod, RetryPolicy, RouteDraft, RouteFields, RouteFlags,
-    RouteReview, ServiceName, UpstreamId,
+    ActorRef, CorsDraft, EnforcementMode, HttpMethod, RetryPolicy, RouteDraft, RouteFields,
+    RouteFlags, RouteReview, ServiceName, UpstreamId,
 };
 use rstest::rstest;
 
@@ -136,9 +136,37 @@ fn no_list_reviews_nobody_and_an_absent_entry_admits_no_route() {
     assert!(!unlisted.admits(&actor, None, &route()));
 }
 
+#[test]
+fn the_origins_of_an_operation_are_read_from_the_list() {
+    let list = format!("users={USERS}");
+    let actor = ActorRef::Service(ServiceName::new("users").unwrap());
+    let routes = ROUTES.replace(
+        r#""upstream""#,
+        r#""operationOrigins": {"GET /api/users": ["https://example.test"]}, "upstream""#,
+    );
+    let mut draft = draft();
+    draft.cors = Some(CorsDraft {
+        origins: vec!["https://example.test".to_owned()],
+        methods: vec![HttpMethod::Get],
+        headers: Vec::new(),
+        allow_credentials: false,
+        max_age_seconds: 60,
+    });
+    let route = RouteFields::new(&draft).unwrap();
+
+    for (routes, admitted) in [(ROUTES, false), (routes.as_str(), true)] {
+        let config = reviewed(Some("iam-control"), Some(&list), Some(routes)).unwrap();
+        assert_eq!(config.route_review.admits(&actor, None, &route), admitted);
+    }
+}
+
 /// Any valid route of the service `users`.
 fn route() -> RouteFields {
-    RouteFields::new(&RouteDraft {
+    RouteFields::new(&draft()).unwrap()
+}
+
+fn draft() -> RouteDraft {
+    RouteDraft {
         host: "api.example.test".to_owned(),
         methods: vec![HttpMethod::Get],
         path_pattern: "/api/users".to_owned(),
@@ -152,8 +180,7 @@ fn route() -> RouteFields {
         retry: RetryPolicy::None,
         rate_policies: Vec::new(),
         cors: None,
-    })
-    .unwrap()
+    }
 }
 
 #[rstest]

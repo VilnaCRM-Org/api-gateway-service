@@ -211,6 +211,12 @@ tests:
     asserts:
       - failedTemplate: { errorPattern: 'pathPrefixes' }
 
+  - it: refuses a wildcard among the origins of an operation
+    set:
+      serviceAccounts.principals.user-service.routes.operationOrigins: { POST /api/graphql: ['*'] }
+    asserts:
+      - failedTemplate: { errorPattern: 'operationOrigins' }
+
   - it: refuses the reviewed host of the other environment
     set:
       serviceAccounts.principals.user-service.routes.hosts: [api.vilnacrmtest.com]
