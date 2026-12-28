@@ -305,7 +305,7 @@ The gateway is the only edge for the CRM single-page application (FR-89), so it 
 
 The CSRF rule is one layer, not the only one: the gateway depends on User service setting `SameSite` (`Lax` or `Strict`) on the `__Host-auth_token` cookie when it issues it, so that a browser does not send the cookie on cross-site sub-requests in the first place. Check the attribute of the cookie after every change of User service's session handling; the gateway cannot set it, because it forwards the cookie unchanged.
 
-The reference route configuration of User service lists the CRM origin (`https://crm.example.test` in the file; replace it with the real origin before sending the file) with credentials on every route except the health probe, with the methods of the route and the headers `Accept` and `Content-Type`.
+The [routes of User service](#anonymous-routes-and-the-user-service-reference-configuration) allow credentials from the origin of the CRM on every route with a CORS policy but one: `POST /api/graphql` allows none. A page that calls GraphQL must send the token in the `Authorization` header, because a write there with the cookie from the origin of the CRM or the website gets 403 `csrf_rejected`.
 
 ## Test traffic
 
