@@ -13,14 +13,15 @@ tool or a wrong certificate.
 """
 import argparse
 import hashlib
+import http.client
 import pathlib
 import re
 import secrets
 import subprocess
 import sys
-import urllib.request
 
-SETTINGS = "https://raw.githubusercontent.com/VilnaCRM-Org/bootstrap-infrastructure/main/pulumi/clusters/Pulumi.{}.yaml"
+HOST = "raw.githubusercontent.com"
+SETTINGS = "/VilnaCRM-Org/bootstrap-infrastructure/main/pulumi/clusters/Pulumi.{}.yaml"
 CLUSTERS = {
     "test": {
         "stack": "rehearsal",
@@ -52,8 +53,16 @@ def output_of(*command, given=b""):
 
 
 def named_sum(stack):
-    with urllib.request.urlopen(SETTINGS.format(stack), timeout=30) as answer:
-        found = re.search(r"sealingCertSha256:\s*([0-9a-f]{64})\s*$", answer.read().decode(), re.MULTILINE)
+    connection = http.client.HTTPSConnection(HOST, timeout=30)
+    try:
+        connection.request("GET", SETTINGS.format(stack))
+        answer = connection.getresponse()
+        text = answer.read().decode() if answer.status == http.client.OK else ""
+    except http.client.HTTPException as error:
+        raise Refused(f"{HOST} gave no answer: {error}") from error
+    finally:
+        connection.close()
+    found = re.search(r"sealingCertSha256:\s*([0-9a-f]{64})\s*$", text, re.MULTILINE)
     if not found:
         raise Refused("bootstrap-infrastructure names no certificate for this cluster")
     return found.group(1)

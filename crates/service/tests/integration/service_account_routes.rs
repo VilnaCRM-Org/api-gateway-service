@@ -431,7 +431,7 @@ async fn a_registrar_writes_on_its_hosts_only_and_without_an_entry_nowhere(pool:
         let refused = fixture
             .send((Method::PUT, path), &token, etag, Some(&body))
             .await;
-        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{account} {path}");
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{path}");
     }
     let routes: i64 = sqlx::query_scalar("SELECT count(*) FROM iam_routes WHERE NOT system")
         .fetch_one(&pool)

@@ -52,6 +52,15 @@ def keys(values):
     return {"".join(block.split()) for block in KEY.findall(text)}
 
 
+def unsealed(values):
+    sealed = at(values, "vilna-service", "kafka", "sealedUsers", "platform") or {}
+    for user in at(values, "vilna-service", "kafka", "users") or []:
+        if not BLOB.fullmatch(str(sealed.get(user["name"]) or "")):
+            yield f"vilna-service.kafka.sealedUsers.platform.{user['name']} is no output of kubeseal --raw"
+    if not at(values, "vilna-service", "kafka", "users"):
+        yield "vilna-service.kafka.users is empty"
+
+
 def findings(values, others, environment):
     for path, value in leaves(values):
         if PLACEHOLDER.search(str(value or "")):
@@ -65,12 +74,7 @@ def findings(values, others, environment):
     login = at(values, "accessLog", "queryLogin") or {}
     if environment == "prod" and not (login.get("username") and login.get("secret")):
         yield "accessLog.queryLogin is empty: prod reads the log store only through the proxy with a login"
-    sealed = at(values, "vilna-service", "kafka", "sealedUsers", "platform") or {}
-    for user in at(values, "vilna-service", "kafka", "users") or []:
-        if not BLOB.fullmatch(str(sealed.get(user["name"]) or "")):
-            yield f"vilna-service.kafka.sealedUsers.platform.{user['name']} is no output of kubeseal --raw"
-    if not at(values, "vilna-service", "kafka", "users"):
-        yield "vilna-service.kafka.users is empty"
+    yield from unsealed(values)
 
 
 def main():
