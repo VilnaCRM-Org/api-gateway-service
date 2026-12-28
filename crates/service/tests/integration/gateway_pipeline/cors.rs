@@ -9,14 +9,15 @@ use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use iam_domain::{
     AssignmentScope, AssignmentState, CompiledRoleSet, CorsDraft, GrantStatus, HttpMethod,
-    PermissionGrant, PolicyVersion, RoleId, RouteState, ServiceName, SubjectRef, UpstreamState,
+    PermissionGrant, PolicyVersion, RoleId, RouteFlag, RouteFlags, RouteState, ServiceName,
+    SubjectRef, UpstreamState,
 };
 use rstest::rstest;
 use shared_domain::Uuid;
 use test_support::gateway_snapshot::{CountingPolicyView, GatewaySnapshot};
 use test_support::route::{route, route_draft};
 use test_support::seed::TestRng;
-use test_support::upstream::upstream;
+use test_support::upstream::{upstream, upstream_forwarding};
 
 use super::{GOOD, Gateway, HOST, ROLE, USER, entry, gateway_over, problem_type, send};
 
@@ -29,10 +30,14 @@ const COOKIE_AUTH: &str = "__Host-auth_token=good.token.value; theme=dark";
 /// A snapshot with `GET /api/users/{id}` and `POST` and `DELETE` on `/api/users` (the policy lists
 /// `DELETE` on neither), all with a CORS policy that
 /// allows [`CRM`] with credentials, `POST /api/open` with one that allows [`CRM`] and [`SITE`]
-/// without credentials, and `GET /api/plain` without one. `USER` holds the keys of all but `DELETE`.
+/// without credentials, the anonymous `POST /api/signout` with the policy of the first
+/// two and an upstream that gets the credentials, and
+/// `GET /api/plain` without one. `USER` holds the keys of all but `DELETE`.
 fn snapshot() -> GatewaySnapshot {
     let mut rng = TestRng::from_env();
     let users = UpstreamState::of(upstream(&mut rng, "users", "users").parts());
+    let forwarding =
+        UpstreamState::of(upstream_forwarding(&mut rng, "account", "users", true).parts());
     let policy = CorsDraft {
         origins: vec![CRM.to_owned()],
         methods: vec![HttpMethod::Get, HttpMethod::Post],
@@ -56,6 +61,15 @@ fn snapshot() -> GatewaySnapshot {
         users.id,
     );
     write.cors = Some(policy.clone());
+    let mut signout = route_draft(
+        HOST,
+        "/api/signout",
+        &[HttpMethod::Post],
+        "users",
+        forwarding.id,
+    );
+    signout.cors = Some(policy.clone());
+    signout.flags = RouteFlags::default().with(RouteFlag::Anonymous, true);
     let mut open = route_draft(HOST, "/api/open", &[HttpMethod::Post], "users", users.id);
     open.cors = Some(CorsDraft {
         origins: vec![CRM.to_owned(), SITE.to_owned()],
@@ -84,9 +98,11 @@ fn snapshot() -> GatewaySnapshot {
     ]);
     GatewaySnapshot::at(PolicyVersion::new(7).unwrap())
         .with_upstream(users)
+        .with_upstream(forwarding)
         .with_route(RouteState::of(route(&mut rng, &read).parts()))
         .with_route(RouteState::of(route(&mut rng, &write).parts()))
         .with_route(RouteState::of(route(&mut rng, &open).parts()))
+        .with_route(RouteState::of(route(&mut rng, &signout).parts()))
         .with_route(RouteState::of(route(&mut rng, &plain).parts()))
         .with_catalogue(
             ServiceName::new("users").unwrap(),
@@ -281,6 +297,36 @@ async fn an_origin_without_credentials_may_call_the_route_but_not_with_the_cooki
 
     let own = send(&gateway, cookie_post("/api/open", Some(OWN), None)).await;
     assert_eq!(own.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_anonymous_route_with_credentials_keeps_the_origins_and_the_csrf_rule() {
+    let gateway = gateway();
+
+    let crm = send(&gateway, preflight("/api/signout", CRM, "POST")).await;
+    let site = send(&gateway, preflight("/api/signout", SITE, "POST")).await;
+    assert_eq!(crm.status(), StatusCode::NO_CONTENT);
+    assert_eq!(site.status(), StatusCode::FORBIDDEN);
+    for origin in [Some(SITE), Some(EVIL), None] {
+        let refused = send(&gateway, cookie_post("/api/signout", origin, None)).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{origin:?}");
+        assert_eq!(problem_type(refused).await, "/problems/csrf_rejected");
+    }
+    assert_eq!(gateway.forwarder.seen(), []);
+
+    let allowed = send(&gateway, cookie_post("/api/signout", Some(CRM), None)).await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    let request = |path: &str| {
+        Request::post(path)
+            .header("host", HOST)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let without_token = send(&gateway, request("/api/signout")).await;
+    let protected = send(&gateway, request("/api/users")).await;
+    assert_eq!(without_token.status(), StatusCode::OK);
+    assert_eq!(protected.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(gateway.forwarder.seen().len(), 2);
 }
 
 #[tokio::test]

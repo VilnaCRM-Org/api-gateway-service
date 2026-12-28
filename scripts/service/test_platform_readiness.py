@@ -146,6 +146,12 @@ class ReviewedRoutes(unittest.TestCase):
                         self.assertEqual(route["cors"]["allowCredentials"], not website)
                 anonymous = [f"{m} {route['pathPattern']}" for route in routes if route["anonymous"] for m in route["methods"]]
                 self.assertEqual(sorted(anonymous), reviewed["anonymous"])
+                own_account = {"POST /api/signout", "POST /api/users/{id}/avatar", "DELETE /api/users/{id}/avatar"}
+                self.assertEqual({entry for entry in anonymous if entry in own_account}, own_account)
+                closed = ("/2fa/", "/social", "/oauth/authorize", "/signout/all", "/passkeys/register", "/batch")
+                self.assertFalse([entry for entry in anonymous if any(part in entry for part in closed)])
+                users = [entry for entry in anonymous if "/api/users" in entry and entry not in own_account]
+                self.assertEqual(sorted(users), ["PATCH /api/users/confirm", "POST /api/users"])
                 prefixes = set()
                 for route in routes:
                     pattern = route["pathPattern"]

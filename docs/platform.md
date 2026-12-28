@@ -105,7 +105,7 @@ First everything in test. Prod starts after the same step has worked there.
 4. Set `kafka: true` and then `deploy.test: true` in the tenant. The Application of Kafka comes first: without its topics and users no pod becomes ready.
 5. Switch on the route registration of User service with `deploy/routes/<env>/user-service.json` of this repository and `ROUTE_GATEWAY_URL=http://iam-control.api-gateway[-test].svc:8081`.
 6. Name [the first administrator](#the-first-administrator) and release.
-7. Import the operations of User service into the catalogue and give its users a role ([decision 2](#decisions-of-the-owner)).
+7. Later, for the routes that still need a role: import the operations of User service into the catalogue and give its users one ([decision 2](#decisions-of-the-owner)).
 8. Sign `deploy/flags/availability-record.yaml` and merge that. The promotion reads the record from the released commit, so the signature needs one more release.
 9. When that release has been healthy in test for 30 minutes, promote it.
 
@@ -114,7 +114,7 @@ The upstream of User service needs no step: `iam-bootstrap` declares it from the
 ## Decisions of the owner
 
 1. **The first administrator** of each environment: who it is, and in prod [before real users arrive](#the-first-administrator).
-2. **A role for signed-in users.** The gateway checks every route that is not anonymous. A user without a role gets 403 on it, for example on `GET /api/users/{id}`. Anonymous routes, among them `/api/graphql`, work without a role. The CRM calls four others: sign-out, upload and removal of the avatar, and the link of a social account. See [the options](#a-signed-in-user-without-a-role).
+2. **A role for signed-in users.** The gateway checks every route that is not anonymous. A user without a role gets 403 on it, for example on `GET /api/users/{id}`. Anonymous routes, among them `/api/graphql`, work without a role. The CRM calls four others. Three of them, the sign-out and the upload and removal of the avatar, are open at the gateway for the launch; the link of a social account stays closed. See [the options](#a-signed-in-user-without-a-role).
 3. **Social sign-in.** User service lists `GET /api/auth/social/{provider}`, its callback and `GET /api/oauth/authorize` as not anonymous. A browser sends no bearer token when it follows a link, so these answer 401 through the gateway. The launch does not need them: the chart of User service names no provider in either environment on 2026-12-28. Without the callback the link of a social account cannot end either, so its route stays closed too. To open the first two, User service changes its route file, and the reviewed list of this chart changes with it.
 4. **The management API for people.** `bootstrap.iamHost` is empty, so administrators reach the API inside the cluster only. A public name needs a host of its own, because the seeded routes take the whole host.
 5. **The availability record**: the targets, and the signature.
@@ -125,7 +125,7 @@ The upstream of User service needs no step: `iam-bootstrap` declares it from the
 
 | Option | What it takes | What it means for security |
 | --- | --- | --- |
-| **Recommended for the launch:** `POST /api/signout`, `POST` and `DELETE /api/users/{id}/avatar` become anonymous at the gateway | Three lines in the reviewed list and in the route files of both repositories | User service alone checks the token. It answers 401 without one, and it lets only the owner of an account with a live session change the avatar. A session that was ended only in IAM still reaches these three, as it reaches GraphQL today, which offers the sign-out and the removal of the avatar already. The gateway still refuses a cookie from another origin |
+| **Prepared for the launch:** `POST /api/signout`, `POST` and `DELETE /api/users/{id}/avatar` are anonymous at the gateway | Three lines in the reviewed list and in the route files of both repositories | User service alone checks the token. It answers 401 without one and for a session that has ended there, and it lets only the owner change the avatar. A session that was ended only in IAM still reaches these three, as it reaches GraphQL today, which offers the sign-out and the removal of the avatar already. The gateway still refuses a cookie from another origin |
 | A rule "any signed-in user" in the gateway | A new kind of route in the database, the policy state, the API and the gateway | The gateway checks the token and the revocations and asks for no role. The better end state, for all routes of the own account |
 | A basic role for each new user | The operations of User service in the catalogue, a new consumer of `user.events.v1` that writes assignments, and the assignments of the users that exist | Exact and revocable for one user. A new user gets 403 until the event has arrived, and a role that one event writes for everybody needs its own guard |
 

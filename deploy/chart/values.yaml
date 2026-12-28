@@ -103,7 +103,9 @@ serviceAccounts:
           - /api/token
           - /api/users
           - /version.json
+        # Without a token at the gateway. User service checks it on GraphQL, the sign-out and the avatar.
         anonymous:
+          - DELETE /api/users/{id}/avatar
           - GET /api/health
           - GET /version.json
           - PATCH /api/users/confirm
@@ -117,8 +119,10 @@ serviceAccounts:
           - POST /api/reset-password/confirm
           - POST /api/signin
           - POST /api/signin/2fa
+          - POST /api/signout
           - POST /api/token
           - POST /api/users
+          - POST /api/users/{id}/avatar
         # user-service checks the token of the caller again, so it receives it (ADR 0032).
         upstream: { service: user-service-web, port: 8080, forwardCredentials: true }
 
