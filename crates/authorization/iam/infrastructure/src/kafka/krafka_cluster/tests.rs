@@ -5,12 +5,13 @@ use iam_domain::ConfigGates;
 use krafka::KrafkaError;
 use krafka::admin::{ConfigEntry, TopicDescription};
 use krafka::error::ErrorCode;
+use krafka::testing::FakeBroker;
 
 use super::{
-    ClientSettings, ProbeLink, answer_for, answer_of, authenticated, client_settings,
-    combined_allow_everyone, probe_security,
+    ClientSettings, KrafkaConnector, ProbeLink, answer_for, answer_of, authenticated,
+    client_settings, combined_allow_everyone, probe_security,
 };
-use crate::kafka::cluster::ProbeOutcome;
+use crate::kafka::cluster::{ClusterConnector as _, ProbeOutcome};
 use crate::kafka::settings::{
     KafkaSecret, KafkaSecurity, KafkaSettings, ProbeCredentials, SaslMechanism,
 };
@@ -241,4 +242,26 @@ fn the_kafka_client_keeps_idle_connections_and_topic_metadata() {
             metadata_topic_cache_ttl: None,
         }
     );
+}
+
+#[tokio::test]
+async fn the_negative_probe_keeps_its_connection() {
+    let broker = FakeBroker::start().await.unwrap();
+    assert!(broker.create_topic("iam.policy.state.v1", 1));
+    let mut settings = secured(SaslMechanism::ScramSha512, None);
+    settings.bootstrap_servers = broker.bootstrap_servers();
+    settings.security = KafkaSecurity::Plaintext;
+    let topic = settings.policy_topic.clone();
+    let cluster = KrafkaConnector::new(settings).connect().await.unwrap();
+
+    let first = cluster.probe_principal_without_acl(&topic).await.unwrap();
+    let opened = broker.open_connections();
+    let second = cluster.probe_principal_without_acl(&topic).await.unwrap();
+
+    assert_eq!(
+        (first, second),
+        (ProbeOutcome::Answered, ProbeOutcome::Answered)
+    );
+    assert!(opened > 0);
+    assert_eq!(broker.open_connections(), opened);
 }

@@ -36,9 +36,9 @@ struct OpenCluster {
 /// The connection stays open between two inspections, because `iam-control` inspects every few
 /// seconds and each new connection costs a TLS handshake and a login. Every inspection still asks
 /// the cluster anew. One that fails drops the connection, so a cluster that was down is found
-/// again as soon as it is back, and one connection serves a limited number of inspections. The gateway,
-/// which inspects when it bootstraps only, keeps none. Under [`ConfigGates::Relaxed`] every inspection logs a warning that names the
-/// relaxed gate.
+/// again as soon as it is back, and one connection serves a limited number of inspections. The
+/// gateway, which inspects when it bootstraps only, keeps none. Under [`ConfigGates::Relaxed`]
+/// every inspection logs a warning that names the relaxed gate.
 #[derive(Debug)]
 pub struct KrafkaTopicInspector {
     connector: Arc<dyn ClusterConnector>,

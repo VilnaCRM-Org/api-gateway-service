@@ -439,3 +439,19 @@ async fn a_stale_leader_and_a_stale_follower_agree_before_a_slower_fresh_replica
     assert_eq!(slow, Ok(STALE));
     assert_eq!(quick, Err(ProbeError::LeaderDisagreement));
 }
+
+#[tokio::test]
+async fn a_bootstrap_address_that_does_not_answer_yields_no_proof_and_no_reader() {
+    let (broker, probe) = probed_cluster().await;
+    broker.crash(0);
+
+    for _ in 0..2 {
+        let outcome = probe.probe().await;
+
+        assert!(
+            matches!(outcome, Err(ProbeError::Unavailable(_))),
+            "{outcome:?}"
+        );
+        assert!(probe.consumer.lock().unwrap().is_none());
+    }
+}
