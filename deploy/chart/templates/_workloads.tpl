@@ -13,7 +13,14 @@ A Rollout of the library with what it has no key for. Args: dict "ctx", "args", 
 {{- $pod := $rollout.spec.template.spec -}}
 {{- $container := first $pod.containers -}}
 {{- $_ := set $container "args" .args -}}
-{{- $_ := set $container "env" (.env | fromYamlArray) -}}
+{{- /* The settings belong to the revision: a pod of the old version that starts again, for example after an aborted
+rollout, keeps its own and never reads those of the new version. */ -}}
+{{- $env := .env | fromYamlArray -}}
+{{- range $name, $value := .ctx.v.config -}}
+{{- $env = append $env (dict "name" $name "value" (toString $value)) -}}
+{{- end -}}
+{{- $_ := set $container "env" $env -}}
+{{- $_ := unset $container "envFrom" -}}
 {{- $_ := set $container "ports" (concat $container.ports (.ports | default "[]" | fromYamlArray)) -}}
 {{- $_ := set $container "volumeMounts" (concat $container.volumeMounts (include "api-gateway.fileMounts" .files | fromYamlArray)) -}}
 {{- $_ := set $pod "containers" (list $container) -}}

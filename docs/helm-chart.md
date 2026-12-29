@@ -38,6 +38,14 @@ The tests under `deploy/chart/tests/` hold the retained invariants of ADR 0028 w
 - one container in each pod, not root, a read-only file system, no capability, the default seccomp profile, an image by digest;
 - ConfigMaps mounted as directories, so that a renewed file reaches a running pod, and no Secret, neither mounted nor as a variable. Restart the pods after a rotation of the Kafka or Valkey authority or of a password: the authorities are read when a client is built, the passwords when the pod starts.
 
+## Settings of a revision
+
+The two Rollouts carry their settings as literal variables in the pod template, as the Jobs do. Argo Rollouts keeps the pod template of the old version. So when a rollout is aborted, a pod of the old version that starts again has the settings it was released with. Before, both versions read one ConfigMap, and an old pod could stop with exit status 2 because it did not know a new setting.
+
+The ConfigMaps `iam-gateway` and `iam-control` are still there for the pods of a release from before this change, which read them when they start. No new pod does. In `iam-control`, `SERVICE_ACCOUNT_ROUTES` has only the fields that the first release knows, so such a pod also starts again when the first release after it is aborted. Until the rollout has ended, it refuses a registration of User service that has origins for one operation, and so does every pod of `9efa8b5`; the stored routes stay. Old and new pods share the Service of `iam-control`, and one 403 ends the registration, which aborts the release of User service. So [release User service only while `iam-control` is healthy](platform.md#order). A new setting that an older image cannot read belongs in the pod template only. Once every environment runs a release with this change, the ConfigMaps can go.
+
+Neither the ConfigMaps nor the pod template hold a secret.
+
 ## Port and TLS
 
 Cloudflare ends TLS, and the edge behind its tunnel sends plain HTTP to port 8080, as to every service of the platform. So the chart sets `GATEWAY_LISTEN=0.0.0.0:8080` and `GATEWAY_PLAIN_HTTP=true`, and the pod holds no certificate and no private key ([ADR 0040](adr/0040-plain-http-behind-the-platform-edge.md)). Only the network policy of the platform decides who reaches the port: it must admit the edge and nothing else that is not allowed to see a bearer token.

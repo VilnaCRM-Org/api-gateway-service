@@ -1,6 +1,7 @@
 {{/*
-The settings of the service (docs/environment.md). Plain values are in the ConfigMap of the workload,
-whose checksum restarts the pods. Values from the pod itself are in `env`. A password is never in either:
+The settings of the service (docs/environment.md). Plain values and values from the pod itself are in
+`env` of the pod template, so each revision keeps its own. The library still renders the ConfigMap of the workload, which
+only pods of a release from before this read. A password is never in either:
 the service reads it from a Secret of another namespace (ADR 0041).
 */}}
 
