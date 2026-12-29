@@ -19,7 +19,6 @@ use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject as _;
 use shared_domain::BoxError;
-use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use super::wire::{self, WatchEvent};
 
@@ -270,27 +269,16 @@ fn encode_version(version: &str) -> String {
         .collect()
 }
 
-/// The watch goes on with the lines that arrived; the next read of the stream starts it again.
-fn log_cut_short(error: &hyper::Error) {
-    let failure = DependencyFailure::caused_by("kubernetes.watch", Dependency::Kubernetes, error)
-        .or_kind(ErrorKind::ConnectionLost);
-    log_failure!(WARN, failure, "a watch of the cluster ended early");
-}
-
 /// Reads the body until it holds a complete line, then returns every complete line it holds.
 ///
-/// A stream that ends without a line returns none; a stream that fails returns the lines that
-/// arrived before the failure, or the failure when there are none.
+/// A stream that ends without a line returns none; a stream that fails before a line returns the
+/// failure.
 async fn read_lines(mut body: Incoming) -> Result<Vec<Vec<u8>>, BoxError> {
     let mut buffer: Vec<u8> = Vec::new();
     loop {
         match body.frame().await {
-            Some(Err(error)) if !buffer.contains(&b'\n') => return Err(error.into()),
+            Some(Err(error)) => return Err(error.into()),
             None => break,
-            Some(Err(error)) => {
-                log_cut_short(&error);
-                break;
-            }
             Some(Ok(frame)) => {
                 // A frame other than data, such as trailers, adds nothing.
                 buffer.extend_from_slice(&frame.into_data().unwrap_or_default());

@@ -284,6 +284,9 @@ fn log_republished(key: &str) {
     tracing::warn!(state_key = key, metric, "{message}");
 }
 
+#[cfg(test)]
+mod tests;
+
 /// The alert for a topic whose newest head is above the PostgreSQL head.
 pub(super) const fn topic_ahead(topic: PolicyHead, store: StoredHead) -> AntiEntropyAlert {
     AntiEntropyAlert::TopicAhead {

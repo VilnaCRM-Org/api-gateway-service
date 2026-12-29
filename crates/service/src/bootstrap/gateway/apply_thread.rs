@@ -423,10 +423,8 @@ fn reclaim(cell: &ArcSwapPolicySnapshot) {
 }
 
 fn log_reclaimed(freed: usize) {
-    tracing::debug!(
-        count = freed,
-        "retired policy snapshots freed on the apply thread"
-    );
+    let message = "retired policy snapshots freed on the apply thread";
+    tracing::debug!(count = freed, "{message}");
 }
 
 fn answer(builder: &mut PolicySnapshotBuilder, guard: &mut Guard, install: Install) {

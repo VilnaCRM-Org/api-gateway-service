@@ -108,10 +108,8 @@ async fn drain_pod(
 
 fn log_draining(delay: Duration) {
     let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
-    tracing::info!(
-        delay_ms,
-        "draining: readiness off, connections told to leave"
-    );
+    let message = "draining: readiness off, connections told to leave";
+    tracing::info!(delay_ms, "{message}");
 }
 
 fn log_drained() {

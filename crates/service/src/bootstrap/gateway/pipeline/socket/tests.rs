@@ -33,6 +33,7 @@ use test_support::clock::FixedClock;
 use test_support::gateway_snapshot::{CountingPolicyView, GatewaySnapshot};
 use test_support::id::SequenceUuidGenerator;
 use test_support::local_rate_limiter::FakeLocalRateLimiter;
+use test_support::log::LogRecorder;
 use test_support::rate_policy::rate_policy_state;
 use test_support::ready_peers::FakeReadyPeers;
 use test_support::request_digester::FakeRequestDigester;
@@ -82,6 +83,23 @@ fn a_frame_that_is_too_large_or_cannot_be_decoded_closes_with_4400() {
         read_failure(&WsError::AttackAttempt),
         Ending::Close(CLOSE_INVALID_MESSAGE, "invalid message")
     );
+}
+
+#[tokio::test]
+async fn a_message_that_the_upstream_cannot_take_is_logged_and_the_client_may_try_again() {
+    let (recorder, _guard) = LogRecorder::install();
+    let mut gone = Box::pin(futures_util::sink::unfold(
+        (),
+        async |(), _message: Message| Err::<(), _>(WsError::ConnectionClosed),
+    ));
+
+    let pushed = push(&mut gone, Message::Text("{}".into())).await;
+
+    assert_eq!(pushed, Err(UNAVAILABLE));
+    let lines = recorder.lines();
+    assert_eq!(lines[0].level, tracing::Level::WARN);
+    assert_eq!(lines[0].field("operation"), Some("subscription.send"));
+    assert_eq!(lines[0].field("error.kind"), Some("connection_lost"));
 }
 
 #[test]

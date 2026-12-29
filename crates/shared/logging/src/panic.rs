@@ -33,13 +33,10 @@ pub fn message(payload: &(dyn std::any::Any + Send)) -> String {
 /// the span of the request and carries its request id.
 fn log_panic(info: &PanicHookInfo<'_>) {
     let location = info.location().map(ToString::to_string);
-    log_failure!(
-        ERROR,
-        DependencyFailure::of_kind("process.panic", Dependency::Process, ErrorKind::Panic),
-        "panic";
-        panic = message(info.payload()),
-        panic.location = location
-    );
+    let text = message(info.payload());
+    let failure =
+        DependencyFailure::of_kind("process.panic", Dependency::Process, ErrorKind::Panic);
+    log_failure!(ERROR, failure, "panic"; panic = text, panic.location = location);
 }
 
 /// Installs the hook that writes a panic as a log entry in place of the text on standard error.

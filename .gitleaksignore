@@ -45,3 +45,11 @@ f6fe10de3f59805393120453dede9df4ee51818b:docs/requests.http:generic-api-key:378
 # 2026-12-28: the in-cluster host name of the Valkey Sentinel, followed by its port and the name of the store, in the sealing script and its test; it is an address, not a credential. Review by 2027-03-28.
 65cfb0bc475b1c39e3969c326b2462eb5fc44fc0:scripts/service/seal-values.py:generic-api-key:35
 65cfb0bc475b1c39e3969c326b2462eb5fc44fc0:scripts/service/test_seal_values.py:generic-api-key:33
+
+# 2026-12-29: a made-up token (its claims say "7f3a-marker" and its signature is the text "signature-7f3a") that the log tests send to prove that no token reaches the log. Review by 2027-03-28.
+77654a17dc7b6ca707a08c11cdddc5617c0d2ff4:crates/service/tests/integration/log_leaks.rs:jwt:29
+crates/service/tests/integration/log_leaks.rs:jwt:29
+
+# 2026-12-29: the frame of a PEM private key around the text "abc" in the tests of the log scrubber, which prove that a key is removed from a text. Review by 2027-03-28.
+77654a17dc7b6ca707a08c11cdddc5617c0d2ff4:crates/shared/logging/src/scrub/tests.rs:private-key:59
+crates/shared/logging/src/scrub/tests.rs:private-key:59

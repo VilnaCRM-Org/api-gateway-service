@@ -225,3 +225,25 @@ async fn the_log_holds_the_whole_error_chain_of_a_failed_probe() {
         Some("probe failed: dispatch failure: connection refused")
     );
 }
+
+#[tokio::test]
+async fn every_dependency_has_its_word_in_the_log() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    let _report = service(vec![
+        StubProbe::failing(Dependency::Database),
+        StubProbe::failing(Dependency::Cache),
+        StubProbe::failing(Dependency::MessageBroker),
+        StubProbe::failing(Dependency::AccessLogStore),
+    ])
+    .check()
+    .await;
+
+    let words: Vec<_> = recorder
+        .lines()
+        .iter()
+        .map(|line| line.field("dependency").map(str::to_owned))
+        .collect();
+    let expected = ["database", "cache", "message_broker", "log_store"];
+    assert_eq!(words, expected.map(|word| Some(word.to_owned())));
+}

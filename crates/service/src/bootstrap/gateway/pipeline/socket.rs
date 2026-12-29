@@ -1107,7 +1107,10 @@ fn log_not_upgraded(error: &hyper::Error) {
 
 /// Sends a message to the upstream; an upstream that cannot take it is unavailable, and the client
 /// is told so.
-async fn push(upstream: &mut Upstream, message: Message) -> Result<(), Ending> {
+async fn push<S>(upstream: &mut S, message: Message) -> Result<(), Ending>
+where
+    S: Sink<Message, Error = WsError> + Unpin,
+{
     upstream.send(message).await.map_err(|error| {
         log_not_sent(&error);
         UNAVAILABLE

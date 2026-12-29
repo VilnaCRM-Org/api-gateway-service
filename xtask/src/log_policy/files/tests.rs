@@ -81,3 +81,15 @@ fn a_file_that_cannot_be_read_is_named() {
         "{failure}"
     );
 }
+
+#[test]
+fn a_directory_that_cannot_be_read_is_named() {
+    let error = sources(Path::new("/no/such/workspace")).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("cannot read /no/such/workspace/crates"),
+        "{error}"
+    );
+}

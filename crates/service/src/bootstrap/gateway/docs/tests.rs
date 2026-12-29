@@ -34,7 +34,7 @@ use tracing_subscriber::{Layer, Registry};
 use super::viewer::DocsPath;
 use super::{
     BUILDS_METRIC, BYTES_METRIC, DocsCatalog, MAX_DOCUMENT_BYTES, PREBUILD_TASK,
-    TYPE_DOCS_UNAVAILABLE, UNAVAILABLE_METRIC,
+    TYPE_DOCS_UNAVAILABLE, UNAVAILABLE_METRIC, log_not_refreshed,
 };
 use crate::bootstrap::{TaskMode, TaskSupervisor};
 
@@ -970,4 +970,17 @@ fn the_references_a_service_leaves_unresolved_are_named() {
         ],
     )];
     assert_eq!(lines, expected);
+}
+
+#[tokio::test]
+async fn a_build_that_panicked_is_logged_with_its_kind() {
+    let panicked = tokio::spawn(async { panic!("stub build panic") }).await;
+    let (recorder, _guard) = LogRecorder::install();
+
+    log_not_refreshed(&panicked.unwrap_err());
+
+    let lines = recorder.lines();
+    assert_eq!(lines[0].level, Level::ERROR);
+    assert_eq!(lines[0].field("operation"), Some("docs.refresh"));
+    assert_eq!(lines[0].field("error.kind"), Some("panic"));
 }

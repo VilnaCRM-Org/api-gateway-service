@@ -272,32 +272,24 @@ fn log_no_reader(error: &KrafkaError) {
 /// `connect` learns every broker of the cluster, and krafka may send a later Metadata request to
 /// any broker it knows; it asks the seeds only when it knows none. `rebootstrap` drops that view
 /// (after a random delay of up to 500 ms), so the next request can only go to a seed.
-async fn seeded_reader(settings: &KafkaSettings) -> Option<Consumer> {
-    let kafka = builder(settings, authenticated(settings))
-        .connect()
-        .await
-        .map_err(|error| log_no_reader(&error))
-        .ok()?;
-    let consumer = kafka
-        .consumer_without_group()
-        .build()
-        .await
-        .map_err(|error| log_no_reader(&error))
-        .ok()?;
+async fn seeded_reader(settings: &KafkaSettings) -> Result<Consumer, KrafkaError> {
+    let kafka = builder(settings, authenticated(settings)).connect().await?;
+    let consumer = kafka.consumer_without_group().build().await?;
     // krafka warns about every rebootstrap; this one is routine, several times a second.
     kafka
         .rebootstrap()
         .with_subscriber(NoSubscriber::default())
         .await;
     drop(kafka);
-    Some(consumer)
+    Ok(consumer)
 }
 
 /// Asks the one broker `settings` name for the metadata of the state topic: the request for the
 /// topic is the first one of a reader that knows that broker only. A broker that does not answer,
 /// or does not describe a routable state partition, gives no view.
 async fn ask_broker(settings: KafkaSettings) -> Option<Leadership> {
-    let consumer = seeded_reader(&settings).await?;
+    let reader = seeded_reader(&settings).await;
+    let consumer = reader.map_err(|error| log_no_reader(&error)).ok()?;
     let metadata = consumer.fetch_metadata(Some(&settings.policy_topic)).await;
     report_close(consumer.close().await);
     drop(consumer);

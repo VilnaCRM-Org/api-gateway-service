@@ -98,6 +98,21 @@ fn an_event_without_a_message_says_where_it_comes_from() {
 }
 
 #[test]
+fn a_value_without_a_known_form_is_redacted() {
+    let identity = Identity {
+        service: "example",
+        release: "1.2.3".to_owned(),
+        environment: "test".to_owned(),
+    };
+    let format = JsonLines::new(identity, &["seats"]);
+
+    for value in [json!(["John"]), json!({"name": "John"})] {
+        assert_eq!(format.admit("seats", value), "[REDACTED]");
+    }
+    assert_eq!(format.admit("seats", json!(null)), json!(null));
+}
+
+#[test]
 fn a_line_inside_spans_names_the_request_on_its_top_level() {
     let lines = lines_of(|| {
         let request = tracing::info_span!(

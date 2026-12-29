@@ -48,6 +48,7 @@ use sha2::{Digest as _, Sha256};
 use shared_application::http::Problem;
 use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::watch;
+use tokio::task::JoinError;
 
 use self::encoding::Encoding;
 use self::viewer::DocsPath;
@@ -424,7 +425,7 @@ const fn access_of(route: &RouteState) -> OperationAccess {
     }
 }
 
-fn log_not_refreshed(error: &tokio::task::JoinError) {
+fn log_not_refreshed(error: &JoinError) {
     let failure = DependencyFailure::caused_by("docs.refresh", Dependency::Process, error)
         .or_kind(ErrorKind::Panic);
     log_failure!(ERROR, failure, "the documents were not built again");
@@ -585,9 +586,9 @@ async fn refresh_published(
     let version = snapshot.version();
     let catalog = Arc::clone(catalog);
     let refreshed = tokio::task::spawn_blocking(move || catalog.refresh(snapshot.as_ref())).await;
-    if let Err(error) = refreshed {
-        log_not_refreshed(&error);
-    }
+    refreshed
+        .as_ref()
+        .map_or_else(log_not_refreshed, |_built| ());
     version
 }
 

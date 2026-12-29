@@ -470,9 +470,8 @@ impl HyperUpstreamForwarder {
         // The body is read under the deadline and before the permit is taken: a client that
         // trickles it neither holds a slot of the upstream nor outlasts the request timeout.
         let buffering = Payload::prepare(body, target.body_limit(), buffers(&target, &parts));
-        let payload = within(deadline, buffering)
-            .await
-            .map_err(payload::unread_in_time)??;
+        let read = within(deadline, buffering).await;
+        let payload = read.map_err(payload::unread_in_time)??;
         let permit = self
             .registry
             .admit(&target)

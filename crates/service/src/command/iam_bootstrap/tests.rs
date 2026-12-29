@@ -6,6 +6,7 @@ use iam_domain::{
     SubjectKind,
 };
 
+use shared_logging::Dependency;
 use test_support::log::LogRecorder;
 
 use super::{
@@ -540,5 +541,19 @@ fn the_report_names_what_was_there_already() {
             "already bootstrapped service:drill as policy-drill",
             "no IAM routes seeded: --iam-host is absent",
         ]
+    );
+}
+
+#[test]
+fn a_failed_step_names_what_it_needed() {
+    let failed = || std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+
+    assert_eq!(
+        CreateError::Runtime(failed()).dependency(),
+        Dependency::Process
+    );
+    assert_eq!(
+        CreateError::Database(Box::new(failed())).dependency(),
+        Dependency::Database
     );
 }

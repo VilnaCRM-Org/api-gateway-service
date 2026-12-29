@@ -146,13 +146,12 @@ struct Scrubber {
 
 impl Scrubber {
     fn compile(rules: &[(&str, Replacement)]) -> Result<Self, regex::Error> {
-        Ok(Self {
-            any: RegexSet::new(rules.iter().map(|(pattern, _)| pattern))?,
-            rules: rules
-                .iter()
-                .map(|(pattern, by)| Ok((Regex::new(pattern)?, *by)))
-                .collect::<Result<_, regex::Error>>()?,
-        })
+        let any = RegexSet::new(rules.iter().map(|(pattern, _)| pattern))?;
+        let compiled: Result<_, regex::Error> = rules
+            .iter()
+            .map(|(pattern, by)| Ok((Regex::new(pattern)?, *by)))
+            .collect();
+        compiled.map(|rules| Self { any, rules })
     }
 
     fn scrub<'text>(&self, text: &'text str) -> Cow<'text, str> {
