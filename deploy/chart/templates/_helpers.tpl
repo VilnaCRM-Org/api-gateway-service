@@ -185,6 +185,8 @@ does not know. So the reviewed routes here have only the fields of the first rel
 {{- $docs = append $docs (include $component $control | trim) -}}
 {{- end -}}
 {{- $docs = append $docs (include "api-gateway.jobs" $control | trim) -}}
+{{- /* The PostSync check through iam-gateway, only where values-test.yaml enables it. */ -}}
+{{- $docs = append $docs (include "vilna-service.gatewaycheck" $gateway | trim) -}}
 {{- if .Values.platformGrants.monitoring -}}
 {{- $docs = append $docs (include "api-gateway.servicemonitor" (dict "ctx" $gateway "port" "probe") | trim) -}}
 {{- $docs = append $docs (include "api-gateway.servicemonitor" (dict "ctx" $control "port" "http") | trim) -}}

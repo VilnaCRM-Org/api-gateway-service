@@ -1,0 +1,46 @@
+suite: The check through the gateway
+templates:
+  - templates/all.yaml
+set:
+  vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
+tests:
+  - it: renders the Job of iam-gateway after each sync of test
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector:
+      path: '$[?(@.kind == "Job")].metadata.labels["app.kubernetes.io/component"]'
+      value: gateway-check
+    asserts:
+      - matchRegex: { path: metadata.name, pattern: '^iam-gateway-gateway-check-[0-9a-f]{10}$' }
+      - equal: { path: 'metadata.annotations["argocd.argoproj.io/hook"]', value: PostSync }
+      - equal: { path: spec.template.spec.priorityClassName, value: vilna-test }
+      - isSubset:
+          path: spec.template.metadata.labels
+          content: { vilna.io/egress-gateway-check: 'true', vilna.io/egress-mail: 'true' }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: CHECK_HOST, value: api.vilnacrmtest.com }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: CHECK_ORIGIN, value: 'https://app.vilnacrmtest.com' }
+
+  - it: renders the script of the check in test
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector: { path: metadata.name, value: iam-gateway-gateway-check }
+    asserts:
+      - isKind: { of: ConfigMap }
+      - matchRegex: { path: 'data["gateway-check.js"]', pattern: export default function run }
+
+  - it: renders nothing of the check in prod
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    asserts:
+      - notMatchRegexRaw: { pattern: gateway-check }
+
+  - it: is refused outside a test namespace
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    asserts:
+      - failedTemplate:
+          errorPattern: gatewayCheck\.enabled is for test only
