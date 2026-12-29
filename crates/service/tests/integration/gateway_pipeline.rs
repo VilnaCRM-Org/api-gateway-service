@@ -686,13 +686,16 @@ async fn the_response_carries_the_request_id_of_the_request() {
     let gateway = gateway();
     let request = Request::get("/nothing")
         .header("host", HOST)
-        .header("x-request-id", "req-42")
+        .header("x-request-id", "0190f2a8-7b3c-4d4e-8f10-1234567890ab")
         .body(Body::empty())
         .unwrap();
 
     let response = send(&gateway, request).await;
 
-    assert_eq!(response.headers().get("x-request-id").unwrap(), "req-42");
+    assert_eq!(
+        response.headers().get("x-request-id").unwrap(),
+        "0190f2a8-7b3c-4d4e-8f10-1234567890ab"
+    );
 }
 
 /// A policy view whose published version a test moves, as the barrier reads it.

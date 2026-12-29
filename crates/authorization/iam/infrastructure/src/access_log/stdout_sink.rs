@@ -109,7 +109,10 @@ fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
     fields.insert("latency_us".to_owned(), json!(record.latency_us));
     fields.insert("bytes_in".to_owned(), json!(record.bytes_in));
     fields.insert("bytes_out".to_owned(), json!(record.bytes_out));
-    fields.insert("request_id".to_owned(), json!(record.request_id));
+    fields.insert(
+        "request_id".to_owned(),
+        json!(record.request_id.as_deref().map(clean)),
+    );
     fields.insert("subject_id".to_owned(), json!(record.subject_id));
     fields.insert(
         "subject_kind".to_owned(),

@@ -48,8 +48,10 @@ fn findings_are_in_the_order_of_the_lines() {
 #[case::other_macro("fn a() { println!(user); }")]
 #[case::no_macro("fn a() { info != (user); info.a(user) }")]
 #[case::known_record("fn a() { span.record(\"count\", 1); }")]
-#[case::other_record("fn a() { histogram.record(3); store.save(\"user\"); }")]
-#[case::free_record("fn a() { x = record(\"user\"); }")]
+#[case::other_record(
+    "fn a() { histogram.record(3); store.save(\"user\", 1); all.record(name, 1); }"
+)]
+#[case::free_record("fn a() { x = record(\"user\", 1); }")]
 #[case::skipping_instrument("#[instrument(skip_all, fields(count))]\nfn a() {}")]
 #[case::other_attribute("#[instrumented]\nfn a() {}")]
 #[case::no_attribute("fn a() { [instrument] }")]
@@ -70,10 +72,100 @@ fn code_after_a_test_item_is_checked() {
 #[rstest]
 #[case("#[instrument]\nfn a(password: String) {}")]
 #[case("#[tracing::instrument(fields(count))]\nfn a(password: String) {}")]
-fn instrument_without_skip_all_is_refused(#[case] text: &str) {
+#[case("#[instrument(skip_all, ret)]\nfn a() -> User {}")]
+#[case("#[instrument(skip_all, err)]\nfn a() {}")]
+#[case("#[instrument(skip_all, err(Debug))]\nfn a() {}")]
+#[case("#[cfg_attr(feature, tracing::instrument(level = 1, skip_all, ret))]\nfn a() {}")]
+fn instrument_that_logs_arguments_or_results_is_refused(#[case] text: &str) {
     assert_eq!(
         found(text, false),
         [(1, Rule::Instrument, "instrument".to_owned())]
+    );
+}
+
+#[test]
+fn the_fields_of_instrument_are_judged_like_those_of_a_span() {
+    let text = "#[instrument(skip_all, fields(user, count = ?all, message = told))]\nfn a() {}";
+
+    assert_eq!(
+        found(text, false),
+        [
+            (1, Rule::DebugValue, "count".to_owned()),
+            (1, Rule::UnknownField, "message".to_owned()),
+            (1, Rule::UnknownField, "user".to_owned()),
+            (1, Rule::MessageValue, "message".to_owned())
+        ]
+    );
+}
+
+#[rstest]
+#[case::plain("use tracing::info as note;", "info")]
+#[case::in_a_list("use tracing::{Span, warn as note};", "warn")]
+#[case::span("use tracing::{self, field::{self}, info_span as note};", "info_span")]
+#[case::attribute("use tracing::instrument as record;", "instrument")]
+#[case::failure("use shared_logging::log_failure as failed;", "log_failure")]
+fn a_log_macro_keeps_its_name(#[case] text: &str, #[case] name: &str) {
+    assert_eq!(found(text, false), [(1, Rule::Renamed, name.to_owned())]);
+}
+
+#[rstest]
+#[case::macros("use tracing::{info, warn};")]
+#[case::other_name("use tracing::Span as Work;")]
+#[case::later("use tracing::info; let x = info as u8;")]
+#[case::open_end("use tracing::info")]
+fn any_other_import_is_left_alone(#[case] text: &str) {
+    assert_eq!(found(text, false), []);
+}
+
+#[test]
+fn a_macro_that_hands_its_tokens_to_a_log_macro_is_refused() {
+    let text = "macro_rules! note { ($($t:tt)*) => { tracing::info!($($t)*) } }";
+
+    assert_ne!(found(text, false), []);
+}
+
+#[test]
+fn a_message_is_followed_to_its_text() {
+    let text = r#"
+fn fixed() {
+    let message = "ready";
+    if late { info!("{message}"); }
+}
+fn told(message: &str) {
+    info!("{message}");
+}
+fn made() {
+    let message = format!("for {name}");
+    log_failure!(WARN, failure, message);
+}
+"#;
+
+    assert_eq!(
+        found(text, false),
+        [
+            (7, Rule::MessageValue, "message".to_owned()),
+            (11, Rule::MessageValue, "log_failure".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn a_recorded_error_is_refused() {
+    let text = "fn a() { span.record(\"count\", field::display(&error)); }";
+
+    assert_eq!(
+        found(text, false),
+        [(1, Rule::RawError, "count".to_owned())]
+    );
+}
+
+#[test]
+fn a_readable_secret_needs_a_wrapper_or_a_reason() {
+    let text = "#[derive(Debug)]\nstruct A {\n    token: String,\n    // log-policy: the name of a Secret, no value\n    secret: String,\n}";
+
+    assert_eq!(
+        found(text, false),
+        [(3, Rule::ReadableSecret, "token".to_owned())]
     );
 }
 

@@ -24,7 +24,7 @@ fn entries(recorder: &LogRecorder) -> Vec<String> {
         .lines()
         .iter()
         .map(|line| {
-            ["variable", "error", "reason"]
+            ["variable", "error", "reason", "subject_id", "role", "host"]
                 .iter()
                 .filter_map(|name| line.field(name))
                 .fold(line.message.clone(), |text, field| {
@@ -230,8 +230,8 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
             principals: Vec::new(),
         }),
         [
-            format!("bootstrapped user:{USER}"),
-            "seeded the IAM upstream and routes of iam.example.test".to_owned(),
+            format!("bootstrapped | user:{USER}"),
+            "seeded the IAM upstream and routes | iam.example.test".to_owned(),
         ]
     );
     assert_eq!(
@@ -241,13 +241,13 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
             principals: Vec::new(),
         }),
         [
-            format!("bootstrapped user:{USER}"),
+            format!("bootstrapped | user:{USER}"),
             "no IAM routes seeded: --iam-host is absent".to_owned(),
         ]
     );
     assert_eq!(
         render(&Plan::Repair { iam_host: host }),
-        ["repaired the IAM upstream and routes of iam.example.test"]
+        ["repaired the IAM upstream and routes | iam.example.test"]
     );
 }
 
@@ -277,7 +277,7 @@ fn the_report_without_an_administrator_says_so_and_keeps_the_names_of_the_princi
         reported(&plan, &[Bootstrapped::Before]),
         [
             "no administrator named: --without-admin is set",
-            "already bootstrapped service:users as route-registrar",
+            "already bootstrapped | service:users | route-registrar",
             "no IAM routes seeded: --iam-host is absent",
         ]
     );
@@ -536,9 +536,9 @@ fn the_report_names_what_was_there_already() {
     assert_eq!(
         reported(&plan, &outcomes),
         [
-            &format!("already bootstrapped user:{USER}"),
-            "bootstrapped service:users as route-registrar",
-            "already bootstrapped service:drill as policy-drill",
+            &format!("already bootstrapped | user:{USER}"),
+            "bootstrapped | service:users | route-registrar",
+            "already bootstrapped | service:drill | policy-drill",
             "no IAM routes seeded: --iam-host is absent",
         ]
     );

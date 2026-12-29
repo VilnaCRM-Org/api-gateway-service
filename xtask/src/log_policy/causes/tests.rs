@@ -47,6 +47,12 @@ fn walk(tokens: TokenStream, awaited: bool) -> Vec<String> {
 #[case::let_else("let Err(_) = load().await else { x() };", "Err")]
 #[case::ok_or_else("let Ok(x) = load().await else { return };", "Ok")]
 #[case::if_ok("if let Ok(x) = load().await { use(x) }", "Ok")]
+#[case::any_arm("match load().await { Ok(x) => x, _ => 0 }", "_")]
+#[case::ignored("let _result = load().await;", "_result")]
+#[case::anonymous_let("let _ = load().await;", "_")]
+#[case::drop("drop(load().await)", "drop")]
+#[case::is_err("if load().await.is_err() { x() }", "is_err")]
+#[case::is_ok("load().await.is_ok()", "is_ok")]
 #[case::deep("fn a() { if b { load().await.ok() } }", "ok")]
 fn a_dropped_cause_is_found(#[case] source: &str, #[case] by: &str) {
     assert_eq!(dropped(source), [by]);
@@ -69,12 +75,20 @@ fn a_dropped_cause_is_found(#[case] source: &str, #[case] by: &str) {
 #[case::arm_of_no_call("match text.parse() { Ok(x) => x, Err(_bad) => 0 }")]
 #[case::inner_block("match load().await { Ok(x) => { match x { Err(_y) => 1 } } Err(e) => e }")]
 #[case::earlier_match("match a.await { x => x }; if b { Err(_c) }")]
-#[case::let_of_no_call("if let Err(_bad) = text.parse() { load().await }")]
+#[case::if_let_of_no_call("if let Err(_bad) = text.parse() { load().await }")]
 #[case::ok_of_no_call("let Ok(x) = text.parse() else { return }; load().await")]
 #[case::ok_of_a_call_that_cannot_fail("let Ok(x) = load().await; { x }")]
 #[case::ok_compared("Ok(1) == load().await")]
 #[case::two_names("match load().await { Err((_a, b)) => b }")]
 #[case::name("ok.await")]
+#[case::any_arm_of_no_call("match text.parse() { Ok(x) => x, _ => 0 }")]
+#[case::named_let("let result = load().await;")]
+#[case::checked_let("let _guard = load().await?;")]
+#[case::elapsed_let("let _elapsed = timeout(load()).await;")]
+#[case::let_of_no_call("let _guard = lock(&mutex);")]
+#[case::dropped_value("drop(guard)")]
+#[case::dropped_answer("drop(load().await?)")]
+#[case::method("list.drop(load().await)")]
 fn a_kept_cause_is_no_finding(#[case] source: &str) {
     assert_eq!(dropped(source), Vec::<String>::new());
 }

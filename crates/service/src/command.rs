@@ -113,7 +113,7 @@ fn with_secrets<A: SecretSettings>(mut args: A) -> Result<A, ConfigErrors> {
 }
 
 /// Writes the entry of what a command did.
-pub(crate) fn log_done(message: &str) {
+pub(crate) fn log_done(message: &'static str) {
     tracing::info!("{message}");
 }
 

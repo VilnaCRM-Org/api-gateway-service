@@ -25,6 +25,7 @@ use iam_application::GraphQlOperation;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
+use shared_logging::Sensitive;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -290,7 +291,7 @@ pub enum ClientMessage {
     /// `payload` is what the upstream is sent, without that member.
     Init {
         /// The `authorization` member of the payload, when it is a string.
-        authorization: Option<String>,
+        authorization: Option<Sensitive<String>>,
         /// The payload without `authorization`; `None` when the message carries none.
         payload: Option<Map<String, Value>>,
     },
@@ -396,7 +397,7 @@ fn strip_nested_authorization(members: &mut Map<String, Value>) {
 /// Removes every member of the payload named `authorization` in any ASCII case, and returns the
 /// token of the first one that is a string, the exact lowercase name first. The same names inside
 /// a top-level `headers` object are removed and never read as a token.
-fn take_authorization(members: &mut Map<String, Value>) -> Option<String> {
+fn take_authorization(members: &mut Map<String, Value>) -> Option<Sensitive<String>> {
     strip_nested_authorization(members);
     let exact = members.remove("authorization");
     let mut others = Vec::new();
@@ -411,7 +412,7 @@ fn take_authorization(members: &mut Map<String, Value>) -> Option<String> {
         .into_iter()
         .chain(others)
         .find_map(|value| match value {
-            Value::String(token) => Some(token),
+            Value::String(token) => Some(Sensitive::new(token)),
             Value::Null
             | Value::Bool(_)
             | Value::Number(_)

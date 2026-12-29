@@ -255,11 +255,13 @@ fn layered(router: Router) -> Router {
 
 /// Completes when the stop flag is set or its sender is gone.
 async fn stopped(mut stopping: watch::Receiver<bool>) {
+    // log-policy: a flag without a sender means the same: stop
     drop(stopping.wait_for(|stopping| *stopping).await);
 }
 
 /// Completes when the pod starts to shed; never when its flag is gone.
 async fn shed(shedding: &mut watch::Receiver<bool>) {
+    // log-policy: a flag without a sender is never set, which is no failure
     if shedding.wait_for(|shedding| *shedding).await.is_err() {
         std::future::pending::<()>().await;
     }

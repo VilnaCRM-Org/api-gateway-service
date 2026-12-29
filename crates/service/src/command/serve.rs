@@ -13,6 +13,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::bootstrap::{self, Adapters, TaskMode, TaskStop, TaskSupervisor};
+use crate::command::database;
 use crate::config::{AppEnv, Config, ConfigErrors, ConfigProblem};
 use crate::telemetry;
 
@@ -96,6 +97,7 @@ fn log_failed(error: &BoxError) {
 
 /// Completes when the stop flag is set; the graceful shutdown of the server waits for it.
 pub(super) async fn stopped(mut stopping: watch::Receiver<bool>) {
+    // log-policy: a flag without a sender means the same: stop
     drop(stopping.wait_for(|stopping| *stopping).await);
 }
 
@@ -137,12 +139,16 @@ async fn drain(
 
 /// Wires the application, registers IAM's own specifications, binds, starts the per-replica tasks,
 /// serves and drains. The registration is the first contact with the database; it fails the start
-/// when the database cannot be reached. A replica that cannot bind its listener starts no task, so
+/// when the database cannot be reached, and the entry `serve failed` names the cause. A replica that cannot bind its listener starts no task, so
 /// it never leads a singleton task such as the outbox relay.
 async fn serve(config: &Config) -> Result<Shutdown, BoxError> {
     let signals = Signals::install()?;
     let adapters = Adapters::connect(config)?;
-    bootstrap::register_iam_specs(&adapters).await?;
+    if let Err(error) = bootstrap::register_iam_specs(&adapters).await {
+        // The pool only says that its wait is over: one direct connection names the cause.
+        database::connect_once(&config.database).await?;
+        return Err(error.into());
+    }
     let listener = bind(config).await?;
     let addr = listener.local_addr()?;
     let (stop, stopping) = watch::channel(false);

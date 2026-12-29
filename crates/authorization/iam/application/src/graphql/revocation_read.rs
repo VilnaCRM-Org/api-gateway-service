@@ -25,6 +25,7 @@ pub struct SessionRevocationObject {
     /// The identifier of the revocation.
     pub id: ID,
     /// The revoked session.
+    // log-policy: a member of the public contract; no log line takes a Debug form
     pub session_id: String,
     /// The user the session belongs to.
     pub user_id: ID,

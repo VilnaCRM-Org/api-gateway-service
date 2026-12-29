@@ -151,10 +151,7 @@ pub(super) async fn forward_upgrade(
         return Err(ForwardError::NotSent);
     }
     let client = hyper::upgrade::on(&mut request);
-    let permit = forwarder
-        .registry
-        .admit(&target)
-        .map_err(|full| unattempted(&target, full))?;
+    let permit = forwarder.registry.admit(&target)?;
     let endpoint = forwarder
         .choose(&target, None)
         .map_err(|none| unattempted(&target, none))?;

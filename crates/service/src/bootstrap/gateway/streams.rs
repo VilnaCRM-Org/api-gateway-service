@@ -42,6 +42,7 @@ pub const SCAN_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Completes when the stop flag is set or its sender is gone.
 async fn stopped(shutdown: &mut watch::Receiver<bool>) {
+    // log-policy: a flag without a sender means the same: stop
     drop(shutdown.wait_for(|stopping| *stopping).await);
 }
 

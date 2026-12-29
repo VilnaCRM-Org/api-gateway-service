@@ -236,6 +236,7 @@ impl KrafkaPolicyLogTail {
                 high,
                 idle_consistent: false,
             }),
+            // log-policy: the first error is returned, and the bounds fail for the same reason
             _ => {
                 self.release().await;
                 Err(error)

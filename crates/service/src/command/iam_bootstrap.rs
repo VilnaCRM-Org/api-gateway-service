@@ -38,11 +38,11 @@ const NIL_USER: &str = "00000000-0000-0000-0000-000000000000";
 
 /// Runs `iam-bootstrap`: creates the first administrator or repairs the seeded IAM routes.
 ///
-/// It logs `bootstrapped <subject>`, or `already bootstrapped <subject>` when a run before it did
-/// the same, one such entry for each principal, and an entry that says whether the IAM routes were
-/// seeded. With `--without-admin` the first entry is `no administrator named: --without-admin is set`.
+/// It logs `bootstrapped` with the `subject_id`, or `already bootstrapped` when a run before it did
+/// the same, one such entry with the `role` for each principal, and an entry that says whether the
+/// IAM routes were seeded. With `--without-admin` the first entry is `no administrator named: --without-admin is set`.
 /// With `--repair-routes` it restores the seeded upstream and routes and logs
-/// `repaired the IAM upstream and routes of <host>`.
+/// `repaired the IAM upstream and routes` with the `host`.
 ///
 /// Returns 0 on success, 1 when only other subjects are permanent administrators, `--role` names an unknown
 /// role or the database or a migration is not ready (the entry `command failed` says why),
@@ -86,10 +86,7 @@ fn execute(config: &Config, plan: &Plan, wait: Duration) -> ExitCode {
     report(plan, &outcomes);
     if matches!(plan, Plan::Create { .. }) {
         for upstream in config.route_review.upstreams() {
-            log_done(&format!(
-                "declared the upstream {}",
-                upstream.name().as_str()
-            ));
+            log_declared(upstream.name().as_str());
         }
     }
     ExitCode::SUCCESS
@@ -193,31 +190,38 @@ fn report(plan: &Plan, outcomes: &[Bootstrapped]) {
                 log_done("no administrator named: --without-admin is set");
             }
             let seeded = principals.iter().map(|seed| {
-                format!(
-                    "service:{} as {}",
-                    seed.binding.principal(),
-                    seed.role.name()
-                )
+                let name = format!("service:{}", seed.binding.principal());
+                (name, Some(seed.role.name()))
             });
-            let names = subject.iter().map(ToString::to_string).chain(seeded);
-            for (name, outcome) in names.zip(outcomes) {
-                let done = match outcome {
-                    Bootstrapped::Now => "bootstrapped",
-                    Bootstrapped::Before => "already bootstrapped",
-                };
-                log_done(&format!("{done} {name}"));
+            let administrator = subject.iter().map(|subject| (subject.to_string(), None));
+            for ((name, role), outcome) in administrator.chain(seeded).zip(outcomes) {
+                log_bootstrapped(*outcome, &name, role);
             }
-            log_done(&iam_host.as_ref().map_or_else(
-                || "no IAM routes seeded: --iam-host is absent".to_owned(),
-                |host| format!("seeded the IAM upstream and routes of {host}"),
-            ));
+            match iam_host {
+                Some(host) => log_routes("seeded the IAM upstream and routes", host),
+                None => log_done("no IAM routes seeded: --iam-host is absent"),
+            }
         }
         Plan::Repair { iam_host } => {
-            log_done(&format!(
-                "repaired the IAM upstream and routes of {iam_host}"
-            ));
+            log_routes("repaired the IAM upstream and routes", iam_host);
         }
     }
+}
+
+fn log_bootstrapped(outcome: Bootstrapped, subject_id: &str, role: Option<&'static str>) {
+    let message = match outcome {
+        Bootstrapped::Now => "bootstrapped",
+        Bootstrapped::Before => "already bootstrapped",
+    };
+    tracing::info!(subject_id, role, "{message}");
+}
+
+fn log_routes(message: &'static str, host: &RouteHost) {
+    tracing::info!(%host, "{message}");
+}
+
+fn log_declared(target_service: &str) {
+    tracing::info!(target_service, "declared the upstream");
 }
 
 /// The plan that the options name.

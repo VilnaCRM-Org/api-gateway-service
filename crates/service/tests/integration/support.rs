@@ -151,8 +151,12 @@ pub(crate) fn said(output: &Output) -> String {
             let text = |name: &str| entry[name].as_str();
             let message = text("message").unwrap();
             let subject = text("variable").unwrap_or(message);
+            let told = ["subject_id", "role", "target_service", "host"]
+                .iter()
+                .filter_map(|name| text(name))
+                .fold(message.to_owned(), |told, value| format!("{told} {value}"));
             text("error").or_else(|| text("reason")).map_or_else(
-                || format!("{message}\n"),
+                || format!("{told}\n"),
                 |cause| format!("{subject}: {cause}\n"),
             )
         })

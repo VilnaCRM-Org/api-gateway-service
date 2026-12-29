@@ -51,7 +51,9 @@ pub(crate) async fn answering(response: Vec<u8>) -> Stub {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(String::from_utf8_lossy(buffer.get(..read).unwrap_or_default()).into_owned());
+            // log-policy: a stub server of the tests, whose client may close early
             drop(stream.write_all(&response).await);
+            // log-policy: a stub server of the tests, whose client may close early
             drop(stream.shutdown().await);
         }
     }));

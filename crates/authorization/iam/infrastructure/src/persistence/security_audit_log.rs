@@ -19,10 +19,10 @@ use chain_walk::{ChainWalk, Link};
 
 mod chain_walk;
 
-/// The message of the `tracing` event of an appended record.
 /// The type of a target whose id is the id of a session.
 const SESSION_TARGET: &str = "session_revocation";
 
+/// The message of the `tracing` event of an appended record.
 const AUDIT_MESSAGE: &str = "security audit event";
 
 /// The page of the records that meet the conditions of a search, newest first. A condition that is

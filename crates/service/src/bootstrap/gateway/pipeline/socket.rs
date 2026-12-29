@@ -51,7 +51,7 @@ use iam_domain::{
 };
 use iam_infrastructure::SnapshotRevocationView;
 use serde_json::{Map, Value};
-use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, Sensitive, log_failure};
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -198,7 +198,7 @@ enum Flow {
 /// What `connection_init` carried: the token of its payload and the payload the upstream is sent.
 #[derive(Debug)]
 struct Init {
-    authorization: Option<String>,
+    authorization: Option<Sensitive<String>>,
     payload: Option<Map<String, Value>>,
 }
 
@@ -207,7 +207,7 @@ struct Init {
 struct Admission {
     principal: Principal,
     /// The token the connection was authenticated with, for an upstream that takes credentials.
-    token: String,
+    token: Sensitive<String>,
     target: UpstreamTarget,
     forward_credentials: bool,
     version: i64,
@@ -286,7 +286,9 @@ impl Session {
 
     async fn drive(&self, client: &mut Client) -> Result<(), Ending> {
         let init = self.await_init(client).await?;
-        let admission = self.admit(init.authorization.as_deref()).await?;
+        let authorization = init.authorization.as_ref();
+        let authorization = authorization.map(|token| token.expose().as_str());
+        let admission = self.admit(authorization).await?;
         let mut upstream = self.connect(&admission, init.payload.as_ref()).await?;
         let ack = self.acknowledge(&mut upstream).await?;
         let streams = self.pipeline.streams.as_ref().ok_or(UNAVAILABLE)?;
@@ -419,7 +421,7 @@ impl Session {
             ..record_of(&principal, snapshot, route, streams)
         };
         Ok(Admission {
-            token: credential.expose().to_owned(),
+            token: Sensitive::new(credential.expose().to_owned()),
             target: target_of(upstream, route),
             forward_credentials: upstream.settings.forward_credentials(),
             version: snapshot.version().value(),
@@ -561,7 +563,7 @@ impl Session {
         .await;
         let init = graphql_ws::upstream_init(
             payload,
-            Some(admission.token.as_str()),
+            Some(admission.token.expose()),
             admission.forward_credentials,
         );
         push(&mut upstream, init).await?;
@@ -638,7 +640,13 @@ impl Session {
                         };
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
-                    _ => return Err(UNAVAILABLE),
+                    Some(Err(error)) => {
+                        log_not_acknowledged(&error);
+                        return Err(UNAVAILABLE);
+                    }
+                    Some(Ok(Message::Binary(_) | Message::Close(_))) | None => {
+                        return Err(UNAVAILABLE);
+                    }
                 }
             }
         };
@@ -1082,11 +1090,20 @@ const fn read_failure(error: &WsError) -> Ending {
 /// bytes does not reset it before the client has read the frame.
 async fn goodbye(client: &mut Client, frame: Option<CloseFrame>) {
     let closing = async {
+        // log-policy: the socket ends here, and its end was decided before
         drop(client.close(frame).await);
         let mut sink = [0_u8; 1024];
         while matches!(client.get_mut().read(&mut sink).await, Ok(read) if read > 0) {}
     };
+    // log-policy: a client that sends on after the grace is cut off, as documented
     drop(tokio::time::timeout(CLOSE_GRACE, closing).await);
+}
+
+fn log_not_acknowledged(error: &WsError) {
+    let operation = "subscription.acknowledge";
+    let failure = DependencyFailure::caused_by(operation, Dependency::Upstream, error)
+        .or_kind(ErrorKind::ConnectionLost);
+    log_failure!(WARN, failure, "an upstream did not accept a subscription");
 }
 
 fn log_not_sent(error: &WsError) {

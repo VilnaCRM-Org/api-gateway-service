@@ -119,6 +119,7 @@ async fn read(
     };
     // The limit is around the loop, so the loop needs no end of its own.
     let left = patience.total.saturating_sub(started.elapsed());
+    // log-policy: the answer of the last attempt, or its silence, is returned below
     let _in_time = tokio::time::timeout(left, requests).await;
     last
 }

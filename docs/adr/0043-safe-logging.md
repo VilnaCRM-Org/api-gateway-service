@@ -17,7 +17,7 @@ The crate `shared-logging` (`crates/shared/logging`) is a layer of its own, whic
 
 A service adds the list of its own fields (`telemetry/fields.rs`) and the meaning of the errors of its client libraries (`telemetry/client_errors.rs`). An adapter that turns an error of a client into an error of a port logs the cause first.
 
-Two checks run in CI. `cargo xtask log-policy` reads the source: Debug output, raw errors, unlisted fields, values in messages, dropped causes and debug levels in a deployment fail the build. A dropped cause may stay with a reason in a comment that starts with `// log-policy:`. `log_leaks.rs` reads the log of the real binary while clients misbehave and dependencies are away.
+Two checks run in CI. `cargo xtask log-policy` reads the source: Debug output, raw errors, values that go by the name of personal data or of a credential, unlisted fields, messages that are not fixed texts, renamed log macros, `#[instrument]` with arguments or results, dropped causes, a derived `Debug` that shows a credential, and debug levels in a deployment fail the build. A dropped cause or a readable field may stay with a reason in a comment that starts with `// log-policy:`. `log_leaks.rs` reads the log of the real binary while clients misbehave and dependencies are away.
 
 `debug` and `trace` are refused outside `APP_ENV=dev`. A client address is written as its network, /24 for IPv4 and /48 for IPv6. The internal id of a user may be logged. A session id, a digest of a credential, a user agent and an unsalted hash of personal data may not. The path of a request and a method outside the HTTP standard are words of the client, so the route template and `_OTHER` stand in their place.
 
@@ -30,6 +30,8 @@ In the gateway this also decides:
 ## Consequences
 
 A failure is logged once, by the code that knows the cause, and can be found by `operation`, `dependency` and `error.kind`. A new field, a new client library and a new command need a line in a list, which a reviewer sees.
+
+The gate reads tokens and knows no types: it follows a name inside one function and judges a value by its name.
 
 The scrubber knows patterns. It cannot recognise a name of a person or a phone number without a country code, so the field list and the fixed messages carry that part. A panic text with a value in it is not logged; its location is.
 

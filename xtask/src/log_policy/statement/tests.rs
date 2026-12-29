@@ -2,6 +2,25 @@ use rstest::rstest;
 
 use super::*;
 
+/// The names that the statements of the tests see.
+fn names() -> Names {
+    let source: TokenStream = r#"
+        let message = "ready";
+        let told = format!("for {name}");
+        let text = error.to_string();
+        let address = user.email.clone();
+    "#
+    .parse()
+    .unwrap();
+    let tokens: Vec<_> = source.into_iter().collect();
+    let mut names = Names::default();
+    names.open();
+    for index in 0..tokens.len() {
+        names.learn(&tokens, index);
+    }
+    names
+}
+
 /// The rules that the source of one macro call breaks, with what each is about.
 fn broken(source: &str) -> Vec<(Rule, String)> {
     let tokens: TokenStream = source.parse().unwrap();
@@ -10,11 +29,17 @@ fn broken(source: &str) -> Vec<(Rule, String)> {
     let Some(TokenTree::Group(group)) = tokens.nth(1) else {
         panic!("a macro call is expected: {source}");
     };
-    let fields = ["count", "http.route", "event_id", "otel.kind"]
+    let fields = ["count", "http.route", "event_id", "otel.kind", "message"]
         .map(str::to_owned)
         .into();
     let kind = Kind::of(&name).unwrap();
-    check((&name, kind), 7, group.stream(), &fields)
+    let names = names();
+    let context = Context {
+        line: 7,
+        fields: &fields,
+        names: &names,
+    };
+    check((&name, kind), group.stream(), context)
         .into_iter()
         .map(|finding| {
             assert_eq!(finding.line, 7);
@@ -36,6 +61,10 @@ fn broken(source: &str) -> Vec<(Rule, String)> {
 #[case::constant(r#"info!("{READY} {{literally}}")"#)]
 #[case::handed_message(r#"info!(count, "{message}")"#)]
 #[case::handed_argument(r#"info!("{}", message)"#)]
+#[case::short_message("info!(message, count)")]
+#[case::message_field("info!(message = message, count)")]
+#[case::message_display(r#"info!(message = %"ready", count)"#)]
+#[case::constant_path(r#"info!("{}", texts::READY)"#)]
 #[case::constant_argument(r#"info!("{}", READY_NOW)"#)]
 #[case::span(r#"info_span!("http.request", count, http.route = Empty)"#)]
 #[case::level_span(r#"span!(Level::ERROR, "work", count)"#)]
@@ -78,6 +107,23 @@ fn a_safe_statement_breaks_no_rule(#[case] source: &str) {
 #[case::message_from_a_number("info!(3)", Rule::MessageValue, "message")]
 #[case::message_from_a_sum(r#"info!("x", 1 + count)"#, Rule::MessageValue, "message")]
 #[case::message_from_a_call(r#"info!("x", text(1))"#, Rule::MessageValue, "message")]
+#[case::told(r#"info!("{told}")"#, Rule::MessageValue, "message")]
+#[case::told_argument(r#"info!("{}", told)"#, Rule::MessageValue, "told")]
+#[case::told_nowhere(r#"info!("{}", words::told)"#, Rule::MessageValue, "message")]
+#[case::unknown_name(r#"info!("{done}")"#, Rule::MessageValue, "message")]
+#[case::told_field("info!(message = told)", Rule::MessageValue, "message")]
+#[case::told_display("info!(message = %told)", Rule::MessageValue, "message")]
+#[case::told_debug("info!(message = ?told)", Rule::MessageValue, "message")]
+#[case::failure_told("log_failure!(WARN, failure, told)", Rule::MessageValue, "log_failure")]
+#[case::one_letter_error(r#"warn!(count = %e, "x")"#, Rule::RawError, "count")]
+#[case::named_error(r#"warn!(count = %io_error, "x")"#, Rule::RawError, "count")]
+#[case::text_of_an_error(r#"warn!(count = text, "x")"#, Rule::RawError, "count")]
+#[case::error_in_a_format(r#"warn!(count = format!("{e}"), "x")"#, Rule::RawError, "count")]
+#[case::personal(r#"info!(count = %user.email, "x")"#, Rule::PersonalValue, "count")]
+#[case::credential(r#"info!(count = session_id, "x")"#, Rule::PersonalValue, "count")]
+#[case::copy_of_personal_data(r#"info!(count = address, "x")"#, Rule::PersonalValue, "count")]
+#[case::short_copy(r#"info!(%address, "x")"#, Rule::PersonalValue, "address")]
+#[case::short_text_of_an_error(r#"info!(text, "x")"#, Rule::RawError, "text")]
 #[case::failure_message(
     r#"log_failure!(WARN, failure, "for {name}")"#,
     Rule::MessageValue,
@@ -139,4 +185,28 @@ fn a_statement_that_is_no_error_entry_names_the_level_elsewhere() {
 #[case("println", None)]
 fn only_the_log_macros_have_a_kind(#[case] name: &str, #[case] kind: Option<Kind>) {
     assert_eq!(Kind::of(name), kind);
+}
+
+#[rstest]
+#[case::known("count", "3", &[])]
+#[case::unknown("user", "3", &[Rule::UnknownField])]
+#[case::error("count", "field::display(&e)", &[Rule::RawError])]
+#[case::personal("count", "user.email.as_str()", &[Rule::PersonalValue])]
+#[case::debug("count", "field::debug(all)", &[Rule::DebugValue])]
+fn a_recorded_value_is_judged_like_a_field(
+    #[case] name: &str,
+    #[case] value: &str,
+    #[case] rules: &[Rule],
+) {
+    let value: Vec<_> = value.parse::<TokenStream>().unwrap().into_iter().collect();
+    let context = Context {
+        line: 1,
+        fields: &["count".to_owned()].into(),
+        names: &names(),
+    };
+
+    let found = check_record(name, &value, context);
+
+    let found: Vec<_> = found.into_iter().map(|finding| finding.rule).collect();
+    assert_eq!(found, rules);
 }

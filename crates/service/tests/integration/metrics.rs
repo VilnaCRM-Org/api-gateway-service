@@ -22,7 +22,7 @@ use tracing_subscriber::{Layer, Registry};
 
 use crate::support::{Scratch, database_url, serve, stack_with};
 
-const REQUEST_ID: &str = "metrics-test-1";
+const REQUEST_ID: &str = "0190f2a8-7b3c-4d4e-8f10-1234567890ab";
 const TEXT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// Hands every event to the log recorder of the tests, as the recorder would see it alone.
@@ -293,7 +293,8 @@ async fn an_iam_request_keeps_its_request_id_json_log_and_span_beside_the_metric
 
     assert_eq!(iam.status, 401, "{}", iam.body);
     assert!(
-        iam.head.contains("x-request-id: metrics-test-1"),
+        iam.head
+            .contains("x-request-id: 0190f2a8-7b3c-4d4e-8f10-1234567890ab"),
         "{}",
         iam.head
     );

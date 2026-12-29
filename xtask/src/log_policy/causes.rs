@@ -1,6 +1,6 @@
 //! Calls to a dependency whose error is dropped.
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 
 use super::statement::is_sign;
 
@@ -11,15 +11,29 @@ const CALLS: [&str; 5] = ["await", "fs", "File", "OpenOptions", "TcpStream"];
 const SAYS_NOTHING_MORE: &str = "_elapsed";
 
 /// The methods that drop the error whatever their argument is.
-const DROPPING: [&str; 4] = ["ok", "unwrap_or", "unwrap_or_default", "map_or"];
+const DROPPING: [&str; 6] = [
+    "ok",
+    "unwrap_or",
+    "unwrap_or_default",
+    "map_or",
+    "is_err",
+    "is_ok",
+];
 
 /// The methods that hand the error to a closure.
 const HANDLING: [&str; 4] = ["map_err", "unwrap_or_else", "or_else", "map_or_else"];
 
-/// The method or the pattern at `index` that drops the error of a call, `awaited` when the tokens
+/// The method, the pattern or the call at `index` that drops the error of a call, `awaited` when the tokens
 /// are the arms of a `match` on such a call.
 pub(super) fn dropped_at(tokens: &[TokenTree], index: usize, awaited: bool) -> Option<String> {
     let (before, from) = tokens.split_at_checked(index)?;
+    dropped_by_a_method(before, from)
+        .or_else(|| dropped_by_a_pattern(from, awaited))
+        .or_else(|| dropped_whole(before, from))
+}
+
+/// `.ok()`, `.map_err(|_error| …)` and the like.
+fn dropped_by_a_method(before: &[TokenTree], from: &[TokenTree]) -> Option<String> {
     match from {
         [
             dot,
@@ -29,6 +43,13 @@ pub(super) fn dropped_at(tokens: &[TokenTree], index: usize, awaited: bool) -> O
         ] if is_sign(dot, '.') && drops(&method.to_string(), arguments.stream()) => {
             calls(link(before)).then(|| method.to_string())
         }
+        _ => None,
+    }
+}
+
+/// A pattern without a name for the error.
+fn dropped_by_a_pattern(from: &[TokenTree], awaited: bool) -> Option<String> {
+    match from {
         [
             TokenTree::Ident(error),
             TokenTree::Group(pattern),
@@ -46,6 +67,36 @@ pub(super) fn dropped_at(tokens: &[TokenTree], index: usize, awaited: bool) -> O
             if value == "Ok" && binds(after) && is_refutable(after) && calls(scrutinee(after)) =>
         {
             Some("Ok".to_owned())
+        }
+        // `_ =>` in a `match` on a call stands for its error.
+        [TokenTree::Ident(any), line, head, ..]
+            if awaited && any == "_" && is_sign(line, '=') && is_sign(head, '>') =>
+        {
+            Some("_".to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// A result that nothing looks at.
+fn dropped_whole(before: &[TokenTree], from: &[TokenTree]) -> Option<String> {
+    match from {
+        // `let _ = <call>;`
+        [TokenTree::Ident(word), TokenTree::Ident(name), after @ ..]
+            if word == "let"
+                && is_ignored(name)
+                && binds(after)
+                && keeps_its_error(scrutinee(after)) =>
+        {
+            Some(name.to_string())
+        }
+        // `drop(<call>)`
+        [TokenTree::Ident(word), TokenTree::Group(argument), ..]
+            if word == "drop"
+                && !before.last().is_some_and(|sign| is_sign(sign, '.'))
+                && keeps_its_error(&argument.stream().into_iter().collect::<Vec<_>>()) =>
+        {
+            Some("drop".to_owned())
         }
         _ => None,
     }
@@ -78,18 +129,26 @@ fn drops(method: &str, arguments: TokenStream) -> bool {
 fn closure_ignores(arguments: TokenStream) -> bool {
     let mut inside = arguments.into_iter();
     inside.next().is_some_and(|bar| is_sign(&bar, '|'))
-        && inside.next().is_some_and(|name| is_ignored(&name))
+        && inside.next().is_some_and(|name| ignored(&name))
 }
 
 /// Whether a pattern names its value only to drop it.
 fn ignores(pattern: TokenStream) -> bool {
     let mut inside = pattern.into_iter();
-    inside.next().is_some_and(|name| is_ignored(&name)) && inside.next().is_none()
+    inside.next().is_some_and(|name| ignored(&name)) && inside.next().is_none()
 }
 
-fn is_ignored(token: &TokenTree) -> bool {
-    matches!(token, TokenTree::Ident(name)
-        if name.to_string().starts_with('_') && name != SAYS_NOTHING_MORE)
+fn ignored(token: &TokenTree) -> bool {
+    matches!(token, TokenTree::Ident(name) if is_ignored(name))
+}
+
+fn is_ignored(name: &Ident) -> bool {
+    name.to_string().starts_with('_') && name != SAYS_NOTHING_MORE
+}
+
+/// Whether `value` ends with a call whose error nobody took: no `?` and no method after it.
+fn keeps_its_error(value: &[TokenTree]) -> bool {
+    calls(value) && calls(link(value))
 }
 
 /// The end of the call chain that a method is called on: back to the start of the expression, or to

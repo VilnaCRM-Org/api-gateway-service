@@ -2,6 +2,7 @@ use iam_domain::{
     RouteId, UpstreamName, UpstreamProtocol, UpstreamSettings, UpstreamSettingsDraft,
 };
 use shared_domain::Uuid;
+use test_support::log::LogRecorder;
 use tokio::time::Duration;
 
 use super::*;
@@ -177,4 +178,42 @@ fn a_late_good_answer_does_not_end_an_ejection() {
 #[test]
 fn an_endpoint_that_was_never_seen_is_not_ejected() {
     assert!(!Registry::new().is_ejected("10.0.0.9:80", 0));
+}
+
+#[test]
+fn refused_requests_are_counted_into_one_line_a_second() {
+    let mut refusals = Refusals::default();
+
+    assert_eq!(refusals.counted(5), Some(1));
+    assert_eq!(refusals.counted(6), None);
+    assert_eq!(refusals.counted(1_004), None);
+    assert_eq!(refusals.counted(1_005), Some(3));
+    assert_eq!(refusals.counted(1_006), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_overloaded_upstream_writes_one_line_and_not_one_for_each_request() {
+    let (recorder, _guard) = LogRecorder::install();
+    let registry = Registry::new();
+    let target = target("user-service", 1);
+    let _held = registry.admit(&target).unwrap();
+    let refuse = |times: u32| {
+        for _ in 0..times {
+            assert!(registry.admit(&target).is_err());
+        }
+    };
+
+    refuse(3);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    refuse(2);
+
+    let lines = recorder.lines();
+    let counts: Vec<_> = lines.iter().map(|line| line.field("count")).collect();
+    assert_eq!(counts, [Some("1"), Some("3")]);
+    assert_eq!(lines[0].message, "an upstream is at its concurrency limit");
+    assert_eq!(lines[0].field("error.kind"), Some("overloaded"));
+    assert_eq!(
+        lines[0].field("target_service"),
+        Some("vilnacrm/user-service-service")
+    );
 }

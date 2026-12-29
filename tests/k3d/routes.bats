@@ -77,11 +77,15 @@ accepted() { [ "$(post_graphql "$SYNTHETIC" | head -n 1)" = 200 ]; }
   local version
   run register
   assert_success
-  assert_output --partial 'registered the routes of verify on api.vilnacrmtest.com'
+  assert_output --partial '"message":"registered the routes"'
+  assert_output --partial '"target_service":"verify"'
+  assert_output --partial '"host":"api.vilnacrmtest.com"'
   version="$(iam GET /api/policy-status | tail -n +2 | jq .committedVersion)"
   run register
   assert_success
-  assert_output --partial 'nothing to change in the routes of verify on api.vilnacrmtest.com'
+  assert_output --partial '"message":"nothing to change in the routes"'
+  assert_output --partial '"target_service":"verify"'
+  assert_output --partial '"host":"api.vilnacrmtest.com"'
   assert_equal "$(iam GET /api/policy-status | tail -n +2 | jq .committedVersion)" "$version"
   run post_graphql
   assert_line --index 0 200

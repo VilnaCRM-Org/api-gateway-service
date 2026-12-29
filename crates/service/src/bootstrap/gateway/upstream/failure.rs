@@ -116,6 +116,15 @@ pub(super) fn unattempted(target: &UpstreamTarget, error: ForwardError) -> Forwa
     error
 }
 
+/// Logs that `count` requests were refused since the last such line, because the upstream has as many
+/// requests as its concurrency limit allows.
+pub(super) fn log_refused(target: &UpstreamTarget, count: u64) {
+    let kind = kind_of(ForwardError::Overloaded);
+    let failure = DependencyFailure::of_kind(FORWARD, Dependency::Upstream, kind);
+    let target_service = target.service();
+    log_failure!(WARN, failure, "an upstream is at its concurrency limit"; %target_service, count);
+}
+
 /// The verdict on `error`, which the client returned for a request.
 pub(super) fn classify(error: &ClientError) -> Classified {
     let root: &(dyn StdError + 'static) = error;

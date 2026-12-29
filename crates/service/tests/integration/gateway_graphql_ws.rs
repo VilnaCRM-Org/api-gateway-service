@@ -256,6 +256,7 @@ fn replies_to(message: &Value) -> (Vec<Message>, bool) {
             Some("other") => (vec![text(json!({ "type": "ka" }))], false),
             Some("ping-first") => (vec![Message::Ping(Bytes::new()), ack], false),
             Some("close") => (vec![Message::Close(None)], false),
+            Some("hangup") => (Vec::new(), true),
             _ => (vec![ack], false),
         },
         Some("subscribe" | "start") => {
@@ -1263,12 +1264,14 @@ async fn an_upstream_that_closes_or_hangs_up_ends_the_socket_with_1013() {
 async fn an_upstream_that_does_not_acknowledge_properly_is_unavailable() {
     let harness = Harness::start(Duration::from_millis(500)).await;
     let mut silent = harness.socket(TRANSPORT, Some("erin")).await;
+    let mut broken = harness.socket(TRANSPORT, Some("erin")).await;
     let mut other = harness.socket(TRANSPORT, Some("erin")).await;
     let mut closing = harness.socket(TRANSPORT, Some("erin")).await;
     let mut pinging = harness.socket(TRANSPORT, Some("erin")).await;
 
     for (socket, mode) in [
         (&mut silent, "silent"),
+        (&mut broken, "hangup"),
         (&mut other, "other"),
         (&mut closing, "close"),
         (&mut pinging, "ping-first"),
@@ -1277,6 +1280,7 @@ async fn an_upstream_that_does_not_acknowledge_properly_is_unavailable() {
     }
 
     assert_eq!(silent.closed_with().await, 1013);
+    assert_eq!(broken.closed_with().await, 1013);
     assert_eq!(other.closed_with().await, 1013);
     assert_eq!(closing.closed_with().await, 1013);
     assert_eq!(pinging.next_text().await["type"], "connection_ack");
@@ -1559,7 +1563,7 @@ async fn a_socket_request_that_cannot_be_upgraded_is_answered_400() {
         .header("connection", "upgrade")
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "13")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-key", format!("{}==", "A".repeat(22)))
         .header("sec-websocket-protocol", TRANSPORT)
         .body(Body::empty())
         .unwrap();

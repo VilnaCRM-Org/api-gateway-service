@@ -205,7 +205,7 @@ fn principal() -> Principal {
 fn admission() -> Admission {
     Admission {
         principal: principal(),
-        token: "token".to_owned(),
+        token: Sensitive::new("token".to_owned()),
         target: UpstreamTarget::new(
             UpstreamName::new("orders").unwrap(),
             RouteId::from_uuid(Uuid::parse("00000000-0000-0000-0000-000000000001").unwrap()),

@@ -88,6 +88,7 @@ pub const SERVICE: &[&str] = &[
     "target_id",
     "scope",
     "role_id",
+    "role",
     "anchored_seq",
     "purged_grants",
     "purged_records",

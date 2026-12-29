@@ -1,26 +1,26 @@
 //! Request id sanitising (AD-13).
 //!
-//! An inbound `x-request-id` is kept only when it matches `^[A-Za-z0-9._-]{1,128}$`; otherwise it
-//! is dropped, and the request-id layers behind this middleware generate a UUID.
+//! An inbound `x-request-id` is kept only when it is a UUID in its usual form of 36 characters;
+//! otherwise it is dropped, and the request-id layers behind this middleware generate one. The id is
+//! in every log line of the request, so a client must not be able to write a text of its own there.
 
 use axum::extract::Request;
 use axum::http::HeaderName;
 use axum::middleware::Next;
 use axum::response::Response;
+use shared_domain::Uuid;
 
 /// Name of the request id header.
 pub const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
-const MAX_LENGTH: usize = 128;
+/// The length of `01234567-89ab-cdef-0123-456789abcdef`; the parser takes other forms as well.
+const LENGTH: usize = 36;
 
 fn is_acceptable(value: &[u8]) -> bool {
-    (1..=MAX_LENGTH).contains(&value.len())
-        && value
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
+    value.len() == LENGTH && std::str::from_utf8(value).is_ok_and(|text| Uuid::parse(text).is_ok())
 }
 
-/// Drops an inbound request id that does not match the allowed pattern.
+/// Drops an inbound request id that is no UUID.
 ///
 /// A request without the header, or with an acceptable value, passes unchanged.
 pub async fn sanitize_request_id(mut request: Request, next: Next) -> Response {

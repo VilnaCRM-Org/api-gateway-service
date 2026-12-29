@@ -14,12 +14,19 @@ fn entries(recorder: &LogRecorder) -> Vec<String> {
         .iter()
         .filter(|line| line.target.starts_with("service::"))
         .map(|line| {
-            ["variable", "reason", "error.kind", "error"]
-                .iter()
-                .filter_map(|name| line.field(name))
-                .fold(line.message.clone(), |text, field| {
-                    format!("{text} | {field}")
-                })
+            [
+                "variable",
+                "reason",
+                "error.kind",
+                "error",
+                "target_service",
+                "host",
+            ]
+            .iter()
+            .filter_map(|name| line.field(name))
+            .fold(line.message.clone(), |text, field| {
+                format!("{text} | {field}")
+            })
         })
         .collect()
 }
@@ -67,14 +74,14 @@ fn a_run_says_whether_it_wrote_the_routes() {
         written,
         (
             ExitCode::SUCCESS,
-            vec!["registered the routes of users on api.example.test".to_owned()]
+            vec!["registered the routes | users | api.example.test".to_owned()]
         )
     );
     assert_eq!(
         equal,
         (
             ExitCode::SUCCESS,
-            vec!["nothing to change in the routes of users on api.example.test".to_owned()]
+            vec!["nothing to change in the routes | users | api.example.test".to_owned()]
         )
     );
 }

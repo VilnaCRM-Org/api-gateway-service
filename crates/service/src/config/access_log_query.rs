@@ -132,6 +132,7 @@ pub struct AccessLogQuerySettings {
     pub tenant_id: String,
     /// `ACCESS_LOG_QUERY_USERNAME` and `ACCESS_LOG_QUERY_PASSWORD`: the `Authorization` of a query,
     /// marked sensitive so that its debug form shows nothing.
+    // log-policy: the header value is marked sensitive
     pub authorization: Option<HeaderValue>,
     /// `ACCESS_LOG_QUERY_MAX_RANGE`: the longest time range of one query.
     pub max_range: Duration,

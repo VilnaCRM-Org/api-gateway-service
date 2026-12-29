@@ -130,16 +130,20 @@ fn applied(applied: usize) -> Vec<bool> {
 
 /// What `service migrate` logs when it applies every embedded migration.
 fn all_applied() -> String {
-    format!("applied {} migration(s)", MIGRATIONS.len())
+    format!("applied the pending migrations: {}", MIGRATIONS.len())
 }
 
-/// The message of the one entry of a migration that succeeded.
+/// The message of the one entry of a migration that succeeded, with its number.
 fn done(output: &Output) -> String {
     let entries = entries(output);
     assert_eq!(stdout(output), "");
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["level"], "INFO");
-    entries[0]["message"].as_str().unwrap().to_owned()
+    let message = entries[0]["message"].as_str().unwrap();
+    ["count", "version"]
+        .iter()
+        .filter_map(|name| entries[0][name].as_i64())
+        .fold(message.to_owned(), |text, value| format!("{text}: {value}"))
 }
 
 /// Checks that `lines` are one entry per failed attempt and then the failure of the command.
@@ -172,7 +176,7 @@ async fn migrate_applies_once_and_changes_nothing_the_second_time(pool: PgPool) 
     assert_eq!(done(&first), all_applied());
     assert_eq!(tables_after_first, applied(MIGRATIONS.len()));
     assert!(second.status.success());
-    assert_eq!(done(&second), "applied 0 migration(s)");
+    assert_eq!(done(&second), "applied the pending migrations: 0");
     assert_eq!(tables(&pool).await, applied(MIGRATIONS.len()));
 }
 
@@ -187,7 +191,10 @@ async fn revert_removes_the_newest_table_first_and_migrate_creates_all_again(poo
         let reverted = scratch.run(&["migrate", "revert"], &variables);
 
         assert!(reverted.status.success(), "{version}");
-        assert_eq!(done(&reverted), format!("reverted {version}"));
+        assert_eq!(
+            done(&reverted),
+            format!("reverted the migration: {version}")
+        );
         assert_eq!(tables(&pool).await, applied(remaining), "{version}");
     }
     let nothing = scratch.run(&["migrate", "revert"], &variables);
@@ -244,7 +251,7 @@ async fn migrate_gives_the_runtime_role_its_rights_and_takes_back_all_others(poo
     assert_eq!(before, [false; 5]);
     for run in &runs {
         assert!(run.status.success(), "{}", stderr(run));
-        assert_eq!(done(run), "applied 0 migration(s)");
+        assert_eq!(done(run), "applied the pending migrations: 0");
     }
     for (relation, expected) in [
         ("iam_roles", [true, true, true, true, false]),
@@ -322,7 +329,10 @@ async fn revert_one(
         "{version}: {}",
         stderr(&reverted)
     );
-    assert_eq!(done(&reverted), format!("reverted {version}"));
+    assert_eq!(
+        done(&reverted),
+        format!("reverted the migration: {version}")
+    );
     schema_snapshot(pool).await
 }
 

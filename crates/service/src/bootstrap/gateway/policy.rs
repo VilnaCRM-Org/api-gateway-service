@@ -344,6 +344,7 @@ async fn policy_task(
             tail_dead.send(()).unwrap_or_default();
         }
     } else {
+        // log-policy: a flag without a sender means the same: stop
         drop(stopping.wait_for(|stopping| *stopping).await);
     }
 }

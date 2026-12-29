@@ -26,6 +26,7 @@ pub struct SessionRevocationResponse {
     #[schema(format = Uuid)]
     pub id: String,
     /// The revoked session.
+    // log-policy: a member of the public contract; no log line takes a Debug form
     pub session_id: String,
     /// The user the session belongs to.
     #[schema(format = Uuid)]

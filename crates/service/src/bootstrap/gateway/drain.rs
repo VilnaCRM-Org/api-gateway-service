@@ -83,6 +83,7 @@ impl Drain {
 
 /// Completes when the stop flag is set or its sender is gone.
 async fn stopped(mut stopping: watch::Receiver<bool>) {
+    // log-policy: a flag without a sender means the same: stop
     drop(stopping.wait_for(|stopping| *stopping).await);
 }
 

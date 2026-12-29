@@ -472,10 +472,7 @@ impl HyperUpstreamForwarder {
         let buffering = Payload::prepare(body, target.body_limit(), buffers(&target, &parts));
         let read = within(deadline, buffering).await;
         let payload = read.map_err(payload::unread_in_time)??;
-        let permit = self
-            .registry
-            .admit(&target)
-            .map_err(|full| unattempted(&target, full))?;
+        let permit = self.registry.admit(&target)?;
         let template = Template::of(parts, &target, protocol_of(&target, self.transport));
         let shared = Shared {
             target: &target,

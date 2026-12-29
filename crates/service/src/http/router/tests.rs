@@ -475,18 +475,21 @@ async fn the_other_routes_behave_the_same_in_every_mode() {
 #[tokio::test]
 async fn a_valid_inbound_request_id_is_kept_and_an_invalid_one_is_replaced() {
     let kept = Request::get("/ping")
-        .header("x-request-id", "abc-123")
+        .header("x-request-id", "0190f2a8-7b3c-4d4e-8f10-1234567890ab")
         .body(Body::empty())
         .unwrap();
     let kept = send("test", kept).await;
-    assert_eq!(kept.headers["x-request-id"], "abc-123");
+    assert_eq!(
+        kept.headers["x-request-id"],
+        "0190f2a8-7b3c-4d4e-8f10-1234567890ab"
+    );
 
     let invalid = Request::get("/ping")
-        .header("x-request-id", "a b")
+        .header("x-request-id", "abc-123")
         .body(Body::empty())
         .unwrap();
     let replaced = send("test", invalid).await;
-    assert_ne!(replaced.headers["x-request-id"], "a b");
+    assert_ne!(replaced.headers["x-request-id"], "abc-123");
     assert_eq!(replaced.headers["x-request-id"].len(), 36);
 }
 

@@ -158,7 +158,7 @@ async fn the_log_lines_of_a_proxied_request_carry_its_request_id_and_no_credenti
         .header("host", super::HOST)
         .header("authorization", format!("Bearer {GOOD}"))
         .header("cookie", "session=cookie-secret")
-        .header("x-request-id", "req-77")
+        .header("x-request-id", "0190f2a8-7b3c-4d4e-8f10-1234567890ab")
         .header("traceparent", format!("00-{TRACE}-b7ad6b7169203331-01"))
         .body(Body::empty())
         .unwrap();
@@ -178,7 +178,10 @@ async fn the_log_lines_of_a_proxied_request_carry_its_request_id_and_no_credenti
         .unwrap();
     assert_eq!(forwarding.span_name.as_deref(), Some("gateway.request"));
     let fields = &forwarding.span_fields;
-    assert_eq!(field(fields, "request_id"), Some("req-77"));
+    assert_eq!(
+        field(fields, "request_id"),
+        Some("0190f2a8-7b3c-4d4e-8f10-1234567890ab")
+    );
     assert_eq!(field(fields, "trace_id"), Some(TRACE));
     assert_eq!(field(fields, "http.request.method"), Some("GET"));
     assert!(field(fields, "route_id").is_some());

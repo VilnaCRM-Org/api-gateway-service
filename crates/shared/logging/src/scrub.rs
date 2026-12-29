@@ -32,19 +32,19 @@ enum Replacement {
 /// The value after `=` or `:`, quoted or up to a delimiter; a scrubbed value stays whole.
 macro_rules! value {
     () => {
-        r#"(?:\[REDACTED\]|"(?:[^"\\]|\\.)*"?|'[^']*'?|[^\s,;&"'}\])]+)"#
+        r#"(?:Some\()?(?:\[REDACTED\]|"(?:[^"\\]|\\.)*"?|'[^']*'?|[^\s,;&"'}\])]+)"#
     };
 }
 
 /// The names whose value is never written.
 macro_rules! secret_name {
     () => {
-        r"(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|private[_-]?key|credentials?|session[_-]?id|sid|otp|recovery[_-]?code|e?-?mail|phone|msisdn|user[_-]?name|first[_-]?name|last[_-]?name|full[_-]?name|initials)"
+        r"(?:password|passwd|pwd|passphrase|secret|token|api[_ -]?key|private[_ -]?key|credentials?|session[_ -]?id|sid|otp|recovery[_ -]?code|e?-?mail|phone|msisdn|user[_ -]?name|first[_ -]?name|last[_ -]?name|full[_ -]?name|initials)"
     };
 }
 
 /// The patterns in the order in which they are applied: what holds other forms comes first.
-const RULES: [(&str, Replacement); 17] = [
+const RULES: [(&str, Replacement); 19] = [
     // A private key, up to its end or the end of the text.
     (
         "(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
@@ -73,7 +73,7 @@ const RULES: [(&str, Replacement); 17] = [
     ),
     // A header with a credential or with the program of the client, up to the end of the line.
     (
-        r#"(?i)\b(?P<name>(?:proxy-)?authorization|(?:set-)?cookie|user-agent|x-forwarded-for|forwarded)(?P<is>"?\s*[:=]\s*)[^\r\n]+"#,
+        r#"(?i)\b(?P<name>(?:proxy-)?authorization|(?:set-)?cookies?|user-agent|x-forwarded-for|forwarded)(?P<is>"?\s*[:=]\s*)[^\r\n]+"#,
         Replacement::Template("${name}${is}[REDACTED]"),
     ),
     (r#"Mozilla/\d[^\r\n"]*"#, Replacement::Template(REDACTED)),
@@ -81,28 +81,22 @@ const RULES: [(&str, Replacement); 17] = [
         r"(?i)\b(?P<scheme>bearer|basic|dpop)\s+[a-z0-9._~+/=-]{8,}",
         Replacement::Template("${scheme} [REDACTED]"),
     ),
-    // `password=x`, `"password": "x"`, `password: "x"` and `password: x`.
+    // `password=x`, `"password": "x"`, `password: x` and `password: Some("x")`.
     (
         concat!(
             r#"(?i)(?P<name>"#,
             secret_name!(),
-            r#"(?:"?\s*=\s*|"\s*:\s*))"#,
+            r#"(?:"?\s*=\s*|"?\s*:\s+|"\s*:))"#,
             value!()
         ),
         Replacement::Template("${name}[REDACTED]"),
     ),
+    // `password:x`, but not the path `token::kind`.
     (
         concat!(
             r#"(?i)(?P<name>"#,
             secret_name!(),
-            r#"\s*:\s*)"(?:[^"\\]|\\.)*"?"#
-        ),
-        Replacement::Template("${name}[REDACTED]"),
-    ),
-    (
-        concat!(
-            r#"(?i)(?P<name>(?:password|passwd|pwd|passphrase|secret)\s*:\s*)"#,
-            value!()
+            r#"\s*:)(?:\[REDACTED\]|"(?:[^"\\]|\\.)*"?|[^\s:,;&"'}\])][^\s,;&"'}\])]*)"#
         ),
         Replacement::Template("${name}[REDACTED]"),
     ),
@@ -111,10 +105,23 @@ const RULES: [(&str, Replacement); 17] = [
         r"\beyJ[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)*",
         Replacement::Template(REDACTED),
     ),
-    // A row or a value that PostgreSQL repeats in its message.
+    // What a decoder of JSON repeats: `invalid type: string "x"` and ``unknown variant `x` ``.
     (
-        r#"(?P<text>invalid input (?:syntax|value) for [^:"]+: |Failing row contains |\bKey \([^)]*\)=).*"#,
+        r#"(?s)(?P<text>\binvalid (?:type|value): [a-z ]+)(?:"(?:[^"\\]|\\.)*"?|`.*`(?P<rest>, expected)|`[^`]*`?)"#,
+        Replacement::Template("${text}[REDACTED]${rest}"),
+    ),
+    (
+        r"(?s)(?P<text>\bunknown (?:variant|field) )`(?:.*`(?P<rest>, (?:expected|there are))|[^`]*`?)",
+        Replacement::Template("${text}[REDACTED]${rest}"),
+    ),
+    // A row or a value that PostgreSQL repeats in its message, up to the end of the text.
+    (
+        r"(?s)(?P<text>\binvalid input (?:syntax|value) for [^:]+: |\bmalformed [a-z ]+ literal: |\bvalue out of range: |\binvalid byte sequence for encoding [^:]+: |\bJSON data, line \d+: |\bFailing row contains |\bKey \([^=]*\)=).*",
         Replacement::Template("${text}[REDACTED]"),
+    ),
+    (
+        r#"(?s)(?P<text>\b(?i:value) |\bToken )".*"(?P<rest> is (?:out of range|invalid))"#,
+        Replacement::Template("${text}[REDACTED]${rest}"),
     ),
     // The key of a session in the policy topic of the gateway.
     (

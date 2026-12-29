@@ -87,9 +87,11 @@ impl HyperLokiTransport {
         let success = response.status().is_success();
         let drained = Limited::new(response.into_body(), MAX_ANSWER)
             .collect()
-            .await
-            .is_ok();
-        success && drained
+            .await;
+        if let Err(error) = &drained {
+            log_not_pushed(error.as_ref());
+        }
+        success && drained.is_ok()
     }
 }
 

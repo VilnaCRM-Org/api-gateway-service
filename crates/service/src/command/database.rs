@@ -4,6 +4,7 @@ use std::error::Error;
 use std::io;
 use std::time::Duration;
 
+use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
 use shared_logging::{Dependency, DependencyFailure, log_failure};
 use sqlx::error::DatabaseError;
 use sqlx::{ConnectOptions as _, PgPool};
@@ -101,18 +102,30 @@ fn attempt(
     number: u32,
 ) -> Result<(), sqlx::Error> {
     let started = Instant::now();
+    runtime
+        .block_on(connect_within(pool, limit))
+        .inspect_err(|error| log_waiting(error, started.elapsed(), number))
+}
+
+/// Opens one connection outside the pool, whose own error says only that its wait is over.
+///
+/// # Errors
+///
+/// Why the server did not accept the connection within the acquire timeout of `settings`.
+pub(super) async fn connect_once(settings: &PostgresSettings) -> Result<(), sqlx::Error> {
+    let pool = connect_lazy(settings)?;
+    connect_within(&pool, settings.acquire_timeout).await
+}
+
+async fn connect_within(pool: &PgPool, limit: Duration) -> Result<(), sqlx::Error> {
     let options = pool.connect_options();
-    let connecting = tokio::time::timeout(limit, options.connect());
-    let error = match runtime.block_on(connecting) {
-        Ok(Ok(_connection)) => return Ok(()),
-        Ok(Err(error)) => error,
-        Err(_elapsed) => sqlx::Error::Io(io::Error::new(
+    match tokio::time::timeout(limit, options.connect()).await {
+        Ok(connected) => connected.map(drop),
+        Err(_elapsed) => Err(sqlx::Error::Io(io::Error::new(
             io::ErrorKind::TimedOut,
             "the connection attempt timed out",
-        )),
-    };
-    log_waiting(&error, started.elapsed(), number);
-    Err(error)
+        ))),
+    }
 }
 
 fn log_waiting(error: &sqlx::Error, waited: Duration, number: u32) {

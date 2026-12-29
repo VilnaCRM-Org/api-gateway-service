@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 
+use super::names::{Names, Origin, is_constant_path};
+use super::values::{any_name, holes, names_an_error, names_personal_data};
 use super::{Finding, Rule};
 
 /// The macros that write an entry.
@@ -22,8 +24,8 @@ const SPANS: [&str; 6] = [
 /// The macro that may log an error.
 const FAILURE: &str = "log_failure";
 
-/// The names that a value which is an error goes by.
-const ERRORS: [&str; 3] = ["error", "err", "cause"];
+/// The field that holds the text of an entry.
+const MESSAGE: &str = "message";
 
 /// What a macro of this name writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,17 +70,26 @@ pub(super) fn is_sign(token: &TokenTree, sign: char) -> bool {
     matches!(token, TokenTree::Punct(punct) if punct.as_char() == sign)
 }
 
-/// The rules that the statement `name!(tokens)` on `line` breaks.
+/// What the gate knows around a statement.
+#[derive(Clone, Copy)]
+pub(super) struct Context<'source> {
+    /// The line that a finding names.
+    pub(super) line: usize,
+    /// The fields that a line may have.
+    pub(super) fields: &'source BTreeSet<String>,
+    /// The names that the statement sees.
+    pub(super) names: &'source Names,
+}
+
+/// The rules that the statement `name!(tokens)` breaks.
 pub(super) fn check(
     (name, kind): (&str, Kind),
-    line: usize,
     tokens: TokenStream,
-    fields: &BTreeSet<String>,
+    context: Context<'_>,
 ) -> Vec<Finding> {
     let tokens: Vec<_> = tokens.into_iter().collect();
     let mut statement = Statement {
-        line,
-        fields,
+        context,
         found: Vec::new(),
         is_span: kind == Kind::Span,
         after_message: false,
@@ -136,28 +147,20 @@ fn dotted(part: &[TokenTree]) -> (String, &[TokenTree]) {
     (name.iter().map(ToString::to_string).collect(), rest)
 }
 
-/// Whether a constant is meant: its text is part of the source.
-fn is_constant(name: &str) -> bool {
-    name == "message"
-        || (!name.is_empty()
-            && name
-                .chars()
-                .all(|character| character.is_ascii_uppercase() || character == '_'))
+/// The rules that a value breaks which `.record("name", value)` gives to a field of a span.
+pub(super) fn check_record(name: &str, value: &[TokenTree], context: Context<'_>) -> Vec<Finding> {
+    let mut statement = Statement {
+        context,
+        found: Vec::new(),
+        is_span: true,
+        after_message: false,
+    };
+    statement.field(name, value);
+    statement.found
 }
 
-/// Whether `text` puts anything but a constant or `message` into itself. What `{}` takes comes after
-/// the message and is checked there.
-fn holds_a_value(text: &str) -> bool {
-    text.replace("{{", "")
-        .split('{')
-        .skip(1)
-        .filter_map(|after| after.split(['}', ':']).next())
-        .any(|name| !name.is_empty() && !is_constant(name))
-}
-
-struct Statement<'lists> {
-    line: usize,
-    fields: &'lists BTreeSet<String>,
+struct Statement<'source> {
+    context: Context<'source>,
     found: Vec<Finding>,
     is_span: bool,
     after_message: bool,
@@ -165,14 +168,15 @@ struct Statement<'lists> {
 
 impl Statement<'_> {
     fn report<S: Into<String>>(&mut self, rule: Rule, subject: S) {
-        self.found.push(Finding::new(self.line, rule, subject));
+        self.found
+            .push(Finding::new(self.context.line, rule, subject));
     }
 
     /// `LEVEL, failure, message; field = value, …`
     fn failure(&mut self, tokens: &[TokenTree]) {
         let mut halves = tokens.splitn(2, |token| is_sign(token, ';'));
         let message = halves.next().and_then(|left| split(left, ',').nth(2));
-        let fixed = message.is_some_and(is_fixed);
+        let fixed = message.is_some_and(|message| self.is_fixed_message(message));
         if !fixed {
             self.report(Rule::MessageValue, FAILURE);
         }
@@ -208,8 +212,19 @@ impl Statement<'_> {
             return;
         }
         self.after_message = true;
-        if text_of(token).is_none_or(|text| holds_a_value(&text)) {
-            self.report(Rule::MessageValue, "message");
+        if !self.is_fixed_message(std::slice::from_ref(token)) {
+            self.report(Rule::MessageValue, MESSAGE);
+        }
+    }
+
+    /// Whether `part` is a message without a value: a fixed text, or a name that stands for one.
+    /// What `{}` takes comes after the message and is checked there.
+    fn is_fixed_message(&self, part: &[TokenTree]) -> bool {
+        match part {
+            [text @ TokenTree::Literal(_)] => text_of(text).is_some_and(|text| {
+                holes(&text.replace("{{", "")).all(|name| self.context.names.is_fixed_name(name))
+            }),
+            _ => self.context.names.is_fixed(part),
         }
     }
 
@@ -219,44 +234,62 @@ impl Statement<'_> {
         match rest {
             [equals, value @ ..] if is_sign(equals, '=') => self.field(&name, value),
             [] if self.after_message => {
-                if !is_constant(&name) {
+                if !self.context.names.is_fixed_name(&name) {
                     self.report(Rule::MessageValue, name);
                 }
             }
             [] => self.field(&name, &[]),
-            _ if names_a_path(part) => {}
+            _ if names_a_path(part) && (!self.after_message || is_constant_path(part)) => {}
             [text, equals, value @ ..] if is_sign(equals, '=') => {
                 self.field(&text_of(text).unwrap_or_default(), value);
             }
-            _ => self.report(Rule::MessageValue, "message"),
+            _ => self.report(Rule::MessageValue, MESSAGE),
         }
     }
 
     fn field(&mut self, name: &str, value: &[TokenTree]) {
-        if ERRORS.contains(&name) || value.iter().any(is_an_error) {
+        // The short form `name` is a value of that name.
+        let comes_from = |origin| self.context.names.origin(name) == Some(origin);
+        let is_short = value.is_empty();
+        let is_error = names_an_error(name)
+            || (is_short && comes_from(Origin::Error))
+            || self.takes(value, Origin::Error, names_an_error);
+        let is_personal = (is_short && comes_from(Origin::Personal))
+            || self.takes(value, Origin::Personal, names_personal_data);
+        if is_error {
             self.report(Rule::RawError, name);
-        } else if !self.fields.contains(name) {
+        } else if !self.context.fields.contains(name) {
             self.report(Rule::UnknownField, name);
+        }
+        if is_personal {
+            self.report(Rule::PersonalValue, name);
+        }
+        let is_fixed = if is_short {
+            self.context.names.is_fixed_name(name)
+        } else {
+            self.context.names.is_fixed(without_sigil(value))
+        };
+        if name == MESSAGE && !is_fixed {
+            self.report(Rule::MessageValue, MESSAGE);
         }
         if value.first().is_some_and(|sigil| is_sign(sigil, '?')) || prints_debug(value) {
             self.report(Rule::DebugValue, name);
         }
     }
-}
 
-/// Whether `part` is a message without a value: a fixed text, or a name that its caller fixes.
-fn is_fixed(part: &[TokenTree]) -> bool {
-    match part {
-        [text @ TokenTree::Literal(_)] => text_of(text).is_some_and(|text| !holds_a_value(&text)),
-        _ => names_a_path(part),
+    /// Whether `value` uses a name of this kind, or one that came from it.
+    fn takes(&self, value: &[TokenTree], origin: Origin, is_named: fn(&str) -> bool) -> bool {
+        any_name(value, &|name| {
+            is_named(name) || self.context.names.origin(name) == Some(origin)
+        })
     }
 }
 
-fn is_an_error(token: &TokenTree) -> bool {
-    match token {
-        TokenTree::Ident(name) => ERRORS.iter().any(|error| name == error),
-        TokenTree::Group(group) => group.stream().into_iter().any(|token| is_an_error(&token)),
-        TokenTree::Punct(_) | TokenTree::Literal(_) => false,
+/// `value` without the `%` or `?` before it.
+fn without_sigil(value: &[TokenTree]) -> &[TokenTree] {
+    match value {
+        [sigil, value @ ..] if is_sign(sigil, '%') || is_sign(sigil, '?') => value,
+        _ => value,
     }
 }
 

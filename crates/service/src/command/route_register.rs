@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use shared_logging::Dependency;
 
-use super::{failure, log_done, serve};
+use super::{failure, serve};
 use crate::bootstrap::route_register::{
     OPERATION, RELEASE, RegisterError, Registered, RouteFile, register,
 };
@@ -34,9 +34,12 @@ pub fn run(args: &RouteRegisterArgs) -> ExitCode {
         Registered::Now => "registered the routes",
         Registered::Before => "nothing to change in the routes",
     };
-    let (service, host) = (&settings.service, file.host());
-    log_done(&format!("{done} of {service} on {host}"));
+    log_registered(done, settings.service.as_str(), file.host().as_str());
     ExitCode::SUCCESS
+}
+
+fn log_registered(done: &'static str, target_service: &str, host: &str) {
+    tracing::info!(target_service, host, "{done}");
 }
 
 fn inputs(args: &RouteRegisterArgs) -> Result<(RouteRegisterSettings, RouteFile), ConfigErrors> {

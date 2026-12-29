@@ -3,18 +3,21 @@
 use std::fs;
 use std::path::PathBuf;
 
+use rstest::rstest;
+
 use super::support::{run, workspace_root};
 
 /// A workspace with one log statement, removed when the value is dropped.
 struct Leaking(PathBuf);
 
 impl Leaking {
-    fn new(statement: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("xtask-log-policy-{}", std::process::id()));
+    fn new(name: &str, statement: &str) -> Self {
+        let process = std::process::id();
+        let root = std::env::temp_dir().join(format!("xtask-log-policy-{process}-{name}"));
         for (name, text) in [
             (
                 "shared/logging/src/fields.rs",
-                "const COMMON: &[&str] = &[];",
+                "const COMMON: &[&str] = &[\"message\", \"reason\"];",
             ),
             (
                 "service/src/telemetry/fields.rs",
@@ -49,7 +52,10 @@ fn the_real_workspace_logs_nothing_it_must_not() {
 
 #[test]
 fn a_statement_that_logs_a_whole_request_is_refused() {
-    let workspace = Leaking::new("fn a() { tracing::info!(request = ?request, \"received\"); }");
+    let workspace = Leaking::new(
+        "request",
+        "fn a() { tracing::info!(request = ?request, \"received\"); }",
+    );
     let root = workspace.0.display().to_string();
 
     let run = run(&["log-policy", "--root", &root], &[]);
@@ -62,4 +68,65 @@ fn a_statement_that_logs_a_whole_request_is_refused() {
     ] {
         assert!(run.stdout.contains(expected), "{}", run.stdout);
     }
+}
+
+/// The ways around the gate that a review found, each in a workspace of its own.
+#[rstest]
+#[case::made_message(
+    "made",
+    r#"fn a() { let message = format!("for {who}"); tracing::info!("{message}"); }"#,
+    "a message is a literal, a constant or a &'static str"
+)]
+#[case::made_failure(
+    "failure",
+    r#"fn a() { let message = format!("for {who}"); log_failure!(WARN, failure, message); }"#,
+    "a message is a literal, a constant or a &'static str"
+)]
+#[case::handed_message(
+    "handed",
+    r#"fn log_done(message: &str) { tracing::info!("{message}"); }"#,
+    "a message is a literal, a constant or a &'static str"
+)]
+#[case::one_letter_error(
+    "error",
+    r#"fn a() { tracing::info!(reason = %e, "failed"); }"#,
+    "log an error only through log_failure!"
+)]
+#[case::personal_value(
+    "personal",
+    r#"fn a() { tracing::info!(reason = %user.email, "done"); }"#,
+    "the name of personal data or of a credential"
+)]
+#[case::renamed_macro(
+    "renamed",
+    "use tracing::info as note;",
+    "keep the name of a log macro"
+)]
+#[case::logged_result(
+    "result",
+    "#[instrument(skip_all, ret, err)] fn a() -> User { b }",
+    "never ret or err"
+)]
+#[case::made_span_message(
+    "span",
+    "#[instrument(skip_all, fields(message = ?user))] fn a() {}",
+    "a Debug value can hold anything"
+)]
+#[case::readable_secret(
+    "secret",
+    "#[derive(Debug)] struct Init { authorization: Option<String> }",
+    "derived Debug output shows this field"
+)]
+fn a_way_around_the_gate_is_refused(
+    #[case] name: &str,
+    #[case] statement: &str,
+    #[case] expected: &str,
+) {
+    let workspace = Leaking::new(name, statement);
+    let root = workspace.0.display().to_string();
+
+    let run = run(&["log-policy", "--root", &root], &[]);
+
+    assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains(expected), "{}", run.stdout);
 }

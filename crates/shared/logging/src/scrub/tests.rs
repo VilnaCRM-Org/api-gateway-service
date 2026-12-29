@@ -50,7 +50,20 @@ use super::{MAX_TEXT, REDACTED, Replacement, Scrubber, clean, scrub, scrub_with}
 #[case("password: hunter2", "password: [REDACTED]")]
 #[case("access_token=abc&x=1", "access_token=[REDACTED]&x=1")]
 #[case(r#"first_name: "John""#, "first_name: [REDACTED]")]
-#[case("invalid token: expired", "invalid token: expired")]
+#[case("invalid token: expired", "invalid token: [REDACTED]")]
+#[case("session_id: s-1, a: 1", "session_id: [REDACTED], a: 1")]
+#[case("the session id:s-1", "the session id:[REDACTED]")]
+#[case("x-api-key: abc", "x-api-key: [REDACTED]")]
+#[case("authorization: abc", "authorization: [REDACTED]")]
+#[case("cookies: a", "cookies: [REDACTED]")]
+#[case("email: John", "email: [REDACTED]")]
+#[case(r#"token:"a b" next"#, "token:[REDACTED] next")]
+#[case(
+    r#"User { first_name: Some("John Doe"), age: 1 }"#,
+    "User { first_name: [REDACTED]), age: 1 }"
+)]
+#[case("password=:hunter2", "password=[REDACTED]")]
+#[case("in iam::token::kind", "in iam::token::kind")]
 #[case("password=[REDACTED] next", "password=[REDACTED] next")]
 // What PostgreSQL repeats.
 #[case(
@@ -58,11 +71,64 @@ use super::{MAX_TEXT, REDACTED, Replacement, Scrubber, clean, scrub, scrub_with}
     "invalid input syntax for type uuid: [REDACTED]"
 )]
 #[case("Key (email)=(John) already exists.", "Key (email)=[REDACTED]")]
+#[case(
+    "Key (lower(email))=(John\nDoe) already exists.",
+    "Key (lower(email))=[REDACTED]"
+)]
+#[case(
+    r#"invalid input value for enum "Kind": "John""#,
+    r#"invalid input value for enum "Kind": [REDACTED]"#
+)]
+#[case(
+    r#"malformed array literal: "John""#,
+    "malformed array literal: [REDACTED]"
+)]
+#[case(
+    r#"date/time field value out of range: "John""#,
+    "date/time field value out of range: [REDACTED]"
+)]
+#[case(
+    r#"value "3 "80" 5" is out of range for type integer"#,
+    "value [REDACTED] is out of range for type integer"
+)]
+#[case(
+    r#"invalid byte sequence for encoding "UTF8": 0x4a 0x6f"#,
+    r#"invalid byte sequence for encoding "UTF8": [REDACTED]"#
+)]
+#[case(r#"Token "John" is invalid."#, "Token [REDACTED] is invalid.")]
+#[case("JSON data, line 1: {John", "JSON data, line 1: [REDACTED]")]
 #[case("Failing row contains (1, John).", "Failing row contains [REDACTED]")]
 #[case(
     r#"duplicate key value violates unique constraint "users_key""#,
     r#"duplicate key value violates unique constraint "users_key""#
 )]
+// What a decoder of JSON repeats.
+#[case(
+    r#"invalid type: string "John \"D\" Doe", expected u32 at line 1"#,
+    "invalid type: string [REDACTED], expected u32 at line 1"
+)]
+#[case(
+    "invalid value: integer `380501234567`, expected u8",
+    "invalid value: integer [REDACTED], expected u8"
+)]
+#[case(
+    "invalid type: floating point `1.5",
+    "invalid type: floating point [REDACTED]"
+)]
+#[case(
+    "invalid type: map, expected a string",
+    "invalid type: map, expected a string"
+)]
+#[case(
+    "unknown variant `John`Doe`, expected `a` or `b`",
+    "unknown variant [REDACTED], expected `a` or `b`"
+)]
+#[case(
+    "unknown variant `John`, there are no variants",
+    "unknown variant [REDACTED], there are no variants"
+)]
+#[case("unknown field `John", "unknown field [REDACTED]")]
+#[case("missing field `id` at line 1", "missing field `id` at line 1")]
 // E-mail addresses with every character that a service accepts.
 #[case("mail to john.doe+x@example.com.", "mail to [REDACTED].")]
 #[case("o'brien@example.com", "[REDACTED]")]

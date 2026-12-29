@@ -19,8 +19,10 @@ use crate::telemetry;
 /// Reads the role from the setting `service.runtime_role` of its transaction.
 const RUNTIME_RIGHTS: &str = include_str!("migrate/runtime_rights.sql");
 
-/// Applies the pending migrations (entry `applied <n> migration(s)`) or, with the action `revert`,
-/// reverts the most recent one (`reverted <version>` or `nothing to revert`).
+/// Applies the pending migrations or, with the action `revert`, reverts the most recent one.
+///
+/// The entry is `applied the pending migrations` with their `count`, `reverted the migration` with
+/// its `version`, or `nothing to revert`.
 ///
 /// With `DATABASE_RUNTIME_ROLE` the first also sets the rights of that role on the tables.
 ///
@@ -37,18 +39,43 @@ pub fn run(args: MigrateArgs) -> ExitCode {
     };
     match execute(&settings, action) {
         Ok(done) => {
-            command::log_done(&done);
+            log_done(done);
             ExitCode::SUCCESS
         }
         Err(error) => command::failure("database.migrate", Dependency::Database, &*error),
     }
 }
 
+/// What the command did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Done {
+    /// So many migrations were pending.
+    Applied(usize),
+    /// The migration of this version is not applied any more.
+    Reverted(i64),
+    /// No migration was applied.
+    Nothing,
+}
+
+fn log_done(done: Done) {
+    let message = match done {
+        Done::Applied(_) => "applied the pending migrations",
+        Done::Reverted(_) => "reverted the migration",
+        Done::Nothing => "nothing to revert",
+    };
+    let (count, version) = match done {
+        Done::Applied(count) => (Some(count), None),
+        Done::Reverted(version) => (None, Some(version)),
+        Done::Nothing => (None, None),
+    };
+    tracing::info!(count, version, "{message}");
+}
+
 /// Waits for the database, does the action and says what was done.
 fn execute(
     settings: &MigrateSettings,
     action: Option<MigrateAction>,
-) -> Result<String, Box<dyn Error>> {
+) -> Result<Done, Box<dyn Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -57,14 +84,10 @@ fn execute(
     let wait = Wait::new(settings.wait_timeout, settings.database.acquire_timeout);
     wait_for_database(&runtime, &pool, wait)?;
     Ok(match action {
-        None => {
-            let applied = runtime.block_on(apply(&pool, settings.runtime_role.as_deref()))?;
-            format!("applied {applied} migration(s)")
-        }
-        Some(MigrateAction::Revert) => runtime.block_on(revert(&pool))?.map_or_else(
-            || "nothing to revert".to_owned(),
-            |version| format!("reverted {version}"),
-        ),
+        None => Done::Applied(runtime.block_on(apply(&pool, settings.runtime_role.as_deref()))?),
+        Some(MigrateAction::Revert) => runtime
+            .block_on(revert(&pool))?
+            .map_or(Done::Nothing, Done::Reverted),
     })
 }
 

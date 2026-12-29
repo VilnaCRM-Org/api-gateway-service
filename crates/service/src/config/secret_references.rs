@@ -26,6 +26,7 @@ pub struct SecretReference {
     /// The variable that takes the value.
     pub variable: &'static str,
     /// The name of the Secret.
+    // log-policy: the name of a Secret, never its value
     pub secret: String,
     /// The key in the Secret.
     pub key: String,

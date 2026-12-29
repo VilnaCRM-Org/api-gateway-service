@@ -5,6 +5,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use rstest::rstest;
 use serde_json::{Value, json};
+use shared_logging::Sensitive;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
@@ -166,7 +167,7 @@ fn connection_init_splits_the_token_from_the_rest_of_its_payload() {
         panic!("not an init");
     };
 
-    assert_eq!(authorization.as_deref(), Some("Bearer abc"));
+    assert_eq!(authorization, Some(Sensitive::new("Bearer abc".to_owned())));
     let payload = payload.unwrap();
     assert_eq!(payload.len(), 1);
     assert_eq!(payload["tenant"], "acme");
@@ -529,7 +530,10 @@ fn the_exact_lowercase_authorization_member_is_the_token_when_several_are_given(
         panic!("not an init");
     };
 
-    assert_eq!(authorization.as_deref(), Some("Bearer exact"));
+    assert_eq!(
+        authorization,
+        Some(Sensitive::new("Bearer exact".to_owned()))
+    );
 }
 
 #[test]

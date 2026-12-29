@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use crate::support::{DEAD_DATABASE_URL, Scratch, Server, database_url, serve, stack_with};
 
-const REQUEST_ID: &str = "serve-test-1";
+const REQUEST_ID: &str = "0190f2a8-7b3c-4d4e-8f10-1234567890ab";
 
 mod faults;
 
@@ -85,7 +85,8 @@ async fn a_request_sequence_is_logged_as_json_with_the_request_id(pool: PgPool) 
     assert_eq!((ping.status, ping.body.as_str()), (200, "pong"));
     assert_eq!(health.status, 204);
     assert!(
-        ping.head.contains("x-request-id: serve-test-1"),
+        ping.head
+            .contains("x-request-id: 0190f2a8-7b3c-4d4e-8f10-1234567890ab"),
         "{}",
         ping.head
     );

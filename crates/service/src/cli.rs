@@ -120,6 +120,7 @@ pub struct SecretArgs {
         env = "KUBERNETES_SECRETS",
         hide_env_values = true
     )]
+    // log-policy: the names of Secrets and of their keys, never a value
     pub kubernetes_secrets: Option<String>,
     /// The namespace of those Secrets (required with `KUBERNETES_SECRETS`).
     #[arg(

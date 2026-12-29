@@ -26,7 +26,7 @@ impl Stub {
 
 impl Drop for Stub {
     fn drop(&mut self) {
-        // A file that cannot be removed is left to the cleanup of the operating system.
+        // log-policy: a file of a test that stays is left to the operating system
         let _removed = std::fs::remove_file(&self.token_file);
     }
 }

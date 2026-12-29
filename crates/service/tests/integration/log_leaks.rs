@@ -291,7 +291,7 @@ fn a_start_without_the_database_names_the_cause_and_no_secret() {
 
     let lines = failed_command(&["serve"], &variables);
 
-    assert_failed(&lines, ("service.serve", "process", "timeout"));
+    assert_failed(&lines, ("service.serve", "process", "connection_refused"));
 }
 
 #[test]
@@ -432,11 +432,11 @@ fn a_configuration_or_a_command_line_that_is_refused_is_never_echoed() {
     }
 }
 
-/// The proof that the checks above can fail: the request id is logged as it arrives, so a marker
-/// that is sent as one must be found in the log of the real binary.
+/// The proof that the checks above can fail: a request id that is a UUID is logged as it arrives,
+/// so a marker that is sent as one must be found in the log of the real binary.
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_value_that_the_binary_does_log_is_reported_as_a_leak(pool: PgPool) {
-    let leaked = "7f3a-marker-request-id";
+    let leaked = "7f3a7f3a-7f3a-4f3a-8f3a-7f3a7f3a7f3a";
     let server = started(&database_url(&pool).await, &[]);
     let _answer = server.request("GET", "/ping", &[("x-request-id", leaked)], "");
 

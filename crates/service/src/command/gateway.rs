@@ -578,6 +578,7 @@ struct ApplyThreadDied;
 
 /// Completes when the apply thread dies; a thread that ends cleanly never completes it.
 async fn apply_thread_died(death: oneshot::Receiver<()>) {
+    // log-policy: a sender that is gone means that the thread ended as it should
     if death.await.is_err() {
         std::future::pending::<()>().await;
     }

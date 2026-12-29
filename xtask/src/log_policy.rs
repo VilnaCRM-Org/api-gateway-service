@@ -7,8 +7,11 @@
 
 mod causes;
 mod files;
+mod names;
+mod secrets;
 mod source;
 mod statement;
+mod values;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -70,8 +73,14 @@ pub(crate) enum Rule {
     UnknownField,
     /// The message holds a value.
     MessageValue,
-    /// `#[instrument]` records the arguments of a function.
+    /// A field takes personal data or a credential.
+    PersonalValue,
+    /// `#[instrument]` records the arguments or the result of a function.
     Instrument,
+    /// A log macro is imported under another name.
+    Renamed,
+    /// A derived `Debug` shows a credential or personal data.
+    ReadableSecret,
     /// The cause of a failed call is dropped.
     LostCause,
     /// A deployment switches on `debug` or `trace`.
@@ -92,8 +101,19 @@ impl Rule {
             Self::UnknownField => {
                 "the field is on no list: review it and add it to telemetry/fields.rs of the service"
             }
-            Self::MessageValue => "a message is a fixed text: put the value into a listed field",
-            Self::Instrument => "#[instrument] logs every argument: add skip_all and listed fields",
+            Self::MessageValue => {
+                "a message is a literal, a constant or a &'static str: put the value into a listed field"
+            }
+            Self::PersonalValue => {
+                "the value goes by the name of personal data or of a credential: do not log it"
+            }
+            Self::Instrument => {
+                "#[instrument] logs arguments and results: write skip_all and listed fields, never ret or err"
+            }
+            Self::Renamed => "keep the name of a log macro, or this gate does not see its calls",
+            Self::ReadableSecret => {
+                "derived Debug output shows this field: wrap its type in shared_logging::Sensitive, or say why above it: // log-policy: <reason>"
+            }
             Self::LostCause => {
                 "the cause is dropped: log it with log_failure!, pass it on, or say why above the call: // log-policy: <reason>"
             }

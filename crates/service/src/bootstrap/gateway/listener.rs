@@ -274,6 +274,7 @@ fn settle(
 
 /// Completes when the stop flag is set.
 async fn stopped(mut stopping: watch::Receiver<bool>) {
+    // log-policy: a flag without a sender means the same: stop
     drop(stopping.wait_for(|stopping| *stopping).await);
 }
 
@@ -416,6 +417,7 @@ async fn handshake(
         return;
     };
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+        // log-policy: the receiver is gone only when the service stops
         Ok(Ok(secured)) => drop(sender.send((secured, peer)).await),
         Ok(Err(error)) => log_handshake_failed(peer, &error),
         Err(_elapsed) => log_handshake_timed_out(peer),

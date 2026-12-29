@@ -185,9 +185,9 @@ async fn a_repeat_with_the_same_arguments_exits_0_and_changes_nothing(pool: PgPo
         said(&first),
         format!(
             "bootstrapped user:{USER}\n\
-             bootstrapped service:users as route-registrar\n\
-             bootstrapped service:drill as policy-drill\n\
-             seeded the IAM upstream and routes of {IAM_HOST}\n"
+             bootstrapped service:users route-registrar\n\
+             bootstrapped service:drill policy-drill\n\
+             seeded the IAM upstream and routes {IAM_HOST}\n"
         )
     );
     assert_eq!(second.status.code(), Some(0), "{}", said(&second));
@@ -195,9 +195,9 @@ async fn a_repeat_with_the_same_arguments_exits_0_and_changes_nothing(pool: PgPo
         said(&second),
         format!(
             "already bootstrapped user:{USER}\n\
-             already bootstrapped service:users as route-registrar\n\
-             already bootstrapped service:drill as policy-drill\n\
-             seeded the IAM upstream and routes of {IAM_HOST}\n"
+             already bootstrapped service:users route-registrar\n\
+             already bootstrapped service:drill policy-drill\n\
+             seeded the IAM upstream and routes {IAM_HOST}\n"
         )
     );
     assert_eq!(state(&pool).await, before);
@@ -360,7 +360,7 @@ async fn a_run_without_an_administrator_seeds_the_rest_and_a_later_run_names_one
     assert_eq!(
         said(&first),
         "no administrator named: --without-admin is set\n\
-         bootstrapped service:users as route-registrar\n\
+         bootstrapped service:users route-registrar\n\
          no IAM routes seeded: --iam-host is absent\n\
          declared the upstream users\n"
     );
@@ -625,7 +625,7 @@ async fn an_iam_host_seeds_the_system_upstream_and_routes_with_their_state_recor
     assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     assert_eq!(
         said(&output),
-        format!("bootstrapped user:{USER}\nseeded the IAM upstream and routes of {IAM_HOST}\n")
+        format!("bootstrapped user:{USER}\nseeded the IAM upstream and routes {IAM_HOST}\n")
     );
     assert_eq!(number(&pool, UPSTREAMS).await, 1);
     let (namespace, service_name, catalog, port, protocol, forward, system): (
@@ -784,7 +784,7 @@ async fn repair_restores_a_deleted_seeded_route_and_audits_it_as_the_bootstrap(p
     assert_eq!(repair.status.code(), Some(0), "{}", said(&repair));
     assert_eq!(
         said(&repair),
-        format!("repaired the IAM upstream and routes of {IAM_HOST}\n")
+        format!("repaired the IAM upstream and routes {IAM_HOST}\n")
     );
     assert_eq!(number(&pool, UPSTREAMS).await, 1);
     assert_eq!(number(&pool, ROUTES).await, 4);
