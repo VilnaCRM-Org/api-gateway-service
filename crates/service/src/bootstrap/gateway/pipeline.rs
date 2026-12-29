@@ -618,7 +618,10 @@ impl Pipeline {
     ) -> Result<Admission, Refusal> {
         test_traffic::token(self.rate_limits.as_ref(), parts)?;
         self.await_version(&parts.headers).await?;
-        let snapshot = self.snapshot(seen).ok_or(Refusal::Stale)?;
+        let snapshot = self.published(seen).ok_or(Refusal::Stale)?;
+        if !self.freshness.is_fresh() {
+            return Err(cors::unproven(&snapshot, parts, cors));
+        }
         seen.snapshot(&snapshot);
         let method = HttpMethod::parse(parts.method.as_str()).ok_or(Refusal::NoRoute)?;
         let path =
@@ -804,13 +807,12 @@ impl Pipeline {
         })
     }
 
-    /// The snapshot of this request: the published one, while the pod is proven fresh. The view is
-    /// asked exactly once, whatever the answer of the freshness check.
-    fn snapshot(&self, seen: &mut Observed) -> Option<Arc<dyn PolicySnapshot>> {
+    /// The published snapshot. Only while the pod is proven fresh may it decide the request. The
+    /// view is asked exactly once, whatever the answer of the freshness check.
+    fn published(&self, seen: &mut Observed) -> Option<Arc<dyn PolicySnapshot>> {
         let current = self.view.current();
         seen.published(current.as_ref().map(|snapshot| snapshot.version().value()));
-        let snapshot = current?;
-        self.freshness.is_fresh().then_some(snapshot)
+        current
     }
 
     async fn authenticate(

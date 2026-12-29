@@ -6,6 +6,9 @@
 //! reaches the upstream. Every other response to an allowed origin carries
 //! `Access-Control-Allow-Origin` with the exact origin and `Vary: Origin`.
 //!
+//! While the snapshot is not proven fresh every request is refused 503 `iam_stale`. A page can read
+//! that answer only with the CORS headers, so [`unproven`] takes them from the last snapshot.
+//!
 //! The CSRF rule runs right after authentication: an unsafe method or a WebSocket upgrade that the
 //! `__Host-auth_token` cookie authenticated needs an `Origin`, or a `Referer`, that is the origin of
 //! the request or, when the policy of the route allows credentials, one of its origins (403
@@ -19,8 +22,8 @@ use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use iam_domain::{
-    CorsGrant, CorsRule, CsrfRequest, CsrfRule, HttpMethod, NormalizedPath, PolicySnapshot,
-    PreflightGrant, RouteState,
+    CorsGrant, CorsRule, CsrfRequest, CsrfRule, HttpMethod, NormalizedPath, PathNormalizer,
+    PolicySnapshot, PreflightGrant, RouteState,
 };
 use shared_application::http::Problem;
 
@@ -63,6 +66,9 @@ pub(super) enum Applied {
     Simple(CorsGrant),
     /// An allowed preflight.
     Preflight(PreflightGrant),
+    /// A preflight that the last snapshot allows although it is not proven fresh: no browser may
+    /// keep the answer.
+    UnprovenPreflight(PreflightGrant),
     /// A route with a CORS policy whose response gets no grant: the upstream's CORS headers are
     /// removed and the response still varies on `Origin`.
     Withheld,
@@ -83,14 +89,23 @@ pub(super) fn preflight(
     let method = HttpMethod::parse(requested).ok_or(Refusal::CorsRejected)?;
     let route = route_of(snapshot, parts, method, path).ok_or(Refusal::NoRoute)?;
     seen.route(snapshot, route);
+    let granted = preflight_grant(route, parts, origin, method).ok_or(Refusal::CorsRejected)?;
+    *slot = Some(Applied::Preflight(granted));
+    Err(Refusal::Preflight)
+}
+
+/// What the CORS policy of `route` answers to the preflight of `origin` for `method`.
+fn preflight_grant(
+    route: &RouteState,
+    parts: &Parts,
+    origin: &str,
+    method: HttpMethod,
+) -> Option<PreflightGrant> {
     let headers = parts
         .headers
         .get(REQUEST_HEADERS)
         .map(|value| value.to_str().unwrap_or(UNREADABLE));
-    let granted = CorsRule::preflight(route.fields.cors(), origin, method, headers)
-        .ok_or(Refusal::CorsRejected)?;
-    *slot = Some(Applied::Preflight(granted));
-    Err(Refusal::Preflight)
+    CorsRule::preflight(route.fields.cors(), origin, method, headers)
 }
 
 /// The origin and the requested method of a preflight, `None` for any other request.
@@ -113,6 +128,39 @@ pub(super) fn simple(parts: &Parts, route: &RouteState, slot: &mut Option<Applie
         .get(ORIGIN)
         .and_then(|origin| CorsRule::grant(Some(policy), origin.to_str().unwrap_or(UNREADABLE)));
     *slot = Some(granted.map_or(Applied::Withheld, Applied::Simple));
+}
+
+/// The refusal of a request while `last`, the published snapshot, is not proven fresh. The request
+/// itself is always [`Refusal::Stale`]: nothing of it is decided on `last`, and nothing is
+/// forwarded. Only the CORS policy of its route is read there, so that a page of an allowed origin
+/// can read the 503; the origins of no other route count. A preflight that this policy allows is
+/// answered, because a browser sends the request it asks for, and sees its 503, only then.
+pub(super) fn unproven(
+    last: &Arc<dyn PolicySnapshot>,
+    parts: &Parts,
+    slot: &mut Option<Applied>,
+) -> Refusal {
+    let Ok(path) = PathNormalizer::normalize(parts.uri.path()) else {
+        return Refusal::Stale;
+    };
+    let route = |method: &str| {
+        let method = HttpMethod::parse(method)?;
+        Some((method, route_of(last, parts, method, &path)?))
+    };
+    if let Some((origin, requested)) = preflight_request(&parts.headers) {
+        let granted = route(requested)
+            .and_then(|(method, route)| preflight_grant(route, parts, origin, method));
+        *slot = granted.map(Applied::UnprovenPreflight);
+        return if slot.is_some() {
+            Refusal::Preflight
+        } else {
+            Refusal::Stale
+        };
+    }
+    if let Some((_, route)) = route(parts.method.as_str()) {
+        simple(parts, route, slot);
+    }
+    Refusal::Stale
 }
 
 /// The CSRF rule for a request that has just been authenticated. The origins of a policy without
@@ -182,17 +230,20 @@ pub(super) fn decorate(response: &mut Response, applied: Option<&Applied>) {
             return;
         }
         Some(Applied::Simple(grant)) => (grant, None),
-        Some(Applied::Preflight(answer)) => (answer.grant(), Some(answer)),
+        Some(Applied::Preflight(answer)) => {
+            (answer.grant(), Some((answer, answer.max_age_seconds())))
+        }
+        Some(Applied::UnprovenPreflight(answer)) => (answer.grant(), Some((answer, 0))),
     };
     drop(HeaderValue::from_str(grant.origin()).map(|origin| headers.insert(ALLOW_ORIGIN, origin)));
     if grant.allow_credentials() {
         headers.insert(ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
     }
     headers.append(VARY, HeaderValue::from_static("Origin"));
-    if let Some(answer) = preflight {
+    if let Some((answer, max_age)) = preflight {
         set_text(headers, ALLOW_METHODS, answer.methods());
         set_text(headers, ALLOW_HEADERS, answer.headers());
-        set_text(headers, MAX_AGE, &answer.max_age_seconds().to_string());
+        set_text(headers, MAX_AGE, &max_age.to_string());
         headers.append(
             VARY,
             HeaderValue::from_static(

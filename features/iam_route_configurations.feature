@@ -210,5 +210,5 @@ Feature: IAM route configurations
     Then the response status code should be 200
     And the JSON boolean at "/dryRun" should be true
     And the dry run should list exactly the routes of the reference route configuration "deploy/routes/prod/user-service.json" as added
-    And 18 routes of the reference route configuration "deploy/routes/prod/user-service.json" should be anonymous
+    And 20 routes of the reference route configuration "deploy/routes/prod/user-service.json" should be anonymous
     And the routes of the host "app.example.test" should number 0

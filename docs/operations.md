@@ -259,6 +259,8 @@ The routes of User service are `deploy/routes/test/user-service.json` and `deplo
 | Route | Methods |
 | --- | --- |
 | `/api/graphql` | `POST`; User service checks the token of each operation itself |
+| `/api/auth/social/{provider}` | `GET`; the browser opens it and User service sends it on to the provider |
+| `/api/auth/social/{provider}/callback` | `GET`; User service checks the state and the cookie of the flow |
 | `/api/health`, `/version.json` | `GET` |
 | `/api/oauth/token`, `/api/token` | `POST` |
 | `/api/passkeys/signin/options`, `/api/passkeys/signin/complete` | `POST` |
@@ -270,7 +272,7 @@ The routes of User service are `deploy/routes/test/user-service.json` and `deplo
 | `/api/users/confirm` | `PATCH` |
 | `/api/users/{id}/avatar` | `POST`, `DELETE`; User service checks the token, the owner and the session |
 
-A route without a CORS policy is one that no script of the CRM calls: a navigation, a picture or a probe (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)). Social sign-in is not anonymous in the list of User service, so it does not work through the gateway yet ([decision 3](platform.md#decisions-of-the-owner)).
+A route without a CORS policy is one that no script of the CRM calls: a navigation, a picture or a probe (see [CORS preflights and cross-site cookie requests](#cors-preflights-and-cross-site-cookie-requests)). The start of a social sign-in is a navigation. The CRM calls its callback with `fetch` and the cookie of the flow, so the callback has a CORS policy with credentials for the origin of the CRM. The rest of [decision 3](platform.md#decisions-of-the-owner) says what else a sign-in needs. `GET /api/avatars/{key}` stays closed ([decision 8](platform.md#decisions-of-the-owner)).
 
 The upstream forwards the credentials of the caller, because User service checks the session itself. The bootstrap Job declares it from the reviewed list ([ADR 0032](adr/0032-forwarding-client-credentials-needs-its-own-grant-key.md)). To see the difference before anything is written, send the set with `?dryRun=true` and the `If-Match` header of `GET /api/route-configurations/{host}`. The e2e scenario "The reference route configuration of User service validates in a dry run" does this with the file of prod.
 
@@ -301,6 +303,7 @@ The gateway is the only edge for the CRM single-page application (FR-89), so it 
 
 - A preflight is an `OPTIONS` request with `Origin` and `Access-Control-Request-Method`. It is matched on the host and the path for the requested method and answered before authentication, so it carries no token and never reaches the upstream. When the origin, the method and every requested header are in the policy the answer is 204 with `Access-Control-Allow-Origin` (the exact origin), `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Allow-Credentials: true` (when the policy allows credentials) and `Access-Control-Max-Age`. Otherwise, and for a route without a `cors` policy, the answer is 403 `cors_rejected`. A preflight for a path without a route is 404.
 - Every other response to an allowed origin, the gateway's own refusals included, carries `Access-Control-Allow-Origin` with the exact origin, never `*`, and `Vary: Origin`; it replaces any such header of the upstream.
+- A pod whose snapshot is not proven fresh refuses every request with 503 `iam_stale`. It reads the CORS policy of the route, and nothing else, from its last snapshot, so that a page of an allowed origin sees the 503 and its `Retry-After`. It answers a preflight that this policy allows with 204 and `Access-Control-Max-Age: 0`, because a browser sends the request only then; the request itself still gets the 503. Every other origin gets the 503 without these headers. A pod without any snapshot knows no allowed origin and adds nothing, but it is not ready, so the Service sends it no requests.
 - The CSRF rule runs right after authentication. An unsafe method (anything but `GET`, `HEAD` and `OPTIONS`) or a WebSocket upgrade authenticated by the `__Host-auth_token` cookie needs an `Origin`, or a `Referer` when `Origin` is absent, that equals the origin of the request itself (`https` and the `Host` it was sent to) or is listed in the allowed origins of a route whose policy allows credentials; otherwise the answer is 403 `csrf_rejected` and nothing is forwarded. A request authenticated by `Authorization: Bearer`, and any request that has no cookie token, is exempt.
 
 The CSRF rule is one layer, not the only one: the gateway depends on User service setting `SameSite` (`Lax` or `Strict`) on the `__Host-auth_token` cookie when it issues it, so that a browser does not send the cookie on cross-site sub-requests in the first place. Check the attribute of the cookie after every change of User service's session handling; the gateway cannot set it, because it forwards the cookie unchanged.

@@ -103,9 +103,12 @@ serviceAccounts:
           - /api/token
           - /api/users
           - /version.json
-        # Without a token at the gateway. User service checks it on GraphQL, the sign-out and the avatar.
+        # Without a token at the gateway. User service checks it on GraphQL, the sign-out and the avatar, and
+        # the state and the cookie of the flow on the callback of a social sign-in.
         anonymous:
           - DELETE /api/users/{id}/avatar
+          - GET /api/auth/social/{provider}
+          - GET /api/auth/social/{provider}/callback
           - GET /api/health
           - GET /version.json
           - PATCH /api/users/confirm

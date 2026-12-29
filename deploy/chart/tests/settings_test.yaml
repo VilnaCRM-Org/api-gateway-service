@@ -284,7 +284,7 @@ tests:
           value: drill=system:serviceaccount:api-gateway-test:drill,user-service=system:serviceaccount:user-service-test:user-service
       - matchRegex:
           path: data.SERVICE_ACCOUNT_ROUTES
-          pattern: '^{"user-service":{"anonymous":\["DELETE /api/users/{id}/avatar","GET /api/health".*"hosts":\["api.vilnacrmtest.com"\].*"upstream":{"forwardCredentials":true,"port":8080,"service":"user-service-web"}}}$'
+          pattern: '^{"user-service":{"anonymous":\["DELETE /api/users/{id}/avatar","GET /api/auth/social/{provider}","GET /api/auth/social/{provider}/callback","GET /api/health".*"hosts":\["api.vilnacrmtest.com"\].*"upstream":{"forwardCredentials":true,"port":8080,"service":"user-service-web"}}}$'
       - matchRegex:
           path: data.SERVICE_ACCOUNT_ROUTES
           pattern: '"operationOrigins":{"POST /api/graphql":\["https://vilnacrmtest.com","https://www.vilnacrmtest.com"\]},"origins":\["https://app.vilnacrmtest.com"\]'
