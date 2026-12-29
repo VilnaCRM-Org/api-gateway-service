@@ -3,9 +3,11 @@
 //!
 //! One probe records `t_s` on the boot clock before it sends anything, asks the replica brokers
 //! of the state partition for its metadata, each through a client seeded with that broker only,
-//! and accepts the answers only when at least a majority of the replicas answered with the same
-//! leader and leader epoch, the epoch is at least the highest one seen and the topic has exactly
-//! one partition. Then it sends `ListOffsets` with the isolation `READ_COMMITTED` for every
+//! and accepts the answers only when a majority of the replicas answered with the same leader and
+//! leader epoch, the epoch is at least the highest one seen and the topic has exactly one
+//! partition. It waits for that majority and no longer, so one broker that hangs does not age the
+//! proof: the state topic acknowledges a write only on two of its three replicas
+//! (`min.insync.replicas`), so any two contain one that took the last acknowledged write. Then it sends `ListOffsets` with the isolation `READ_COMMITTED` for every
 //! partition through the consumer path, which carries the leader epoch of its freshly refreshed
 //! metadata, so the answer for the state partition is the last stable offset, `HW(t_s)`. Any error
 //! code, a regressed watermark or records on another partition yield no proof.
@@ -13,6 +15,7 @@
 mod join;
 mod judge;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -23,7 +26,7 @@ use krafka::{BrokerInfo, KrafkaError, PartitionInfo, TopicInfo};
 use tracing::instrument::WithSubscriber as _;
 use tracing::subscriber::NoSubscriber;
 
-use self::join::{Pending, join_all};
+use self::join::{Asks, first_answers, hangs};
 use self::judge::{Leadership, Seen, agreed, failure, quorum_needed};
 use super::krafka_cluster::{authenticated, builder};
 use super::settings::KafkaSettings;
@@ -34,6 +37,9 @@ pub struct KrafkaPolicyLogProbe {
     clock: Arc<dyn BootClock>,
     seen: Mutex<Seen>,
     consumer: Mutex<Option<Arc<Consumer>>>,
+    late: Mutex<Asks<Leadership>>,
+    /// Whether the last probe found the cluster unavailable.
+    failed: AtomicBool,
 }
 
 impl std::fmt::Debug for KrafkaPolicyLogProbe {
@@ -62,6 +68,8 @@ impl KrafkaPolicyLogProbe {
             clock,
             seen: Mutex::new(Seen::default()),
             consumer: Mutex::new(None),
+            late: Mutex::new(Asks::new()),
+            failed: AtomicBool::new(false),
         }
     }
 
@@ -108,10 +116,16 @@ impl KrafkaPolicyLogProbe {
         )
     }
 
-    /// What each replica broker that answers reports about the state partition.
-    async fn replica_views(&self, layout: &Layout) -> Vec<Leadership> {
-        let mut asks: Vec<Pending<'_, Option<Leadership>>> = Vec::new();
+    /// What the first `needed` replica brokers that answer report about the state partition; fewer
+    /// when the others have no answer. A broker that hangs is left to a later probe, so it costs
+    /// this one no time.
+    async fn replica_views(&self, layout: &Layout, needed: usize) -> Vec<Leadership> {
+        let late = std::mem::take(&mut *self.late());
+        let mut asks: Asks<Leadership> = Vec::new();
         for replica in &layout.partition.replicas {
+            if hangs(&late, *replica) {
+                continue;
+            }
             let Some(broker) = layout.brokers.iter().find(|broker| broker.id() == *replica) else {
                 continue;
             };
@@ -119,9 +133,15 @@ impl KrafkaPolicyLogProbe {
                 bootstrap_servers: broker.address().to_owned(),
                 ..self.settings.clone()
             };
-            asks.push(Box::pin(ask_broker(settings)));
+            asks.push((*replica, Box::pin(ask_broker(settings))));
         }
-        join_all(asks).await.into_iter().flatten().collect()
+        let (views, late) = first_answers(asks, needed, late).await;
+        *self.late() = late;
+        views
+    }
+
+    fn late(&self) -> std::sync::MutexGuard<'_, Asks<Leadership>> {
+        self.late.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The last stable offset of the state partition, with `ListOffsets` sent for every
@@ -160,8 +180,8 @@ impl KrafkaPolicyLogProbe {
         let consumer = self.consumer().await?;
         let layout = self.layout(&consumer).await?;
         let own = leadership_of(&layout.partition)?;
-        let needed = quorum_needed(layout.partition.replicas.len());
-        let asked = self.replica_views(&layout).await;
+        let needed = quorum_needed(layout.partition.replicas.len(), self.settings.gates);
+        let asked = self.replica_views(&layout, needed).await;
         if asked.len() < needed {
             return Err(ProbeError::QuorumShort {
                 answered: asked.len(),
@@ -191,7 +211,11 @@ impl PolicyLogProbe for KrafkaPolicyLogProbe {
     async fn probe(&self) -> Result<FreshnessProof, ProbeError> {
         let taken_at = self.clock.now();
         let measured = self.measure().await;
-        if matches!(measured, Err(ProbeError::Unavailable(_))) {
+        let unavailable = matches!(measured, Err(ProbeError::Unavailable(_)));
+        // The first failure keeps the reader: krafka closed the connection that timed out, and the
+        // reader still knows the other brokers. A new one knows the bootstrap address only, which
+        // may lead to the broker that hangs.
+        if self.failed.swap(unavailable, Ordering::Relaxed) && unavailable {
             self.release().await;
         }
         measured.map(|watermark| FreshnessProof {

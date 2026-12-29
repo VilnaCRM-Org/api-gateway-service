@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::time::Duration;
 
@@ -5,12 +6,13 @@ use iam_domain::ConfigGates;
 use krafka::KrafkaError;
 use krafka::admin::{ConfigEntry, TopicDescription};
 use krafka::error::ErrorCode;
+use krafka::testing::FakeBroker;
 
 use super::{
-    ClientSettings, ProbeLink, answer_for, answer_of, authenticated, client_settings,
-    combined_allow_everyone, probe_security,
+    ClientSettings, KrafkaConnector, ProbeLink, answer_for, answer_of, authenticated,
+    client_settings, combined_allow_everyone, probe_security,
 };
-use crate::kafka::cluster::ProbeOutcome;
+use crate::kafka::cluster::{ClusterConnector as _, ProbeOutcome};
 use crate::kafka::settings::{
     KafkaSecret, KafkaSecurity, KafkaSettings, ProbeCredentials, SaslMechanism,
 };
@@ -241,4 +243,34 @@ fn the_kafka_client_keeps_idle_connections_and_topic_metadata() {
             metadata_topic_cache_ttl: None,
         }
     );
+}
+
+/// Every connection that ever sent a request to `broker`, closed ones included.
+fn connections(broker: &FakeBroker) -> BTreeSet<u64> {
+    broker
+        .requests()
+        .iter()
+        .map(|request| request.connection)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_negative_probe_keeps_its_connection() {
+    let broker = FakeBroker::start().await.unwrap();
+    assert!(broker.create_topic("iam.policy.state.v1", 1));
+    let mut settings = secured(SaslMechanism::ScramSha512, None);
+    settings.bootstrap_servers = broker.bootstrap_servers();
+    settings.security = KafkaSecurity::Plaintext;
+    let topic = settings.policy_topic.clone();
+    let cluster = KrafkaConnector::new(settings).connect().await.unwrap();
+
+    let first = cluster.probe_principal_without_acl(&topic).await.unwrap();
+    let opened = connections(&broker);
+    let second = cluster.probe_principal_without_acl(&topic).await.unwrap();
+
+    assert_eq!(
+        (first, second),
+        (ProbeOutcome::Answered, ProbeOutcome::Answered)
+    );
+    assert_eq!(connections(&broker), opened);
 }

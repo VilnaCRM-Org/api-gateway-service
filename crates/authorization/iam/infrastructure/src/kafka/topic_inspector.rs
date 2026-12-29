@@ -1,6 +1,6 @@
 //! `KrafkaTopicInspector`: reads the state topic and its cluster and judges them (FR-72).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use iam_domain::{
     AllowEveryoneEvidence, ConfigGates, ConfigurationRules, ConfigurationVerdict,
@@ -19,11 +19,26 @@ const BROKEN_RULE_WARNING: &str = "the Kafka topic configuration breaks a rule";
 /// Logged with the cause when the cluster does not answer the inspection.
 const NOT_INSPECTED_WARNING: &str = "the Kafka cluster could not be inspected";
 
+/// How many inspections use one connection. At the pace of the relay, one every 2.5 seconds, a new
+/// login and a new TLS handshake come every two and a half minutes, so credentials or a
+/// certificate that are no longer accepted stop the relay although its connection still works.
+const INSPECTIONS_PER_CONNECTION: u32 = 60;
+
+/// An open connection and how many more inspections it serves.
+#[derive(Debug)]
+struct OpenCluster {
+    cluster: Arc<dyn ClusterReader>,
+    left: u32,
+}
+
 /// Checks the configuration and the ACLs of the state topic.
 ///
-/// Every inspection opens its own connection, so a cluster that was down is found again as soon as
-/// it is back. Under [`ConfigGates::Relaxed`] every inspection logs a warning that names the
-/// relaxed gate.
+/// The connection stays open between two inspections, because `iam-control` inspects every few
+/// seconds and each new connection costs a TLS handshake and a login. Every inspection still asks
+/// the cluster anew. One that fails drops the connection, so a cluster that was down is found
+/// again as soon as it is back, and one connection serves a limited number of inspections. The
+/// gateway, which inspects when it bootstraps only, keeps none. Under [`ConfigGates::Relaxed`]
+/// every inspection logs a warning that names the relaxed gate.
 #[derive(Debug)]
 pub struct KrafkaTopicInspector {
     connector: Arc<dyn ClusterConnector>,
@@ -31,6 +46,7 @@ pub struct KrafkaTopicInspector {
     gates: ConfigGates,
     /// Whether the ACLs are read and judged: `iam-control` does, the gateway does not.
     acl_checks: bool,
+    open: Mutex<Option<OpenCluster>>,
 }
 
 impl KrafkaTopicInspector {
@@ -68,6 +84,7 @@ impl KrafkaTopicInspector {
             topic,
             gates,
             acl_checks: true,
+            open: Mutex::new(None),
         }
     }
 
@@ -114,9 +131,48 @@ impl KrafkaTopicInspector {
         )
     }
 
-    async fn verdict(&self) -> Result<ConfigurationVerdict, BoxError> {
+    /// The open connection to the cluster, or a new one.
+    async fn cluster(&self) -> Result<Arc<dyn ClusterReader>, BoxError> {
+        if let Some(cluster) = self.reused() {
+            return Ok(cluster);
+        }
         let cluster = self.connector.connect().await?;
-        let observation = self.observe(cluster.as_ref()).await?;
+        if self.acl_checks {
+            *self.open() = Some(OpenCluster {
+                cluster: Arc::clone(&cluster),
+                left: INSPECTIONS_PER_CONNECTION - 1,
+            });
+        }
+        Ok(cluster)
+    }
+
+    /// The open connection, unless it has served all its inspections.
+    fn reused(&self) -> Option<Arc<dyn ClusterReader>> {
+        let mut open = self.open();
+        let kept = open.as_mut()?;
+        let left = kept.left.checked_sub(1);
+        let cluster = left.map(|left| {
+            kept.left = left;
+            Arc::clone(&kept.cluster)
+        });
+        if cluster.is_none() {
+            *open = None;
+        }
+        drop(open);
+        cluster
+    }
+
+    fn open(&self) -> std::sync::MutexGuard<'_, Option<OpenCluster>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn verdict(&self) -> Result<ConfigurationVerdict, BoxError> {
+        let cluster = self.cluster().await?;
+        let observed = self.observe(cluster.as_ref()).await;
+        if observed.is_err() {
+            *self.open() = None;
+        }
+        let observation = observed?;
         let verdict = ConfigurationRules::new(self.gates).evaluate(&observation);
         Ok(if self.acl_checks {
             verdict
