@@ -84,7 +84,7 @@ impl FreshnessState {
             .barrier
             .is_some_and(|barrier| proof.taken_at <= barrier)
         {
-            log_refused(&proof);
+            log_refused();
             return false;
         }
         held.proof = Some(proof);
@@ -160,9 +160,9 @@ impl FreshnessState {
     }
 }
 
-fn log_refused(proof: &FreshnessProof) {
+fn log_refused() {
     let message = "a proof taken before the last invalidation or watchdog gap was not attached";
-    tracing::debug!(taken_at = ?proof.taken_at, "{message}");
+    tracing::debug!("{message}");
 }
 
 #[cfg(test)]

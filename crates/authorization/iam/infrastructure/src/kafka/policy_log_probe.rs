@@ -20,6 +20,7 @@ use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{BootClock, PolicyLogProbe, ProbeError, STATE_PARTITION};
 use krafka::consumer::{Consumer, IsolationLevel};
 use krafka::{BrokerInfo, KrafkaError, PartitionInfo, TopicInfo};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tracing::instrument::WithSubscriber as _;
 use tracing::subscriber::NoSubscriber;
 
@@ -256,6 +257,16 @@ async fn open_consumer(settings: &KafkaSettings) -> Result<Consumer, KrafkaError
         .await
 }
 
+fn log_no_reader(error: &KrafkaError) {
+    let failure = DependencyFailure::caused_by("kafka.connect", Dependency::MessageBroker, error)
+        .or_kind(ErrorKind::Unavailable);
+    log_failure!(
+        WARN,
+        failure,
+        "a reader of the freshness probe could not connect"
+    );
+}
+
 /// A fresh reader that knows its seeds and nothing else of the cluster.
 ///
 /// `connect` learns every broker of the cluster, and krafka may send a later Metadata request to
@@ -265,8 +276,14 @@ async fn seeded_reader(settings: &KafkaSettings) -> Option<Consumer> {
     let kafka = builder(settings, authenticated(settings))
         .connect()
         .await
+        .map_err(|error| log_no_reader(&error))
         .ok()?;
-    let consumer = kafka.consumer_without_group().build().await.ok()?;
+    let consumer = kafka
+        .consumer_without_group()
+        .build()
+        .await
+        .map_err(|error| log_no_reader(&error))
+        .ok()?;
     // krafka warns about every rebootstrap; this one is routine, several times a second.
     kafka
         .rebootstrap()
@@ -299,7 +316,12 @@ fn report_close(closed: Result<(), KrafkaError>) {
 }
 
 fn log_unclosed(error: &KrafkaError) {
-    tracing::warn!(%error, "a reader of the freshness probe did not close cleanly");
+    let failure = DependencyFailure::caused_by("kafka.close", Dependency::MessageBroker, error);
+    log_failure!(
+        WARN,
+        failure,
+        "a reader of the freshness probe did not close cleanly"
+    );
 }
 
 #[cfg(test)]

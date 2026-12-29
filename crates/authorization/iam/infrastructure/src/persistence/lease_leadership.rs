@@ -18,6 +18,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use iam_domain::{Leadership, RepositoryError, SingletonLeadership, SingletonTask};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use sqlx::{Connection as _, PgConnection};
 
 use self::session_guard::{Session, SessionRefusal};
@@ -302,7 +303,12 @@ fn report_release(released: Result<(), RepositoryError>) {
 }
 
 fn log_release_failed(error: &RepositoryError) {
-    tracing::warn!(error = %error, "the singleton lease connection did not close cleanly");
+    let failure = DependencyFailure::caused_by("singleton.release", Dependency::Database, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the singleton lease connection did not close cleanly"
+    );
 }
 
 /// The high and the low 32 bits of `key`, as `pg_locks` shows them.
@@ -320,8 +326,10 @@ const REFUSED_LEASE: &str =
     "this replica does not take the singleton lease: it needs a direct database session";
 
 fn log_refused(lease_key: i64, refusal: &SessionRefusal) {
-    let reason = refusal;
-    tracing::error!(lease_key, %reason, "{REFUSED_LEASE}");
+    let failure =
+        DependencyFailure::caused_by("singleton.check_session", Dependency::Database, refusal)
+            .or_kind(ErrorKind::Configuration);
+    log_failure!(ERROR, failure, REFUSED_LEASE; lease_key);
 }
 
 fn log_lease_lost(lease_key: i64) {

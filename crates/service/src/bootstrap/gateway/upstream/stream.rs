@@ -17,10 +17,13 @@ use axum::response::Response;
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use iam_domain::{ForwardError, UpstreamTarget};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 use tracing::Instrument as _;
 
+use super::failure::{Attempt, log_attempt, log_late, unattempted};
 use super::payload::{Payload, ReplayBody};
 use super::{
     Answered, ClientKey, HyperUpstreamForwarder, InFlight, Template, UNLIMITED_IDLE, classify,
@@ -148,8 +151,13 @@ pub(super) async fn forward_upgrade(
         return Err(ForwardError::NotSent);
     }
     let client = hyper::upgrade::on(&mut request);
-    let permit = forwarder.registry.admit(&target)?;
-    let endpoint = forwarder.choose(&target, None)?;
+    let permit = forwarder
+        .registry
+        .admit(&target)
+        .map_err(|full| unattempted(&target, full))?;
+    let endpoint = forwarder
+        .choose(&target, None)
+        .map_err(|none| unattempted(&target, none))?;
     let in_flight = InFlight::enter(forwarder.slot(&endpoint));
     let (parts, _body) = request.into_parts();
     let outgoing = upgrade_template(parts).request(in_flight.slot(), Payload::Empty.body())?;
@@ -183,12 +191,26 @@ async fn hand_over<G: Send + 'static>(
     sender: oneshot::Sender<Tunnel>,
     guards: G,
 ) {
-    drop(upstream.await.map(|upgraded| {
-        sender.send(Tunnel {
-            io: TokioIo::new(upgraded),
-            _guards: Box::new(guards),
-        })
-    }));
+    let handed = upstream
+        .await
+        .inspect_err(log_not_upgraded)
+        .map(|upgraded| {
+            sender.send(Tunnel {
+                io: TokioIo::new(upgraded),
+                _guards: Box::new(guards),
+            })
+        });
+    drop(handed);
+}
+
+fn log_not_upgraded(error: &hyper::Error) {
+    let failure = DependencyFailure::caused_by("upstream.upgrade", Dependency::Upstream, error)
+        .or_kind(ErrorKind::ConnectionLost);
+    log_failure!(
+        WARN,
+        failure,
+        "the connection to an upstream did not upgrade"
+    );
 }
 
 /// The one attempt of an upgrade: the answer must arrive within the response timeout, over a
@@ -206,13 +228,25 @@ async fn attempt(
         idle: UNLIMITED_IDLE,
     });
     let wait = Duration::from_millis(u64::from(target.headers_timeout_ms()));
+    let attempt = Attempt {
+        target,
+        number: 1,
+        started: Instant::now(),
+    };
     match tokio::time::timeout(wait, client.request(outgoing)).await {
         Ok(Ok(answered)) => {
             forwarder.settle(target, key, answered.status().is_server_error());
             Ok(answered)
         }
-        Ok(Err(error)) => Err(forwarder.failed(target, key, classify(&error)).error),
-        Err(_elapsed) => Err(ForwardError::ResponseTimeout),
+        Ok(Err(error)) => {
+            let verdict = classify(&error);
+            log_attempt(attempt, &error, verdict);
+            Err(forwarder.failed(target, key, verdict).error)
+        }
+        Err(_elapsed) => {
+            log_late(attempt);
+            Err(ForwardError::ResponseTimeout)
+        }
     }
 }
 

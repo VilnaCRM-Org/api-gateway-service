@@ -82,7 +82,7 @@ fn config() -> Config {
     let Command::Serve(mut args) = Cli::parse_from(["service", "serve"]).command else {
         panic!("`serve` arguments expected");
     };
-    args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned());
+    args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned().into());
     args.tokens.public_keys_file = Some(DEVELOPMENT_PUBLIC_KEYS_FILE.to_owned());
     Config::from_args(args).unwrap()
 }

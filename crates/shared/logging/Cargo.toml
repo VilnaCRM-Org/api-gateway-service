@@ -1,0 +1,21 @@
+[package]
+name = "shared-logging"
+description = "Shared kernel, logging layer: the JSON log line, its field list, the scrubber and the failure entry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+regex.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+
+[lints]
+workspace = true

@@ -3,6 +3,8 @@ use std::net::TcpListener;
 use std::process::ExitCode;
 use std::thread::JoinHandle;
 
+use test_support::log::LogRecorder;
+
 use super::{run, status_line};
 use crate::cli::DrainArgs;
 
@@ -32,19 +34,32 @@ fn args(listen: Option<&str>, delay: Option<&str>) -> DrainArgs {
     }
 }
 
-fn errors(stderr: &[u8]) -> String {
-    String::from_utf8(stderr.to_vec()).unwrap()
+/// The failures of the hook: the kind and the cause.
+fn errors(recorder: &LogRecorder) -> Vec<String> {
+    recorder
+        .lines()
+        .iter()
+        .map(|line| {
+            let text = |name| line.field(name).unwrap_or_default().to_owned();
+            format!(
+                "{}: {}{}",
+                text("error.kind"),
+                text("error"),
+                text("reason")
+            )
+        })
+        .collect()
 }
 
 #[test]
 fn the_drain_calls_the_drain_endpoint_and_succeeds_on_200() {
     let (address, served) = gateway("HTTP/1.1 200 OK");
-    let mut stderr = Vec::new();
+    let (recorder, _guard) = LogRecorder::install();
 
-    let status = run(&args(Some(&address), Some("1s")), &mut stderr);
+    let status = run(&args(Some(&address), Some("1s")));
 
     assert_eq!(status, ExitCode::SUCCESS);
-    assert_eq!(errors(&stderr), "");
+    assert_eq!(errors(&recorder), Vec::<String>::new());
     assert!(
         served
             .join()
@@ -56,56 +71,61 @@ fn the_drain_calls_the_drain_endpoint_and_succeeds_on_200() {
 #[test]
 fn a_refusal_of_the_gateway_fails_the_hook_and_quotes_the_answer() {
     let (address, served) = gateway("HTTP/1.1 403 Forbidden");
-    let mut stderr = Vec::new();
+    let (recorder, _guard) = LogRecorder::install();
 
-    let status = run(&args(Some(&address), Some("1s")), &mut stderr);
+    let status = run(&args(Some(&address), Some("1s")));
 
     assert_eq!(status, ExitCode::FAILURE);
     assert_eq!(
-        errors(&stderr),
-        "error: the gateway answered `HTTP/1.1 403 Forbidden`\n"
+        errors(&recorder),
+        ["other: the gateway answered `HTTP/1.1 403 Forbidden`"]
     );
     drop(served.join());
 }
 
 #[test]
 fn an_unreachable_gateway_fails_the_hook() {
-    let mut stderr = Vec::new();
+    let (recorder, _guard) = LogRecorder::install();
 
-    let status = run(&args(Some("127.0.0.1:1"), None), &mut stderr);
+    let status = run(&args(Some("127.0.0.1:1"), None));
 
     assert_eq!(status, ExitCode::FAILURE);
-    assert!(errors(&stderr).starts_with("error: the gateway cannot be reached on 127.0.0.1:1\n"));
+    let errors = errors(&recorder);
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0].starts_with("connection_refused: the gateway cannot be reached on "),
+        "{errors:?}"
+    );
 }
 
 #[test]
 fn an_unparsable_probe_address_fails_the_hook() {
-    let mut stderr = Vec::new();
+    let (recorder, _guard) = LogRecorder::install();
 
-    let status = run(&args(Some("nowhere"), None), &mut stderr);
+    let status = run(&args(Some("nowhere"), None));
 
     assert_eq!(status, ExitCode::FAILURE);
     assert_eq!(
-        errors(&stderr),
-        "error: GATEWAY_PROBE_LISTEN: must be an address such as 0.0.0.0:9092\n"
+        errors(&recorder),
+        ["other: GATEWAY_PROBE_LISTEN: must be an address such as 0.0.0.0:9092"]
     );
 }
 
 #[test]
 fn an_invalid_delay_is_rejected_with_status_2() {
-    let mut stderr = Vec::new();
+    let (recorder, _guard) = LogRecorder::install();
 
-    let zero = run(&args(None, Some("0s")), &mut stderr);
-    let text = run(&args(None, Some("soon")), &mut stderr);
+    let zero = run(&args(None, Some("0s")));
+    let text = run(&args(None, Some("soon")));
 
     assert_eq!(zero, ExitCode::from(2));
     assert_eq!(text, ExitCode::from(2));
-    let written = errors(&stderr);
-    assert_eq!(written.lines().count(), 2);
+    let lines = recorder.lines();
+    assert_eq!(lines.len(), 2);
     assert!(
-        written
-            .lines()
-            .all(|line| line.starts_with("error: DRAIN_PROPAGATION_DELAY: "))
+        lines
+            .iter()
+            .all(|line| line.field("variable") == Some("DRAIN_PROPAGATION_DELAY"))
     );
 }
 

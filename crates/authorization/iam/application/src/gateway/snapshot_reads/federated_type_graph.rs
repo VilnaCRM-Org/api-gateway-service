@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use iam_domain::{
     ChunkId, GqlName, GraphQlCoordinate, GraphQlTypeGraph, InvalidSpec, PolicySnapshot, ServiceName,
 };
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::OnceCell;
 
 mod supergraph_reader;
@@ -255,7 +256,9 @@ fn built(outcome: &'static str) {
 fn log_unreadable(hash: &ChunkId, error: &InvalidSpec) {
     let hash = hash.as_str();
     let message = "the supergraph does not make a federated type graph; federated requests are refused until another supergraph is applied";
-    tracing::error!(hash, %error, "{message}");
+    let failure = DependencyFailure::caused_by("supergraph.parse", Dependency::Process, error)
+        .or_kind(ErrorKind::InvalidData);
+    log_failure!(ERROR, failure, message; hash);
 }
 
 #[cfg(test)]

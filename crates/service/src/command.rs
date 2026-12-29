@@ -1,19 +1,23 @@
 //! The commands of the service binary and the dispatch from the parsed command line to them.
 //!
-//! This module and its children are the only code of the crate that writes to standard output or
-//! standard error.
+//! Standard output holds the result of a command that prints one: a document or `configuration OK`.
+//! Everything else is a JSON log entry: on standard output for a server, on standard error for any
+//! other command.
 
 use std::convert::Infallible;
 use std::io::Write;
 use std::process::ExitCode;
 
+use clap::error::{ContextKind, ContextValue};
 use iam_infrastructure::KubernetesSettings;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use crate::bootstrap::cluster_secrets::{STARTING_POD, resolve};
 use crate::cli::{Command, GatewayArgs, ServeArgs};
 use crate::config::{Config, ConfigErrors, GatewayConfig, SecretSettings};
 use crate::graphql::schema;
 use crate::openapi;
+use crate::telemetry;
 
 pub mod check_config;
 mod database;
@@ -33,47 +37,72 @@ const FAILURE: u8 = 1;
 pub(crate) const REJECTED: u8 = 2;
 
 /// Runs the parsed command and returns its exit status.
-pub fn run(command: Command, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
+pub fn run(command: Command, stdout: &mut dyn Write) -> ExitCode {
     match command {
-        Command::CheckConfig(args) => check_config::run(args, stdout, stderr),
+        Command::CheckConfig(args) => check_config::run(args, stdout),
         Command::Serve(args) => start_service(args),
         Command::Gateway(args) => start_gateway(args),
-        Command::Migrate(args) => migrate::run(args, stdout, stderr),
-        Command::OpenapiExport(args) => export::run(openapi::yaml, &args, stdout, stderr),
+        Command::Migrate(args) => migrate::run(args),
+        Command::OpenapiExport(args) => export::run(openapi::yaml, &args, stdout),
         Command::GraphqlExport(args) => {
-            export::run(|| Ok::<_, Infallible>(schema::sdl()), &args, stdout, stderr)
+            export::run(|| Ok::<_, Infallible>(schema::sdl()), &args, stdout)
         }
         Command::Healthcheck(args) => healthcheck::run(&args),
-        Command::Drain(args) => drain::run(&args, stderr),
-        Command::IamBootstrap(args) => iam_bootstrap::run(args, stdout, stderr),
-        Command::RouteRegister(args) => route_register::run(&args, stdout, stderr),
+        Command::Drain(args) => drain::run(&args),
+        Command::IamBootstrap(args) => iam_bootstrap::run(args),
+        Command::RouteRegister(args) => route_register::run(&args),
     }
 }
 
-/// Prints what clap reports for an unparsable command line and returns its exit status.
+/// Answers a command line that names no command to run and returns the exit status.
 ///
 /// Help and version requests are not failures: clap prints them to standard output and the status
-/// is 0. Everything else goes to standard error with status 2.
-pub fn usage_error(
-    error: &clap::Error,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> ExitCode {
-    let rendered = error.render();
-    let written = if error.use_stderr() {
-        write!(stderr, "{rendered}")
-    } else {
-        write!(stdout, "{rendered}")
-    };
-    written.map_or_else(
-        |write_error| failure(&write_error, stderr),
-        |()| ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(REJECTED)),
+/// is 0. Everything else is the entry `the command line is not valid` with status 2. The entry names
+/// the argument and never its value.
+pub fn usage_error(error: &clap::Error, stdout: &mut dyn Write) -> ExitCode {
+    telemetry::init_command();
+    if error.use_stderr() {
+        log_usage(error.kind(), argument(error));
+        return ExitCode::from(REJECTED);
+    }
+    write!(stdout, "{}", error.render()).map_or_else(
+        |unwritten| failure("command.help", Dependency::FileSystem, &unwritten),
+        |()| ExitCode::SUCCESS,
     )
 }
 
-/// Reports a failure of a command as one line `error: <message>` on standard error.
-pub(crate) fn failure(error: &dyn std::error::Error, stderr: &mut dyn Write) -> ExitCode {
-    let _written = writeln!(stderr, "error: {error}");
+/// The argument that clap refused. An argument or a command that does not exist is not named: what
+/// stands in its place may be a value.
+fn argument(error: &clap::Error) -> &str {
+    if matches!(
+        error.kind(),
+        clap::error::ErrorKind::UnknownArgument | clap::error::ErrorKind::InvalidSubcommand
+    ) {
+        return "unknown";
+    }
+    match error.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(name)) => name.as_str(),
+        _ => "none",
+    }
+}
+
+fn log_usage(reason: clap::error::ErrorKind, argument: &str) {
+    let failure = DependencyFailure::of_kind(
+        "command.parse",
+        Dependency::Process,
+        ErrorKind::Configuration,
+    );
+    log_failure!(ERROR, failure, "the command line is not valid"; %reason, argument);
+}
+
+/// Writes the entry `command failed` and returns the exit status of a failure.
+pub(crate) fn failure(
+    operation: &'static str,
+    dependency: Dependency,
+    error: &(dyn std::error::Error + 'static),
+) -> ExitCode {
+    let failure = DependencyFailure::caused_by(operation, dependency, error);
+    log_failure!(ERROR, failure, "command failed");
     ExitCode::from(FAILURE)
 }
 
@@ -81,6 +110,11 @@ pub(crate) fn failure(error: &dyn std::error::Error, stderr: &mut dyn Write) -> 
 fn with_secrets<A: SecretSettings>(mut args: A) -> Result<A, ConfigErrors> {
     resolve(&mut args, &KubernetesSettings::in_cluster(), STARTING_POD)?;
     Ok(args)
+}
+
+/// Writes the entry of what a command did.
+pub(crate) fn log_done(message: &str) {
+    tracing::info!("{message}");
 }
 
 /// Starts the service, or reports the invalid configuration as JSON log entries.

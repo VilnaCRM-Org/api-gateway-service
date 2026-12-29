@@ -6,7 +6,7 @@ use std::process::Output;
 use iam_domain::PlatformAdministrator;
 use sqlx::PgPool;
 
-use crate::support::{Scratch, database_url, stack_with, stderr, stdout};
+use crate::support::{Scratch, database_url, said, stack_with, stdout};
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const OTHER_USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -54,9 +54,9 @@ async fn an_empty_database_gets_the_registered_specifications_the_system_role_an
 ) {
     let output = bootstrap(&pool, &["--admin-user", USER]).await;
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     assert_eq!(
-        stdout(&output),
+        said(&output),
         format!("bootstrapped user:{USER}\nno IAM routes seeded: --iam-host is absent\n")
     );
     assert!(
@@ -120,9 +120,9 @@ async fn an_empty_database_gets_the_registered_specifications_the_system_role_an
 async fn a_service_principal_becomes_the_administrator_with_admin_service(pool: PgPool) {
     let output = bootstrap(&pool, &["--admin-service", "schemathesis"]).await;
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     assert_eq!(
-        stdout(&output),
+        said(&output),
         "bootstrapped service:schemathesis\nno IAM routes seeded: --iam-host is absent\n"
     );
     let (subject_kind, subject_id): (String, String) = sqlx::query_as(
@@ -180,9 +180,9 @@ async fn a_repeat_with_the_same_arguments_exits_0_and_changes_nothing(pool: PgPo
 
     let second = bootstrap(&pool, &arguments).await;
 
-    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
     assert_eq!(
-        stdout(&first),
+        said(&first),
         format!(
             "bootstrapped user:{USER}\n\
              bootstrapped service:users as route-registrar\n\
@@ -190,9 +190,9 @@ async fn a_repeat_with_the_same_arguments_exits_0_and_changes_nothing(pool: PgPo
              seeded the IAM upstream and routes of {IAM_HOST}\n"
         )
     );
-    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert_eq!(second.status.code(), Some(0), "{}", said(&second));
     assert_eq!(
-        stdout(&second),
+        said(&second),
         format!(
             "already bootstrapped user:{USER}\n\
              already bootstrapped service:users as route-registrar\n\
@@ -232,8 +232,8 @@ async fn an_administrator_whose_assignment_expired_is_bootstrapped_again(pool: P
 
     let second = bootstrap(&pool, &["--admin-user", USER]).await;
 
-    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
-    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", said(&second));
     let ends: Vec<bool> = sqlx::query_scalar("SELECT expires_at IS NOT NULL FROM iam_user_roles")
         .fetch_all(&pool)
         .await
@@ -262,8 +262,8 @@ async fn a_repeat_makes_an_expired_assignment_of_a_principal_permanent_again(poo
 
     let second = bootstrap(&pool, &arguments).await;
 
-    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
-    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", said(&second));
     let ends: Vec<bool> = sqlx::query_scalar(
         "SELECT expires_at IS NOT NULL FROM iam_user_roles WHERE subject_kind = 'service'",
     )
@@ -288,7 +288,7 @@ async fn an_unknown_role_exits_1_and_changes_nothing(pool: PgPool) {
     )
     .await;
 
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", said(&output));
     assert_eq!(state(&pool).await, [0, 0, 0, 0, 0]);
 }
 
@@ -317,11 +317,11 @@ async fn a_custom_role_with_the_name_of_a_seeded_one_stops_the_run_and_names_the
     )
     .await;
 
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", said(&output));
     assert!(
-        stderr(&output).contains("the service principal drill could not be seeded"),
+        said(&output).contains("the service principal drill could not be seeded"),
         "{}",
-        stderr(&output)
+        said(&output)
     );
 }
 
@@ -356,9 +356,9 @@ async fn declare_a_reviewed_service(pool: &PgPool, administrator: &[&str]) -> Ou
 async fn a_run_without_an_administrator_seeds_the_rest_and_a_later_run_names_one(pool: PgPool) {
     let first = declare_a_reviewed_service(&pool, &["--without-admin"]).await;
 
-    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
     assert_eq!(
-        stdout(&first),
+        said(&first),
         "no administrator named: --without-admin is set\n\
          bootstrapped service:users as route-registrar\n\
          no IAM routes seeded: --iam-host is absent\n\
@@ -373,16 +373,16 @@ async fn a_run_without_an_administrator_seeds_the_rest_and_a_later_run_names_one
     assert_ne!(roles, ["iam-platform-admin"]);
     let before = state(&pool).await;
     let repeat = declare_a_reviewed_service(&pool, &["--without-admin"]).await;
-    assert_eq!(repeat.status.code(), Some(0), "{}", stderr(&repeat));
+    assert_eq!(repeat.status.code(), Some(0), "{}", said(&repeat));
     assert_eq!(state(&pool).await, before);
 
     let named = declare_a_reviewed_service(&pool, &["--admin-user", USER]).await;
 
-    assert_eq!(named.status.code(), Some(0), "{}", stderr(&named));
+    assert_eq!(named.status.code(), Some(0), "{}", said(&named));
     assert!(
-        stdout(&named).starts_with(&format!("bootstrapped user:{USER}\n")),
+        said(&named).starts_with(&format!("bootstrapped user:{USER}\n")),
         "{}",
-        stdout(&named)
+        said(&named)
     );
     assert_eq!(number(&pool, ADMINISTRATORS).await, 1);
 }
@@ -395,7 +395,7 @@ async fn a_run_without_an_administrator_leaves_an_existing_one_alone(pool: PgPoo
 
     let output = bootstrap(&pool, &["--without-admin"]).await;
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     assert_eq!(state(&pool).await, before);
     assert_eq!(number(&pool, ADMINISTRATORS).await, 1);
 }
@@ -405,7 +405,7 @@ async fn a_run_without_an_administrator_leaves_an_existing_one_alone(pool: PgPoo
 async fn a_run_without_an_administrator_seeds_the_iam_routes(pool: PgPool) {
     let output = bootstrap(&pool, &["--without-admin", "--iam-host", IAM_HOST]).await;
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     assert!(number(&pool, ROUTES).await > 0);
     assert_eq!(number(&pool, UPSTREAMS).await, 1);
     assert_eq!(number(&pool, ADMINISTRATORS).await, 0);
@@ -416,7 +416,7 @@ async fn a_run_without_an_administrator_seeds_the_iam_routes(pool: PgPool) {
 async fn a_listed_principal_is_seeded_in_a_pod_without_a_service_account_token(pool: PgPool) {
     let output = bootstrap_a_reviewed_service(&pool).await;
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     let seeded = number(
         &pool,
         "SELECT count(*) FROM iam_user_roles WHERE subject_kind = 'service'",
@@ -424,9 +424,9 @@ async fn a_listed_principal_is_seeded_in_a_pod_without_a_service_account_token(p
     .await;
     assert_eq!(seeded, 1);
     assert!(
-        stdout(&output).ends_with("declared the upstream users\n"),
+        said(&output).ends_with("declared the upstream users\n"),
         "{}",
-        stdout(&output)
+        said(&output)
     );
     let upstream = number(
         &pool,
@@ -448,11 +448,11 @@ async fn an_upstream_of_another_service_is_a_conflict_with_exit_1(pool: PgPool) 
 
     let output = bootstrap_a_reviewed_service(&pool).await;
 
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", said(&output));
     assert!(
-        stderr(&output).contains("the upstream users could not be declared"),
+        said(&output).contains("the upstream users could not be declared"),
         "{}",
-        stderr(&output)
+        said(&output)
     );
 }
 
@@ -478,11 +478,13 @@ async fn a_principal_outside_the_allow_list_exits_2_and_changes_nothing(pool: Pg
         &variables,
     );
 
-    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", said(&output));
     assert!(
-        stderr(&output).starts_with("--principal: SERVICE_ACCOUNT_ALLOWLIST does not hold users="),
+        said(&output).starts_with(
+            "the options are not valid: --principal: SERVICE_ACCOUNT_ALLOWLIST does not hold users="
+        ),
         "{}",
-        stderr(&output)
+        said(&output)
     );
     assert_eq!(state(&pool).await, [0, 0, 0, 0, 0]);
 }
@@ -494,14 +496,14 @@ async fn a_second_run_for_another_administrator_exits_1_and_changes_nothing(pool
 
     let second = bootstrap(&pool, &["--admin-user", OTHER_USER]).await;
 
-    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
-    assert_eq!(second.status.code(), Some(1), "{}", stderr(&second));
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    assert_eq!(second.status.code(), Some(1), "{}", said(&second));
     assert!(
-        stderr(&second).starts_with(
-            "error: another subject holds a permanent assignment of iam-platform-admin, or the role or its assignment changed during the run; in the second case run the command again"
+        said(&second).starts_with(
+            "command failed: another subject holds a permanent assignment of iam-platform-admin, or the role or its assignment changed during the run; in the second case run the command again"
         ),
         "{}",
-        stderr(&second)
+        said(&second)
     );
     assert_eq!(state(&pool).await, before);
 }
@@ -558,14 +560,14 @@ async fn an_invalid_subject_or_configuration_exits_2_with_a_message_and_changes_
     let no_database = scratch.run(&["iam-bootstrap", "--admin-user", USER], &[]);
 
     for output in [&invalid_uuid, &both, &neither, &no_database] {
-        assert_eq!(output.status.code(), Some(2), "{}", stderr(output));
+        assert_eq!(output.status.code(), Some(2), "{}", said(output));
         assert_eq!(stdout(output), "");
-        assert_ne!(stderr(output), "");
+        assert_ne!(said(output), "");
     }
-    assert!(stderr(&invalid_uuid).contains("--admin-user"));
-    assert!(stderr(&both).contains("cannot be used together"));
-    assert!(stderr(&neither).contains("is required"));
-    assert!(stderr(&no_database).contains("DATABASE_URL"));
+    assert!(said(&invalid_uuid).contains("--admin-user"));
+    assert!(said(&both).contains("cannot be used together"));
+    assert!(said(&neither).contains("is required"));
+    assert!(said(&no_database).contains("DATABASE_URL"));
     assert_eq!(number(&pool, "SELECT count(*) FROM iam_roles").await, 0);
 }
 
@@ -579,8 +581,8 @@ async fn the_run_that_follows_the_last_administrator_ending_creates_the_role_aga
 
     let again = bootstrap(&pool, &["--admin-user", OTHER_USER]).await;
 
-    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
-    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    assert_eq!(again.status.code(), Some(0), "{}", said(&again));
     assert_eq!(number(&pool, ADMINISTRATORS).await, 1);
     assert_eq!(
         number(
@@ -620,9 +622,9 @@ async fn an_iam_host_seeds_the_system_upstream_and_routes_with_their_state_recor
 ) {
     let output = bootstrap(&pool, &["--admin-user", USER, "--iam-host", IAM_HOST]).await;
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     assert_eq!(
-        stdout(&output),
+        said(&output),
         format!("bootstrapped user:{USER}\nseeded the IAM upstream and routes of {IAM_HOST}\n")
     );
     assert_eq!(number(&pool, UPSTREAMS).await, 1);
@@ -694,8 +696,8 @@ async fn a_rerun_after_the_last_administrator_was_lost_leaves_the_seeded_entries
 
     let again = bootstrap(&pool, &["--admin-user", OTHER_USER, "--iam-host", IAM_HOST]).await;
 
-    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
-    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    assert_eq!(again.status.code(), Some(0), "{}", said(&again));
     assert_eq!(number(&pool, UPSTREAMS).await, 1);
     assert_eq!(number(&pool, ROUTES).await, 4);
     assert_eq!(seeded_rows(&pool).await, before);
@@ -744,13 +746,9 @@ async fn two_concurrent_runs_with_an_iam_host_seed_one_upstream_and_one_route_se
 async fn an_invalid_iam_host_exits_2_and_changes_nothing(pool: PgPool) {
     let invalid = bootstrap(&pool, &["--admin-user", USER, "--iam-host", "Not A Host"]).await;
 
-    assert_eq!(invalid.status.code(), Some(2), "{}", stderr(&invalid));
+    assert_eq!(invalid.status.code(), Some(2), "{}", said(&invalid));
     assert_eq!(stdout(&invalid), "");
-    assert!(
-        stderr(&invalid).contains("--iam-host"),
-        "{}",
-        stderr(&invalid)
-    );
+    assert!(said(&invalid).contains("--iam-host"), "{}", said(&invalid));
     assert_eq!(number(&pool, "SELECT count(*) FROM iam_roles").await, 0);
     assert_eq!(number(&pool, "SELECT count(*) FROM iam_upstreams").await, 0);
     assert_eq!(number(&pool, "SELECT count(*) FROM iam_routes").await, 0);
@@ -760,11 +758,11 @@ async fn an_invalid_iam_host_exits_2_and_changes_nothing(pool: PgPool) {
 async fn without_an_iam_host_the_administrator_is_created_and_no_route_is_seeded(pool: PgPool) {
     let output = bootstrap(&pool, &["--admin-user", USER]).await;
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     assert!(
-        stdout(&output).contains("no IAM routes seeded"),
+        said(&output).contains("no IAM routes seeded"),
         "{}",
-        stdout(&output)
+        said(&output)
     );
     assert_eq!(number(&pool, ADMINISTRATORS).await, 1);
     assert_eq!(number(&pool, "SELECT count(*) FROM iam_upstreams").await, 0);
@@ -782,10 +780,10 @@ async fn repair_restores_a_deleted_seeded_route_and_audits_it_as_the_bootstrap(p
 
     let repair = bootstrap(&pool, &["--repair-routes", "--iam-host", IAM_HOST]).await;
 
-    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
-    assert_eq!(repair.status.code(), Some(0), "{}", stderr(&repair));
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    assert_eq!(repair.status.code(), Some(0), "{}", said(&repair));
     assert_eq!(
-        stdout(&repair),
+        said(&repair),
         format!("repaired the IAM upstream and routes of {IAM_HOST}\n")
     );
     assert_eq!(number(&pool, UPSTREAMS).await, 1);
@@ -824,8 +822,8 @@ async fn repair_works_without_an_administrator_and_restores_a_changed_route(pool
 
     let repair = bootstrap(&pool, &["--repair-routes", "--iam-host", IAM_HOST]).await;
 
-    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
-    assert_eq!(repair.status.code(), Some(0), "{}", stderr(&repair));
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    assert_eq!(repair.status.code(), Some(0), "{}", said(&repair));
     assert_eq!(number(&pool, ADMINISTRATORS).await, 0);
     let limit = number(
         &pool,
@@ -839,13 +837,9 @@ async fn repair_works_without_an_administrator_and_restores_a_changed_route(pool
 async fn repair_without_an_iam_host_exits_2(pool: PgPool) {
     let repair = bootstrap(&pool, &["--repair-routes"]).await;
 
-    assert_eq!(repair.status.code(), Some(2), "{}", stderr(&repair));
+    assert_eq!(repair.status.code(), Some(2), "{}", said(&repair));
     assert_eq!(stdout(&repair), "");
-    assert!(
-        stderr(&repair).contains("--iam-host"),
-        "{}",
-        stderr(&repair)
-    );
+    assert!(said(&repair).contains("--iam-host"), "{}", said(&repair));
     assert_eq!(number(&pool, "SELECT count(*) FROM iam_routes").await, 0);
 }
 
@@ -858,11 +852,11 @@ fn an_unreachable_database_is_waited_for_and_then_fails() {
 
     let output = Scratch::new().run(&["iam-bootstrap", "--admin-user", USER], &variables);
 
-    let log = stderr(&output);
+    let log = said(&output);
     assert_eq!(output.status.code(), Some(1), "{log}");
-    assert!(log.contains("waiting for database (attempt 2): "), "{log}");
+    assert!(log.matches("waiting for database: ").count() == 2, "{log}");
     assert!(
-        log.contains("\nerror: the database cannot be used: "),
+        log.contains("\ncommand failed: the database cannot be used: "),
         "{log}"
     );
     assert!(

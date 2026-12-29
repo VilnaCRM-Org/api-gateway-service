@@ -10,7 +10,6 @@ use test_support::clock::FixedClock;
 use test_support::decision_snapshot::DecisionSnapshot;
 use test_support::id::SequenceUuidGenerator;
 use test_support::policy_view::FakePolicyView;
-use test_support::request_digester::FakeRequestDigester;
 use test_support::token::FakeTokenRepository;
 
 use super::{
@@ -71,7 +70,6 @@ fn log() -> (Arc<DecisionAccessLog>, AccessLogReceiver) {
     let log = DecisionAccessLog::new(
         Arc::new(recorder),
         Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
-        Arc::new(FakeRequestDigester),
     );
     (Arc::new(log), receiver)
 }
@@ -111,7 +109,6 @@ async fn a_stale_single_check_is_the_deny_unavailable_with_one_record_of_its_dec
     );
     assert_eq!(item.lane, AccessLane::Access);
     assert_eq!(item.class, AccessClass::Error);
-    assert!(item.record.credential_digest_prefix.is_some());
 }
 
 #[tokio::test]

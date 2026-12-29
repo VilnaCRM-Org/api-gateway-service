@@ -88,11 +88,14 @@ COPY --from=builder /out/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
 # kernel, which cost the gateway and iam-control about twice the resident memory of the system allocator (measured in
 # Story 2.2 of #23, docs/operations.md). Committing on first touch and giving freed pages back at once removes that,
 # and keeps the CPU gain of the allocator. The pair is asserted by crates/service/src/main/tests.rs.
+# SERVICE_REVISION is the field `release` of every log line; the publish workflow passes the commit.
+ARG SERVICE_REVISION=unknown
 ENV APP_ENV=prod \
     APP_HOST=0.0.0.0 \
     APP_PORT=8081 \
     MIMALLOC_ARENA_EAGER_COMMIT=0 \
-    MIMALLOC_PURGE_DELAY=0
+    MIMALLOC_PURGE_DELAY=0 \
+    SERVICE_REVISION="${SERVICE_REVISION}"
 USER 65532:65532
 # 8081: `service serve` (iam-control); 8443 (8080 for plain HTTP behind the platform edge), 9090 and 9092: the
 # public, internal and probe listeners of `service gateway`.

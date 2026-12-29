@@ -9,6 +9,7 @@ use std::time::Duration;
 use axum::http::{HeaderValue, Uri};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use shared_logging::Sensitive;
 
 use super::audit_lane::{bounded_duration, tenant_id};
 use super::{AppEnv, Collector, ConfigProblem, Parsed, ServeArgs};
@@ -172,7 +173,12 @@ pub(super) fn access_log_query_settings(
     );
     let cursor_key = collector.collect(
         "ACCESS_LOG_CURSOR_KEY",
-        cursor_key(raw.cursor_key.as_deref()),
+        cursor_key(
+            raw.cursor_key
+                .as_ref()
+                .map(Sensitive::expose)
+                .map(String::as_str),
+        ),
     );
     let login = login(raw)
         .map_err(|problem| collector.problems.push(problem))
@@ -227,7 +233,13 @@ fn login(raw: &AccessLogQueryArgs) -> Result<Option<HeaderValue>, ConfigProblem>
         variable,
         reason: reason.to_owned(),
     };
-    match (raw.query_username.as_deref(), raw.query_password.as_deref()) {
+    match (
+        raw.query_username.as_deref(),
+        raw.query_password
+            .as_ref()
+            .map(Sensitive::expose)
+            .map(String::as_str),
+    ) {
         (None, None) => Ok(None),
         (Some(_), None) => Err(problem(
             "ACCESS_LOG_QUERY_PASSWORD",

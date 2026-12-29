@@ -45,6 +45,7 @@ pub(crate) async fn answering(response: Vec<u8>) -> Stub {
         loop {
             let (mut stream, _peer) = listener.accept().await.unwrap();
             let mut buffer = vec![0_u8; 4096];
+            // log-policy: a stub server of the tests, whose client may close early
             let read = stream.read(&mut buffer).await.unwrap_or(0);
             taken
                 .lock()

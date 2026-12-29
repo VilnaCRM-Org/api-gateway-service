@@ -823,11 +823,14 @@ fn a_refused_certificate_pair_is_logged_with_the_reason() {
         tracing::Level::ERROR,
         "gateway certificate reload failed, the last valid pair stays in force".to_owned(),
         vec![
-            ("metric".to_owned(), RELOAD_FAILURES_METRIC.to_owned()),
+            ("operation".to_owned(), "tls.reload_certificate".to_owned()),
+            ("dependency".to_owned(), "file_system".to_owned()),
+            ("error.kind".to_owned(), "invalid_data".to_owned()),
             (
                 "error".to_owned(),
                 CertificateError::NoCertificate.to_string(),
             ),
+            ("metric".to_owned(), RELOAD_FAILURES_METRIC.to_owned()),
         ],
     )];
     assert_eq!(lines, expected);

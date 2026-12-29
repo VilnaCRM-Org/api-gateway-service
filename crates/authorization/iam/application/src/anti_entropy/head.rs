@@ -27,6 +27,9 @@ const MAX_SCAN: i64 = 100_000;
 /// The text of the key of the head.
 const HEAD_KEY: &str = "__head";
 
+/// The start of the keys that end with the id of a session.
+const SESSION_KEYS: &str = "revocation/session/";
+
 /// The head check over the task that owns the ports.
 pub(super) struct HeadCheck<'a>(pub(super) &'a AntiEntropyChecker);
 
@@ -259,16 +262,26 @@ impl HeadCheck<'_> {
             log_republished(key);
         } else {
             self.0.raise(&AntiEntropyAlert::LossBeyondRetention {
-                key: key.to_owned(),
+                key: loggable(key).to_owned(),
             });
         }
+    }
+}
+
+/// `key` without the id of a session: a log never names one.
+fn loggable(key: &str) -> &str {
+    if key.starts_with(SESSION_KEYS) {
+        SESSION_KEYS
+    } else {
+        key
     }
 }
 
 fn log_republished(key: &str) {
     let metric = "anti_entropy_repairs_total";
     let message = "a lost or stale record is published again";
-    tracing::warn!(key, metric, "{message}");
+    let key = loggable(key);
+    tracing::warn!(state_key = key, metric, "{message}");
 }
 
 /// The alert for a topic whose newest head is above the PostgreSQL head.

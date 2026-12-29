@@ -309,7 +309,7 @@ async fn a_session_that_the_server_sees_from_another_address_never_leads(pool: P
         errors[0].message,
         "this replica does not take the singleton lease: it needs a direct database session"
     );
-    assert!(errors[0].field("reason").unwrap().contains("POD_IP"));
+    assert!(errors[0].field("error").unwrap().contains("POD_IP"));
     led(&lease_over(pool)).await.commit().await.unwrap();
 }
 
@@ -363,7 +363,7 @@ async fn production_without_the_pod_address_never_leads_and_opens_no_connection(
     assert_eq!(lines.len(), 1);
     assert!(
         lines[0]
-            .field("reason")
+            .field("error")
             .unwrap()
             .starts_with("POD_IP is not set")
     );

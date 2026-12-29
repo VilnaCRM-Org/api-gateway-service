@@ -12,6 +12,7 @@ use iam_infrastructure::{
     HyperAppliedPoller, KubernetesPodLister, KubernetesSettings, KubernetesSetupError,
     LinuxBootClock,
 };
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use super::BootstrapError;
 use crate::config::{AppEnv, Config, PodDiscovery};
@@ -88,7 +89,14 @@ fn outside_cluster(
     if app_env == AppEnv::Prod {
         return Err(error.into());
     }
-    tracing::warn!(%error, "the Kubernetes pod list is unavailable outside a cluster");
+    let failure =
+        DependencyFailure::caused_by("kubernetes.connect", Dependency::Kubernetes, &error)
+            .or_kind(ErrorKind::Unavailable);
+    log_failure!(
+        WARN,
+        failure,
+        "the Kubernetes pod list is unavailable outside a cluster"
+    );
     Ok(Arc::new(OutsideCluster))
 }
 

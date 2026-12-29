@@ -1,0 +1,135 @@
+use std::borrow::Cow;
+
+use rstest::rstest;
+
+use super::{MAX_TEXT, REDACTED, Replacement, Scrubber, clean, scrub, scrub_with};
+
+#[rstest]
+// The user and the password of a URL.
+#[case(
+    "postgres://app:hunter2@db:5432/app",
+    "postgres://[REDACTED]@db:5432/app"
+)]
+#[case("redis://:hunter2@cache:6379", "redis://[REDACTED]@cache:6379")]
+#[case("amqp://app:hu@nt/er2@mq", "amqp://[REDACTED]@mq")]
+#[case("https://token@host/path", "https://[REDACTED]@host/path")]
+// Query strings.
+#[case("GET /users?name=John&x=1 failed", "GET /users?[REDACTED] failed")]
+#[case("http://host/a?token failed", "http://host/a?[REDACTED] failed")]
+#[case("the query ?q=John", "the query ?[REDACTED]")]
+#[case("why? because", "why? because")]
+// Headers.
+#[case("Authorization: Digest abc, x=y", "Authorization: [REDACTED]")]
+#[case("proxy-authorization=abc", "proxy-authorization=[REDACTED]")]
+#[case("cookie: a=\"b\"; c=d\nnext", "cookie: [REDACTED]\nnext")]
+#[case("Set-Cookie: sid=1", "Set-Cookie: [REDACTED]")]
+#[case("user-agent: curl/8", "user-agent: [REDACTED]")]
+#[case("X-Forwarded-For: 203.0.113.9", "X-Forwarded-For: [REDACTED]")]
+#[case("by Mozilla/5.0 (X11; Linux) Gecko", "by [REDACTED]")]
+#[case("sent Bearer abcdefgh.ij-k", "sent Bearer [REDACTED]")]
+#[case("Basic dXNlcjpwYXNz=", "Basic [REDACTED]")]
+#[case("a bearer token", "a bearer token")]
+#[case(
+    "the record of revocation/session/s-1 was lost",
+    "the record of revocation/session/[REDACTED] was lost"
+)]
+// Named values.
+#[case("password=hunter2 next", "password=[REDACTED] next")]
+#[case(
+    "host=db password='hun ter2' user=x",
+    "host=db password=[REDACTED] user=x"
+)]
+#[case(
+    r#"{"password":"hun\"ter2","a":1}"#,
+    r#"{"password":[REDACTED],"a":1}"#
+)]
+#[case(
+    r#"Login { password: "hunter2", a: 1 }"#,
+    "Login { password: [REDACTED], a: 1 }"
+)]
+#[case("password: hunter2", "password: [REDACTED]")]
+#[case("access_token=abc&x=1", "access_token=[REDACTED]&x=1")]
+#[case(r#"first_name: "John""#, "first_name: [REDACTED]")]
+#[case("invalid token: expired", "invalid token: expired")]
+#[case("password=[REDACTED] next", "password=[REDACTED] next")]
+// Tokens and keys.
+#[case("jwt eyJhbGciOi.eyJzdWIi.c2ln end", "jwt [REDACTED] end")]
+#[case("cut eyJhbGciOi", "cut [REDACTED]")]
+#[case(
+    "key -----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY----- end",
+    "key [REDACTED] end"
+)]
+#[case("-----BEGIN PRIVATE KEY-----\nabc", "[REDACTED]")]
+// What PostgreSQL repeats.
+#[case(
+    r#"invalid input syntax for type uuid: "John""#,
+    "invalid input syntax for type uuid: [REDACTED]"
+)]
+#[case("Key (email)=(John) already exists.", "Key (email)=[REDACTED]")]
+#[case("Failing row contains (1, John).", "Failing row contains [REDACTED]")]
+#[case(
+    r#"duplicate key value violates unique constraint "users_key""#,
+    r#"duplicate key value violates unique constraint "users_key""#
+)]
+// E-mail addresses with every character that a service accepts.
+#[case("mail to john.doe+x@example.com.", "mail to [REDACTED].")]
+#[case("o'brien@example.com", "[REDACTED]")]
+#[case("a.!#$%&'*+/=?^_`{|}~-z@example.com", "[REDACTED]")]
+#[case("john%40example.com", "[REDACTED]")]
+#[case("Іван@приклад.укр", "[REDACTED]")]
+#[case("root@localhost", "[REDACTED]")]
+#[case(
+    "GET /users?x=1&email=john@example.com&name=John now",
+    "GET [REDACTED] now"
+)]
+#[case("at @ sign", "at @ sign")]
+// Phone numbers.
+#[case("call +380501234567 now", "call [REDACTED] now")]
+#[case("+38 (050) 123-45-67", "[REDACTED]")]
+#[case("tel=%2B380501234567", "tel=[REDACTED]")]
+#[case("version 1.2.3+20261228", "version 1.2.3+20261228")]
+#[case("at 10:00:00+04:00", "at 10:00:00+04:00")]
+#[case("offset 380501234567", "offset 380501234567")]
+// Addresses of the network.
+#[case("peer 203.0.113.9:443 left", "peer 203.0.113.0/24:443 left")]
+#[case("203.0.113.0/24", "203.0.113.0/24")]
+#[case("on 127.0.0.1:8081 and 0.0.0.0", "on 127.0.0.1:8081 and 0.0.0.0")]
+#[case("999.1.1.1", "999.1.1.1")]
+#[case("peer 2001:db8:1:2::9 left", "peer 2001:db8:1::/48 left")]
+#[case("[2001:db8:1:2::9]:443", "[2001:db8:1::/48]:443")]
+#[case("2001:db8:1:2::9: refused", "2001:db8:1::/48: refused")]
+#[case("2001:db8:1::/48", "2001:db8:1::/48")]
+#[case("::ffff:203.0.113.9", "203.0.113.0/24")]
+#[case("on [::1]:80 and [::]:81", "on [::1]:80 and [::]:81")]
+#[case("at 10:20:30 in iam::access::b", "at 10:20:30 in iam::access::b")]
+// Nothing to hide.
+#[case("the outbox could not be read", "the outbox could not be read")]
+fn a_known_form_is_replaced_and_the_rest_stays(#[case] text: &str, #[case] scrubbed: &str) {
+    assert_eq!(scrub(text), scrubbed);
+    assert_eq!(scrub(scrubbed), scrubbed, "scrubbing twice changes nothing");
+}
+
+#[test]
+fn a_clean_text_is_not_copied() {
+    assert!(matches!(scrub("listening"), Cow::Borrowed("listening")));
+}
+
+#[test]
+fn a_long_text_is_scrubbed_before_it_is_cut() {
+    let fits = "é".repeat(MAX_TEXT);
+    assert_eq!(clean(&fits), fits);
+
+    let cut = clean(&format!("{}{}", "a ".repeat(MAX_TEXT), "x"));
+    assert_eq!(cut.chars().count(), MAX_TEXT + 1);
+    assert!(cut.ends_with(" …"));
+
+    // The address begins before the end and would have lost its domain by a cut first.
+    let text = format!("{} john@example.com", "a".repeat(MAX_TEXT - 6));
+    assert!(!clean(&text).contains("john"));
+}
+
+#[test]
+fn nothing_is_written_without_a_scrubber() {
+    assert!(Scrubber::compile(&[("(", Replacement::Template(""))]).is_err());
+    assert_eq!(scrub_with(None, "text"), REDACTED);
+}

@@ -1,6 +1,8 @@
 //! The driver of the bootstrap machine: it executes the actions against the state topic.
 
 use iam_domain::{PolicyBootstrapLog, TAIL_READ_LIMIT};
+use shared_logging::failure::scrubbed_chain;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use super::{
     BootstrapAction, BootstrapFailure, BootstrapInput, BootstrapMachine, BootstrapSnapshot,
@@ -70,7 +72,7 @@ fn stalled() -> BootstrapInput {
 async fn capture(log: &dyn PolicyBootstrapLog) -> BootstrapInput {
     match log.stable_end().await {
         Ok(end) => BootstrapInput::StableEnd(end),
-        Err(error) => BootstrapInput::ReadFailed(error.to_string()),
+        Err(error) => BootstrapInput::ReadFailed(scrubbed_chain(&error)),
     }
 }
 
@@ -78,16 +80,20 @@ async fn read(log: &dyn PolicyBootstrapLog, from: i64, up_to: i64) -> BootstrapI
     match log.read_framed(from, up_to).await {
         Ok(records) if records.len() <= TAIL_READ_LIMIT => BootstrapInput::Records(records),
         Ok(_oversized) => BootstrapInput::ReadFailed("a read returned too many records".to_owned()),
-        Err(error) => BootstrapInput::ReadFailed(error.to_string()),
+        Err(error) => BootstrapInput::ReadFailed(scrubbed_chain(&error)),
     }
 }
 
 fn report_retry(failure: &BootstrapFailure) {
-    tracing::error!(%failure, version = ?failure_version(failure), "the gateway bootstrap failed; it starts again once");
+    let entry =
+        DependencyFailure::caused_by("policy.bootstrap", Dependency::MessageBroker, failure);
+    log_failure!(ERROR, entry, "the gateway bootstrap failed; it starts again once"; policy_version = failure_version(failure));
 }
 
 fn report_not_started(failure: &BootstrapFailure) {
-    tracing::error!(%failure, version = ?failure_version(failure), "the gateway stays not started: the bootstrap failed twice");
+    let entry =
+        DependencyFailure::caused_by("policy.bootstrap", Dependency::MessageBroker, failure);
+    log_failure!(ERROR, entry, "the gateway stays not started: the bootstrap failed twice"; policy_version = failure_version(failure));
 }
 
 /// The version a failure names, when it names one.

@@ -210,8 +210,16 @@ fn the_columns_carry_absent_values_as_empty_text_in_statement_order() {
     }
 }
 
+/// What a caller wrote stays in the database.
+const FREE_TEXTS: [&str; 4] = [
+    "before_summary",
+    "after_summary",
+    "idempotency_key",
+    "reason",
+];
+
 #[test]
-fn an_emitted_record_is_one_info_event_with_target_audit_and_every_value() {
+fn an_emitted_record_is_one_info_event_with_target_audit_and_no_free_text() {
     let (recorder, _guard) = LogRecorder::install();
     let stored = restore(&row()).unwrap();
 
@@ -226,7 +234,7 @@ fn an_emitted_record_is_one_info_event_with_target_audit_and_every_value() {
     let expected = [
         ("event_name", "iam.security_audit.recorded".to_owned()),
         ("seq", "3".to_owned()),
-        ("id", ID.to_owned()),
+        ("event_id", ID.to_owned()),
         ("occurred_at_micros", MICROS.to_string()),
         ("actor", format!("user:{USER}")),
         ("caller_service", "core".to_owned()),
@@ -234,17 +242,16 @@ fn an_emitted_record_is_one_info_event_with_target_audit_and_every_value() {
         ("target_type", "role".to_owned()),
         ("target_id", "r-1".to_owned()),
         ("scope", format!("project:{PROJECT}")),
-        ("before_summary", "name=readers".to_owned()),
-        ("after_summary", "name=writers".to_owned()),
-        ("idempotency_key", "key-1".to_owned()),
         ("outcome", "committed".to_owned()),
-        ("reason", "forbidden".to_owned()),
         ("policy_version", "42".to_owned()),
         ("request_id", "req-9".to_owned()),
         ("hash", "02".repeat(32)),
     ];
     for (name, value) in expected {
         assert_eq!(line.field(name), Some(value.as_str()), "{name}");
+    }
+    for name in FREE_TEXTS {
+        assert_eq!(line.field(name), None, "{name}");
     }
 }
 
@@ -256,16 +263,7 @@ fn an_emitted_record_writes_absent_values_as_empty_text() {
     emit(&stored);
 
     let line = recorder.lines().pop().unwrap();
-    for name in [
-        "caller_service",
-        "scope",
-        "before_summary",
-        "after_summary",
-        "idempotency_key",
-        "reason",
-        "policy_version",
-        "request_id",
-    ] {
+    for name in ["caller_service", "scope", "policy_version", "request_id"] {
         assert_eq!(line.field(name), Some(""), "{name}");
     }
 }

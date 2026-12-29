@@ -241,7 +241,7 @@ fn production_pipeline(
 /// request, as the prebuild task of the public listener does. The request carries no credential;
 /// the gateway answers the docs paths itself and forwards nothing.
 pub(crate) async fn docs_reply(config: &Config, host: &str, path: &str) -> GatewayReply {
-    let view = snapshot_of(&config.database.url).await;
+    let view = snapshot_of(config.database.url.expose()).await;
     let adapters = Adapters::connect(config).expect("production wiring");
     let catalog = Arc::new(DocsCatalog::new(vec![
         RouteHost::new(host).expect("a valid docs host"),
@@ -288,7 +288,7 @@ impl StateGateway {
     /// Builds the gateway of `host` from the state rows of the database that `config` names, with
     /// the production `iam-control` of that database behind its seeded upstream.
     pub(crate) async fn start(config: &Config, host: &str) -> Self {
-        let view = snapshot_of(&config.database.url).await;
+        let view = snapshot_of(config.database.url.expose()).await;
         let adapters = Adapters::connect(config).expect("production wiring");
         let gateway_adapters = Adapters::connect(config).expect("production wiring");
         let app = iam_router(adapters, config).expect("assembled router");

@@ -26,8 +26,9 @@ use percent_encoding::NON_ALPHANUMERIC;
 use shared_infrastructure::persistence::{
     MAX_STATEMENT_TIMEOUT, MIN_STATEMENT_TIMEOUT, POOL_MAX_LIFETIME, PostgresSettings,
 };
+use shared_logging::Sensitive;
+use shared_logging::format::level_filter;
 use sqlx::postgres::PgConnectOptions;
-use tracing_subscriber::EnvFilter;
 
 use crate::bootstrap::gateway::listener;
 use crate::bootstrap::gateway::upstream::RouterTransport;
@@ -211,7 +212,7 @@ pub struct BulkSettings {
 pub struct RelaySettings {
     /// `DATABASE_LISTEN_URL`: the direct connection of `LISTEN iam_outbox`; `DATABASE_URL` when
     /// the variable is not set.
-    pub listen_url: String,
+    pub listen_url: Sensitive<String>,
     /// `KAFKA_TRANSACTION_TIMEOUT`: `transaction.timeout.ms` of the relay producer, 1s to 10s.
     pub transaction_timeout: Duration,
     /// `PUBLISH_WAIT_TIMEOUT`: how long a write waits for the Kafka acknowledgement of its policy
@@ -643,9 +644,14 @@ fn service_basics(
     service: &ServeArgs,
     default_grace: Duration,
 ) -> ServiceBasics {
+    let app_env = collector.collect("APP_ENV", app_env(service.app_env.as_deref()));
+    let log_level = collector.collect(
+        "LOG_LEVEL",
+        log_level(service.log_level.as_deref(), app_env),
+    );
     (
-        collector.collect("APP_ENV", app_env(service.app_env.as_deref())),
-        collector.collect("LOG_LEVEL", log_level(service.log_level.as_deref())),
+        app_env,
+        log_level,
         grace_period(
             collector,
             service.shutdown_grace_period.as_deref(),
@@ -1052,7 +1058,12 @@ const MAX_RATE_LIMIT_BREAKER_OPEN_DURATION: Duration = Duration::from_secs(300);
 fn rate_limit_settings(collector: &mut Collector, args: &GatewayArgs) -> Option<RateLimitSettings> {
     let store = collector.collect(
         "RATE_LIMIT_STORE_URL",
-        rate_limit_store(args.rate_limit_store_url.as_deref()),
+        rate_limit_store(
+            args.rate_limit_store_url
+                .as_ref()
+                .map(Sensitive::expose)
+                .map(String::as_str),
+        ),
     );
     let store_ca = rate_limit_store_ca(collector, args, store.as_ref());
     let timeout = collector.collect(
@@ -1253,7 +1264,12 @@ fn bootstrap_principal(collector: &mut Collector, args: &GatewayArgs) -> (String
     );
     let password = collector.collect(
         "KAFKA_BOOTSTRAP_SASL_PASSWORD",
-        required(args.kafka_bootstrap_sasl_password.as_deref()),
+        required(
+            args.kafka_bootstrap_sasl_password
+                .as_ref()
+                .map(Sensitive::expose)
+                .map(String::as_str),
+        ),
     );
     (
         username.unwrap_or_default(),
@@ -1804,7 +1820,7 @@ fn server(collector: &mut Collector, args: &ServeArgs) -> Option<Server> {
     let app_env = collector.collect("APP_ENV", app_env(args.app_env.as_deref()));
     let host = collector.collect("APP_HOST", host(args.app_host.as_deref()));
     let port = collector.collect("APP_PORT", port(args.app_port.as_deref()));
-    let log_level = collector.collect("LOG_LEVEL", log_level(args.log_level.as_deref()));
+    let log_level = collector.collect("LOG_LEVEL", log_level(args.log_level.as_deref(), app_env));
     Some(Server {
         app_env: app_env?,
         host: host?,
@@ -1816,8 +1832,15 @@ fn server(collector: &mut Collector, args: &ServeArgs) -> Option<Server> {
 fn database(collector: &mut Collector, args: &DatabaseArgs) -> Option<PostgresSettings> {
     let url = collector.collect(
         "DATABASE_URL",
-        database_url(args.url.as_deref())
-            .and_then(|url| with_password(url, args.database_password.as_deref())),
+        database_url(args.url.as_ref()).and_then(|url| {
+            with_password(
+                url,
+                args.database_password
+                    .as_ref()
+                    .map(Sensitive::expose)
+                    .map(String::as_str),
+            )
+        }),
     );
     let max_connections = collector.collect(
         "DATABASE_MAX_CONNECTIONS",
@@ -2106,12 +2129,20 @@ fn kafka_security(
             );
             let password = collector.collect(
                 "KAFKA_SASL_PASSWORD",
-                required(args.sasl_password.as_deref()),
+                required(
+                    args.sasl_password
+                        .as_ref()
+                        .map(Sensitive::expose)
+                        .map(String::as_str),
+                ),
             );
             let ca_file = collector.collect("KAFKA_CA_FILE", optional(args.ca_file.as_deref()));
             let probe = collector.probe_credentials(
                 args.probe_sasl_username.as_deref(),
-                args.probe_sasl_password.as_deref(),
+                args.probe_sasl_password
+                    .as_ref()
+                    .map(Sensitive::expose)
+                    .map(String::as_str),
             );
             Some(KafkaSecurity::SaslSsl {
                 mechanism: mechanism?,
@@ -2191,7 +2222,7 @@ fn task_settings(
     SyncFenceSettings,
 )> {
     let maintenance = maintenance_settings(collector, &args.maintenance);
-    let database_url = database.map(|settings| settings.url.as_str());
+    let database_url = database.map(|settings| &settings.url);
     let relay = relay_settings(collector, &args.relay, database_url);
     let anti_entropy = anti_entropy_settings(collector, &args.anti_entropy);
     let bulk = bulk_settings(collector, &args.bulk);
@@ -2272,10 +2303,10 @@ fn bulk_pacing(args: &BulkArgs) -> Parsed<BulkPacing> {
 fn relay_settings(
     collector: &mut Collector,
     args: &RelayArgs,
-    database_url_fallback: Option<&str>,
+    database_url_fallback: Option<&Sensitive<String>>,
 ) -> Option<RelaySettings> {
-    let listen_url = args.listen_url.as_deref().map_or_else(
-        || database_url_fallback.map(str::to_owned),
+    let listen_url = args.listen_url.as_ref().map_or_else(
+        || database_url_fallback.cloned(),
         |raw| collector.collect("DATABASE_LISTEN_URL", database_url(Some(raw))),
     );
     let transaction_timeout = collector.collect(
@@ -2455,18 +2486,18 @@ fn port(raw: Option<&str>) -> Parsed<u16> {
     parsed(raw, 8081, "must be an integer from 0 to 65535")
 }
 
-fn log_level(raw: Option<&str>) -> Parsed<String> {
+fn log_level(raw: Option<&str>, app_env: Option<AppEnv>) -> Parsed<String> {
     let directives = raw.unwrap_or("info");
-    EnvFilter::try_new(directives)
+    level_filter(directives, app_env == Some(AppEnv::Dev))
         .map(|_filter| directives.to_owned())
-        .map_err(|_error| "must be valid tracing filter directives, for example info".to_owned())
+        .map_err(|refusal| refusal.to_string())
 }
 
-fn database_url(raw: Option<&str>) -> Parsed<String> {
-    let url = required(raw)?;
+fn database_url(raw: Option<&Sensitive<String>>) -> Parsed<Sensitive<String>> {
+    let url = required(raw.map(Sensitive::expose).map(String::as_str))?;
     let scheme_ok = url.starts_with("postgres://") || url.starts_with("postgresql://");
     if scheme_ok && PgConnectOptions::from_str(&url).is_ok() {
-        Ok(url)
+        Ok(url.into())
     } else {
         Err("must be a postgres:// or postgresql:// URL".to_owned())
     }
@@ -2474,10 +2505,11 @@ fn database_url(raw: Option<&str>) -> Parsed<String> {
 
 /// `url` with `DATABASE_PASSWORD` as the password of its user, written so that no character of it is
 /// read as a part of the URL.
-fn with_password(url: String, password: Option<&str>) -> Parsed<String> {
+fn with_password(url: Sensitive<String>, password: Option<&str>) -> Parsed<Sensitive<String>> {
     let Some(password) = password else {
         return Ok(url);
     };
+    let url = url.expose();
     let reason = "must name a user without a password when DATABASE_PASSWORD is set";
     let user = url.find("://").and_then(|scheme| {
         let start = scheme.checked_add("://".len())?;
@@ -2490,7 +2522,7 @@ fn with_password(url: String, password: Option<&str>) -> Parsed<String> {
         .and_then(|end| url.split_at_checked(end))
         .ok_or(reason)?;
     let password = percent_encoding::utf8_percent_encode(password, NON_ALPHANUMERIC);
-    Ok(format!("{before}:{password}{after}"))
+    Ok(format!("{before}:{password}{after}").into())
 }
 
 fn required(raw: Option<&str>) -> Parsed<String> {

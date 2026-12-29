@@ -4,6 +4,7 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
 
+use shared_logging::Sensitive;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
@@ -43,12 +44,10 @@ pub const MIN_POOL_MAX_LIFETIME: Duration = Duration::from_millis(100);
 pub const WARM_CONNECTIONS: u32 = 6;
 
 /// Settings of the PostgreSQL pool.
-///
-/// `url` carries the password: never format a value of this type with `{:?}` and never log it.
 #[derive(Debug, Clone)]
 pub struct PostgresSettings {
-    /// `postgres://` or `postgresql://` URL of the database.
-    pub url: String,
+    /// `postgres://` or `postgresql://` URL of the database, with the password.
+    pub url: Sensitive<String>,
     /// Upper bound of open connections; a quiet pool keeps [`WARM_CONNECTIONS`] of them open,
     /// always fewer than this bound (see [`connect_lazy`]).
     pub max_connections: u32,
@@ -100,8 +99,8 @@ pub struct PostgresSettings {
 /// Returns the parse error when `settings.url` is not a valid PostgreSQL URL.
 pub fn connect_lazy(settings: &PostgresSettings) -> Result<PgPool, sqlx::Error> {
     let timeout = statement_timeout_millis(settings.statement_timeout);
-    let options =
-        PgConnectOptions::from_str(&settings.url)?.options([("statement_timeout", timeout)]);
+    let options = PgConnectOptions::from_str(settings.url.expose())?
+        .options([("statement_timeout", timeout)]);
     let lifetime = pool_lifetime(settings.max_lifetime);
     let retirement = Arc::new(Retirement::new(
         SystemClock,

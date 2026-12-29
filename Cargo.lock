@@ -1582,6 +1582,7 @@ dependencies = [
  "serde_json",
  "shared-application",
  "shared-domain",
+ "shared-logging",
  "test-support",
  "tokio",
  "tower",
@@ -1782,6 +1783,7 @@ dependencies = [
  "serde_json",
  "shared-application",
  "shared-domain",
+ "shared-logging",
  "test-support",
  "thiserror 2.0.24",
  "tokio",
@@ -1833,6 +1835,7 @@ dependencies = [
  "sha2",
  "shared-domain",
  "shared-infrastructure",
+ "shared-logging",
  "sqlx",
  "test-support",
  "thiserror 2.0.24",
@@ -3271,6 +3274,7 @@ dependencies = [
  "shared-application",
  "shared-domain",
  "shared-infrastructure",
+ "shared-logging",
  "some-module-application",
  "some-module-domain",
  "some-module-infrastructure",
@@ -3338,6 +3342,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shared-domain",
+ "shared-logging",
  "test-support",
  "tokio",
  "tower",
@@ -3365,10 +3370,22 @@ dependencies = [
  "async-trait",
  "moka",
  "shared-domain",
+ "shared-logging",
  "sqlx",
  "thiserror 2.0.24",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "shared-logging"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "rstest",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3493,6 +3510,7 @@ dependencies = [
  "serde_json",
  "shared-application",
  "shared-domain",
+ "shared-logging",
  "some-module-domain",
  "test-support",
  "thiserror 2.0.24",
@@ -4867,6 +4885,8 @@ version = "0.1.0"
 dependencies = [
  "cargo_metadata",
  "clap",
+ "proc-macro2",
+ "rstest",
  "serde",
  "serde_json",
  "thiserror 2.0.24",

@@ -81,6 +81,7 @@ pub async fn resolve_principal(
     let principal = if credential(request.headers()).is_blank() {
         None
     } else {
+        // log-policy: a refused token is an answer, and the authenticator logs a failed dependency
         authenticator.authenticate(request.headers()).await.ok()
     };
     if let Some(principal) = principal {

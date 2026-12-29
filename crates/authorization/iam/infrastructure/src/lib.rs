@@ -29,7 +29,7 @@ pub mod valkey_rate_limit_store;
 pub use access_log::{
     ArchiveLineSink, BATCH_BYTES, CollectedLineSink, LaneSplitSink, LokiPushAccessLogSink,
     LokiSinkSettings, LokiTransport, StdoutAccessLogSink, archive_line, collected_line,
-    credential_digest_prefix, render_entry,
+    render_entry,
 };
 pub use access_log_query::{
     LokiAccessLogQuery, LokiQueryTransport, LokiResponse, VictoriaLogsAccessLogQuery,

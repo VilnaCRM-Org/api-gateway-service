@@ -33,7 +33,7 @@ use tower::ServiceExt as _;
 
 use crate::authentication::config;
 use crate::authentication::test_keys::{NOW, TestKey};
-use crate::support::{Scratch, database_url, stderr, stdout};
+use crate::support::{Scratch, database_url, said};
 
 const HOST: &str = "/api/route-configurations/users.example.test";
 const USERS: &str = "system:serviceaccount:users:route-register";
@@ -169,7 +169,7 @@ fn reviewed() -> BTreeMap<String, ReviewedRoutesDraft> {
 /// the upstreams of the first two, and the policy drill `drill`.
 async fn fixture(pool: &PgPool, name: &str) -> Fixture {
     let mut config = config(name, &TestKey::generate());
-    config.database.url = database_url(pool).await;
+    config.database.url = database_url(pool).await.into();
     let clock: Arc<dyn Clock> = Arc::new(FixedClock::at(
         SystemTime::UNIX_EPOCH
             .checked_add(Duration::from_secs(NOW))
@@ -493,10 +493,10 @@ async fn the_command_changes_the_routes_of_its_service_on_a_shared_host_only(poo
     let second = route_register(&scratch, &url).await;
 
     // The fixture has no gateway pod, so nobody confirms the first write.
-    assert_eq!(first.status.code(), Some(1), "{}", stderr(&first));
-    assert!(stderr(&first).contains("did not confirm"));
-    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
-    assert!(stdout(&second).starts_with("nothing to change"));
+    assert_eq!(first.status.code(), Some(1), "{}", said(&first));
+    assert!(said(&first).contains("did not confirm"));
+    assert_eq!(second.status.code(), Some(0), "{}", said(&second));
+    assert!(said(&second).starts_with("nothing to change"));
     assert_eq!(fixture.policy_version().await, version);
     let stored: Vec<(String, i64)> = sqlx::query_as(
         "SELECT service, version FROM iam_routes WHERE deleted_at IS NULL ORDER BY service",

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iam_domain::{EndpointWatch, EndpointWatchError, WatchBatch, WatchTarget};
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -153,7 +154,7 @@ impl EndpointWatcher {
                     self.directory.replace(target, listing.slices);
                     return Some(listing.resource_version);
                 }
-                Err(error) => log_failure(target, "list", &error),
+                Err(error) => log_call_failed(target, "kubernetes.list_endpoints", &error),
             }
             if !pause(self.settings.retry_pause, shutdown).await {
                 return None;
@@ -176,7 +177,7 @@ impl EndpointWatcher {
                 Some(Ok(batch)) => self.publish(target, batch, &mut version),
                 Some(Err(EndpointWatchError::Expired)) => return Followed::Relist,
                 Some(Err(error)) => {
-                    log_failure(target, "watch", &error);
+                    log_call_failed(target, "kubernetes.watch_endpoints", &error);
                     self.settings.retry_pause
                 }
             };
@@ -271,9 +272,10 @@ async fn pause(duration: Duration, shutdown: &mut watch::Receiver<bool>) -> bool
     }
 }
 
-fn log_failure(target: &WatchTarget, call: &str, error: &EndpointWatchError) {
+fn log_call_failed(target: &WatchTarget, operation: &'static str, error: &EndpointWatchError) {
     let message = "endpoint discovery call failed; the last known endpoints stay in force";
-    tracing::warn!(target_service = %target, call, error = %error, "{message}");
+    let failure = DependencyFailure::caused_by(operation, Dependency::Kubernetes, error);
+    log_failure!(WARN, failure, message; target_service = %target);
 }
 
 #[cfg(test)]

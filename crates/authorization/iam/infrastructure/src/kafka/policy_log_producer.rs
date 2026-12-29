@@ -21,6 +21,7 @@ use krafka::error::ErrorCode;
 use krafka::producer::{Acks, DeliveryHandle, Producer, RecordMetadata, TransactionalProducer};
 use krafka::{Compression, KrafkaError, Record};
 use shared_domain::BoxError;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use super::krafka_cluster::{authenticated, builder};
 use super::settings::KafkaSettings;
@@ -187,7 +188,9 @@ fn reported_after_abort(error: KrafkaError, aborted: Result<(), KrafkaError>) ->
 }
 
 fn log_abort_failed(error: &KrafkaError) {
-    tracing::warn!(error = %error, "the relay transaction could not be aborted");
+    let failure =
+        DependencyFailure::caused_by("kafka.abort_transaction", Dependency::MessageBroker, error);
+    log_failure!(WARN, failure, "the relay transaction could not be aborted");
 }
 
 /// Sends the records without a transaction, in the order given.

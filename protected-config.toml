@@ -17,6 +17,7 @@ files = [
     "rustfmt.toml",
     "xtask/src/arch.rs",
     "xtask/src/config_guard.rs",
+    "xtask/src/log_policy.rs",
     "xtask/src/cli.rs",
     "xtask/src/main.rs",
     "make/gates.mk",
@@ -59,7 +60,13 @@ files = [
 
 # Protected directories: every file that exists below them on the base ref is protected.
 # `xtask/tests/` holds the negative tests and fixtures of the architecture gate and of this guard (NFR21).
-directories = ["xtask/src/arch/", "xtask/src/config_guard/", "xtask/tests/", "tests/CLI/bats/"]
+directories = [
+    "xtask/src/arch/",
+    "xtask/src/config_guard/",
+    "xtask/src/log_policy/",
+    "xtask/tests/",
+    "tests/CLI/bats/",
+]
 
 # Protected tables inside TOML files that otherwise change freely.
 manifest_tables = [{ file = "Cargo.toml", table = "workspace.lints" }]

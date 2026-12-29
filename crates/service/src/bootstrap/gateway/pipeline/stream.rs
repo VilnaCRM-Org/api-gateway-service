@@ -233,6 +233,7 @@ fn revoked(snapshot: &dyn PolicySnapshot, principal: &Principal) -> bool {
 #[async_trait::async_trait]
 impl Redecision for PipelineRedecision {
     async fn decide(&self, grant: &Grant) -> Revalidated {
+        // log-policy: an optional expiry, not an error
         self.allowed(grant)
             .await
             .map_or(Revalidated::Denied, |next_expiry| Revalidated::Allowed {

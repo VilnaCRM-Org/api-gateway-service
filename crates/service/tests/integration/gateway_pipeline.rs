@@ -48,6 +48,7 @@ mod faults;
 mod federated;
 mod graphql;
 mod headers;
+mod leaks;
 mod proxy;
 mod service_principal;
 mod smuggling;

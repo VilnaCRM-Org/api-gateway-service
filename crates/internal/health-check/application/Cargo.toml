@@ -14,6 +14,7 @@ futures-util.workspace = true
 health-check-domain.workspace = true
 shared-application.workspace = true
 shared-domain.workspace = true
+shared-logging.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 utoipa.workspace = true

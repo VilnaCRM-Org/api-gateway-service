@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use iam_application::{PodStatus, PolicyVersionBoard};
 use iam_domain::{ChunkId, PolicyVersion, PolicyView};
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 use tokio::sync::watch;
 
 use super::policy::PolicyAdapters;
@@ -124,6 +125,7 @@ pub fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
     let temporary = temporary_path(path)?;
     let written = write_synced(&temporary, contents).and_then(|()| fs::rename(&temporary, path));
     if written.is_err() {
+        // log-policy: the caller logs why the file was not written, and the next write replaces it
         fs::remove_file(&temporary).unwrap_or_default();
     }
     written
@@ -237,7 +239,8 @@ fn log_failed(path: &Path, hash: &ChunkId, error: &io::Error) {
     let (metric, outcome) = (WRITES_METRIC, "failed");
     let message = "the supergraph file of the router could not be written; the pod is not ready \
                    until a write succeeds";
-    tracing::error!(metric, outcome, hash, file, %error, "{message}");
+    let failure = DependencyFailure::caused_by("supergraph.write", Dependency::FileSystem, error);
+    log_failure!(ERROR, failure, message; metric, outcome, hash, file);
 }
 
 #[cfg(test)]

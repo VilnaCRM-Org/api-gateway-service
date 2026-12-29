@@ -31,7 +31,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
 use tower::ServiceExt as _;
 
-use crate::support::{Scratch, gateway, get_on, stderr};
+use crate::support::{Scratch, gateway, get_on, said, stderr};
 
 const LIMIT: Duration = Duration::from_secs(5);
 const DELAY: Duration = Duration::from_millis(400);
@@ -72,11 +72,11 @@ fn service_drain_without_a_gateway_fails_and_an_invalid_delay_is_rejected() {
     let invalid = scratch.run(&["drain"], &[("DRAIN_PROPAGATION_DELAY", "0s")]);
 
     assert_eq!(unreachable.status.code(), Some(1));
-    assert!(stderr(&unreachable).starts_with("error: the gateway cannot be reached"));
+    assert!(said(&unreachable).starts_with("command failed: the gateway cannot be reached"));
     assert_eq!(invalid.status.code(), Some(2));
     assert_eq!(
-        stderr(&invalid),
-        "error: DRAIN_PROPAGATION_DELAY: must be a positive duration such as 10m or 90d\n"
+        said(&invalid),
+        "DRAIN_PROPAGATION_DELAY: must be a positive duration such as 10m or 90d\n"
     );
 }
 

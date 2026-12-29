@@ -50,6 +50,11 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
                             tags "Application"
                         }
                     }
+                    group "Shared/Logging" {
+                        sharedLogging = component "shared-logging" "Log format, scrubber, failure entry, panic hook and the wrapper of a credential." "Rust crate" {
+                            tags "Infrastructure"
+                        }
+                    }
                     group "Shared/Infrastructure" {
                         sharedInfrastructure = component "shared-infrastructure" "In-process buses, cache adapter, clock, UUID generator, connection pool, migrator." "Rust crate" {
                             tags "Infrastructure"
@@ -119,26 +124,33 @@ workspace "IAM API gateway architecture" "C4 model of the IAM API gateway: syste
                 compositionRoot -> iamApplication "Mounts the IAM router and registers the policy epoch, change receipt and idempotent replay query handlers"
                 compositionRoot -> iamInfrastructure "Registers the policy epoch, change receipt and idempotency repositories and the security audit log"
                 compositionRoot -> iamDomain "Holds the adapters behind the policy epoch, change receipt and idempotency repository and security audit log ports"
+                compositionRoot -> sharedLogging "Installs the log format and the panic hook"
                 sharedApplication -> sharedDomain "Uses bus errors"
+                sharedApplication -> sharedLogging "Logs failures"
                 sharedInfrastructure -> sharedDomain "Implements bus, cache, clock and UUID ports"
+                sharedInfrastructure -> sharedLogging "Wraps the credential of the database URL"
                 healthCheckDomain -> sharedDomain "Uses the shared error type"
                 healthCheckApplication -> healthCheckDomain "Runs probes through the HealthProbe port"
                 healthCheckApplication -> sharedApplication "Returns problem documents"
                 healthCheckApplication -> sharedDomain "Formats the error chain of a failed probe"
+                healthCheckApplication -> sharedLogging "Logs failed probes"
                 healthCheckInfrastructure -> healthCheckDomain "Implements HealthProbe"
                 healthCheckInfrastructure -> sharedDomain "Uses the Cache port"
                 someModuleDomain -> sharedDomain "Uses aggregate root, events and value objects"
                 someModuleApplication -> someModuleDomain "Uses the aggregate and the repository port"
                 someModuleApplication -> sharedDomain "Dispatches through the bus ports"
                 someModuleApplication -> sharedApplication "Uses extractors and problem documents"
+                someModuleApplication -> sharedLogging "Logs failed publications"
                 someModuleInfrastructure -> someModuleDomain "Implements the repository port"
                 someModuleInfrastructure -> sharedDomain "Uses shared value objects"
                 iamDomain -> sharedDomain "Uses the shared error type"
                 iamApplication -> iamDomain "Uses the policy epoch, the change receipt and idempotency records and their repository ports"
                 iamApplication -> sharedDomain "Answers through the bus ports"
                 iamApplication -> sharedApplication "Returns problem documents"
+                iamApplication -> sharedLogging "Logs failures"
                 iamInfrastructure -> iamDomain "Implements the policy epoch, change receipt and idempotency repository, security audit log and unit of work ports"
                 iamInfrastructure -> sharedDomain "Uses the shared UUID value object"
+                iamInfrastructure -> sharedLogging "Logs failures and scrubs the access records"
                 sharedInfrastructure -> database "Opens the connection pool and applies migrations" "SQL over TCP"
                 healthCheckInfrastructure -> database "Runs SELECT 1" "SQL over TCP"
                 someModuleInfrastructure -> database "Reads and writes example_api_resources" "SQL over TCP"

@@ -1,12 +1,31 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use test_support::log::LogRecorder;
+
 use super::run;
 use crate::bootstrap::route_register::stub::{Stub, TOKEN, answer, serving};
 use crate::cli::RouteRegisterArgs;
 
-/// The exit status and both outputs of a run against `stub` with the route file `text`.
-fn outcome(stub: &Stub, text: &str) -> (ExitCode, String, String) {
+/// The entries of the service, without the ones of the HTTP client: the message with the reason or the cause of a failure.
+fn entries(recorder: &LogRecorder) -> Vec<String> {
+    recorder
+        .lines()
+        .iter()
+        .filter(|line| line.target.starts_with("service::"))
+        .map(|line| {
+            ["variable", "reason", "error.kind", "error"]
+                .iter()
+                .filter_map(|name| line.field(name))
+                .fold(line.message.clone(), |text, field| {
+                    format!("{text} | {field}")
+                })
+        })
+        .collect()
+}
+
+/// The exit status and the log of a run against `stub` with the route file `text`.
+fn outcome(stub: &Stub, text: &str) -> (ExitCode, Vec<String>) {
     let file: PathBuf = stub.token_file.with_extension("json");
     std::fs::write(&file, text).unwrap();
     let args = RouteRegisterArgs {
@@ -15,11 +34,10 @@ fn outcome(stub: &Stub, text: &str) -> (ExitCode, String, String) {
         gateway_url: Option::from(stub.url.clone()),
         token_file: Option::from(stub.token_file.display().to_string()),
     };
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let status = run(&args, &mut stdout, &mut stderr);
+    let (recorder, _guard) = LogRecorder::install();
+    let status = run(&args);
     std::fs::remove_file(&file).unwrap();
-    let text = |bytes| String::from_utf8(bytes).unwrap();
-    (status, text(stdout), text(stderr))
+    (status, entries(&recorder))
 }
 
 const NO_ROUTES: &str = r#"{"host": "api.example.test", "routes": []}"#;
@@ -49,16 +67,14 @@ fn a_run_says_whether_it_wrote_the_routes() {
         written,
         (
             ExitCode::SUCCESS,
-            "registered the routes of users on api.example.test\n".to_owned(),
-            String::new()
+            vec!["registered the routes of users on api.example.test".to_owned()]
         )
     );
     assert_eq!(
         equal,
         (
             ExitCode::SUCCESS,
-            "nothing to change in the routes of users on api.example.test\n".to_owned(),
-            String::new()
+            vec!["nothing to change in the routes of users on api.example.test".to_owned()]
         )
     );
 }
@@ -67,14 +83,15 @@ fn a_run_says_whether_it_wrote_the_routes() {
 fn a_refusal_exits_with_1_and_shows_no_token() {
     let stub = serving(vec![answer("401 Unauthorized", "", "{}")]);
 
-    let (status, stdout, stderr) = outcome(&stub, NO_ROUTES);
+    let (status, entries) = outcome(&stub, NO_ROUTES);
 
     assert_eq!(status, ExitCode::from(1));
-    assert_eq!(stdout, "");
     assert_eq!(
-        stderr,
-        "error: GET /api/route-configurations/api.example.test was refused with 401 Unauthorized: \
-         no reason given\n"
+        entries,
+        [
+            "command failed | other | GET /api/route-configurations/api.example.test was refused \
+             with 401 Unauthorized: no reason given"
+        ]
     );
     assert!(stub.requests()[0].contains(TOKEN));
 }
@@ -82,16 +99,16 @@ fn a_refusal_exits_with_1_and_shows_no_token() {
 #[test]
 fn a_problem_of_the_variables_or_the_file_exits_with_2_and_sends_nothing() {
     let stub = serving(vec![empty_set()]);
-    let mut stderr = Vec::new();
+    let missing = {
+        let (recorder, _guard) = LogRecorder::install();
+        (run(&RouteRegisterArgs::default()), entries(&recorder))
+    };
+    let malformed = outcome(&stub, "{}");
 
-    let missing = run(&RouteRegisterArgs::default(), &mut Vec::new(), &mut stderr);
-    let (malformed, _stdout, reason) = outcome(&stub, "{}");
-
-    assert_eq!(missing, ExitCode::from(2));
-    let lines = String::from_utf8(stderr).unwrap();
-    assert_eq!(lines.lines().count(), 4);
-    assert!(lines.starts_with("ROUTE_SERVICE: is required\n"));
-    assert_eq!(malformed, ExitCode::from(2));
-    assert!(reason.starts_with("ROUTE_FILE: is no route file: "));
+    assert_eq!(missing.0, ExitCode::from(2));
+    assert_eq!(missing.1.len(), 4);
+    assert!(missing.1[0].contains("ROUTE_SERVICE | is required"));
+    assert_eq!(malformed.0, ExitCode::from(2));
+    assert!(malformed.1[0].contains("ROUTE_FILE | is no route file: "));
     assert_eq!(stub.requests().len(), 0);
 }

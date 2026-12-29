@@ -372,11 +372,14 @@ fn the_writes_of_the_supergraph_file_are_logged_with_their_outcome() {
             tracing::Level::ERROR,
             "the supergraph file of the router could not be written; the pod is not ready until a write succeeds".to_owned(),
             vec![
+("operation".to_owned(), "supergraph.write".to_owned()),
+("dependency".to_owned(), "file_system".to_owned()),
+("error.kind".to_owned(), "other".to_owned()),
+                ("error".to_owned(), "full".to_owned()),
                 ("metric".to_owned(), super::WRITES_METRIC.to_owned()),
                 ("outcome".to_owned(), "failed".to_owned()),
                 ("hash".to_owned(), hash.as_str().to_owned()),
                 ("file".to_owned(), "/s.graphql".to_owned()),
-                ("error".to_owned(), "full".to_owned()),
             ],
         ),
     ];

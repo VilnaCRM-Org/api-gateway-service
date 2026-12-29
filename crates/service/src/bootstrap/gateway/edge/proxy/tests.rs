@@ -1,6 +1,8 @@
+use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use rstest::rstest;
 use tokio::io::AsyncWriteExt as _;
 
 use super::{ProxyHeaderError, SIGNATURE, read_header, read_header_within};
@@ -168,4 +170,15 @@ async fn a_header_that_arrives_in_time_is_read() {
     let outcome = read_header_within(&mut server, Duration::from_secs(10)).await;
 
     assert_eq!(outcome.unwrap(), Some("192.0.2.1:80".parse().unwrap()));
+}
+
+#[rstest]
+#[case::unreadable(ProxyHeaderError::Read(io::ErrorKind::UnexpectedEof.into()), "unreadable_header")]
+#[case::signature(ProxyHeaderError::Signature, "no_signature")]
+#[case::command(ProxyHeaderError::Command, "unknown_command")]
+#[case::family(ProxyHeaderError::Family, "unknown_family")]
+#[case::length(ProxyHeaderError::Length, "invalid_length")]
+#[case::timeout(ProxyHeaderError::Timeout, "timeout")]
+fn a_refused_header_has_a_fixed_reason(#[case] error: ProxyHeaderError, #[case] reason: &str) {
+    assert_eq!(error.reason(), reason);
 }

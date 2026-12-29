@@ -248,7 +248,9 @@ fn the_probe_entries_carry_their_measures() {
             "INFO age of the freshness proof metric=policy_proof_age_seconds seconds=1.5",
             "INFO freshness of the pod metric=policy_fresh value=1 reason=fresh",
             "ERROR a peer applied a newer version for longer than the tolerance; the freshness \
-             proof is invalid metric=policy_peer_ahead own=5 peer=6 lag_ms=1250",
+             proof is invalid operation=freshness.compare_peers dependency=process \
+             error.kind=invariant_broken metric=policy_peer_ahead own_version=5 peer_version=6 \
+             lag_ms=1250",
         ]
     );
 }

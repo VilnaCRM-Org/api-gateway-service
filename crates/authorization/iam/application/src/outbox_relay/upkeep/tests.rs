@@ -107,7 +107,7 @@ async fn a_failed_inspection_is_logged_and_tried_again() {
     assert_eq!(failed[0].level, Level::WARN);
     assert_eq!(
         failed[0].field("error"),
-        Some("the Kafka cluster is unavailable")
+        Some("the Kafka cluster is unavailable: in-memory cluster outage")
     );
 }
 
@@ -213,7 +213,7 @@ async fn a_failing_chunk_ends_the_cleanup() {
     assert!(failed[0].field("error").is_some());
     let deleted = logged(&recorder, "published outbox rows deleted");
     assert_eq!(deleted.len(), 1);
-    assert_eq!(deleted[0].field("deleted"), Some("0"));
+    assert_eq!(deleted[0].field("count"), Some("0"));
 }
 
 #[tokio::test]
@@ -226,7 +226,7 @@ async fn a_cleanup_logs_how_many_rows_it_deleted() {
     let deleted = logged(&recorder, "published outbox rows deleted");
     assert_eq!(deleted.len(), 1);
     assert_eq!(deleted[0].level, Level::DEBUG);
-    assert_eq!(deleted[0].field("deleted"), Some("12"));
+    assert_eq!(deleted[0].field("count"), Some("12"));
     assert_eq!(
         logged(&recorder, "published outbox rows could not be deleted"),
         Vec::<LogLine>::new()

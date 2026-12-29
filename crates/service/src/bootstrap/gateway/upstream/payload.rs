@@ -16,6 +16,7 @@ use axum::body::{Body, Bytes};
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 use hyper::body::{Body as HttpBody, Frame, SizeHint};
 use iam_domain::{ForwardError, MAX_BUFFERED_BODY_BYTES, RequestBody};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 /// The error of a request body that fails while it is sent.
 pub(super) type BodyError = Box<dyn StdError + Send + Sync>;
@@ -94,7 +95,10 @@ impl Payload {
         match limited.collect().await {
             Ok(collected) => Ok(Self::Buffered(collected.to_bytes())),
             Err(error) if error.is::<LengthLimitError>() => Err(ForwardError::BodyTooLarge),
-            Err(_error) => Err(ForwardError::Upstream),
+            Err(error) => {
+                log_unread(error.as_ref());
+                Err(ForwardError::Upstream)
+            }
         }
     }
 
@@ -176,6 +180,24 @@ impl HttpBody for ReplayBody {
             Source::Stream(streamed) => streamed.size_hint(),
         }
     }
+}
+
+/// Logs a client that did not send the body of its request in time, and passes the error on.
+pub(in super::super) fn unread_in_time(late: ForwardError) -> ForwardError {
+    let failure =
+        DependencyFailure::of_kind("request.read_body", Dependency::Client, ErrorKind::Timeout);
+    log_failure!(
+        WARN,
+        failure,
+        "the body of a request did not arrive in time"
+    );
+    late
+}
+
+fn log_unread(error: &(dyn std::error::Error + 'static)) {
+    let failure = DependencyFailure::caused_by("request.read_body", Dependency::Client, error)
+        .or_kind(ErrorKind::ConnectionLost);
+    log_failure!(WARN, failure, "the body of a request could not be read");
 }
 
 #[cfg(test)]

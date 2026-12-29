@@ -6,7 +6,8 @@ use iam_domain::{
     AllowEveryoneEvidence, ConfigGates, ConfigurationRules, ConfigurationVerdict,
     KafkaInspectionError, KafkaTopicInspector, TopicObservation,
 };
-use shared_domain::{BoxError, error_chain};
+use shared_domain::BoxError;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use super::cluster::{ClusterConnector, ClusterReader, ProbeOutcome};
 use super::krafka_cluster::KrafkaConnector;
@@ -148,9 +149,12 @@ impl KrafkaTopicInspector {
 
     async fn inspect_topic(&self) -> Result<ConfigurationVerdict, KafkaInspectionError> {
         let verdict = self.verdict().await.map_err(|error| {
-            let cause = error_chain(error.as_ref());
-            let topic = &self.topic;
-            tracing::warn!(%topic, %cause, "{NOT_INSPECTED_WARNING}");
+            let failure = DependencyFailure::caused_by(
+                "kafka.inspect_topics",
+                Dependency::MessageBroker,
+                error.as_ref(),
+            );
+            log_failure!(WARN, failure, NOT_INSPECTED_WARNING; topic = %self.topic);
             KafkaInspectionError::Unavailable(error)
         })?;
         self.log(&verdict);

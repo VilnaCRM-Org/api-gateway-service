@@ -1,10 +1,11 @@
 //! What an access record is built from: the facts of the request, the route, the verdict and the
 //! response, as the composition root collects them.
 
-use std::net::IpAddr;
 use std::time::SystemTime;
 
-use iam_domain::{Decision, DecisionReason, PermissionFlags, RequiredKey, SubjectId};
+use iam_domain::{
+    ClientNetwork, Decision, DecisionReason, PermissionFlags, RequiredKey, SubjectId,
+};
 use shared_domain::Uuid;
 
 /// What a decision knows about the key it was made on, beyond the verdict.
@@ -62,10 +63,8 @@ pub struct RequestFacts {
     pub request_id: Option<String>,
     /// The announced bytes of the request body.
     pub bytes_in: u64,
-    /// The first 8 hexadecimal characters of the SHA-256 digest of the credential.
-    pub credential_digest_prefix: Option<String>,
-    /// The client address that the edge proxy named, when the gateway reads it.
-    pub client_address: Option<IpAddr>,
+    /// The network of the client address that the edge proxy named, when the gateway reads it.
+    pub client_network: Option<ClientNetwork>,
 }
 
 /// The route the request matched.

@@ -115,6 +115,7 @@ async fn named_services(
         return Ok((request, Vec::new()));
     }
     let (parts, body) = request.into_parts();
+    // log-policy: a body above the limit or cut off by its client is answered with 413
     let bytes = to_bytes(body, ACCESS_VALIDATION_BATCH_BODY_LIMIT_BYTES)
         .await
         .map_err(|_unreadable| {

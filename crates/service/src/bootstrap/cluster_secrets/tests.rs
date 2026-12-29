@@ -22,8 +22,8 @@ const ONCE: Patience = Patience {
     ..QUICK
 };
 
-fn some(value: &str) -> Option<String> {
-    Option::from(value.to_owned())
+fn some<T: From<String>>(value: &str) -> Option<T> {
+    Option::from(T::from(value.to_owned()))
 }
 
 fn args(list: &str) -> ServeArgs {

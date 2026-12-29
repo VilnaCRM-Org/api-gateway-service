@@ -26,6 +26,7 @@ use iam_domain::{
     RateDecisionRule, RateKey, RateKeyKind, RateKeyParts, RateLimitStore, RatePolicyFields,
     RatePolicyId, ReadyPeers, RequestDigester, RouteId, StoreBreaker, SubjectRef,
 };
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 pub use self::peers::EndpointReadyPeers;
 
@@ -247,12 +248,14 @@ impl RateLimitGate {
                 self.answered(permit);
                 decision
             }
-            Ok(Err(_unavailable)) => {
+            Ok(Err(error)) => {
+                log_store_failed(&error, elapsed);
                 log_latency(elapsed, StoreOutcome::Unavailable);
                 self.failed(permit, Degradation::Unavailable);
                 self.fallback(counted)
             }
-            Err(_elapsed) => {
+            Err(late) => {
+                log_store_failed(&late, elapsed);
                 log_latency(elapsed, StoreOutcome::TimedOut);
                 self.failed(permit, Degradation::TimedOut);
                 self.fallback(counted)
@@ -315,6 +318,14 @@ impl RateLimitGate {
         }
         RateDecision::Admit
     }
+}
+
+/// Why the store could not decide. An open breaker asks no store, so it limits these entries.
+fn log_store_failed(error: &(dyn std::error::Error + 'static), waited: Duration) {
+    let failure = DependencyFailure::caused_by("rate_limit.check", Dependency::Cache, error)
+        .or_kind(ErrorKind::Unavailable)
+        .after(waited);
+    log_failure!(WARN, failure, "the rate limit store could not decide");
 }
 
 fn log_degraded(reason: Degradation) {

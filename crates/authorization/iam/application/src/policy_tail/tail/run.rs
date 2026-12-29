@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iam_domain::{FramedRecord, PolicyLogTailError, PolicyTailLog};
 use shared_domain::Clock;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 use tokio::sync::watch;
 
 use super::{FenceCause, TailAction, TailInput, TailMachine};
@@ -162,7 +163,9 @@ fn failed_poll(error: &PolicyLogTailError, position: i64) -> TailInput {
 }
 
 fn log_poll_failed(error: &PolicyLogTailError, position: i64) {
-    tracing::warn!(%error, position, "the tail could not poll the state topic");
+    let failure =
+        DependencyFailure::caused_by("kafka.poll_policy", Dependency::MessageBroker, error);
+    log_failure!(WARN, failure, "the tail could not poll the state topic"; offset = position);
 }
 
 async fn apply(ports: &TailPorts, records: Vec<FramedRecord>) -> Result<TailInput, TailEnd> {

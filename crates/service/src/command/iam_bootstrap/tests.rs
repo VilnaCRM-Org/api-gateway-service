@@ -1,5 +1,3 @@
-use std::io::{self, Write};
-
 use iam_application::IamError;
 use std::collections::BTreeMap;
 
@@ -7,6 +5,8 @@ use iam_domain::{
     ReviewedRoutesDraft, ReviewedUpstream, RouteReview, ServiceAccountBinding, ServiceAccountTrust,
     SubjectKind,
 };
+
+use test_support::log::LogRecorder;
 
 use super::{
     CreateError, Plan, PlanRefusal, failure_status, host_of, listed, plan_of, report, run,
@@ -17,14 +17,33 @@ use crate::cli::IamBootstrapArgs;
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 
-fn run_with(args: IamBootstrapArgs) -> (std::process::ExitCode, String, String) {
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let status = run(args, &mut stdout, &mut stderr);
-    (
-        status,
-        String::from_utf8(stdout).unwrap(),
-        String::from_utf8(stderr).unwrap(),
-    )
+/// What the entries of the log say, in the order in which they were written.
+fn entries(recorder: &LogRecorder) -> Vec<String> {
+    recorder
+        .lines()
+        .iter()
+        .map(|line| {
+            ["variable", "error", "reason"]
+                .iter()
+                .filter_map(|name| line.field(name))
+                .fold(line.message.clone(), |text, field| {
+                    format!("{text} | {field}")
+                })
+        })
+        .collect()
+}
+
+fn run_with(args: IamBootstrapArgs) -> (std::process::ExitCode, Vec<String>) {
+    let (recorder, _guard) = LogRecorder::install();
+    let status = run(args);
+    (status, entries(&recorder))
+}
+
+/// What the report of a finished plan says.
+fn reported(plan: &Plan, outcomes: &[Bootstrapped]) -> Vec<String> {
+    let (recorder, _guard) = LogRecorder::install();
+    report(plan, outcomes);
+    entries(&recorder)
 }
 
 #[test]
@@ -64,13 +83,15 @@ fn neither_both_or_an_invalid_value_is_a_message() {
 
 #[test]
 fn a_rejected_subject_exits_with_2_and_a_message_before_any_connection() {
-    let (status, stdout, stderr) = run_with(IamBootstrapArgs::default());
+    let (status, entries) = run_with(IamBootstrapArgs::default());
 
     assert_eq!(status, std::process::ExitCode::from(2));
-    assert_eq!(stdout, "");
     assert_eq!(
-        stderr,
-        "one of --admin-user, --admin-service and --without-admin is required\n"
+        entries,
+        [
+            "the options are not valid | one of --admin-user, --admin-service and --without-admin \
+             is required"
+        ]
     );
 }
 
@@ -81,35 +102,15 @@ fn invalid_configuration_exits_with_2_and_names_every_variable() {
         ..IamBootstrapArgs::default()
     };
 
-    let (status, stdout, stderr) = run_with(args);
+    let (status, entries) = run_with(args);
 
     assert_eq!(status, std::process::ExitCode::from(2));
-    assert_eq!(stdout, "");
-    assert!(stderr.contains("DATABASE_URL: "), "{stderr}");
-}
-
-/// A writer that fails every write.
-#[derive(Debug)]
-struct BrokenWriter;
-
-impl Write for BrokenWriter {
-    fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
-        Err(io::Error::other("write failed"))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-#[test]
-fn an_output_that_cannot_be_written_exits_with_1() {
-    let mut stdout = Vec::new();
-
-    let status = run(IamBootstrapArgs::default(), &mut stdout, &mut BrokenWriter);
-
-    assert_eq!(status, std::process::ExitCode::from(1));
-    assert_eq!(stdout, b"");
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.contains("| DATABASE_URL |")),
+        "{entries:?}"
+    );
 }
 
 /// The message of a plan that is refused with the exit status 2.
@@ -141,7 +142,7 @@ fn a_host_is_a_lower_case_dns_name_and_optional() {
     assert!(host_of(None).unwrap().is_none());
     assert_eq!(
         host_of(Some("Not A Host")).unwrap_err(),
-        "--iam-host: \"Not A Host\" is not a lower-case host name"
+        "--iam-host: is not a lower-case host name"
     );
 }
 
@@ -195,31 +196,31 @@ fn repair_needs_a_host_and_takes_no_subject() {
 
 #[test]
 fn repair_without_a_host_exits_with_2_before_any_connection() {
-    let (status, stdout, stderr) = run_with(args(None, None, true));
+    let (status, entries) = run_with(args(None, None, true));
 
     assert_eq!(status, std::process::ExitCode::from(2));
-    assert_eq!(stdout, "");
-    assert_eq!(stderr, "--repair-routes requires --iam-host\n");
+    assert_eq!(
+        entries,
+        ["the options are not valid | --repair-routes requires --iam-host"]
+    );
 }
 
 #[test]
 fn an_invalid_host_exits_with_2_before_any_connection() {
-    let (status, stdout, stderr) = run_with(args(Some(USER), Some("Nope!"), false));
+    let (status, entries) = run_with(args(Some(USER), Some("Nope!"), false));
 
     assert_eq!(status, std::process::ExitCode::from(2));
-    assert_eq!(stdout, "");
-    assert!(stderr.starts_with("--iam-host: "), "{stderr}");
+    assert_eq!(
+        entries,
+        ["the options are not valid | --iam-host: is not a lower-case host name"]
+    );
 }
 
 #[test]
 fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
     let subject = subject_of(Some(USER), None, false).unwrap().unwrap();
     let host = host_of(Some("iam.example.test")).unwrap().unwrap();
-    let render = |plan: &Plan| {
-        let mut stdout = Vec::new();
-        report(plan, &[Bootstrapped::Now], &mut stdout).unwrap();
-        String::from_utf8(stdout).unwrap()
-    };
+    let render = |plan: &Plan| reported(plan, &[Bootstrapped::Now]);
 
     assert_eq!(
         render(&Plan::Create {
@@ -227,9 +228,10 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
             iam_host: Some(host.clone()),
             principals: Vec::new(),
         }),
-        format!(
-            "bootstrapped user:{USER}\nseeded the IAM upstream and routes of iam.example.test\n"
-        )
+        [
+            format!("bootstrapped user:{USER}"),
+            "seeded the IAM upstream and routes of iam.example.test".to_owned(),
+        ]
     );
     assert_eq!(
         render(&Plan::Create {
@@ -237,11 +239,14 @@ fn the_report_says_whether_the_routes_were_seeded_or_repaired() {
             iam_host: None,
             principals: Vec::new(),
         }),
-        format!("bootstrapped user:{USER}\nno IAM routes seeded: --iam-host is absent\n")
+        [
+            format!("bootstrapped user:{USER}"),
+            "no IAM routes seeded: --iam-host is absent".to_owned(),
+        ]
     );
     assert_eq!(
         render(&Plan::Repair { iam_host: host }),
-        "repaired the IAM upstream and routes of iam.example.test\n"
+        ["repaired the IAM upstream and routes of iam.example.test"]
     );
 }
 
@@ -266,15 +271,14 @@ fn the_report_without_an_administrator_says_so_and_keeps_the_names_of_the_princi
         ..declaring(&[USERS], &[])
     })
     .unwrap();
-    let mut stdout = Vec::new();
-
-    report(&plan, &[Bootstrapped::Before], &mut stdout).unwrap();
 
     assert_eq!(
-        String::from_utf8(stdout).unwrap(),
-        "no administrator named: --without-admin is set\n\
-         already bootstrapped service:users as route-registrar\n\
-         no IAM routes seeded: --iam-host is absent\n"
+        reported(&plan, &[Bootstrapped::Before]),
+        [
+            "no administrator named: --without-admin is set",
+            "already bootstrapped service:users as route-registrar",
+            "no IAM routes seeded: --iam-host is absent",
+        ]
     );
 }
 
@@ -321,29 +325,29 @@ fn without_admin_names_nobody_and_excludes_every_subject_and_the_repair() {
 
 #[test]
 fn a_seed_conflict_exits_with_2_and_names_the_entries_and_the_repair() {
-    let mut stderr = Vec::new();
+    let (recorder, _guard) = LogRecorder::install();
     let failure = CreateError::Administrator(AdministratorError::GatewaySeed(
         IamError::SeedConflict("upstream iam-control (u1)".to_owned()),
     ));
 
-    let status = failure_status(&failure, &mut stderr);
+    let status = failure_status(&failure);
 
     assert_eq!(status, std::process::ExitCode::from(2));
-    let text = String::from_utf8(stderr).unwrap();
-    assert!(text.starts_with("error: "), "{text}");
+    let text = entries(&recorder).join("\n");
+    assert!(text.starts_with("command failed | "), "{text}");
     assert!(text.contains("upstream iam-control (u1)"), "{text}");
     assert!(text.contains("--repair-routes"), "{text}");
 }
 
 #[test]
 fn any_other_seed_failure_exits_with_1() {
-    let mut stderr = Vec::new();
+    let (recorder, _guard) = LogRecorder::install();
     let failure = CreateError::Administrator(AdministratorError::GatewaySeed(IamError::Conflict));
 
-    let status = failure_status(&failure, &mut stderr);
+    let status = failure_status(&failure);
 
     assert_eq!(status, std::process::ExitCode::from(1));
-    assert!(String::from_utf8(stderr).unwrap().starts_with("error: "));
+    assert_eq!(recorder.lines()[0].message, "command failed");
 }
 
 const USERS: &str = "users=system:serviceaccount:users:route-register";
@@ -383,13 +387,12 @@ fn a_principal_is_a_route_registrar_unless_a_role_is_named() {
 
 #[test]
 fn an_unknown_role_exits_with_1_before_any_connection() {
-    let (status, stdout, stderr) = run_with(declaring(&[USERS], &["users=iam-platform-admin"]));
+    let (status, entries) = run_with(declaring(&[USERS], &["users=iam-platform-admin"]));
 
     assert_eq!(status, std::process::ExitCode::from(1));
-    assert_eq!(stdout, "");
     assert_eq!(
-        stderr,
-        "error: --role: \"iam-platform-admin\" is not one of route-registrar, policy-drill\n"
+        entries,
+        ["the options are not valid | --role must name one of route-registrar, policy-drill"]
     );
 }
 
@@ -408,11 +411,11 @@ fn an_unusable_principal_or_role_option_is_refused() {
     );
     assert_eq!(
         message(&[USERS], &["users"]),
-        "--role: \"users\" is not of the form <name>=<role>"
+        "--role: must have the form <name>=<role>"
     );
     assert_eq!(
         message(&[USERS], &["Users=policy-drill"]),
-        "--role: \"Users\" is not a service name"
+        "--role: must start with a service name"
     );
     assert_eq!(
         message(&[USERS], &["users=policy-drill", "users=route-registrar"]),
@@ -528,17 +531,14 @@ fn the_report_names_what_was_there_already() {
         Bootstrapped::Now,
         Bootstrapped::Before,
     ];
-    let mut stdout = Vec::new();
-
-    report(&plan, &outcomes, &mut stdout).unwrap();
 
     assert_eq!(
-        String::from_utf8(stdout).unwrap(),
-        format!(
-            "already bootstrapped user:{USER}\n\
-             bootstrapped service:users as route-registrar\n\
-             already bootstrapped service:drill as policy-drill\n\
-             no IAM routes seeded: --iam-host is absent\n"
-        )
+        reported(&plan, &outcomes),
+        [
+            &format!("already bootstrapped user:{USER}"),
+            "bootstrapped service:users as route-registrar",
+            "already bootstrapped service:drill as policy-drill",
+            "no IAM routes seeded: --iam-host is absent",
+        ]
     );
 }

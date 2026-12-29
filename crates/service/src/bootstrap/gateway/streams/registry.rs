@@ -570,11 +570,15 @@ impl Drop for StreamHandle {
 
 fn log_closed(record: &StreamRecord, reason: CloseReason) {
     let subject = record.subject.as_deref().unwrap_or_default();
-    let session = record.session.as_deref().unwrap_or_default();
     let reason = reason.label();
     let version = record.version;
     let message = "stream closed by the gateway";
-    tracing::info!(subject, session, version, reason, "{message}");
+    tracing::info!(
+        subject_id = subject,
+        policy_version = version,
+        reason,
+        "{message}"
+    );
 }
 
 #[cfg(test)]

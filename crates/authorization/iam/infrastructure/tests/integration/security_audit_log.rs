@@ -184,11 +184,11 @@ async fn an_appended_record_is_one_audit_event_without_a_token_or_a_specificatio
         Some("iam.security_audit.recorded")
     );
     assert_eq!(line.field("seq"), Some("1"));
-    assert_eq!(line.field("id"), Some(parts.id.to_string().as_str()));
-    let before = parts.before.as_ref().map(AuditSummary::as_str);
-    let after = parts.after.as_ref().map(AuditSummary::as_str);
-    assert_eq!(line.field("before_summary"), before);
-    assert_eq!(line.field("after_summary"), after);
+    assert_eq!(line.field("event_id"), Some(parts.id.to_string().as_str()));
+    for summary in [&parts.before, &parts.after].into_iter().flatten() {
+        let text = summary.as_str();
+        assert!(!format!("{line:?}").contains(text), "the log shows {text}");
+    }
     assert_eq!(line.field("hash"), Some(head.hash().to_string().as_str()));
     let logged = format!("{line:?}");
     let stored: String = sqlx::query_scalar(
@@ -585,7 +585,7 @@ async fn an_anchor_beyond_the_newest_record_is_invalid(pool: PgPool) {
 async fn an_unreachable_database_is_unavailable() {
     let event = security_audit_event(&mut TestRng::from_env());
     let pool = connect_lazy(&PostgresSettings {
-        url: DEAD_DATABASE_URL.to_owned(),
+        url: DEAD_DATABASE_URL.to_owned().into(),
         max_connections: 1,
         acquire_timeout: Duration::from_millis(500),
         statement_timeout: Duration::from_secs(1),

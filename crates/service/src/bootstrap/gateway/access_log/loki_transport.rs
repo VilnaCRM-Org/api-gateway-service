@@ -15,6 +15,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use iam_infrastructure::LokiTransport;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::runtime::{Builder, Runtime};
 
 /// The header that names the tenant of a push.
@@ -76,8 +77,12 @@ impl HyperLokiTransport {
         request
             .headers_mut()
             .insert(TENANT_HEADER, self.tenant.clone());
-        let Ok(response) = self.client.request(request).await else {
-            return false;
+        let response = match self.client.request(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                log_not_pushed(&error);
+                return false;
+            }
         };
         let success = response.status().is_success();
         let drained = Limited::new(response.into_body(), MAX_ANSWER)
@@ -88,11 +93,20 @@ impl HyperLokiTransport {
     }
 }
 
+fn log_not_pushed(error: &(dyn std::error::Error + 'static)) {
+    let failure = DependencyFailure::caused_by("access_log.push", Dependency::LogStore, error)
+        .or_kind(ErrorKind::Unavailable);
+    log_failure!(WARN, failure, "a batch of the access log was not pushed");
+}
+
 impl LokiTransport for HyperLokiTransport {
     fn push(&self, body: &str) -> bool {
         self.runtime
             .block_on(async { tokio::time::timeout(PUSH_TIMEOUT, self.post(body)).await })
-            .unwrap_or(false)
+            .unwrap_or_else(|elapsed| {
+                log_not_pushed(&elapsed);
+                false
+            })
     }
 }
 

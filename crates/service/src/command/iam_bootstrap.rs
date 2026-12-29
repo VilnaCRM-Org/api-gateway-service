@@ -11,7 +11,7 @@
 //! names (Story 16.7). For each entry of `SERVICE_ACCOUNT_ROUTES` it also declares the upstream of
 //! that service. A repeat with the same arguments changes nothing and succeeds.
 
-use std::io::{self, Write};
+use std::io;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use iam_domain::{
     ServiceName, SubjectKind, SubjectRef,
 };
 use shared_infrastructure::persistence::connect_lazy;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use crate::bootstrap::{
     Adapters, AdministratorError, Bootstrapped, PrincipalSeed, bootstrap_with_routes,
@@ -28,98 +29,103 @@ use crate::bootstrap::{
 };
 use crate::cli::IamBootstrapArgs;
 use crate::command::database::{Wait, wait_for_database};
-use crate::command::{self, REJECTED};
+use crate::command::{self, REJECTED, log_done, serve};
 use crate::config::{Config, database_wait_timeout};
+use crate::telemetry;
 
 /// The UUID that stands for "nobody", which a template may hold in place of the administrator.
 const NIL_USER: &str = "00000000-0000-0000-0000-000000000000";
 
 /// Runs `iam-bootstrap`: creates the first administrator or repairs the seeded IAM routes.
 ///
-/// It prints `bootstrapped <subject>`, or `already bootstrapped <subject>` when a run before it did
-/// the same, one such line for each principal, and a line that says whether the IAM routes were
-/// seeded. With `--without-admin` the first line is `no administrator named: --without-admin is set`.
-/// With `--repair-routes` it restores the seeded upstream and routes and prints
+/// It logs `bootstrapped <subject>`, or `already bootstrapped <subject>` when a run before it did
+/// the same, one such entry for each principal, and an entry that says whether the IAM routes were
+/// seeded. With `--without-admin` the first entry is `no administrator named: --without-admin is set`.
+/// With `--repair-routes` it restores the seeded upstream and routes and logs
 /// `repaired the IAM upstream and routes of <host>`.
 ///
 /// Returns 0 on success, 1 when only other subjects are permanent administrators, `--role` names an unknown
-/// role or the database or a migration is not ready (the error is printed as `error: <message>`),
+/// role or the database or a migration is not ready (the entry `command failed` says why),
 /// and 2 for an invalid subject, principal or host option, a principal that
 /// `SERVICE_ACCOUNT_ALLOWLIST` maps to another account, a `--repair-routes` without `--iam-host` or with a subject option, an
-/// invalid configuration, reported as one line per problem, or a seed that finds an upstream
-/// `iam-control` or a route of the seeded host that is not a system entry (the message names the
-/// entries; `--repair-routes` replaces them).
-pub fn run(args: IamBootstrapArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
-    match execute(args, stdout, stderr) {
-        Ok(status) => status,
-        Err(error) => command::failure(&error, stderr),
-    }
-}
-
-fn execute(
-    args: IamBootstrapArgs,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> io::Result<ExitCode> {
+/// invalid configuration, one entry per problem, or a seed that finds an upstream
+/// `iam-control` or a route of the seeded host that is not a system entry (the entry names
+/// them; `--repair-routes` replaces them).
+pub fn run(args: IamBootstrapArgs) -> ExitCode {
+    telemetry::init_command();
     let plan = match plan_of(&args) {
         Ok(plan) => plan,
-        Err(refusal) => return refusal.report(stderr),
+        Err(refusal) => return refusal.report(),
     };
     let wait = database_wait_timeout(args.wait_timeout.as_deref());
     let config = command::with_secrets(args.service).and_then(Config::from_args);
     let (wait, config) = match wait.and_then(|wait| Ok((wait, config?))) {
         Ok(settings) => settings,
-        Err(errors) => {
-            for problem in errors.problems() {
-                writeln!(stderr, "{}: {}", problem.variable, problem.reason)?;
-            }
-            return Ok(ExitCode::from(REJECTED));
-        }
+        Err(errors) => return serve::report(&errors),
     };
     if let Err(refusal) = listed(
         &plan,
         config.service_accounts.as_ref(),
         &config.route_review,
     ) {
-        return refusal.report(stderr);
+        return refusal.report();
     }
     // The command reviews no token, and the account of its Job may not ask the cluster to.
     let config = Config {
         service_accounts: None,
         ..config
     };
-    match carry_out(&config, plan.clone(), wait, stderr) {
-        Ok(outcomes) => {
-            report(&plan, &outcomes, stdout)?;
-            if matches!(plan, Plan::Create { .. }) {
-                for upstream in config.route_review.upstreams() {
-                    writeln!(stdout, "declared the upstream {}", upstream.name().as_str())?;
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(failure) => Ok(failure_status(&failure, stderr)),
-    }
+    execute(&config, &plan, wait)
 }
 
-/// Reports the failure of the plan and returns its exit status: 2 when the seed finds entries
-/// that are not system entries in the place of IAM's own (the message names them and the repair
+fn execute(config: &Config, plan: &Plan, wait: Duration) -> ExitCode {
+    let outcomes = match carry_out(config, plan.clone(), wait) {
+        Ok(outcomes) => outcomes,
+        Err(failure) => return failure_status(&failure),
+    };
+    report(plan, &outcomes);
+    if matches!(plan, Plan::Create { .. }) {
+        for upstream in config.route_review.upstreams() {
+            log_done(&format!(
+                "declared the upstream {}",
+                upstream.name().as_str()
+            ));
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// The operation of the command in the log.
+const OPERATION: &str = "iam.bootstrap";
+
+/// How to replace the entries that a seed found in the place of IAM's own.
+const REPAIR: &str = "run `service iam-bootstrap --repair-routes --iam-host <host>` to replace them with the system entries";
+
+/// Logs the failure of the plan and returns its exit status: 2 when the seed finds entries
+/// that are not system entries in the place of IAM's own (the entry names them and the repair
 /// that replaces them), 1 for every other failure.
-fn failure_status(failure: &CreateError, stderr: &mut dyn Write) -> ExitCode {
+fn failure_status(failure: &CreateError) -> ExitCode {
     let conflict = matches!(
         failure,
         CreateError::Administrator(AdministratorError::GatewaySeed(IamError::SeedConflict(_)))
     );
     if !conflict {
-        return command::failure(failure, stderr);
+        return command::failure(OPERATION, failure.dependency(), failure);
     }
-    let _written = writeln!(stderr, "error: {failure}").and_then(|()| {
-        writeln!(
-            stderr,
-            "run `service iam-bootstrap --repair-routes --iam-host <host>` to replace them with the system entries"
-        )
-    });
+    log_conflict(failure);
     ExitCode::from(REJECTED)
+}
+
+fn log_conflict(conflict: &CreateError) {
+    let failure = DependencyFailure::caused_by(OPERATION, Dependency::Database, conflict)
+        .or_kind(ErrorKind::Conflict);
+    log_failure!(ERROR, failure, "command failed"; reason = REPAIR);
+}
+
+fn log_refused(reason: &str) {
+    let failure =
+        DependencyFailure::of_kind(OPERATION, Dependency::Process, ErrorKind::Configuration);
+    log_failure!(ERROR, failure, "the options are not valid"; reason);
 }
 
 /// What the command does.
@@ -149,23 +155,21 @@ enum PlanRefusal {
     /// An option is missing, malformed or contradicts another one; exit status 2.
     Options(String),
     /// `--role` names a role outside the closed set; exit status 1.
-    UnknownRole(String),
+    UnknownRole,
 }
 
 impl PlanRefusal {
-    /// Prints the refusal and returns its exit status.
-    fn report(&self, stderr: &mut dyn Write) -> io::Result<ExitCode> {
+    /// Logs the refusal and returns its exit status.
+    fn report(&self) -> ExitCode {
         match self {
             Self::Options(message) => {
-                writeln!(stderr, "{message}")?;
-                Ok(ExitCode::from(REJECTED))
+                log_refused(message);
+                ExitCode::from(REJECTED)
             }
-            Self::UnknownRole(role) => writeln!(
-                stderr,
-                "error: --role: \"{}\" is not one of route-registrar, policy-drill",
-                role.escape_debug()
-            )
-            .map(|()| ExitCode::FAILURE),
+            Self::UnknownRole => {
+                log_refused("--role must name one of route-registrar, policy-drill");
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -176,9 +180,9 @@ impl From<String> for PlanRefusal {
     }
 }
 
-/// Prints what the successful `plan` did: `outcomes` are those of the administrator, when the plan
+/// Logs what the successful `plan` did: `outcomes` are those of the administrator, when the plan
 /// names one, and of the principals, in their order.
-fn report(plan: &Plan, outcomes: &[Bootstrapped], stdout: &mut dyn Write) -> io::Result<()> {
+fn report(plan: &Plan, outcomes: &[Bootstrapped]) {
     match plan {
         Plan::Create {
             subject,
@@ -186,7 +190,7 @@ fn report(plan: &Plan, outcomes: &[Bootstrapped], stdout: &mut dyn Write) -> io:
             principals,
         } => {
             if subject.is_none() {
-                writeln!(stdout, "no administrator named: --without-admin is set")?;
+                log_done("no administrator named: --without-admin is set");
             }
             let seeded = principals.iter().map(|seed| {
                 format!(
@@ -201,15 +205,17 @@ fn report(plan: &Plan, outcomes: &[Bootstrapped], stdout: &mut dyn Write) -> io:
                     Bootstrapped::Now => "bootstrapped",
                     Bootstrapped::Before => "already bootstrapped",
                 };
-                writeln!(stdout, "{done} {name}")?;
+                log_done(&format!("{done} {name}"));
             }
-            match iam_host {
-                Some(host) => writeln!(stdout, "seeded the IAM upstream and routes of {host}"),
-                None => writeln!(stdout, "no IAM routes seeded: --iam-host is absent"),
-            }
+            log_done(&iam_host.as_ref().map_or_else(
+                || "no IAM routes seeded: --iam-host is absent".to_owned(),
+                |host| format!("seeded the IAM upstream and routes of {host}"),
+            ));
         }
         Plan::Repair { iam_host } => {
-            writeln!(stdout, "repaired the IAM upstream and routes of {iam_host}")
+            log_done(&format!(
+                "repaired the IAM upstream and routes of {iam_host}"
+            ));
         }
     }
 }
@@ -218,7 +224,7 @@ fn report(plan: &Plan, outcomes: &[Bootstrapped], stdout: &mut dyn Write) -> io:
 ///
 /// # Errors
 ///
-/// The message to print when the subject options are wrong (see [`subject_of`]), the host is no
+/// The message to log when the subject options are wrong (see [`subject_of`]), the host is no
 /// host name, a principal or its role is unusable (see [`principals_of`]), `--repair-routes` lacks
 /// `--iam-host` or comes with a subject or principal option.
 fn plan_of(args: &IamBootstrapArgs) -> Result<Plan, PlanRefusal> {
@@ -294,11 +300,10 @@ fn principals_of(principals: &[String], roles: &[String]) -> Result<Vec<Principa
 fn role_of(option: &str) -> Result<(ServiceName, AutomationRole), PlanRefusal> {
     let (name, role) = option
         .split_once('=')
-        .ok_or_else(|| format!("--role: {option:?} is not of the form <name>=<role>"))?;
+        .ok_or_else(|| "--role: must have the form <name>=<role>".to_owned())?;
     let name = ServiceName::new(name)
-        .map_err(|_error| format!("--role: {name:?} is not a service name"))?;
-    let role =
-        AutomationRole::parse(role).ok_or_else(|| PlanRefusal::UnknownRole(role.to_owned()))?;
+        .map_err(|_error| "--role: must start with a service name".to_owned())?;
+    let role = AutomationRole::parse(role).ok_or(PlanRefusal::UnknownRole)?;
     Ok((name, role))
 }
 
@@ -345,12 +350,12 @@ fn listed(
 ///
 /// # Errors
 ///
-/// The message to print when the value is no lower-case DNS name.
+/// The message to log when the value is no lower-case DNS name.
 fn host_of(value: Option<&str>) -> Result<Option<RouteHost>, String> {
     value
         .map(|host| {
             RouteHost::new(host)
-                .map_err(|_error| format!("--iam-host: {host:?} is not a lower-case host name"))
+                .map_err(|_error| "--iam-host: is not a lower-case host name".to_owned())
         })
         .transpose()
 }
@@ -361,11 +366,21 @@ enum CreateError {
     #[error("the runtime could not start: {0}")]
     Runtime(#[source] io::Error),
     #[error("the database cannot be used: {0}")]
-    Database(Box<dyn std::error::Error>),
+    Database(#[source] Box<dyn std::error::Error>),
     #[error("the service could not be wired: {0}")]
     Wiring(#[source] crate::bootstrap::BootstrapError),
     #[error("{0}")]
     Administrator(#[from] AdministratorError),
+}
+
+impl CreateError {
+    /// What the failed step needed.
+    const fn dependency(&self) -> Dependency {
+        match self {
+            Self::Runtime(_) | Self::Wiring(_) => Dependency::Process,
+            Self::Database(_) | Self::Administrator(_) => Dependency::Database,
+        }
+    }
 }
 
 /// Runs the plan on a runtime of its own, once the database can be reached, and returns the
@@ -374,7 +389,6 @@ fn carry_out(
     config: &Config,
     plan: Plan,
     wait: Duration,
-    stderr: &mut dyn Write,
 ) -> Result<Vec<Bootstrapped>, CreateError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -386,7 +400,7 @@ fn carry_out(
             .map_err(Into::into)
             .map_err(CreateError::Database)?;
         let wait = Wait::new(wait, config.database.acquire_timeout);
-        wait_for_database(&runtime, &pool, wait, stderr).map_err(CreateError::Database)?;
+        wait_for_database(&runtime, &pool, wait).map_err(CreateError::Database)?;
     }
     runtime.block_on(async {
         let adapters = Adapters::connect(config).map_err(CreateError::Wiring)?;
@@ -425,7 +439,7 @@ fn carry_out(
 ///
 /// # Errors
 ///
-/// The message to print when none or more than one of the three options is given, or the value is
+/// The message to log when none or more than one of the three options is given, or the value is
 /// no UUID (`--admin-user`) or no service name (`--admin-service`).
 fn subject_of(
     user: Option<&str>,
@@ -436,7 +450,7 @@ fn subject_of(
         (Some(id), None, false) => user_of(id).map(Some),
         (None, Some(name), false) => SubjectRef::new(SubjectKind::Service, name)
             .map(Some)
-            .map_err(|_error| format!("--admin-service: {name:?} is not a service name")),
+            .map_err(|_error| "--admin-service: must be a service name".to_owned()),
         (None, None, true) => Ok(None),
         (None, None, false) => {
             Err("one of --admin-user, --admin-service and --without-admin is required".to_owned())
@@ -450,7 +464,7 @@ fn subject_of(
 /// The user with the UUID `id`, in any form of a UUID, unless it is the one that stands for nobody.
 fn user_of(id: &str) -> Result<SubjectRef, String> {
     let subject = SubjectRef::new(SubjectKind::User, id)
-        .map_err(|_error| format!("--admin-user: {id:?} is not a UUID"))?;
+        .map_err(|_error| "--admin-user: must be a UUID".to_owned())?;
     if subject.id().to_string() == NIL_USER {
         return Err(format!(
             "--admin-user: {NIL_USER} is the placeholder of the chart; name the first administrator"

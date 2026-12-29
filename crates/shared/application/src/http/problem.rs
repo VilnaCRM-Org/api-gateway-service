@@ -6,7 +6,8 @@ use axum::http::header::{CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
-use shared_domain::{BusError, error_chain};
+use shared_domain::BusError;
+use shared_logging::log_failure;
 use utoipa::ToSchema;
 use validator::{ValidationErrors, ValidationErrorsKind};
 
@@ -149,7 +150,7 @@ impl Problem {
     /// The 500 problem without detail; the error chain of `cause` is logged once at `ERROR`.
     #[must_use]
     pub fn internal(cause: &(dyn std::error::Error + 'static)) -> Self {
-        log_request_failed(&error_chain(cause));
+        log_request_failed(cause);
         Self::new(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
@@ -168,8 +169,13 @@ impl Problem {
     }
 }
 
-fn log_request_failed(error: &str) {
-    tracing::error!(error = %error, "request failed");
+fn log_request_failed(cause: &(dyn std::error::Error + 'static)) {
+    let failure = shared_logging::DependencyFailure::caused_by(
+        "request.handle",
+        shared_logging::Dependency::Process,
+        cause,
+    );
+    log_failure!(ERROR, failure, "request failed");
 }
 
 impl IntoResponse for Problem {

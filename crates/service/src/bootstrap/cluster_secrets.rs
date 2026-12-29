@@ -53,7 +53,7 @@ pub fn resolve<A: SecretSettings>(
     for slot in args.slots() {
         let value = values.iter().find(|(name, _)| *name == slot.variable);
         if let Some((_, value)) = value {
-            *slot.value = Some(value.clone());
+            *slot.value = Some(value.clone().into());
         }
     }
     Ok(())

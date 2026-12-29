@@ -201,7 +201,7 @@ fn the_digest_is_the_sha256_of_the_raw_credential() {
 }
 
 #[tokio::test]
-async fn the_log_names_the_digest_and_never_the_raw_credential() {
+async fn the_log_names_neither_the_credential_nor_its_digest() {
     let fixture = accepting();
     let (recorder, guard) = LogRecorder::install();
 
@@ -209,8 +209,7 @@ async fn the_log_names_the_digest_and_never_the_raw_credential() {
     drop(guard);
 
     let lines = format!("{:?}", recorder.lines());
-    assert!(lines.contains("resolving an access token"));
-    assert!(lines.contains(&digest(&credential()).prefix()));
+    assert!(!lines.contains(&digest(&credential()).prefix()));
     assert!(!lines.contains(RAW));
 }
 

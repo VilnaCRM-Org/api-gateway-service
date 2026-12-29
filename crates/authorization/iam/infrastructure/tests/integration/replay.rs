@@ -47,7 +47,7 @@ fn repeat_after(rng: &mut TestRng, first: &IamChange, after: Duration) -> IamCha
 
 fn dead_pool() -> PgPool {
     connect_lazy(&PostgresSettings {
-        url: DEAD_DATABASE_URL.to_owned(),
+        url: DEAD_DATABASE_URL.to_owned().into(),
         max_connections: 1,
         acquire_timeout: Duration::from_millis(500),
         statement_timeout: Duration::from_secs(1),

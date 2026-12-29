@@ -34,6 +34,7 @@ use iam_domain::{
     SingletonLeadership, SingletonTask, StateRecordCodec, TailRecord, TaskStateRepository,
 };
 use shared_domain::{BoxError, Clock};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use full::FullCheck;
 use head::HeadCheck;
@@ -152,7 +153,10 @@ impl AntiEntropyChecker {
         let runbook = alert.runbook();
         let metric = "anti_entropy_repairs_total";
         let message = "anti-entropy alert: follow the runbook in docs/operations.md";
-        tracing::error!(alert = %alert, runbook, metric, "{message}");
+        let failure =
+            DependencyFailure::caused_by("anti_entropy.check", Dependency::MessageBroker, alert)
+                .or_kind(ErrorKind::InvariantBroken);
+        log_failure!(ERROR, failure, message; runbook, metric);
     }
 
     /// The failure of a read of the topic; a record that cannot be read is also an alert.

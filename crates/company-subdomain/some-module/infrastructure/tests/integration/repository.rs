@@ -134,7 +134,7 @@ async fn an_unreachable_database_is_unavailable_within_the_acquire_timeout() {
     let mut rng = TestRng::from_env();
     let acquire_timeout = Duration::from_millis(500);
     let pool = connect_lazy(&PostgresSettings {
-        url: DEAD_DATABASE_URL.to_owned(),
+        url: DEAD_DATABASE_URL.to_owned().into(),
         max_connections: 1,
         acquire_timeout,
         statement_timeout: Duration::from_secs(1),

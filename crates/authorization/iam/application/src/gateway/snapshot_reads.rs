@@ -11,6 +11,7 @@ use iam_domain::{
     PolicySnapshot, PolicyVersion, RelayEpoch, RepositoryError, RestOperation, RestOperationSet,
     RoleAssignment, RoleId, ServiceCatalog, ServiceName, SubjectPolicy, SubjectRef,
 };
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 mod federated_type_graph;
 
@@ -214,7 +215,9 @@ fn typed_field(
 }
 
 fn log_dropped(error: &InvalidSpec, service: &ServiceName) {
-    tracing::warn!(error = %error, service = %service, "a catalogue entry was not kept");
+    let failure = DependencyFailure::caused_by("catalogue.read", Dependency::Process, error)
+        .or_kind(ErrorKind::InvalidData);
+    log_failure!(WARN, failure, "a catalogue entry was not kept"; target_service = %service);
 }
 
 fn operation(service: &ServiceName, entry: &CatalogueEntryState) -> Option<RestOperation> {

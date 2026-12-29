@@ -14,8 +14,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::uri::PathAndQuery;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
+use tokio::time::error::Elapsed;
 
 use super::upstream::HyperUpstreamForwarder;
 
@@ -61,6 +63,14 @@ impl RouterProbe for ForwarderRouterProbe {
     }
 }
 
+fn not_in_time(elapsed: &Elapsed) -> bool {
+    let failure = DependencyFailure::caused_by("router.ready", Dependency::Upstream, elapsed)
+        .or_kind(ErrorKind::Timeout)
+        .after(ROUTER_CHECK_TIMEOUT);
+    log_failure!(WARN, failure, ROUTER_NOT_READY);
+    false
+}
+
 /// The answer of the last check and when that check began.
 #[derive(Debug, Clone, Copy)]
 struct Checked {
@@ -100,7 +110,7 @@ impl RouterReadiness {
         }
         let ready = tokio::time::timeout(ROUTER_CHECK_TIMEOUT, self.probe.answers_ready())
             .await
-            .unwrap_or(false);
+            .unwrap_or_else(|elapsed| not_in_time(&elapsed));
         *last = Some(Checked { at: now, ready });
         ready
     }

@@ -20,6 +20,7 @@
 mod proofs;
 
 use self::proofs::Proofs;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -218,6 +219,7 @@ impl ApplyThread {
         self.commands
             .send(Command::Install(Box::new(Install { snapshot, reply })))
             .map_err(|_gone| ApplyError::Gone)?;
+        // log-policy: the thread logs its own end, and this error says no more than that it ended
         let applied = answer.await.map_err(|_gone| ApplyError::Gone)?;
         Ok(applied?)
     }
@@ -228,6 +230,7 @@ impl ApplyThread {
         let (reply, answer) = oneshot::channel();
         let sent = self.commands.send(Command::Apply(Batch { records, reply }));
         match sent {
+            // log-policy: the thread logs its own end, and this error says no more than that it ended
             Ok(()) => answer.await.unwrap_or(ApplyResult::Gone),
             Err(_gone) => ApplyResult::Gone,
         }
@@ -403,7 +406,12 @@ fn log_mismatch(mismatch: &DerivedMismatch) {
     let metric = "policy_derived_mismatch";
     let message =
         "a derived structure differs from the raw records; the pod stops allowing and rebootstraps";
-    tracing::error!(metric, shard, %rebuilt, %held, "{message}");
+    let failure = DependencyFailure::of_kind(
+        "policy.check_derived",
+        Dependency::Process,
+        ErrorKind::InvariantBroken,
+    );
+    log_failure!(ERROR, failure, message; metric, shard, rebuilt_hash = rebuilt, held_hash = held);
 }
 
 /// Frees the retired snapshots that no request holds, on this thread.
@@ -415,7 +423,10 @@ fn reclaim(cell: &ArcSwapPolicySnapshot) {
 }
 
 fn log_reclaimed(freed: usize) {
-    tracing::debug!(freed, "retired policy snapshots freed on the apply thread");
+    tracing::debug!(
+        count = freed,
+        "retired policy snapshots freed on the apply thread"
+    );
 }
 
 fn answer(builder: &mut PolicySnapshotBuilder, guard: &mut Guard, install: Install) {

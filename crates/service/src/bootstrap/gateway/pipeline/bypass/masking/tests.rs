@@ -88,18 +88,18 @@ fn an_escape_in_data_without_errors_keeps_the_body() {
 
 #[test]
 fn a_body_that_may_hold_errors_but_is_no_graphql_response_object_is_refused() {
-    for body in [
-        r#"{"errors": [{"message": "cut"#,
-        r#"["errors"]"#,
-        r#"{"errors": "text"}"#,
-        r#"{"errors": ["text"]}"#,
-        r#"{"errors": [{"message": "m", "extensions": "text"}]}"#,
+    for (body, reason) in [
+        (r#"{"errors": [{"message": "cut"#, "EOF while parsing"),
+        (r#"["errors"]"#, "the answer is no object"),
+        (r#"{"errors": "text"}"#, "`errors` is no list"),
+        (r#"{"errors": ["text"]}"#, "an error is no object"),
+        (
+            r#"{"errors": [{"message": "m", "extensions": "text"}]}"#,
+            "`extensions` is no object",
+        ),
     ] {
-        assert_eq!(
-            masked(Bytes::from(body), "stub"),
-            Err(ForwardError::Upstream),
-            "{body}"
-        );
+        let error = masked(Bytes::from(body), "stub").unwrap_err().to_string();
+        assert!(error.starts_with(reason), "{body}: {error}");
     }
 }
 

@@ -168,8 +168,8 @@ fn no_bypass_target_or_an_upstream_the_snapshot_lacks_leaves_the_request_to_the_
         warning.field("upstream_id"),
         Some("00000000-0000-0000-0000-0000000000ff")
     );
-    assert_eq!(warning.field("path"), Some("/graphql"));
-    assert_eq!(warning.field("reason"), Some("UnknownUpstream"));
+    assert_eq!(warning.field("upstream_path"), Some("/graphql"));
+    assert_eq!(warning.field("reason"), Some("unknown_upstream"));
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn a_bound_upstream_of_another_catalogue_service_leaves_the_request_to_the_route
     drop(guard);
 
     assert!(resolved.is_none());
-    assert_eq!(recorder.lines()[0].field("reason"), Some("OtherService"));
+    assert_eq!(recorder.lines()[0].field("reason"), Some("other_service"));
 }
 
 #[test]
@@ -383,8 +383,8 @@ fn a_fallback_to_the_router_is_logged_with_the_binding_and_the_reason() {
         vec![
             ("subgraph".to_owned(), "stub".to_owned()),
             ("upstream_id".to_owned(), id.to_owned()),
-            ("path".to_owned(), "/graphql".to_owned()),
-            ("reason".to_owned(), "UnknownUpstream".to_owned()),
+            ("upstream_path".to_owned(), "/graphql".to_owned()),
+            ("reason".to_owned(), "unknown_upstream".to_owned()),
         ],
     )];
     assert_eq!(lines, expected);

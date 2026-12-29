@@ -369,7 +369,7 @@ fn the_approval_flag_parses_bare_and_with_a_value() {
         let args = ["xtask", "config-guard"].iter().chain(extra);
         Cli::try_parse_from(args).map(|cli| match cli.command {
             Command::ConfigGuard(guard) => Some(guard.approved),
-            Command::Arch(_) | Command::NewContext(_) => None,
+            Command::Arch(_) | Command::LogPolicy(_) | Command::NewContext(_) => None,
         })
     };
 
@@ -388,5 +388,20 @@ fn the_approval_flag_parses_bare_and_with_a_value() {
         approved(&["--config-change-approved", "--list"]).ok(),
         Some(Some(true)),
         "the bare flag does not swallow the next option"
+    );
+}
+
+#[test]
+fn the_log_policy_is_checked_below_the_given_root() {
+    let nowhere = run(&["xtask", "log-policy", "--root", "/no/such/workspace"]);
+
+    assert_eq!(nowhere.code, ExitCode::from(2));
+    assert_eq!(nowhere.stdout, "");
+    assert!(
+        nowhere
+            .stderr
+            .starts_with("log policy could not run: cannot read /no/such/workspace/"),
+        "{}",
+        nowhere.stderr
     );
 }

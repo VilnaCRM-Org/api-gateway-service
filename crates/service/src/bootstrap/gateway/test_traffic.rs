@@ -16,6 +16,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use iam_domain::{ServiceName, SubjectId, SubjectKind, SubjectRef};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 /// The header with a token that opens the new version of a service.
 pub const SHADOW_HEADER: HeaderName = HeaderName::from_static("x-vilna-shadow");
@@ -244,7 +245,14 @@ fn accepts(accepted: &[TokenDigest], token: &HeaderValue) -> bool {
 /// The rules of `file`, or none that accept a token when it cannot be used.
 fn load_or_none(file: &Path) -> Rules {
     load(file).unwrap_or_else(|problem| {
-        tracing::error!(error = %problem, "the test traffic file cannot be used; no test token is accepted");
+        let failure =
+            DependencyFailure::caused_by("test_traffic.load", Dependency::FileSystem, &problem)
+                .or_kind(ErrorKind::InvalidData);
+        log_failure!(
+            ERROR,
+            failure,
+            "the test traffic file cannot be used; no test token is accepted"
+        );
         Rules::default()
     })
 }

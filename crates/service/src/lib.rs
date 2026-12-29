@@ -23,9 +23,8 @@ pub mod telemetry;
 pub fn run() -> ExitCode {
     let _loaded = dotenvy::dotenv();
     let mut stdout = std::io::stdout();
-    let mut stderr = std::io::stderr();
     match Cli::try_parse() {
-        Ok(cli) => command::run(cli.command, &mut stdout, &mut stderr),
-        Err(error) => command::usage_error(&error, &mut stdout, &mut stderr),
+        Ok(cli) => command::run(cli.command, &mut stdout),
+        Err(error) => command::usage_error(&error, &mut stdout),
     }
 }

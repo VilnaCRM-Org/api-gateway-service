@@ -448,32 +448,6 @@ async fn no_written_record_holds_the_credential_the_cookie_the_document_or_the_c
         }
         assert!(line.contains("/api/users/{id}"));
     }
-    for record in harness
-        .sink
-        .records(AccessLane::Access)
-        .into_iter()
-        .chain(harness.sink.records(AccessLane::Audit))
-    {
-        let prefix = record.credential_digest_prefix.unwrap();
-        assert_eq!(prefix.len(), 8);
-        assert!(
-            prefix
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_request_without_a_credential_has_no_digest_prefix() {
-    let harness = harness(SampleRate::ALL, 1);
-
-    send(&harness, request("/api/users/1", None)).await;
-    harness.access.finish();
-
-    let records = harness.sink.records(AccessLane::Audit);
-    assert_eq!(records.len(), 1);
-    assert!(records[0].credential_digest_prefix.is_none());
 }
 
 fn facts(reason: DecisionReason) -> AccessFacts {
@@ -485,8 +459,7 @@ fn facts(reason: DecisionReason) -> AccessFacts {
             host: HOST.to_owned(),
             request_id: Some("req-1".to_owned()),
             bytes_in: 0,
-            credential_digest_prefix: Some("0a1b2c3d".to_owned()),
-            client_address: None,
+            client_network: None,
         },
         route: Some(RouteFacts {
             id: Some(Uuid::parse("00000000-0000-7000-8000-000000000100").unwrap()),

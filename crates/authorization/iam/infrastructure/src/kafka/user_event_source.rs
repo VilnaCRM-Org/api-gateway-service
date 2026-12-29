@@ -18,6 +18,7 @@ use iam_domain::{UserEventPosition, UserEventRecord, UserEventSource, UserEventS
 use krafka::KrafkaError;
 use krafka::consumer::{AutoOffsetReset, Consumer, ConsumerRecord, GroupProtocol, IsolationLevel};
 use shared_domain::Clock;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use super::krafka_cluster::{authenticated, builder};
 use super::settings::KafkaSettings;
@@ -172,7 +173,12 @@ fn record_of(record: &ConsumerRecord, now: SystemTime) -> UserEventRecord {
 }
 
 fn log_unclosed(error: &KrafkaError) {
-    tracing::warn!(%error, "the reader of the user events did not close cleanly");
+    let failure = DependencyFailure::caused_by("kafka.close", Dependency::MessageBroker, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the reader of the user events did not close cleanly"
+    );
 }
 
 #[async_trait::async_trait]

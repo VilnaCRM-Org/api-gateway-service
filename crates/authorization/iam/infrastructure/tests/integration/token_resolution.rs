@@ -387,7 +387,6 @@ async fn no_row_memo_key_or_log_line_holds_the_raw_credential_and_the_memo_holds
     assert!(rows.contains(SESSION));
     assert!(!rows.contains(RAW));
     let lines = format!("{:?}", recorder.lines());
-    assert!(lines.contains("resolving an access token"));
     assert!(!lines.contains(RAW));
     let key = digest(&credential(RAW));
     assert!(!format!("{key:?}").contains(RAW));

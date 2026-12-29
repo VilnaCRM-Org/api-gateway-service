@@ -16,6 +16,7 @@ pub mod audit_target;
 pub mod boot_instant;
 pub mod canonical_path;
 pub mod change_statement;
+pub mod client_network;
 pub mod content_hash;
 pub mod coordinate_set;
 pub mod credential;

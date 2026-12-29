@@ -51,6 +51,7 @@ use iam_domain::{
 };
 use iam_infrastructure::SnapshotRevocationView;
 use serde_json::{Map, Value};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -261,7 +262,9 @@ impl Session {
     /// Serves the socket once the connection of the client is upgraded; a connection that never
     /// is has nothing to serve.
     async fn run(self, upgrade: OnUpgrade) {
-        let serving = upgrade.await.ok().map(|upgraded| self.serve(upgraded));
+        let upgraded = upgrade.await.map_err(|error| log_not_upgraded(&error)).ok();
+        let serving = upgraded.map(|upgraded| self.serve(upgraded));
+        // log-policy: a connection that did not upgrade is logged above
         OptionFuture::from(serving).await.unwrap_or_default();
     }
 
@@ -315,6 +318,7 @@ impl Session {
 
     async fn read_init(&self, client: &mut Client) -> Result<Init, Ending> {
         loop {
+            // log-policy: an ended stream is the end of the socket, not an error
             let message = client.next().await.unwrap_or(Ok(Message::Close(None)));
             match message {
                 Err(error) => return Err(read_failure(&error)),
@@ -544,8 +548,10 @@ impl Session {
             .forwarder
             .forward(admission.target.clone(), request)
             .await
+            // log-policy: the forwarder logs why an upstream did not answer
             .map_err(|_failed| UNAVAILABLE)?;
         self.verify(&answered)?;
+        // log-policy: the task that upgrades the connection logs why there is no tunnel
         let tunnel = tunnel.await.map_err(|_refused| UNAVAILABLE)?;
         let mut upstream = WebSocketStream::from_raw_socket(
             tunnel,
@@ -897,6 +903,7 @@ impl Serving<'_> {
             .operations
             .remove(id)
             .map(|_open| self.end_operation(client, upstream, id));
+        // log-policy: an operation that is not open has nothing to end
         OptionFuture::from(ended).await.unwrap_or(Ok(()))
     }
 
@@ -1082,10 +1089,29 @@ async fn goodbye(client: &mut Client, frame: Option<CloseFrame>) {
     drop(tokio::time::timeout(CLOSE_GRACE, closing).await);
 }
 
+fn log_not_sent(error: &WsError) {
+    let failure = DependencyFailure::caused_by("subscription.send", Dependency::Upstream, error)
+        .or_kind(ErrorKind::ConnectionLost);
+    log_failure!(
+        WARN,
+        failure,
+        "a message did not reach the upstream of a subscription"
+    );
+}
+
+fn log_not_upgraded(error: &hyper::Error) {
+    let failure = DependencyFailure::caused_by("connection.upgrade", Dependency::Client, error)
+        .or_kind(ErrorKind::ConnectionLost);
+    log_failure!(WARN, failure, "the connection of a client did not upgrade");
+}
+
 /// Sends a message to the upstream; an upstream that cannot take it is unavailable, and the client
 /// is told so.
 async fn push(upstream: &mut Upstream, message: Message) -> Result<(), Ending> {
-    upstream.send(message).await.map_err(|_failed| UNAVAILABLE)
+    upstream.send(message).await.map_err(|error| {
+        log_not_sent(&error);
+        UNAVAILABLE
+    })
 }
 
 /// Sends a message to the client; a socket that cannot take it is gone.
@@ -1093,6 +1119,7 @@ async fn send<S>(socket: &mut S, message: Message) -> Result<(), Ending>
 where
     S: Sink<Message, Error = WsError> + Unpin,
 {
+    // log-policy: a client that goes away is routine
     socket.send(message).await.map_err(|_failed| Ending::Gone)
 }
 

@@ -22,6 +22,7 @@ use iam_domain::{
     PropagationStore, RepositoryError, WriteMode,
 };
 use shared_domain::Clock;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use crate::sync_fence_coordinator::SyncFenceCoordinator;
 
@@ -174,17 +175,34 @@ impl PublishingUnitOfWork {
 
 /// Logs that the gateway pods could not be listed for a fenced write.
 fn log_fence_failed(error: &iam_domain::PodListError) {
-    tracing::warn!(%error, "the gateway pods could not be listed; the write is not confirmed in force");
+    let failure =
+        DependencyFailure::caused_by("kubernetes.list_pods", Dependency::Kubernetes, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the gateway pods could not be listed; the write is not confirmed in force"
+    );
 }
 
 /// Logs that the outcome of a committed change could not be stored.
 fn log_not_stored(error: &RepositoryError) {
-    tracing::warn!(%error, "the propagation outcome of a committed change was not stored");
+    let failure =
+        DependencyFailure::caused_by("policy.save_propagation", Dependency::Database, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the propagation outcome of a committed change was not stored"
+    );
 }
 
 /// Logs that the published offset of a policy version could not be read.
 fn log_unreadable(error: &RepositoryError) {
-    tracing::warn!(%error, "the published offset of a policy version could not be read");
+    let failure = DependencyFailure::caused_by("policy.read_offset", Dependency::Database, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the published offset of a policy version could not be read"
+    );
 }
 
 #[async_trait::async_trait]

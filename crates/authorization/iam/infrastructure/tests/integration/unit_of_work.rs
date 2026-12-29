@@ -670,7 +670,7 @@ async fn counts_without_epoch(pool: &PgPool) -> (i64, i64, i64, i64) {
 async fn an_unreachable_database_is_unavailable() {
     let change = iam_change(&mut TestRng::from_env(), DecisionEffect::Affected, 1);
     let pool = connect_lazy(&PostgresSettings {
-        url: DEAD_DATABASE_URL.to_owned(),
+        url: DEAD_DATABASE_URL.to_owned().into(),
         max_connections: 1,
         acquire_timeout: Duration::from_millis(500),
         statement_timeout: Duration::from_secs(1),

@@ -17,6 +17,7 @@ use hyper_util::rt::TokioExecutor;
 use iam_domain::{Credential, ReviewedServiceAccount, ServiceAccountReview, TokenRejection};
 use serde::{Deserialize, Serialize};
 use shared_domain::BoxError;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use super::watch::{Connector, KubernetesSettings, KubernetesSetupError, tls_config};
 
@@ -168,7 +169,16 @@ impl ServiceAccountReview for KubernetesTokenReviewer {
         audience: &str,
     ) -> Result<ReviewedServiceAccount, TokenRejection> {
         let status = self.ask(credential, audience).await.map_err(|error| {
-            tracing::warn!(error = %error, "a ServiceAccount token could not be reviewed");
+            let failure = DependencyFailure::caused_by(
+                "kubernetes.review_token",
+                Dependency::Kubernetes,
+                error.as_ref(),
+            );
+            log_failure!(
+                WARN,
+                failure,
+                "a ServiceAccount token could not be reviewed"
+            );
             TokenRejection::Unavailable
         })?;
         if !status.authenticated {

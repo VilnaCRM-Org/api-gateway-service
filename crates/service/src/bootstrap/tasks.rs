@@ -18,6 +18,7 @@ use iam_application::{
     ResyncPorts, RevocationTombstoneEmitter, RoleDeletionChunkCommitter, RoleDeletionPorts,
     RunMaintenanceCommandHandler, SingletonLoop,
 };
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::Instrument as _;
@@ -33,6 +34,16 @@ pub enum TaskMode {
     Serve,
     /// Inside a test process that builds the application from the adapters.
     Test,
+}
+
+impl TaskMode {
+    /// The word of the mode in the log.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Serve => "serve",
+            Self::Test => "test",
+        }
+    }
 }
 
 /// How the tasks ended.
@@ -72,7 +83,8 @@ impl TaskSupervisor {
         F: FnOnce(watch::Receiver<bool>) -> Fut,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        tracing::debug!(task = name, mode = ?self.mode, "task started");
+        let mode = self.mode.as_str();
+        tracing::debug!(task = name, mode, "task started");
         self.tasks.spawn(task(self.shutdown.clone()));
     }
 
@@ -132,7 +144,9 @@ impl TaskSupervisor {
 }
 
 fn log_failed(error: &tokio::task::JoinError) {
-    tracing::error!(error = %error, "task failed");
+    let failure = DependencyFailure::caused_by("task.run", Dependency::Process, error)
+        .or_kind(ErrorKind::Panic);
+    log_failure!(ERROR, failure, "task failed");
 }
 
 /// The singleton tasks that `service serve` runs: maintenance, the revocation tombstone emitter, the outbox relay, anti-entropy and
@@ -297,11 +311,19 @@ fn tombstone_loop(adapters: &Adapters) -> Option<SingletonLoop> {
 }
 
 fn log_tombstones_not_started(error: &InvalidSingletonInterval) {
-    tracing::error!(error = %error, "the revocation tombstone task is not started");
+    let failure = DependencyFailure::caused_by("task.start", Dependency::Process, error)
+        .or_kind(ErrorKind::Configuration);
+    log_failure!(
+        ERROR,
+        failure,
+        "the revocation tombstone task is not started"
+    );
 }
 
 fn log_not_started(error: &InvalidSingletonInterval) {
-    tracing::error!(error = %error, "the maintenance task is not started");
+    let failure = DependencyFailure::caused_by("task.start", Dependency::Process, error)
+        .or_kind(ErrorKind::Configuration);
+    log_failure!(ERROR, failure, "the maintenance task is not started");
 }
 
 /// The writer that appends the buffered refusals of IAM's operations to the audit chain: it runs on
@@ -385,8 +407,9 @@ fn spawn_relay_upkeep(
     });
 }
 
-fn log_started(mode: TaskMode, tasks: usize) {
-    tracing::debug!(?mode, tasks, "tasks started");
+fn log_started(mode: TaskMode, count: usize) {
+    let mode = mode.as_str();
+    tracing::debug!(mode, count, "tasks started");
 }
 
 #[cfg(test)]

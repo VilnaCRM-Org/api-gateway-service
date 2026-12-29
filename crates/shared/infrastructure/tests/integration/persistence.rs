@@ -57,7 +57,7 @@ async fn migrations_apply_revert_and_apply_again_to_the_same_catalog(pool: PgPoo
 #[tokio::test]
 async fn a_lazy_pool_is_created_and_fails_a_query_within_the_acquire_timeout() {
     let settings = PostgresSettings {
-        url: support::DEAD_DATABASE_URL.to_owned(),
+        url: support::DEAD_DATABASE_URL.to_owned().into(),
         max_connections: 1,
         acquire_timeout: Duration::from_millis(500),
         statement_timeout: Duration::from_secs(5),
@@ -350,7 +350,7 @@ const SHORTEST_RENEWAL_LIFETIME: Duration = Duration::from_millis(300);
 async fn renewal_pass(settings: &PostgresSettings) -> Duration {
     let started = Instant::now();
     for _ in 0..WARM_CONNECTIONS {
-        let connection = PgConnection::connect(&settings.url).await.unwrap();
+        let connection = PgConnection::connect(settings.url.expose()).await.unwrap();
         connection.close().await.unwrap();
     }
     started.elapsed()
