@@ -387,7 +387,9 @@ async fn a_cookie_authenticated_get_is_not_checked() {
 /// [`gateway`] with a proof that is one millisecond too old, and the snapshot still published.
 fn stale_gateway() -> Gateway {
     let gateway = gateway();
-    gateway.clock.advance(HARD_BOUND.saturating_add(Duration::from_millis(1)));
+    gateway
+        .clock
+        .advance(HARD_BOUND.saturating_add(Duration::from_millis(1)));
     gateway
 }
 
