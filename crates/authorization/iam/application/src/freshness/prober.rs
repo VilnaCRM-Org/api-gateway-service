@@ -12,6 +12,7 @@ use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
     BootClock, Freshness, PeerFreshnessClient, PolicyLogProbe, PolicyView, ProbeError, StaleCause,
 };
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::watch;
 use tokio::time::{Interval, MissedTickBehavior};
 
@@ -185,7 +186,9 @@ async fn ticked(ticker: &mut Interval, stopping: &mut watch::Receiver<bool>) -> 
 }
 
 fn log_probe_failed(error: &ProbeError) {
-    tracing::warn!(%error, "the freshness probe produced no proof");
+    let failure = DependencyFailure::caused_by("freshness.probe", Dependency::MessageBroker, error)
+        .or_kind(ErrorKind::Unavailable);
+    log_failure!(WARN, failure, "the freshness probe produced no proof");
 }
 
 fn log_gap(gap: Duration, ready_bound: Duration) {
@@ -223,7 +226,12 @@ fn log_peer_ahead(own: i64, peer: i64, lag: Duration) {
     let lag_ms = u64::try_from(lag.as_millis()).unwrap_or(u64::MAX);
     let metric = "policy_peer_ahead";
     let message = "a peer applied a newer version for longer than the tolerance; the freshness proof is invalid";
-    tracing::error!(metric, own, peer, lag_ms, "{message}");
+    let failure = DependencyFailure::of_kind(
+        "freshness.compare_peers",
+        Dependency::Process,
+        ErrorKind::InvariantBroken,
+    );
+    log_failure!(ERROR, failure, message; metric, own_version = own, peer_version = peer, lag_ms);
 }
 
 #[cfg(test)]

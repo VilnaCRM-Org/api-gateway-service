@@ -117,6 +117,9 @@ where
     }
 }
 
+/// The trace of the caller.
+const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+
 /// A forwarder that writes one log line while it handles the request, as an upstream call would.
 #[derive(Debug)]
 struct LoggingForwarder;
@@ -156,6 +159,7 @@ async fn the_log_lines_of_a_proxied_request_carry_its_request_id_and_no_credenti
         .header("authorization", format!("Bearer {GOOD}"))
         .header("cookie", "session=cookie-secret")
         .header("x-request-id", "req-77")
+        .header("traceparent", format!("00-{TRACE}-b7ad6b7169203331-01"))
         .body(Body::empty())
         .unwrap();
 
@@ -175,6 +179,7 @@ async fn the_log_lines_of_a_proxied_request_carry_its_request_id_and_no_credenti
     assert_eq!(forwarding.span_name.as_deref(), Some("gateway.request"));
     let fields = &forwarding.span_fields;
     assert_eq!(field(fields, "request_id"), Some("req-77"));
+    assert_eq!(field(fields, "trace_id"), Some(TRACE));
     assert_eq!(field(fields, "http.request.method"), Some("GET"));
     assert!(field(fields, "route_id").is_some());
     assert_eq!(field(fields, "decision"), Some("allow"));

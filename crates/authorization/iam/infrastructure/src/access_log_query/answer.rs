@@ -6,11 +6,11 @@
 //! decision of the gateway makes the whole answer unusable: a record that cannot be read is never
 //! dropped silently.
 
-use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    AccessDecision, AccessLogEntry, AccessLogQueryError, AccessRecord, DecisionReason, SubjectKind,
+    AccessDecision, AccessLogEntry, AccessLogQueryError, AccessRecord, ClientNetwork,
+    DecisionReason, SubjectKind,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -62,8 +62,9 @@ pub(super) struct Line {
     pub(super) denied: Vec<String>,
     pub(super) project_id: Option<String>,
     pub(super) policy_version: Option<i64>,
-    pub(super) credential_digest_prefix: Option<String>,
-    pub(super) client_address: Option<IpAddr>,
+    /// Absent from the lines written before the gateway cut the address of a client to its network.
+    #[serde(default)]
+    pub(super) client_network: Option<String>,
 }
 
 /// The entries of `body`, newest first; entries of equal timestamps keep the order of Loki.
@@ -141,8 +142,10 @@ pub(super) fn record_of(line: Line) -> Option<AccessRecord> {
             .transpose()
             .ok()?,
         policy_version: line.policy_version,
-        credential_digest_prefix: line.credential_digest_prefix,
-        client_address: line.client_address,
+        // The collector of the platform may shorten it further, to a text that is no network.
+        client_network: line
+            .client_network
+            .and_then(|network| network.parse::<ClientNetwork>().ok()),
     })
 }
 

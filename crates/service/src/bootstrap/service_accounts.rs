@@ -108,6 +108,7 @@ impl LimitedReview {
         credential: &Credential,
         audience: &str,
     ) -> Result<ReviewedServiceAccount, TokenRejection> {
+        // log-policy: the semaphore is never closed, so there is no error to log
         let _permit = self
             .permits
             .acquire()

@@ -141,7 +141,8 @@ fn log_copied(to_upstream: u64, to_client: u64) {
 }
 
 fn log_failed(error: &io::Error) {
-    tracing::debug!(%error, "a WebSocket stream ended with an error");
+    let reason = error.kind();
+    tracing::debug!(%reason, "a WebSocket stream ended with an error");
 }
 
 fn log_goodbye(reason: CloseReason, delivered: bool) {

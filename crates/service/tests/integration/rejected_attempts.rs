@@ -44,7 +44,7 @@ fn at(seconds: u64) -> SystemTime {
 /// The production wiring over the test database with the verifier on a clock fixed at [`NOW`].
 async fn wiring(pool: &PgPool, name: &str, key: &TestKey) -> Wiring {
     let mut config = config(name, key);
-    config.database.url = database_url(pool).await;
+    config.database.url = database_url(pool).await.into();
     let clock: Arc<dyn Clock> = Arc::new(test_support::clock::FixedClock::at(at(NOW)));
     let verifier: Arc<dyn AccessTokenVerifier> = Arc::new(
         JwtAccessTokenVerifier::from_file(

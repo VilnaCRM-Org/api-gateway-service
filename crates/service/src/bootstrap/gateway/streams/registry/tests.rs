@@ -248,7 +248,7 @@ fn debug_logs() -> (tracing::subscriber::DefaultGuard, Written) {
 }
 
 #[test]
-fn closing_a_stream_logs_its_subject_session_version_and_reason() {
+fn closing_a_stream_logs_its_subject_version_and_reason_and_no_session() {
     let (_guard, written) = debug_logs();
     let registry = StreamRegistry::new(4);
     let handle = registry
@@ -259,9 +259,9 @@ fn closing_a_stream_logs_its_subject_session_version_and_reason() {
 
     let text = written.text();
     assert!(text.contains("stream closed by the gateway"), "{text}");
-    assert!(text.contains("subject=\"user-1\""), "{text}");
-    assert!(text.contains("session=\"session-1\""), "{text}");
-    assert!(text.contains("version=7"), "{text}");
+    assert!(text.contains("subject_id=\"user-1\""), "{text}");
+    assert!(!text.contains("session-1"), "{text}");
+    assert!(text.contains("policy_version=7"), "{text}");
     assert!(registry.is_empty());
 }
 

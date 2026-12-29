@@ -42,7 +42,7 @@ The tests under `deploy/chart/tests/` hold the retained invariants of ADR 0028 w
 
 Cloudflare ends TLS, and the edge behind its tunnel sends plain HTTP to port 8080, as to every service of the platform. So the chart sets `GATEWAY_LISTEN=0.0.0.0:8080` and `GATEWAY_PLAIN_HTTP=true`, and the pod holds no certificate and no private key ([ADR 0040](adr/0040-plain-http-behind-the-platform-edge.md)). Only the network policy of the platform decides who reaches the port: it must admit the edge and nothing else that is not allowed to see a bearer token.
 
-`APP_ENV` is `prod` in both environments, because every other value switches checks of the service off.
+`APP_ENV` is `prod` in both environments, because every other value switches checks of the service off. `deploymentEnvironment` says `test` or `prod` in the field `environment` of every log line.
 
 ## Platform grants
 
@@ -129,7 +129,7 @@ The bootstrap Job accepts only the administrator that holds the platform role. W
 
 The store is VictoriaLogs at `victoria-logs.logs.svc:9428`. Each cluster is to have one of its own under this name (the platform [does not install it yet](platform-requests.md)), so test and prod do not share decisions although both run with `APP_ENV=prod`. Give each environment its own `LOKI_TENANT_ID` before two of them ever share one store.
 
-`iam-gateway` only prints its decisions. The log collector of the platform stores them and shortens the client address to its network, and `iam-control` reads them ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)). So the gateway has no way to the store and does not depend on it. `accessLog.queryLogin` names a user and a Secret with the key `password`, for a store behind a proxy with a login. Prod has one: `victoria-logs-gateway.logs.svc:9428` answers only queries, and only for the lines of `iam-gateway` in `api-gateway`. Test reads the store directly.
+`iam-gateway` only prints its decisions. The log collector of the platform stores them, and `iam-control` reads them ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)). So the gateway has no way to the store and does not depend on it. `accessLog.queryLogin` names a user and a Secret with the key `password`, for a store behind a proxy with a login. Prod has one: `victoria-logs-gateway.logs.svc:9428` answers only queries, and only for the lines of `iam-gateway` in `api-gateway`. Test reads the store directly.
 
 ## Database
 

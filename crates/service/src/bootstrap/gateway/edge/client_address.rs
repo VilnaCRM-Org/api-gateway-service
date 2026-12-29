@@ -9,6 +9,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use axum::http::{HeaderMap, HeaderName};
+use iam_domain::ClientNetwork;
 
 use crate::config::ClientAddressSettings;
 
@@ -16,9 +17,10 @@ use crate::config::ClientAddressSettings;
 pub const REFUSED_METRIC: &str = "proxy_header_refused_total";
 
 /// Counts a header, or a Proxy Protocol header, that `peer` sent and the gateway refused.
-pub fn count_refused(peer: IpAddr, reason: &str) {
-    let (metric, refusal) = (REFUSED_METRIC, reason);
-    tracing::debug!(metric, %peer, refusal, "a client address named by a peer was refused");
+pub fn count_refused(peer: IpAddr, reason: &'static str) {
+    let metric = REFUSED_METRIC;
+    let peer_network = ClientNetwork::from(peer);
+    tracing::debug!(metric, %peer_network, reason, "a client address named by a peer was refused");
 }
 
 /// The rule of one connection: the address of its peer and what the peer may say.
@@ -77,16 +79,16 @@ impl PeerRule {
             return Named::Nobody;
         };
         if !self.trusted {
-            return Named::Refused("untrusted peer");
+            return Named::Refused("untrusted_peer");
         }
         if values.next().is_some() {
-            return Named::Refused("repeated header");
+            return Named::Refused("repeated_header");
         }
         value
             .to_str()
             .ok()
             .and_then(|text| text.parse::<IpAddr>().ok())
-            .map_or(Named::Refused("not one address"), Named::Client)
+            .map_or(Named::Refused("not_one_address"), Named::Client)
     }
 }
 

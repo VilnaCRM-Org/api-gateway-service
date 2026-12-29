@@ -11,10 +11,13 @@ use std::net::{SocketAddr, TcpStream};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use shared_logging::Dependency;
+
 use super::healthcheck::gateway_target;
-use super::{REJECTED, failure};
+use super::{failure, serve};
 use crate::cli::DrainArgs;
-use crate::config::{ConfigProblem, drain_propagation_delay};
+use crate::config::{ConfigErrors, drain_propagation_delay};
+use crate::telemetry;
 
 /// Connect and write timeout of the call.
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -79,25 +82,21 @@ fn drain(args: &DrainArgs, wait: Duration) -> Result<(), DrainFailure> {
     }
 }
 
-fn rejected(problem: &ConfigProblem, stderr: &mut dyn std::io::Write) -> ExitCode {
-    let _written = writeln!(stderr, "error: {}: {}", problem.variable, problem.reason);
-    ExitCode::from(REJECTED)
-}
-
 /// Asks the gateway on the probe listener to drain and waits for the answer.
 ///
 /// The address is `--gateway-probe-listen` / `GATEWAY_PROBE_LISTEN` (`0.0.0.0:9092` when absent,
 /// with an unspecified host replaced by the loopback address) and the delay is
 /// `--drain-propagation-delay` / `DRAIN_PROPAGATION_DELAY`. The exit status is 0 when the gateway
 /// answered 200, 2 for an invalid delay and 1 for everything else: an unparsable address, a
-/// refused connection, a timeout or any other answer, which is reported as one line
-/// `error: <message>` on standard error.
-pub fn run(args: &DrainArgs, stderr: &mut dyn std::io::Write) -> ExitCode {
+/// refused connection, a timeout or any other answer, which is the entry
+/// `command failed`.
+pub fn run(args: &DrainArgs) -> ExitCode {
+    telemetry::init_command();
     match drain_propagation_delay(args.drain_propagation_delay.as_deref()) {
-        Err(problem) => rejected(&problem, stderr),
+        Err(problem) => serve::report(&ConfigErrors::of(problem.variable, problem.reason)),
         Ok(wait) => match drain(args, wait) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => failure(&error, stderr),
+            Err(error) => failure("gateway.drain", Dependency::Process, &error),
         },
     }
 }

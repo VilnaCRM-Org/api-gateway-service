@@ -1054,9 +1054,11 @@ fn the_entries_of_applied_and_skipped_events_name_the_record() {
         [
             "INFO user event applied metric=user_events_consumer_lag_seconds seconds=3.0",
             "ERROR a user event could not be decoded and was skipped \
+             operation=user_events.decode dependency=message_broker error.kind=invalid_data \
              metric=user_events_dead_letters_total topic=user.events partition=2 offset=7 \
              reason=not JSON",
             "ERROR a user event was refused and was skipped \
+             operation=user_events.apply dependency=process error.kind=rejected \
              metric=user_events_dead_letters_total topic=user.events partition=2 offset=7 \
              reason=unknown user",
         ]

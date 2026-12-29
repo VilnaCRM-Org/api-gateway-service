@@ -247,7 +247,7 @@ async fn a_connection_open_at_the_end_of_the_grace_period_forces_exit_status_1(p
     let last = finished.lines.last().unwrap();
     assert_eq!(last["message"], "grace period elapsed, forcing shutdown");
     assert_eq!(last["level"], "WARN");
-    assert_eq!(last["grace_period"], "1s");
+    assert_eq!(last["grace_period_ms"], 1_000);
     assert!(!finished.messages().contains(&"stopped"));
     assert!(
         read.is_err() || rest.is_empty(),
@@ -415,6 +415,8 @@ async fn entries_of_other_libraries_during_a_request_carry_the_request_id(pool: 
     // The Kafka client and the HTTP client of the access log store probe write their connection
     // entries from tasks of their own, outside any span of the service; only the service's entries
     // are this test's subject.
+    // Only a development environment may log below `info`.
+    owned.push(("APP_ENV", "dev".to_owned()));
     owned.push(("LOG_LEVEL", "debug,krafka=warn,hyper_util=warn".to_owned()));
     let server = serve(&scratch, &as_pairs(&owned));
 

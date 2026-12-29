@@ -17,6 +17,7 @@ iam-domain.workspace = true
 serde.workspace = true
 shared-application.workspace = true
 shared-domain.workspace = true
+shared-logging.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

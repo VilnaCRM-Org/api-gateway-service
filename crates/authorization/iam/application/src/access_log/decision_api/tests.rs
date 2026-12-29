@@ -2,9 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use iam_domain::{
-    AccessCheck, AccessTarget, Credential, DecisionId, DecisionOutcome, DecisionReason,
-    DecisionVerdict, HttpMethod, ProjectId, RequestDigest, RequestDigester, RestTarget, Rng,
-    SampleRate, ScopeSet, ServiceName, SubjectRef,
+    AccessCheck, AccessTarget, DecisionId, DecisionOutcome, DecisionReason, DecisionVerdict,
+    HttpMethod, ProjectId, RestTarget, Rng, SampleRate, ScopeSet, ServiceName, SubjectRef,
 };
 use shared_domain::Uuid;
 use test_support::clock::FixedClock;
@@ -28,18 +27,6 @@ impl Rng for ZeroRng {
     }
 }
 
-/// A digester whose digest starts with the bytes 0xde 0xad 0xbe 0xef.
-#[derive(Debug)]
-struct FixedDigester;
-
-impl RequestDigester for FixedDigester {
-    fn digest(&self, _canonical: &str) -> RequestDigest {
-        let mut bytes = [0_u8; RequestDigest::LENGTH];
-        bytes[..4].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
-        RequestDigest::from_bytes(bytes)
-    }
-}
-
 fn log() -> (DecisionAccessLog, AccessLogReceiver) {
     let (channel, receiver) = access_log_channel(8, Arc::new(AccessLogCounters::new()));
     let recorder = AccessRecorder::new(
@@ -49,7 +36,6 @@ fn log() -> (DecisionAccessLog, AccessLogReceiver) {
     let log = DecisionAccessLog::new(
         Arc::new(recorder),
         Arc::new(FixedClock::at(SystemTime::UNIX_EPOCH)),
-        Arc::new(FixedDigester),
     );
     (log, receiver)
 }
@@ -76,11 +62,9 @@ fn a_check_is_recorded_with_the_decision_id_of_its_response() {
         Some(SubjectRef::user(id(3))),
         Some(iam_domain::PolicyVersion::new(12).unwrap()),
     );
-    let credential = Credential::new("secret-token".to_owned());
 
     log.record(&DecisionCall {
         template: VALIDATION_TEMPLATE,
-        credential: &credential,
         check: Some(&check()),
         outcome: &outcome,
         trace: &DecisionTrace::default(),
@@ -100,12 +84,11 @@ fn a_check_is_recorded_with_the_decision_id_of_its_response() {
     assert_eq!(record.denied, ["k"]);
     assert_eq!(record.subject_id, Some(id(3).to_string()));
     assert_eq!(record.policy_version, Some(12));
-    assert_eq!(record.credential_digest_prefix.as_deref(), Some("deadbeef"));
-    assert!(!format!("{record:?}").contains("secret-token"));
+    assert_eq!(record.client_network, None);
 }
 
 #[test]
-fn a_batch_item_with_a_blank_credential_has_no_digest_prefix_and_an_allow_is_sampled() {
+fn a_batch_item_without_a_check_has_no_project_and_an_allow_is_sampled() {
     let (log, receiver) = log();
     let outcome = DecisionOutcome::new(
         DecisionVerdict::allow(ScopeSet::All),
@@ -113,11 +96,9 @@ fn a_batch_item_with_a_blank_credential_has_no_digest_prefix_and_an_allow_is_sam
         None,
         None,
     );
-    let credential = Credential::new(String::new());
 
     log.record(&DecisionCall {
         template: BATCH_VALIDATION_TEMPLATE,
-        credential: &credential,
         check: None,
         outcome: &outcome,
         trace: &DecisionTrace::default(),
@@ -129,7 +110,6 @@ fn a_batch_item_with_a_blank_credential_has_no_digest_prefix_and_an_allow_is_sam
         record.route_template.as_deref(),
         Some(BATCH_VALIDATION_TEMPLATE)
     );
-    assert!(record.credential_digest_prefix.is_none());
     assert!(record.project_id.is_none());
 }
 
@@ -142,7 +122,6 @@ fn the_project_of_a_check_is_recorded() {
         None,
         None,
     );
-    let credential = Credential::new("token".to_owned());
     let project = ProjectId::parse(&id(77).to_string()).unwrap();
     let check = AccessCheck::new(
         ServiceName::new("orders").unwrap(),
@@ -153,7 +132,6 @@ fn the_project_of_a_check_is_recorded() {
 
     log.record(&DecisionCall {
         template: VALIDATION_TEMPLATE,
-        credential: &credential,
         check: Some(&check),
         outcome: &outcome,
         trace: &DecisionTrace::default(),

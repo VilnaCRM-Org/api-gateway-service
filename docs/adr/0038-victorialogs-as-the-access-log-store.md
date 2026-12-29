@@ -1,6 +1,6 @@
 # 0038. VictoriaLogs as a store of the access log
 
-Status: accepted by the owner on 2026-12-26: the gateway writes its log to its output, and only the log collector writes to the store. The cluster tests run the collector and the store and let `iam-control` read a decision back ([k3d.md](../k3d.md)).
+Status: accepted by the owner on 2026-12-26, amended by [ADR 0043](0043-safe-logging.md) on 2026-12-29 (client address, digest of the credential): the gateway writes its log to its output, and only the log collector writes to the store. The cluster tests run the collector and the store and let `iam-control` read a decision back ([k3d.md](../k3d.md)).
 
 Planning decisions: Stories 16.4 and 16.15 of `specs/29-k8s-migration/epics.md` and requirements FR-50, FR-52 and NFR-24 of the `prd.md` of `specs/8-iam-scaffolding-and-spikes/`. It amends the store of [ADR 0019](0019-security-audit-log-and-access-decision-log.md). The planning bundle calls this record 0036.
 
@@ -49,7 +49,8 @@ The alerts `LogCollectorDown`, `LogStoreDown` and `LogLinesDropped` of the platf
 - The API answers for the last days only. An older decision is found in the archive by hand ([runbook](../operations.md#the-archive-of-access-decisions)), with fewer fields. That replaces the 90 and 400 days that ADR 0019 gives the two lanes in Loki.
 - The plan had an export job with alerts for lost days and a script that fetches a record. The collector of the platform writes the archive as the lines come, so there is no export that could miss a day, and its alerts take their place. `scripts/verify/archive-find.sh` searches the archive. It is tested against files in the form of the collector only, because no archive is live yet.
 - The ordinary lane is archived for as long as the audit lane, although 365 days were planned for it, because the platform keeps one directory for both.
-- A full client address stands in the container log of the node until the kubelet rotates it. The store and the archive keep only its network, so `clientAddress` of a decision is empty on the clusters.
+- The gateway writes the network of a client, /24 for IPv4 and /48 for IPv6, and never the address, so the container log of the node holds no address either. The archive line has the first address of that network in `source_address`. `clientAddress` of a decision is empty with either store. Until ADR 0043 the full address stood in the container log until the kubelet rotated it.
+- A record has no part of a digest of the credential. Two requests are told apart by `request_id`, `subject_id` and the network.
 - The collector delivers at least once. After a restart of it a decision can stand twice in an answer of the API, with the same `decisionId`.
 - A decision shows in the API a few seconds after the request, when the collector has read it.
 - The namespace of the store is `logs`, and its network policy has to admit `iam-control` for reading ([platform list](../platform-requests.md)).

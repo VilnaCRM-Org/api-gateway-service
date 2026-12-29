@@ -4,8 +4,8 @@
 //! hands the facts to the [`AccessRecorder`] once the response is built. Recording never waits and
 //! never changes the response: the channel send of the recorder fails by dropping and counting.
 //!
-//! A record holds the route template and never the concrete path, the first 8 hexadecimal
-//! characters of the credential digest and never the credential, and no cookie, header or body.
+//! A record holds the route template and never the concrete path, the network and never the
+//! address of the client, and nothing of a credential, a cookie, a header or a body.
 
 use std::sync::Arc;
 
@@ -17,15 +17,14 @@ use iam_application::{
     RouteFacts, VerdictFacts,
 };
 use iam_domain::{
-    Decision, DecisionReason, PolicySnapshot, RouteState, ServiceName, SubjectId, TokenIdentity,
-    TokenRejection, UpstreamName,
+    ClientNetwork, Decision, DecisionReason, PolicySnapshot, RouteState, ServiceName, SubjectId,
+    TokenIdentity, TokenRejection, UpstreamName,
 };
-use iam_infrastructure::credential_digest_prefix;
 use shared_domain::{Clock, UuidGenerator};
 use tokio::time::Instant;
 
 use super::rate_limit::ClientAddress;
-use crate::http::authentication::credential;
+use crate::http::method::method_name;
 use crate::http::request_id::REQUEST_ID_HEADER;
 
 /// What the pipeline learned about a request while it decided it.
@@ -190,15 +189,15 @@ impl PipelineAccessLog {
         Started {
             at: Instant::now(),
             request: RequestFacts {
-                method: parts.method.as_str().to_owned(),
+                method: method_name(&parts.method).to_owned(),
                 host: super::host_of(parts).unwrap_or_default(),
                 request_id: header_text(&parts.headers, REQUEST_ID_HEADER.as_str()),
                 bytes_in: announced_length(&parts.headers),
-                credential_digest_prefix: credential_digest_prefix(&credential(&parts.headers)),
-                client_address: parts
+                client_network: parts
                     .extensions
                     .get::<ClientAddress>()
-                    .and_then(|client| client.for_record()),
+                    .and_then(|client| client.for_record())
+                    .map(ClientNetwork::from),
             },
         }
     }

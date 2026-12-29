@@ -21,6 +21,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use iam_application::ReadinessGate;
+use iam_domain::ClientNetwork;
 use shared_application::http::Problem;
 use tokio::sync::watch;
 
@@ -106,7 +107,9 @@ async fn drain_pod(
 }
 
 fn log_draining(delay: Duration) {
-    tracing::info!(?delay, "draining: readiness off, connections told to leave");
+    let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+    let message = "draining: readiness off, connections told to leave";
+    tracing::info!(delay_ms, "{message}");
 }
 
 fn log_drained() {
@@ -114,7 +117,8 @@ fn log_drained() {
 }
 
 fn log_refused(peer: SocketAddr) {
-    tracing::warn!(%peer, "a drain request from a peer that is not loopback was refused");
+    let peer_network = ClientNetwork::from(peer.ip());
+    tracing::warn!(%peer_network, "a drain request from a peer that is not loopback was refused");
 }
 
 #[cfg(test)]

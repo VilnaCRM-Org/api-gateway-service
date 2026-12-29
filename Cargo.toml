@@ -14,6 +14,7 @@ members = [
     "crates/shared/application",
     "crates/shared/domain",
     "crates/shared/infrastructure",
+    "crates/shared/logging",
     "tests/e2e",
     "tests/support",
     "xtask",
@@ -42,6 +43,7 @@ service = { path = "crates/service" }
 shared-application = { path = "crates/shared/application" }
 shared-domain = { path = "crates/shared/domain" }
 shared-infrastructure = { path = "crates/shared/infrastructure" }
+shared-logging = { path = "crates/shared/logging" }
 some-module-application = { path = "crates/company-subdomain/some-module/application" }
 some-module-domain = { path = "crates/company-subdomain/some-module/domain" }
 some-module-infrastructure = { path = "crates/company-subdomain/some-module/infrastructure" }
@@ -94,6 +96,7 @@ redis = { version = "1.8.5", default-features = false, features = [
     "script",
     "sentinel",
 ] }
+regex = "1.13.1"
 rustix = { version = "1.1.6", features = ["time"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pki-types = "1.16.0"
@@ -145,6 +148,7 @@ rstest = "0.29.1"
 
 # Tooling (xtask)
 cargo_metadata = "0.23.1"
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 toml = "1.2.1"
 toml_edit = "0.25.19"
 

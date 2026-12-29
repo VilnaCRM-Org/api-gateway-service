@@ -109,7 +109,9 @@ use super::streams::{StreamHandle, Streams};
 use super::test_traffic::TestTraffic;
 use super::upstream::Accepted;
 use crate::http::authentication::credential;
+use crate::http::method::method_name;
 use crate::http::request_id::{REQUEST_ID_HEADER, sanitize_request_id};
+use crate::http::trace_context::inbound_trace_id;
 
 mod access;
 mod bypass;
@@ -317,14 +319,15 @@ fn verdict_of(refusal: Option<&Refusal>, seen: &Observed) -> (Decision, Decision
     (reason.decision(), reason)
 }
 
-/// Opens the span `gateway.request` with the method and the request id; the route id, the decision
-/// and the status are recorded once known. No header other than the request id, no query and no
-/// credential is recorded.
+/// Opens the span `gateway.request` with the method, the request id and the trace id of the caller;
+/// the route id, the decision and the status are recorded once known. No other header, no query and
+/// no credential is recorded.
 fn request_span(request: &Request) -> Span {
     tracing::info_span!(
         "gateway.request",
-        http.request.method = request.method().as_str(),
+        http.request.method = method_name(request.method()),
         request_id = request_id_of(request.headers()).unwrap_or_default(),
+        trace_id = inbound_trace_id(request.headers()),
         route_id = tracing::field::Empty,
         decision = tracing::field::Empty,
         decision_reason = tracing::field::Empty,

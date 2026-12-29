@@ -31,6 +31,7 @@ use iam_domain::{
     UserRevocationEvent,
 };
 use shared_domain::{BoxError, Clock, Uuid, UuidGenerator};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::watch;
 
 use crate::command::apply_user_revocation_event::{
@@ -434,7 +435,12 @@ fn log_lag(now: SystemTime, occurred_at: SystemTime) {
 fn log_dead_letter(position: &UserEventPosition, reason: &str) {
     let metric = "user_events_dead_letters_total";
     let message = "a user event could not be decoded and was skipped";
-    tracing::error!(metric, topic = %position.topic, partition = position.partition, offset = position.offset, reason, "{message}");
+    let failure = DependencyFailure::of_kind(
+        "user_events.decode",
+        Dependency::MessageBroker,
+        ErrorKind::InvalidData,
+    );
+    log_failure!(ERROR, failure, message; metric, topic = %position.topic, partition = position.partition, offset = position.offset, reason);
 }
 
 /// Emits the metric event `user_events_dead_letters_total` and the alert of a revocation that the
@@ -442,19 +448,37 @@ fn log_dead_letter(position: &UserEventPosition, reason: &str) {
 fn log_refused(position: &UserEventPosition, reason: &str) {
     let metric = "user_events_dead_letters_total";
     let message = "a user event was refused and was skipped";
-    tracing::error!(metric, topic = %position.topic, partition = position.partition, offset = position.offset, reason, "{message}");
+    let failure = DependencyFailure::of_kind(
+        "user_events.apply",
+        Dependency::Process,
+        ErrorKind::Rejected,
+    );
+    log_failure!(ERROR, failure, message; metric, topic = %position.topic, partition = position.partition, offset = position.offset, reason);
 }
 
 fn log_poll_failed(error: &iam_domain::UserEventSourceError) {
-    tracing::warn!(error = %error, "user events could not be polled");
+    let failure =
+        DependencyFailure::caused_by("user_events.poll", Dependency::MessageBroker, error);
+    log_failure!(WARN, failure, "user events could not be polled");
 }
 
 fn log_apply_failed(error: &(dyn std::error::Error + 'static)) {
-    tracing::warn!(error = %error, "a user event could not be applied; it is tried again");
+    let failure = DependencyFailure::caused_by("user_events.apply", Dependency::Database, error);
+    log_failure!(
+        WARN,
+        failure,
+        "a user event could not be applied; it is tried again"
+    );
 }
 
 fn log_commit_failed(error: &iam_domain::UserEventSourceError) {
-    tracing::warn!(error = %error, "the position of the user events was not committed");
+    let failure =
+        DependencyFailure::caused_by("user_events.commit", Dependency::MessageBroker, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the position of the user events was not committed"
+    );
 }
 
 #[cfg(test)]

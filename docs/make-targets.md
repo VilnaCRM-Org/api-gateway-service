@@ -18,7 +18,7 @@ The ordered list of gate targets is not repeated here. It lives in one place, th
 | --- | --- | --- | --- | --- |
 | `all` | TOOL + HOST | as the targets it runs (all services) | the aggregate itself | Alias of ci |
 | `all-tests` | TOOL | none | no | Run unit, integration and end-to-end tests |
-| `architecture` | TOOL | none | yes (G4) | Check layer and bounded-context boundaries |
+| `architecture` | TOOL | none | yes (G4) | Check layer and bounded-context boundaries and the log statements |
 | `average-load-tests` | HOST | the isolated environment (the target starts and removes it) | no | Run every load scenario with the average profile |
 | `bats` | HOST | Docker | yes (G16) | Run the Makefile tests |
 | `bmalph-claude` | HOST | none | no | Install and verify bmalph for Claude Code |
@@ -192,7 +192,7 @@ A gate target has its negative test in the Bats suite and no second passing run 
 | G1 | `format-check` | stage 2 of `make ci` | `make_quality_gates.bats` (unformatted lines appended to `xtask/src/main.rs`) |
 | G2 | `static-analysis` | stage 2 | `make_quality_gates.bats` (an `unwrap`; a `SystemTime::now()` call; a suppression without a reason; a broken intra-doc link, which rustdoc rejects; an unused import in the test module of `xtask`, which only the pass over all targets analyses; an `unsafe` block under an expectation that only the `forbid` level of `unsafe_code` overrules) |
 | G3 | `complexity` | stage 2 | `make_quality_gates.bats` (one test per limit: a six-parameter function; a function over the line limit; a function nested six levels deep; a function over the cognitive-complexity limit) |
-| G4 | `architecture` | stage 2 | `make_quality_gates.bats` (the checker's fixture workspace) |
+| G4 | `architecture` | stage 2 | `make_quality_gates.bats` (the checker's fixture workspace; a log statement with Debug output) |
 | G5 | `validate-manifest` | stage 2 | `make_quality_gates.bats` (version changed without a lock update) |
 | G6 | `check-requirements` | stage 2 | `make_quality_gates.bats` (`DATABASE_URL=mysql://x`) |
 | G7 | `check-security` | stage 2 | `make_quality_gates.bats` (one test per policy) |

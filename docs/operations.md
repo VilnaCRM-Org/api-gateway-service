@@ -53,7 +53,7 @@ Migrations are plain SQL files in `migrations/` at the workspace root, written a
 | Create a new reversible pair | `make create-migration name=<snake_case_description>` | an empty `.up.sql` and `.down.sql` |
 | Refresh the committed query metadata after a query changed | `make sqlx-prepare` | updated files in `.sqlx/`, committed with the migration |
 
-Both migration commands and `iam-bootstrap` wait for the database first: one attempt per second until `DATABASE_WAIT_TIMEOUT` elapses (default 30 seconds). Only a failed connection, a server that starts or stops and a full server are tried again. Any other answer, such as a wrong password or an untrusted certificate, ends the command at once with status 1. Each failed attempt prints `waiting for database (attempt <n>): <error>` on stderr. When the database stays unreachable the command exits with status 1 and prints the connection error. An invalid configuration exits with status 2.
+Both migration commands and `iam-bootstrap` wait for the database first: one attempt per second until `DATABASE_WAIT_TIMEOUT` elapses (default 30 seconds). Only a failed connection, a server that starts or stops and a full server are tried again. Any other answer, such as a wrong password or an untrusted certificate, ends the command at once with status 1. Each failed attempt is a log entry `waiting for database` with `attempt`, `error.kind` and `error`. When the database stays unreachable the command exits with status 1, and the entry `command failed` says why. An invalid configuration exits with status 2.
 
 Migrations run under `DATABASE_STATEMENT_TIMEOUT` like every statement of the service (default 5 seconds, accepted range 1 millisecond to 24 days; PostgreSQL treats 0 as "no limit", so 0 is rejected). A statement that runs longer is cancelled with `canceling statement due to statement timeout`, the command exits with status 1 and the compose service `app`, which waits for `migrate`, does not start. Before a long migration such as an index build or a backfill, raise the variable for the migrate step only, for example `DATABASE_STATEMENT_TIMEOUT=30m make migrate`, or set it in the environment of the `migrate` container.
 
@@ -95,9 +95,9 @@ Exactly one of `--admin-user`, `--admin-service` and `--without-admin` is requir
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | The administrator was created, or an earlier run with the same options created it; the command prints `bootstrapped user:<uuid>` or `bootstrapped service:<name>` (`already bootstrapped …` in a repeated run), one such line per principal, then `seeded the IAM upstream and routes of <host>` or, without `--iam-host`, `no IAM routes seeded: --iam-host is absent`. With `--without-admin` the first line is `no administrator named: --without-admin is set`. With `--repair-routes` it prints `repaired the IAM upstream and routes of <host>`. |
-| 1 | Another subject holds a permanent global assignment of `iam-platform-admin`, one without an expiry, and the named one does not (nothing changed), the role or its assignment changed during the run (run the command again), `--role` names an unknown role, or the database is not reachable or not migrated (`error: <message>` on standard error). |
-| 2 | None or more than one of the three options, a value that is no UUID (`--admin-user`) or no service name (`--admin-service`), a value of `--iam-host` that is no lower-case host name, `--repair-routes` without `--iam-host` or together with a subject or principal option, a malformed or repeated `--principal` or `--role`, or an invalid configuration (one line `<VARIABLE>: <reason>` per problem). Nothing changes. |
+| 0 | The administrator was created, or an earlier run with the same options created it; the command logs `bootstrapped user:<uuid>` or `bootstrapped service:<name>` (`already bootstrapped …` in a repeated run), one such entry per principal, then `seeded the IAM upstream and routes of <host>` or, without `--iam-host`, `no IAM routes seeded: --iam-host is absent`. With `--without-admin` the first entry is `no administrator named: --without-admin is set`. With `--repair-routes` it logs `repaired the IAM upstream and routes of <host>`. |
+| 1 | Another subject holds a permanent global assignment of `iam-platform-admin`, one without an expiry, and the named one does not (nothing changed), the role or its assignment changed during the run (run the command again), `--role` names an unknown role, or the database is not reachable or not migrated (the entry `command failed` says which). |
+| 2 | None or more than one of the three options, a value that is no UUID (`--admin-user`) or no service name (`--admin-service`), a value of `--iam-host` that is no lower-case host name, `--repair-routes` without `--iam-host` or together with a subject or principal option, a malformed or repeated `--principal` or `--role`, or an invalid configuration (one entry `invalid configuration` with `variable` and `reason` per problem). Nothing changes. |
 
 Of two runs that start together on an empty database for two different administrators exactly one exits 0 and the other exits 1.
 
@@ -346,11 +346,11 @@ List only accounts that belong to the synthetic tenant and to no other: the gate
 
 ## Health-probe runbook
 
-`GET /api/health` answers `204` with an empty body when every probe succeeds. Otherwise it answers `500` with a problem document of type `/problems/dependency-unavailable`. Its `failures` member holds one entry per failing dependency, and `detail` joins the messages with a semicolon and a space. The messages are fixed and identical in every environment. The underlying cause is never returned: it is a log line `health probe failed` at `WARN` with the fields `dependency` and `cause` (the whole error chain, outermost first, joined by a colon and a space, for example `probe failed: dispatch failure: <reason>`), and it carries the request id of the probe request.
+`GET /api/health` answers `204` with an empty body when every probe succeeds. Otherwise it answers `500` with a problem document of type `/problems/dependency-unavailable`. Its `failures` member holds one entry per failing dependency, and `detail` joins the messages with a semicolon and a space. The messages are fixed and identical in every environment. The underlying cause is never returned: it is a log line `health probe failed` at `WARN` with the fields `dependency`, `error.kind` and `error` (the whole error chain, scrubbed, outermost first, joined by a colon and a space, for example `probe failed: dispatch failure: <reason>`), and it carries the request id of the probe request.
 
 `GET /ping` is the liveness check. It touches no dependency, so a dependency outage never restarts a healthy process. Use `/ping` for container and process liveness and `/api/health` for readiness behind a load balancer.
 
-All probes run concurrently and each has a deadline of `HEALTH_PROBE_TIMEOUT` (default 3 seconds). A probe that hangs counts as failed, and its `cause` is `timed out after 3s`. The adapters have shorter limits of their own (database pool acquisition 2 seconds, Kafka connection and request timeouts), so a refused connection reports its real cause and the outer deadline only catches a dependency that hangs.
+All probes run concurrently and each has a deadline of `HEALTH_PROBE_TIMEOUT` (default 3 seconds). A probe that hangs counts as failed: its `error.kind` is `timeout` and its `error` is `probe timed out after 3s`. The adapters have shorter limits of their own (database pool acquisition 2 seconds, Kafka connection and request timeouts), so a refused connection reports its real cause and the outer deadline only catches a dependency that hangs.
 
 To see the cause, filter the log for the probe line:
 
@@ -371,7 +371,7 @@ Likely causes:
 
 Checks:
 
-1. Read the `cause` of the `health probe failed` line with `dependency` equal to `database`.
+1. Read `error.kind` and `error` of the `health probe failed` line with `dependency` equal to `database`.
 2. From the same network as the service, connect with `psql` using the host, port and user of `DATABASE_URL`. Never paste the URL into a ticket: it contains the password.
 3. Compare `DATABASE_MAX_CONNECTIONS` with the database's connection limit and with the number of running instances.
 4. Look for long-running or locked statements in `pg_stat_activity`.
@@ -383,12 +383,12 @@ Wire identifier: `dependency` is `cache`. The probe stores the key `health_check
 
 Likely causes:
 
-- the shipped adapter is the in-process `MokaCache`, which cannot be unreachable, so a failure means the write or the comparison failed: look at `cause` for a cache error or a value mismatch;
+- the shipped adapter is the in-process `MokaCache`, which cannot be unreachable, so a failure means the write or the comparison failed: look at `error` for a cache error or a value mismatch;
 - after a service replaced the adapter with an external one (see `docs/extension-seams.md`): the cache server is down, refuses the credentials or is slower than the probe deadline.
 
 Checks:
 
-1. Read the `cause` of the `health probe failed` line with `dependency` equal to `cache`.
+1. Read `error.kind` and `error` of the `health probe failed` line with `dependency` equal to `cache`.
 2. For an external cache, connect to it from the service's network with its own client and run a write and a read.
 3. Check that the adapter's connection and operation timeouts are below `HEALTH_PROBE_TIMEOUT`; configuration validation enforces this for the shipped settings, and a new adapter must keep the rule.
 
@@ -801,7 +801,7 @@ Story 16.11. Before `api.vilnacrm.com` gets its public name, prove that the gate
    VERIFY_BASE_URL=https://api.vilnacrm.com VERIFY_LOGS_URL=http://127.0.0.1:9428 scripts/verify/client-address.sh /api/users
    ```
 
-3. Exit status 0: the record of a plain request holds the network of your address (the collector keeps no more), and forged `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP` and `Forwarded` headers changed nothing. Write down the date, the release and the output.
+3. Exit status 0: the record of a plain request holds the network of your address (the gateway records no more), and forged `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP` and `Forwarded` headers changed nothing. Write down the date, the release and the output.
 4. Check the certificate: `openssl s_client -connect api.vilnacrm.com:443 -servername api.vilnacrm.com </dev/null | openssl x509 -noout -issuer -subject -enddate`. The story asks for the certificate of the gateway, but Cloudflare ends the TLS of the client ([ADR 0040](adr/0040-plain-http-behind-the-platform-edge.md)), so it has to name this host and an issuer of Cloudflare.
 
 Exit status 1 blocks the public name. Then set `clientAddress` to `{header: '', trustedCidrs: []}`, so that the gateway believes no header, and leave the host unpublished. The way back in is a repair of the edge, or the PROXY protocol between edge and gateway (`GATEWAY_PROXY_PROTOCOL`), which the gateway still speaks.
@@ -1109,45 +1109,93 @@ A 10-minute run at 800 rps, with a sample every 30 s, shows no growth that is no
 
 ## Logs and request ids
 
-`serve` writes one JSON object per line on stdout and nothing else on stdout or stderr. The other commands write plain text. Keys:
+Every command writes one JSON object per line: `serve` and `gateway` on stdout, every other command on stderr, because its stdout holds a result (a document, a report or `configuration OK`). A panic, a usage error and an invalid configuration are lines of the same form. Keys:
 
 | Key | Present | Content |
 | --- | --- | --- |
 | `timestamp` | always | RFC 3339, UTC, microseconds |
-| `level` | always | `ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE` |
-| `message` | always | fixed text from the list below |
+| `level` | always | `ERROR`, `WARN` or `INFO`; `DEBUG` and `TRACE` in `APP_ENV=dev` only |
+| `service` | always | the name of the service |
+| `release` | always | `SERVICE_VERSION`, else `SERVICE_REVISION`, else `unknown` |
+| `environment` | always | `DEPLOYMENT_ENVIRONMENT`, else `APP_ENV` |
 | `target` | always | Rust module path, or `audit` for audit entries |
-| event fields | per message | flattened into the top level |
-| `span` | inside a request | the innermost open span: `{"name":"http.request","http.request.method":…,"http.route":…,"url.path":…,"request_id":…}`, or a span opened inside the request |
-| `spans` | inside a request | every open span, outermost first; the first element is always the `http.request` span with the `request_id` |
+| `message` | always | fixed text from the list below |
+| `request_id` | inside a request | the id of the request |
+| `trace_id` | inside a request | the trace of the caller, when it sent a valid W3C `traceparent` header; the gateway passes the header on, so the lines of the upstream have the same id |
+| `operation`, `dependency`, `error.kind` | on every failure | what was done, with what, and why it failed, in fixed words |
+| `error`, `error.code`, `duration_ms`, `attempt` | on a failure, when known | the scrubbed error chain, the code of the dependency (an SQLSTATE, a Kafka error number), how long the call took, the number of the attempt |
+| other fields | per message | flattened into the top level |
+| `span` | inside a request | the innermost open span: `{"name":"http.request","http.request.method":…,"http.route":…,"request_id":…}`; on the public listener `gateway.request` with the route id and the decision; or a span opened inside the request. A method outside the HTTP standard is written as `_OTHER`, because a client may send any word |
+| `spans` | inside a request | every open span, outermost first |
 
 Fixed messages:
 
 | Message | Level | Fields | Meaning |
 | --- | --- | --- | --- |
-| `invalid configuration` | ERROR | `variable`, `reason` | one entry per problem; `serve` then exits with status 2 |
-| `listening` | INFO | `addr`, `env`, `version` | start-up marker |
+| `invalid configuration` | ERROR | failure, `variable`, `reason` | one entry per problem; the command then exits with status 2 |
+| `the command line is not valid` | ERROR | failure, `reason`, `argument` | a usage error; the command exits with status 2 |
+| `command failed` | ERROR | failure | a command that is no server failed and exits with status 1 |
+| `listening` | INFO | `addr`, `env`, `version` | start-up marker of `serve` |
 | `request completed` | INFO | `http.response.status_code`, `duration_ms` | the access log, exactly one per request, `/ping`, 404 and 405 included |
-| `request failed` | ERROR | `error` | the error chain behind a 5xx problem |
-| `panic` | ERROR | `panic` | message and location; the request gets a 500 problem and the process keeps running |
-| `health probe failed` | WARN | `dependency`, `cause` | see the health-probe runbook |
-| `event publication failed` | ERROR | `event_name`, `event_id`, `error` | one per failing subscriber, `error` is the whole error chain joined by a colon and a space; the request still succeeds |
+| `request failed` | ERROR | failure | the error chain behind a 5xx problem |
+| `panic` | ERROR | failure, `panic`, `panic.location` | the place, and the text when it is fixed in the source; the request gets a 500 problem and the process keeps running |
+| `health probe failed` | WARN | failure | see the health-probe runbook |
+| `event publication failed` | ERROR | failure, `event_name`, `event_id` | one per failing subscriber; the request still succeeds |
 | `domain event` | INFO, target `audit` | `event_name`, `event_id`, `aggregate_id`, `occurred_at` | the audit subscriber |
 | `shutdown signal received` | INFO | `signal` | start of the shutdown sequence |
-| `grace period elapsed, forcing shutdown` | WARN | `grace_period` | `serve` then exits with status 1 |
+| `grace period elapsed, forcing shutdown` | WARN | `grace_period_ms` | `serve` then exits with status 1 |
 | `stopped` | INFO | none | `serve` then exits with status 0 |
-| `serve failed` | ERROR | `error` | bind or runtime failure; `serve` then exits with status 1 |
+| `serve failed` | ERROR | failure | bind or runtime failure; `serve` then exits with status 1 |
+| `waiting for database` | WARN | failure | one failed attempt of a command to connect |
 
-Lines written outside a request (start-up, shutdown) carry no request span. Each batch of a singleton task (such as the maintenance task) runs inside a `singleton.batch` span whose field `task` names the task, so its `debug` entries, the SQL statements among them, are told apart from those of a request.
+"Failure" stands for the fields `operation`, `dependency`, `error.kind` and, when known, `error`, `error.code`, `duration_ms` and `attempt`. Lines written outside a request (start-up, shutdown) carry no request id. Each batch of a singleton task (such as the maintenance task) runs inside a `singleton.batch` span whose field `task` names the task.
 
-The level filter is `LOG_LEVEL`. It takes `tracing_subscriber::EnvFilter` directives: a level such as `debug`, or per-target levels such as `info,sqlx=warn,audit=info`. An invalid directive is a configuration error. Request and response bodies, request headers other than the request id, and `DATABASE_URL` are never logged.
+The level filter is `LOG_LEVEL`. It takes `tracing_subscriber::EnvFilter` directives: a level such as `warn`, or per-target levels such as `info,sqlx=warn,audit=info`. An invalid directive is a configuration error, and so is a directive that switches on `debug` or `trace` outside `APP_ENV=dev`: the libraries print whole requests at these levels.
+
+### What the log never holds
+
+No line holds personal data or a credential: no name, e-mail address, phone number, client address, user agent, header, cookie, query string, body, password, token, session id or hash of one of them. A client address is written as its network only (`203.0.113.0/24`, `2001:db8:1::/48`); the archive line has the first address of that network. An upstream may name persons in a path, so the log names a route by its template or id. Four layers keep this true ([ADR 0043](adr/0043-safe-logging.md)):
+
+1. The type `Sensitive<T>` holds every credential of the configuration. Its Debug output is `[REDACTED]`, and it cannot be formatted or serialised.
+2. `cargo xtask log-policy`, part of `make architecture`, refuses a log statement with Debug output, a raw error, a value inside the message or a field that is on no list. It also refuses a dropped cause where a dependency is called, and a debug level in the values below `deploy/`.
+3. The log format writes the value of a listed field only and scrubs every text: e-mail addresses, IP addresses, phone numbers, tokens, headers, credentials in URLs, query strings and values that PostgreSQL repeats become `[REDACTED]`.
+4. The test `log_leaks.rs`, with `gateway_pipeline/leaks.rs` and `gateway_rate_limit/faults.rs` for an upstream, a panic and Valkey, starts the real binary, sends markers as every kind of personal value and credential, and fails when a marker appears in the log as text, percent-encoded, in base64 or as SHA-256.
+
+A new field needs a review: add its name to `crates/service/src/telemetry/fields.rs` only when no client can put personal data into it.
+
+### Finding the cause of a failure
+
+Log a failure once, where the cause is known, with `shared_logging::log_failure!`. These filters answer the usual questions:
+
+```sh
+docker compose logs --no-log-prefix app | jq -c 'select(.level == "ERROR")'
+docker compose logs --no-log-prefix app | jq -c 'select(.dependency == "database" and ."error.kind" != null)'
+```
+
+`error.kind` is one of `timeout`, `connection_refused`, `connection_lost`, `unavailable`, `tls`, `authentication`, `permission_denied`, `not_found`, `conflict`, `invalid_data`, `rejected`, `overloaded`, `canceled`, `configuration`, `panic`, `invariant_broken` and `other`.
+
+The operations of the gateway, by the first word:
+
+| `operation` | `dependency` | What failed |
+| --- | --- | --- |
+| `upstream.forward`, `upstream.upgrade` | `upstream` | one attempt to reach a service, with `target_service`, `attempt` and `duration_ms`; the client got 502, 503 or 504 when no attempt was left |
+| `request.read_body`, `connection.*` | `client` | the caller stopped sending, or its connection failed |
+| `rate_limit.check` | `cache` | Valkey did not answer; the local limiter decided |
+| `policy.*`, `freshness.*`, `anti_entropy.check` | `message_broker`, `database`, `upstream` or `process` | the policy did not reach this pod, or its age could not be proved |
+| `kafka.*`, `user_events.*` | `message_broker`, `database` or `process` | a call to the brokers, or the consumer of the user events |
+| `outbox.*`, `singleton.*`, `database.connect`, `audit.*`, `bulk_operation.*` | `database` or `process` | the store of the policy |
+| `kubernetes.*` | `kubernetes` | the watch of the endpoints, the pod list or a token review |
+| `router.ready`, `subgraph.mask`, `subscription.send`, `supergraph.*` | `upstream`, `process` or `file_system` | federation |
+| `access_log.*` | `log_store`, `file_system` or `process` | the access log was not written, pushed or read |
+| `tls.reload_certificate`, `jwt_keys.reload`, `test_traffic.load` | `file_system` or `process` | a mounted file that changed and cannot be used |
+| `health.probe` | the failed dependency | `GET /api/health` answered 500 |
 
 ### Request ids
 
-The header is `x-request-id`. An inbound value is accepted when it matches `^[A-Za-z0-9._-]{1,128}$`; any other value is dropped and a UUID is generated. The id is echoed on every response, including 404, 405, panic and timeout responses, and it is the field `request_id` of the first element of `spans` of every log line of the request, also of the lines written inside a span the request opened (at `debug` level the SQS client writes such lines). To follow one request:
+The header is `x-request-id`. An inbound value is accepted when it matches `^[A-Za-z0-9._-]{1,128}$`; any other value is dropped and a UUID is generated. The id is echoed on every response, including 404, 405, panic and timeout responses, and it is the field `request_id` of every log line of the request, also of the lines written inside a span the request opened. To follow one request:
 
 ```sh
-docker compose logs --no-log-prefix app | jq -c 'select(any(.spans[]?; .request_id == "<id>"))'
+docker compose logs --no-log-prefix app | jq -c 'select(.request_id == "<id>")'
 ```
 
 A client that reports a problem should quote the `x-request-id` of the response; the bug-report template asks for it.
@@ -1194,7 +1242,7 @@ A label value is a word of 1 to 64 ASCII letters, digits, `_` or `-` that is not
 | `iam_gateway_federated_type_graph_lookups_total` | counter | `outcome` | Lookups of the cache of federated type graphs, one per federated request, per precompute run and per supergraph read: `hit` when the graph of the supergraph hash was built, `miss` when the lookup built it or waited for the build. The graph is parsed once per supergraph hash on a blocking thread, normally by the background task when the snapshot is applied, and the cache keeps the latest two hashes so that requests that still hold the previous snapshot never evict the new graph (NFR-18, NFR-19 of issue #27). | a steady `miss` share on federated requests: the supergraph hash flips between more than two values, or the unreadable supergraph below is being asked for |
 | `iam_gateway_federated_type_graph_builds_total` | counter | `outcome` | Parses of a supergraph into a federated type graph, by outcome: `built`, or `unreadable` (the supergraph does not parse; one error log entry names its hash and federated requests are refused until another supergraph is applied). It grows by one per supergraph hash, not per request (NFR-18 of issue #27). | page when `unreadable` grows; builds above one per applied supergraph hash |
 | `iam_gateway_federated_requests_total` | counter | `path` | Forwarded requests of federated routes by the path they took (Story 8.6 of issue #27): `router` for the router sidecar, `bypass` for an operation that one subgraph answers alone and that went straight to the upstream its registration binds it to (`GATEWAY_FEDERATION_BYPASS`, default `true`). Only requests that were authorized and handed to the forwarder count; a JSON array (even of one operation), an operation that the router's validation might refuse (an argument its field does not define or of the wrong type, a missing required argument, an unused or undeclared variable, a variable of a list, input object, enum or custom scalar type, an unused fragment, a directive, or one response name for two fields; the gateway decides this once per operation and supergraph hash, with the cached plan), a request whose variable values the router would not coerce to their declared types or whose `variables` are `null` or hold a member the operation does not declare (checked per request against the types the plan keeps), a request with the bypass off and a binding whose upstream the snapshot lacks or serves another catalogue service (logged once per subgraph and policy version as a warning `the binding of a bypassed subgraph cannot be followed ...` with a `reason`) count as `router`. | a `bypass` share that drops to zero while it was steady: look for the warning (a binding to an unknown upstream or to one of another catalogue service) or a changed `GATEWAY_FEDERATION_BYPASS`; errors on `bypass` only point at the bound upstream, not at the router |
-| `proxy_header_refused_total` | counter | none | Client addresses that a peer named, in `GATEWAY_CLIENT_ADDRESS_HEADER` or in a Proxy Protocol header, and that the gateway did not take (Story 16.5). | warn when it grows for 5 minutes |
+| `proxy_header_refused_total` | counter | `reason` | Client addresses that a peer named, in `GATEWAY_CLIENT_ADDRESS_HEADER` or in a Proxy Protocol header, and that the gateway did not take (Story 16.5). | warn when it grows for 5 minutes |
 | `tls_reload_failures_total` | counter | none | New certificate files that the gateway could not use; it keeps the last valid pair (Story 16.6). Each broken state counts once. | warn on any growth |
 | `outbox_oldest_unpublished_seconds` | gauge | none | Age of the oldest outbox row that the relay has not published, sampled by the leading relay once per second; 0 when nothing waits. | warn above 5 seconds, page above 30 seconds |
 | `relay_published_offset` | gauge | none | The highest offset of the last batch that the relay published. | no advance for 60 seconds while `outbox_oldest_unpublished_seconds` is above zero |
@@ -1222,7 +1270,7 @@ The gateway runs from the same image as `service gateway` ([ADR 0015](adr/0015-i
 
 A route flagged `graphql` (Story 10.8) accepts `POST` with `Content-Type: application/json` only: any other method is answered 405 with `Allow: POST`, any other content type 415, and a body above the limit of the route (64 KiB by default, 6 MiB on the seeded IAM GraphQL route) 413. The envelope may hold only `query`, `operationName`, `variables` and `extensions`; a repeated member, an empty `query`, `extensions.persistedQuery` (except on a federated route, see below), `documentId`, `queryId` or `id` is answered 400 `/problems/malformed_graphql_request`, and a JSON array is a batch of at most 10 operations. On a route flagged `federated` (Story 7.5 of issue #27) an envelope may name a trusted document with `{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"<sha256>"}}}` in place of `query`: the gateway resolves the hash from its snapshot, authorizes the registered document and forwards a body whose `query` is that document, without the extension; an unknown hash is answered 400 `/problems/persisted_query_not_found`, a `query` that differs from the registered document 400 `/problems/malformed_graphql_request`, and an inline document on a route flagged `trustedDocumentsOnly` 403 `/problems/trusted_document_required`, each before anything is forwarded. The gateway authorizes every coordinate that the documents select (introspection needs `gql:{service}:__introspection`), all or nothing, and forwards the original bytes, or the rewritten body once a persisted query was resolved. On a federated route that body goes to the router sidecar, unless the request holds one operation that one subgraph answers alone and the snapshot binds that subgraph to a gateway upstream: then, while `GATEWAY_FEDERATION_BYPASS` is `true` (the default), it goes to that upstream at the bound path with the router's header propagation, and `iam_gateway_federated_requests_total{path}` tells the two paths apart (Story 8.6 of issue #27). A GraphQL route forwards no query string to the upstream at all, whatever it holds (`query=` with a leading space, `query[]=`, `QUERY=` and every other spelling that an upstream framework may normalise into an operation parameter): operations travel in the body only, and a REST route keeps forwarding its query string unchanged. A subject may cause `GRAPHQL_PARSE_MISSES_PER_SECOND` cache misses and have `GRAPHQL_PARSE_BYTES_PER_SECOND` bytes parsed per second, otherwise it is answered 429; documents above 8 KB are parsed on the blocking pool (`max_blocking_threads` 16). The hit ratio of the document cache is the metric event `graphql_document_cache_hit_ratio`.
 
-Every decision of the gateway, on the public listener and on the decision listener, produces one access record (Story 14.1, FR-50) with the fields `decision_id`, `occurred_at`, `method`, `host`, `route_id`, `route_template`, `status`, `upstream` (for a federated operation that bypassed the router, the subgraph's bound upstream that answered it), `subgraph` (that subgraph, only on such a record), `latency_us`, `bytes_in`, `bytes_out`, `request_id`, `subject_id`, `subject_kind`, `decision`, `reason`, `permission_key` or `denied`, `project_id`, `policy_version` and `credential_digest_prefix` (the first 8 hexadecimal characters of the SHA-256 digest of the credential); a record never holds a token, a cookie, a GraphQL document or a concrete path. A record goes to exactly one lane: the audit lane takes every denial, every decision on an always-audit or sensitive key and every wildcard allow, and the ordinary lane takes the rest, where allows are sampled at `LOG_ALLOW_SAMPLE_RATE`. The request path sends the record to a bounded channel of `LOG_CHANNEL_CAPACITY` records with a send that never waits, and a dedicated writer thread writes the ordinary lane as JSON lines to stdout; a full channel drops the record and counts it in the metric event `access_log_dropped_total` by lane and class, and no decision changes. For both lanes a second, short line goes to stdout for [the archive](#the-archive-of-access-decisions) (Story 16.15). On the clusters (`ACCESS_LOG_STORE=victorialogs`) both lanes go to stdout in full, the log collector stores them, nothing is acknowledged, and a request on an always-audit or sensitive key is refused only when the queue of the gateway is full or its writer stands still ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)). With `ACCESS_LOG_STORE=loki` the full record of the audit lane is pushed to Loki and not written to stdout (Story 14.2, FR-50, NFR-24): `LokiPushAccessLogSink` pushes batches to `LOKI_PUSH_URL` (`/loki/api/v1/push`, `X-Scope-OrgID` from `LOKI_TENANT_ID`) every `ACCESS_LOG_AUDIT_FLUSH_INTERVAL` or at 1 MiB, with the labels `app`, `env`, `lane`, `decision` and `upstream` and the structured metadata `subject_id`, `decision_id`, `request_id`, `route_id`, `status`, `reason`, `policy_version` and `subject_kind`, and the writer counts only the batches that Loki acknowledged (a 2xx answer). Audit-or-deny with `loki`: while the oldest unacknowledged audit record has waited longer than `ACCESS_LOG_AUDIT_MAX_PENDING`, or the audit lane is full, a request on an always-audit or sensitive key is answered 503 `audit_unavailable` with `Retry-After: 1`, requests on other keys are still served, and their audit-lane records are dropped and counted in `access_log_dropped_total`; the metric event `access_log_audit_pending` carries the number of audit records that wait for Loki, so an alert on it that stays above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` warns before audited requests are refused ([ADR 0019](adr/0019-security-audit-log-and-access-decision-log.md)). Beyond the budget of its class in `LOG_CLASS_BUDGETS`, the writer emits one aggregate record per second, route, status and reason with the number of records it stands for. Every decision is counted in the metric event `gateway_decisions_total` by reason.
+Every decision of the gateway, on the public listener and on the decision listener, produces one access record (Story 14.1, FR-50) with the fields `decision_id`, `occurred_at`, `method`, `host`, `route_id`, `route_template`, `status`, `upstream` (for a federated operation that bypassed the router, the subgraph's bound upstream that answered it), `subgraph` (that subgraph, only on such a record), `latency_us`, `bytes_in`, `bytes_out`, `request_id`, `subject_id`, `subject_kind`, `decision`, `reason`, `permission_key` or `denied`, `project_id`, `policy_version` and `client_network` (the /24 or /48 network of the client); a record never holds a client address, a token, a digest of one, a cookie, a GraphQL document or a concrete path. A record goes to exactly one lane: the audit lane takes every denial, every decision on an always-audit or sensitive key and every wildcard allow, and the ordinary lane takes the rest, where allows are sampled at `LOG_ALLOW_SAMPLE_RATE`. The request path sends the record to a bounded channel of `LOG_CHANNEL_CAPACITY` records with a send that never waits, and a dedicated writer thread writes the ordinary lane as JSON lines to stdout; a full channel drops the record and counts it in the metric event `access_log_dropped_total` by lane and class, and no decision changes. For both lanes a second, short line goes to stdout for [the archive](#the-archive-of-access-decisions) (Story 16.15). On the clusters (`ACCESS_LOG_STORE=victorialogs`) both lanes go to stdout in full, the log collector stores them, nothing is acknowledged, and a request on an always-audit or sensitive key is refused only when the queue of the gateway is full or its writer stands still ([ADR 0038](adr/0038-victorialogs-as-the-access-log-store.md)). With `ACCESS_LOG_STORE=loki` the full record of the audit lane is pushed to Loki and not written to stdout (Story 14.2, FR-50, NFR-24): `LokiPushAccessLogSink` pushes batches to `LOKI_PUSH_URL` (`/loki/api/v1/push`, `X-Scope-OrgID` from `LOKI_TENANT_ID`) every `ACCESS_LOG_AUDIT_FLUSH_INTERVAL` or at 1 MiB, with the labels `app`, `env`, `lane`, `decision` and `upstream` and the structured metadata `subject_id`, `decision_id`, `request_id`, `route_id`, `status`, `reason`, `policy_version` and `subject_kind`, and the writer counts only the batches that Loki acknowledged (a 2xx answer). Audit-or-deny with `loki`: while the oldest unacknowledged audit record has waited longer than `ACCESS_LOG_AUDIT_MAX_PENDING`, or the audit lane is full, a request on an always-audit or sensitive key is answered 503 `audit_unavailable` with `Retry-After: 1`, requests on other keys are still served, and their audit-lane records are dropped and counted in `access_log_dropped_total`; the metric event `access_log_audit_pending` carries the number of audit records that wait for Loki, so an alert on it that stays above zero for `ACCESS_LOG_AUDIT_MAX_PENDING` warns before audited requests are refused ([ADR 0019](adr/0019-security-audit-log-and-access-decision-log.md)). Beyond the budget of its class in `LOG_CLASS_BUDGETS`, the writer emits one aggregate record per second, route, status and reason with the number of records it stands for. Every decision is counted in the metric event `gateway_decisions_total` by reason.
 
 ## Docs hosts and the merged OpenAPI document
 

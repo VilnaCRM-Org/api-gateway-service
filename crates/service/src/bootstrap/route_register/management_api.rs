@@ -20,9 +20,13 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use shared_domain::BoxError;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use super::{Patience, RegisterError};
 use crate::config::RouteRegisterSettings;
+
+/// The field `operation` of a failure of the registration.
+pub const OPERATION: &str = "routes.register";
 
 /// The characters of a refusal that the log of the Job gets.
 const MAX_REASON: usize = 1_000;
@@ -232,9 +236,23 @@ impl ManagementApi {
         let request = request.header(AUTHORIZATION, token);
         let (status, headers, body) = tokio::time::timeout(limit, self.exchange(request, body))
             .await
-            .map_err(|_elapsed| Stop::Again(format!("{name} got no answer in time")))?
-            .map_err(|error| Stop::Again(format!("{name} failed: {error}")))?;
+            .map_err(|elapsed| {
+                log_attempt(&failure(&elapsed).after(limit));
+                Stop::Again(format!("{name} got no answer in time"))
+            })?
+            .map_err(|error| {
+                log_attempt(&failure(error.as_ref()));
+                Stop::Again(format!("{name} failed: {error}"))
+            })?;
         if status.is_server_error() {
+            log_attempt(
+                &DependencyFailure::of_kind(
+                    OPERATION,
+                    Dependency::Upstream,
+                    ErrorKind::Unavailable,
+                )
+                .with_code(status.as_str()),
+            );
             return Err(Stop::Again(format!("{name} was answered with {status}")));
         }
         Ok(Answer {
@@ -264,6 +282,20 @@ impl ManagementApi {
         header.set_sensitive(true);
         Ok(header)
     }
+}
+
+fn failure(error: &(dyn std::error::Error + 'static)) -> DependencyFailure {
+    DependencyFailure::caused_by(OPERATION, Dependency::Upstream, error)
+}
+
+/// The entry of a request that is sent again, so that the log names the cause of every attempt and
+/// not only the last one.
+fn log_attempt(failure: &DependencyFailure) {
+    log_failure!(
+        WARN,
+        failure,
+        "the management API gave no answer; the request is sent again"
+    );
 }
 
 #[cfg(test)]

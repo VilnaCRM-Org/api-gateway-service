@@ -1048,7 +1048,9 @@ fn the_entries_of_a_relay_that_publishes_nothing_say_why() {
     assert_eq!(
         entries(&log),
         [
-            "ERROR the Kafka topics are misconfigured: nothing is published violations=one partition",
+            "ERROR the Kafka topics are misconfigured: nothing is published \
+             operation=kafka.check_topics dependency=message_broker error.kind=configuration \
+             violations=one partition",
             "WARN the state topic is ahead of PostgreSQL, or no anti-entropy check has completed \
              since this replica took leadership: nothing is published",
             "DEBUG metrics metric=outbox_oldest_unpublished_seconds seconds=2.5",

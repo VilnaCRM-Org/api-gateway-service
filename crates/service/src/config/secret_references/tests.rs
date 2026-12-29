@@ -3,8 +3,8 @@ use rstest::rstest;
 use super::{SecretReference, SecretReferences, secret_references, stand_in_for_secrets};
 use crate::cli::{GatewayArgs, MigrateArgs, ServeArgs};
 
-fn some(value: &str) -> Option<String> {
-    Option::from(value.to_owned())
+fn some<T: From<String>>(value: &str) -> Option<T> {
+    Option::from(T::from(value.to_owned()))
 }
 
 fn serve(list: &str) -> ServeArgs {
@@ -149,7 +149,7 @@ fn every_secret_setting_of_the_control_plane_can_come_from_the_list() {
     assert!(args.database.database_password.is_some());
     assert!(args.kafka.sasl_password.is_some());
     assert!(args.kafka.probe_sasl_password.is_some());
-    assert!(args.access_log_query.cursor_key.unwrap().len() >= 32);
+    assert!(args.access_log_query.cursor_key.unwrap().expose().len() >= 32);
     assert!(args.access_log_query.query_password.is_some());
 }
 

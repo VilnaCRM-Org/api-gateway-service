@@ -861,7 +861,7 @@ fn the_events_of_a_troubled_bootstrap_carry_their_values() {
             tracing::Level::WARN,
             "the bootstrap failed; the pod stays not ready and tries again after the delay".to_owned(),
             vec![
-                ("failures".to_owned(), "2".to_owned()),
+                ("attempts".to_owned(), "2".to_owned()),
                 ("delay_ms".to_owned(), "250".to_owned()),
             ],
         ),
@@ -869,6 +869,9 @@ fn the_events_of_a_troubled_bootstrap_carry_their_values() {
             tracing::Level::ERROR,
             "the state topic breaks a configuration rule; the gateway does not start until it passes".to_owned(),
             vec![
+("operation".to_owned(), "kafka.check_topics".to_owned()),
+("dependency".to_owned(), "message_broker".to_owned()),
+("error.kind".to_owned(), "configuration".to_owned()),
                 ("violations".to_owned(), "retention.ms".to_owned()),
             ],
         ),
@@ -876,8 +879,11 @@ fn the_events_of_a_troubled_bootstrap_carry_their_values() {
             tracing::Level::ERROR,
             "the policy tail fenced itself; the pod keeps its last verified snapshot and rebootstraps".to_owned(),
             vec![
+("operation".to_owned(), "policy.follow".to_owned()),
+("dependency".to_owned(), "message_broker".to_owned()),
+("error.kind".to_owned(), "invariant_broken".to_owned()),
+                ("error".to_owned(), "a record of an applied version carries conflicting content".to_owned()),
                 ("metric".to_owned(), "policy_fenced".to_owned()),
-                ("cause".to_owned(), "a record of an applied version carries conflicting content".to_owned()),
             ],
         ),
     ];

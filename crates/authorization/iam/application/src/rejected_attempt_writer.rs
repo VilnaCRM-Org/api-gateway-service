@@ -9,6 +9,7 @@ use iam_domain::{
     SecurityAuditLog,
 };
 use shared_domain::{Clock, UuidGenerator};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::watch;
 
 /// The pause of the writer after each append.
@@ -145,11 +146,16 @@ impl RejectedAttemptWriter {
 }
 
 fn log_undescribed(error: InvalidIamValue) {
-    tracing::error!(error = %error, "rejected attempts could not be recorded");
+    let failure =
+        DependencyFailure::caused_by("audit.describe_rejections", Dependency::Process, &error)
+            .or_kind(ErrorKind::InvalidData);
+    log_failure!(ERROR, failure, "rejected attempts could not be recorded");
 }
 
 fn log_not_appended(error: &RepositoryError) {
-    tracing::warn!(error = %error, "rejected attempts could not be appended");
+    let failure =
+        DependencyFailure::caused_by("audit.append_rejections", Dependency::Database, error);
+    log_failure!(WARN, failure, "rejected attempts could not be appended");
 }
 
 #[cfg(test)]

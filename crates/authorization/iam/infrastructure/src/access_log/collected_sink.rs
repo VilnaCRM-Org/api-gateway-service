@@ -14,10 +14,6 @@ use serde_json::{Map, Value};
 
 use super::stdout_sink::{StdoutAccessLogSink, entry_value};
 
-/// The name of the digest prefix in the line. The collector would cut the value of a field whose
-/// name holds `credential`.
-pub(crate) const DIGEST_FIELD: &str = "caller_digest";
-
 /// What stands for `:` in a value; no value holds it otherwise.
 const COLON: char = '|';
 
@@ -64,16 +60,9 @@ pub fn collected_line(lane: AccessLane, entry: &AccessEntry) -> String {
     value.to_string()
 }
 
-/// Gives the digest its name in the line, and every value but the address its plain form.
+/// Gives every value its plain form.
 fn make_fields_plain(fields: &mut Map<String, Value>) {
-    if let Some(digest) = fields.remove("credential_digest_prefix") {
-        fields.insert(DIGEST_FIELD.to_owned(), digest);
-    }
-    for (name, field) in fields.iter_mut() {
-        if name != "client_address" {
-            make_plain(field);
-        }
-    }
+    fields.values_mut().for_each(make_plain);
 }
 
 /// Replaces the text of `value`, or the texts of a list, with their plain form.

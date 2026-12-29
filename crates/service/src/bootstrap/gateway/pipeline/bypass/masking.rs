@@ -25,7 +25,9 @@ use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use iam_domain::{ForwardError, ServiceName};
+use serde::de::Error as _;
 use serde_json::{Map, Value};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 /// The message every subgraph error carries after masking, the router's.
 pub(in super::super) const MASKED_MESSAGE: &str = "Unexpected error";
@@ -68,16 +70,29 @@ pub(in super::super) async fn mask(
 ) -> Result<Response, ForwardError> {
     let (mut parts, body) = response.into_parts();
     if !readable(&parts.headers) {
-        return Err(ForwardError::Upstream);
+        return Err(unmasked(
+            masking,
+            &serde_json::Error::custom("the answer is not plain JSON"),
+        ));
     }
     let bytes = to_bytes(body, masking.limit)
         .await
-        .map_err(|_unreadable| ForwardError::Upstream)?;
-    let bytes = masked(bytes, masking.subgraph.as_str())?;
+        .map_err(|error| unmasked(masking, &error))?;
+    let bytes =
+        masked(bytes, masking.subgraph.as_str()).map_err(|error| unmasked(masking, &error))?;
     parts
         .headers
         .insert(CONTENT_LENGTH, HeaderValue::from(bytes.len()));
     Ok(Response::from_parts(parts, Body::from(bytes)))
+}
+
+/// The answer 502 for a body that the masking cannot read, with the reason in the log. The body
+/// itself is never logged.
+fn unmasked(masking: &Masking, error: &(dyn std::error::Error + 'static)) -> ForwardError {
+    let failure = DependencyFailure::caused_by("subgraph.mask", Dependency::Upstream, error)
+        .or_kind(ErrorKind::InvalidData);
+    log_failure!(WARN, failure, "the answer of a subgraph cannot be inspected"; subgraph = masking.subgraph.as_str());
+    ForwardError::Upstream
 }
 
 /// Whether the body is a plain JSON body that the masking can read.
@@ -98,19 +113,21 @@ fn readable(headers: &HeaderMap) -> bool {
 ///
 /// # Errors
 ///
-/// [`ForwardError::Upstream`] for a body that may hold errors but is not a GraphQL response
-/// object whose `errors` is a list of objects with object `extensions`.
-fn masked(bytes: Bytes, subgraph: &str) -> Result<Bytes, ForwardError> {
+/// The reason, for a body that may hold errors but is not a GraphQL response object whose `errors` is a list of objects with object `extensions`.
+fn masked(bytes: Bytes, subgraph: &str) -> serde_json::Result<Bytes> {
     if !may_hold_errors(&bytes) {
         return Ok(bytes);
     }
-    let mut document: Value =
-        serde_json::from_slice(&bytes).map_err(|_invalid| ForwardError::Upstream)?;
-    let object = document.as_object_mut().ok_or(ForwardError::Upstream)?;
+    let mut document: Value = serde_json::from_slice(&bytes)?;
+    let object = document
+        .as_object_mut()
+        .ok_or_else(|| serde_json::Error::custom("the answer is no object"))?;
     let Some(errors) = object.get_mut("errors") else {
         return Ok(bytes);
     };
-    let errors = errors.as_array_mut().ok_or(ForwardError::Upstream)?;
+    let errors = errors
+        .as_array_mut()
+        .ok_or_else(|| serde_json::Error::custom("`errors` is no list"))?;
     for error in errors {
         mask_error(error, subgraph)?;
     }
@@ -134,16 +151,18 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 ///
 /// # Errors
 ///
-/// [`ForwardError::Upstream`] for an error that is not an object, or whose `extensions` is not
+/// The reason, for an error that is not an object, or whose `extensions` is not
 /// an object.
-fn mask_error(error: &mut Value, subgraph: &str) -> Result<(), ForwardError> {
-    let error = error.as_object_mut().ok_or(ForwardError::Upstream)?;
+fn mask_error(error: &mut Value, subgraph: &str) -> serde_json::Result<()> {
+    let error = error
+        .as_object_mut()
+        .ok_or_else(|| serde_json::Error::custom("an error is no object"))?;
     error.insert("message".to_owned(), Value::from(MASKED_MESSAGE));
     let extensions = error
         .entry("extensions")
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
-        .ok_or(ForwardError::Upstream)?;
+        .ok_or_else(|| serde_json::Error::custom("`extensions` is no object"))?;
     extensions.insert("service".to_owned(), Value::from(subgraph));
     Ok(())
 }

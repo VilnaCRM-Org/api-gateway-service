@@ -26,6 +26,7 @@ use iam_domain::{
 use krafka::consumer::{AutoOffsetReset, Consumer, ConsumerRecord, IsolationLevel};
 use krafka::{KrafkaError, TimestampType};
 use shared_domain::BoxError;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use super::krafka_cluster::{authenticated, builder};
 use super::settings::KafkaSettings;
@@ -349,7 +350,12 @@ fn report_close(closed: Result<(), KrafkaError>) {
 }
 
 fn log_unclosed(error: &KrafkaError) {
-    tracing::warn!(%error, "the reader of the state topic did not close cleanly");
+    let failure = DependencyFailure::caused_by("kafka.close", Dependency::MessageBroker, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the reader of the state topic did not close cleanly"
+    );
 }
 
 /// The records of a finished read, at most [`TAIL_READ_LIMIT`]; a read that did not finish within

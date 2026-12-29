@@ -9,6 +9,9 @@ platformGrants:
   # Role and RoleBinding with which iam-gateway reads the EndpointSlices of its own namespace.
   endpointSlices: false
 
+# The field `environment` of every log line. APP_ENV is `prod` on both clusters, so it cannot tell them apart.
+deploymentEnvironment: prod
+
 # One value for both workloads: the gateways refuse a policy state that is older than this.
 freshnessHardBound: 15s
 

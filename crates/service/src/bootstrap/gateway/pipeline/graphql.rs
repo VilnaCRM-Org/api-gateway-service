@@ -28,6 +28,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::super::upstream::payload::unread_in_time;
 use super::access::Observed;
 use super::{Identified, Matched, Pipeline, Refusal, permitted, route_of};
 use axum::body::{Body, Bytes};
@@ -269,7 +270,7 @@ async fn buffer(body: Body, limit: u64, timeout: Duration) -> Result<Bytes, Refu
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     let collected = tokio::time::timeout(timeout, Limited::new(body, limit).collect())
         .await
-        .map_err(|_elapsed| Refusal::Failed(ForwardError::ResponseTimeout))?;
+        .map_err(|_elapsed| Refusal::Failed(unread_in_time(ForwardError::ResponseTimeout)))?;
     match collected {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(error) if error.downcast_ref::<LengthLimitError>().is_some() => {

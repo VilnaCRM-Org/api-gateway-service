@@ -5,7 +5,7 @@ use rstest::rstest;
 
 use test_support::access_token::DEVELOPMENT_PUBLIC_KEYS_FILE;
 
-use crate::support::{Scratch, VALID_ENVIRONMENT, stderr, stdout};
+use crate::support::{Scratch, VALID_ENVIRONMENT, entries, said, stderr, stdout};
 
 const FULL_ENVIRONMENT: [(&str, &str); 34] = [
     ("APP_ENV", "dev"),
@@ -55,7 +55,7 @@ fn a_valid_environment_exits_0_and_prints_configuration_ok() {
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), "configuration OK\n");
-    assert_eq!(stderr(&output), "");
+    assert_eq!(said(&output), "");
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn a_production_environment_without_any_aws_variable_is_valid() {
 
     let output = scratch.run(&["check-config"], &variables);
 
-    assert_eq!(stderr(&output), "");
+    assert_eq!(said(&output), "");
     assert_eq!(output.status.code(), Some(0));
 }
 
@@ -97,9 +97,9 @@ fn a_setting_from_a_secret_counts_as_set_and_is_not_read() {
     );
     let refused = scratch.run(&["check-config"], &variables("DATABASE_PASSWORD"));
 
-    assert_eq!(stderr(&accepted), "");
+    assert_eq!(said(&accepted), "");
     assert_eq!(accepted.status.code(), Some(0));
-    assert!(stderr(&refused).starts_with("KUBERNETES_SECRETS: must be a list such as"));
+    assert!(said(&refused).starts_with("KUBERNETES_SECRETS: must be a list such as"));
     assert_eq!(refused.status.code(), Some(2));
 }
 
@@ -146,7 +146,7 @@ fn every_invalid_or_missing_variable_is_named_in_one_run_without_its_value() {
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    let errors = stderr(&output);
+    let errors = said(&output);
     let lines: Vec<&str> = errors.lines().collect();
     assert_eq!(lines.len(), 3, "{errors}");
     assert!(lines[0].starts_with("APP_ENV: "));
@@ -170,7 +170,7 @@ fn a_statement_timeout_outside_its_range_is_rejected(#[case] value: &str) {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "DATABASE_STATEMENT_TIMEOUT: must be a duration from 1ms to 24d\n"
     );
 }
@@ -236,18 +236,27 @@ fn the_version_is_the_package_version() {
 }
 
 #[rstest]
-#[case(&["frobnicate"])]
-#[case(&["worker"])]
-#[case(&["check-config", "--frobnicate"])]
-#[case(&[])]
-fn a_usage_error_exits_2_with_the_text_on_stderr(#[case] arguments: &[&str]) {
+#[case(&["frobnicate"], "unknown")]
+#[case(&["worker"], "unknown")]
+#[case(&["check-config", "--frobnicate"], "unknown")]
+#[case(&["check-config", "--app-port"], "--app-port <APP_PORT>")]
+#[case(&[], "none")]
+fn a_usage_error_exits_2_with_one_entry_that_names_the_argument(
+    #[case] arguments: &[&str],
+    #[case] named: &str,
+) {
     let scratch = Scratch::new();
 
     let output = scratch.run(arguments, &VALID_ENVIRONMENT);
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert!(stderr(&output).contains("Usage:"));
+    let entries = entries(&output);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["message"], "the command line is not valid");
+    assert_eq!(entries[0]["operation"], "command.parse");
+    assert_eq!(entries[0]["error.kind"], "configuration");
+    assert_eq!(entries[0]["argument"], named);
 }
 
 #[test]
@@ -280,7 +289,7 @@ fn the_process_environment_wins_over_the_env_file() {
     );
 
     assert_eq!(invalid_in_the_process.status.code(), Some(2));
-    assert!(stderr(&invalid_in_the_process).starts_with("APP_PORT: "));
+    assert!(said(&invalid_in_the_process).starts_with("APP_PORT: "));
     assert_eq!(valid_in_the_process.status.code(), Some(0));
 }
 
@@ -292,7 +301,7 @@ fn a_directory_without_an_env_file_has_no_configuration() {
     let output = scratch.run(&["check-config"], &[]);
 
     assert_eq!(output.status.code(), Some(2));
-    let errors = stderr(&output);
+    let errors = said(&output);
     assert!(errors.starts_with("DATABASE_URL: is required\n"));
 }
 
@@ -307,11 +316,13 @@ fn a_failed_write_of_the_success_line_exits_1() {
     let output = command.output().unwrap();
 
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).starts_with("error: "));
+    let entries = entries(&output);
+    assert_eq!(entries[0]["message"], "command failed");
+    assert_eq!(entries[0]["operation"], "configuration.report");
 }
 
 #[test]
-fn a_failed_write_of_a_problem_line_exits_1() {
+fn a_log_that_cannot_be_written_changes_no_exit_status() {
     let scratch = Scratch::new();
     let mut command = scratch.service(&["check-config"], &[]);
     command.stderr(Stdio::from(
@@ -320,7 +331,7 @@ fn a_failed_write_of_a_problem_line_exits_1() {
 
     let output = command.output().unwrap();
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
 }
 
@@ -355,7 +366,7 @@ fn a_missing_loki_query_url_outside_dev_and_test_exits_2_naming_it() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "LOKI_QUERY_URL: is required outside APP_ENV dev and test\n"
     );
 }
@@ -372,7 +383,7 @@ fn a_loki_query_url_that_is_not_a_bare_http_url_exits_2_without_echoing_it(
     let output = check_config_with(&scratch, &[setting]);
 
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).starts_with("LOKI_QUERY_URL: must be an http:// URL with a host"));
+    assert!(said(&output).starts_with("LOKI_QUERY_URL: must be an http:// URL with a host"));
     assert!(!stderr(&output).contains("hunter2-loki"));
 }
 
@@ -403,7 +414,7 @@ fn an_access_log_query_setting_out_of_range_exits_2_naming_the_variable(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), expected);
+    assert_eq!(said(&output), expected);
 }
 
 #[test]
@@ -415,7 +426,7 @@ fn a_clock_skew_above_sixty_seconds_exits_2_naming_the_variable() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "JWT_CLOCK_SKEW: must be a duration of at most 60s\n"
     );
 }
@@ -429,7 +440,7 @@ fn a_token_memo_capacity_below_1000_exits_2_naming_the_variable() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "TOKEN_MEMO_CAPACITY: must be an integer of at least 1000\n"
     );
 }
@@ -449,7 +460,7 @@ fn a_token_memo_ttl_above_max_token_lifetime_exits_2_naming_the_variable() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "TOKEN_MEMO_MAX_TTL: must be a duration of at most MAX_TOKEN_LIFETIME\n"
     );
 }
@@ -491,7 +502,7 @@ fn a_service_token_lifetime_out_of_bounds_exits_2_naming_the_variable(
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "JWT_SERVICE_TOKEN_MAX_LIFETIME: must be a duration of at least 1s, at most 3600s and at \
          most MAX_TOKEN_LIFETIME\n"
     );
@@ -520,7 +531,7 @@ fn a_missing_key_file_variable_exits_2_naming_it() {
     let output = check_config_with(&scratch, &[("JWT_PUBLIC_KEYS_FILE", "")]);
 
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(stderr(&output), "JWT_PUBLIC_KEYS_FILE: must not be empty\n");
+    assert_eq!(said(&output), "JWT_PUBLIC_KEYS_FILE: must not be empty\n");
 }
 
 fn development_key() -> String {
@@ -552,7 +563,7 @@ fn a_key_file_the_service_cannot_use_exits_2_naming_the_variable(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    let errors = stderr(&output);
+    let errors = said(&output);
     assert_eq!(
         errors,
         format!("JWT_PUBLIC_KEYS_FILE: must name a file of 1 to 3 PEM RSA public keys: {cause}\n")
@@ -658,7 +669,7 @@ fn an_invalid_kafka_setting_exits_2_naming_the_variable(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), problems);
+    assert_eq!(said(&output), problems);
 }
 
 #[rstest]
@@ -689,7 +700,7 @@ fn a_missing_bootstrap_server_exits_2_naming_the_variable() {
     let output = command.output().unwrap();
 
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(stderr(&output), "KAFKA_BOOTSTRAP_SERVERS: is required\n");
+    assert_eq!(said(&output), "KAFKA_BOOTSTRAP_SERVERS: is required\n");
 }
 
 #[test]
@@ -714,7 +725,7 @@ fn sasl_credentials_are_required_with_sasl_ssl_and_ignored_with_plaintext() {
 
     assert_eq!(refused.status.code(), Some(2));
     assert_eq!(
-        stderr(&refused),
+        said(&refused),
         "KAFKA_SASL_USERNAME: is required\nKAFKA_SASL_PASSWORD: is required\n"
     );
     assert_eq!(accepted.status.code(), Some(0));
@@ -755,7 +766,7 @@ fn the_gateway_mode_needs_no_database_setting() {
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), "configuration OK\n");
-    assert_eq!(stderr(&output), "");
+    assert_eq!(said(&output), "");
 }
 
 #[test]
@@ -769,9 +780,9 @@ fn the_same_configuration_in_control_mode_names_the_database() {
         assert_eq!(output.status.code(), Some(2));
         assert_eq!(stdout(&output), "");
         assert!(
-            stderr(&output).contains("DATABASE_URL: is required"),
+            said(&output).contains("DATABASE_URL: is required"),
             "{}",
-            stderr(&output)
+            said(&output)
         );
     }
 }
@@ -864,7 +875,7 @@ fn a_freshness_or_fetch_setting_out_of_range_exits_2_naming_the_variable(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), expected);
+    assert_eq!(said(&output), expected);
 }
 
 #[rstest]
@@ -896,7 +907,7 @@ fn equal_listener_addresses_exit_2_naming_the_variable(
     );
 
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(stderr(&output), expected);
+    assert_eq!(said(&output), expected);
 }
 
 #[test]
@@ -910,7 +921,7 @@ fn missing_tls_files_outside_dev_and_test_exit_2_naming_both_variables() {
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "GATEWAY_TLS_CERT_FILE: is required outside APP_ENV dev and test\nGATEWAY_TLS_KEY_FILE: is required outside APP_ENV dev and test\n"
     );
 }
@@ -937,7 +948,7 @@ fn a_missing_bootstrap_credential_outside_dev_and_test_exits_2_naming_the_variab
     let output = command.output().unwrap();
 
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(stderr(&output), format!("{variable}: is required\n"));
+    assert_eq!(said(&output), format!("{variable}: is required\n"));
 }
 
 #[test]
@@ -955,7 +966,7 @@ fn a_usable_tls_pair_is_accepted_in_prod() {
         ],
     );
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
 }
 
 #[test]
@@ -971,7 +982,7 @@ fn plain_http_that_is_chosen_is_accepted_in_prod() {
         ],
     );
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
 }
 
 #[test]
@@ -988,9 +999,9 @@ fn a_missing_key_file_of_the_tokens_exits_2_naming_the_variable() {
 
     assert_eq!(output.status.code(), Some(2));
     assert!(
-        stderr(&output).starts_with("JWT_PUBLIC_KEYS_FILE: "),
+        said(&output).starts_with("JWT_PUBLIC_KEYS_FILE: "),
         "{}",
-        stderr(&output)
+        said(&output)
     );
 }
 
@@ -1017,7 +1028,7 @@ fn an_invalid_anti_entropy_interval_exits_2_naming_the_variable(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), problems);
+    assert_eq!(said(&output), problems);
 }
 
 #[rstest]
@@ -1043,7 +1054,7 @@ fn an_invalid_bulk_setting_exits_2_naming_the_variable(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), problems);
+    assert_eq!(said(&output), problems);
 }
 
 #[rstest]
@@ -1059,7 +1070,7 @@ fn an_invalid_route_configuration_limit_exits_2_naming_the_variable(
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "ROUTE_CONFIGURATION_MAX_ROUTES: must be an integer from 1 to 1000\n"
     );
 }
@@ -1124,7 +1135,7 @@ fn a_rate_limit_store_timeout_outside_one_to_fifty_milliseconds_exits_2_naming_i
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "RATE_LIMIT_STORE_TIMEOUT: must be a duration from 1ms to 50ms\n"
     );
 }
@@ -1146,7 +1157,7 @@ fn a_breaker_open_duration_outside_one_second_to_five_minutes_exits_2_naming_it(
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "RATE_LIMIT_BREAKER_OPEN_DURATION: must be a duration from 1s to 5m\n"
     );
 }
@@ -1183,7 +1194,7 @@ fn a_rate_limit_store_url_that_names_no_valkey_exits_2_without_echoing_it() {
     );
 
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).starts_with("RATE_LIMIT_STORE_URL: must be a redis://, rediss://, "));
+    assert!(said(&output).starts_with("RATE_LIMIT_STORE_URL: must be a redis://, rediss://, "));
     assert!(!stderr(&output).contains("hunter2-cache"));
 }
 
@@ -1245,7 +1256,7 @@ fn an_access_log_setting_out_of_range_exits_2_naming_the_variable(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), expected);
+    assert_eq!(said(&output), expected);
 }
 
 #[test]
@@ -1265,7 +1276,7 @@ fn a_missing_loki_push_url_outside_dev_and_test_exits_2_naming_it() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "LOKI_PUSH_URL: is required outside APP_ENV dev and test\n"
     );
 }
@@ -1284,7 +1295,7 @@ fn a_loki_push_url_that_is_not_a_plain_http_url_exits_2_without_echoing_it(
     );
 
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).starts_with("LOKI_PUSH_URL: must be an http:// URL with a host"));
+    assert!(said(&output).starts_with("LOKI_PUSH_URL: must be an http:// URL with a host"));
     assert!(!stderr(&output).contains("hunter2-loki"));
 }
 
@@ -1314,7 +1325,7 @@ fn an_audit_lane_setting_out_of_range_exits_2_naming_the_variable(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), expected);
+    assert_eq!(said(&output), expected);
 }
 
 #[test]
@@ -1329,7 +1340,7 @@ fn static_pod_discovery_without_static_pods_exits_2_naming_the_variable() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "SYNC_FENCE_STATIC_PODS: is required when SYNC_FENCE_POD_DISCOVERY is static\n"
     );
 }
@@ -1378,7 +1389,7 @@ fn a_sync_fence_setting_out_of_range_exits_2_naming_the_variable(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), expected);
+    assert_eq!(said(&output), expected);
 }
 
 /// The variables a valid configuration of `mode` needs on top of the helper's key file and Kafka
@@ -1412,7 +1423,7 @@ fn an_empty_token_name_exits_2_naming_the_variable_in_both_modes(
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), expected);
+    assert_eq!(said(&output), expected);
 }
 
 #[rstest]
@@ -1440,9 +1451,9 @@ fn a_token_bound_violation_exits_2_naming_the_variable_in_both_modes(
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert!(
-        stderr(&output).starts_with(expected_start),
+        said(&output).starts_with(expected_start),
         "{}",
-        stderr(&output)
+        said(&output)
     );
 }
 
@@ -1460,7 +1471,7 @@ fn a_transaction_timeout_not_below_the_hard_bound_exits_2_in_control_mode() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert_eq!(
-        stderr(&output),
+        said(&output),
         "KAFKA_TRANSACTION_TIMEOUT: must be shorter than FRESHNESS_HARD_BOUND\n"
     );
 }
@@ -1486,7 +1497,7 @@ fn a_transaction_timeout_below_the_hard_bound_is_accepted_and_the_gateway_has_no
     );
 
     for output in [control, gateway] {
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(output.status.code(), Some(0), "{}", said(&output));
         assert_eq!(stdout(&output), "configuration OK\n");
     }
 }
@@ -1500,6 +1511,6 @@ fn a_valid_gateway_and_a_valid_control_configuration_both_exit_0() {
 
         assert_eq!(output.status.code(), Some(0), "{mode}");
         assert_eq!(stdout(&output), "configuration OK\n");
-        assert_eq!(stderr(&output), "");
+        assert_eq!(said(&output), "");
     }
 }

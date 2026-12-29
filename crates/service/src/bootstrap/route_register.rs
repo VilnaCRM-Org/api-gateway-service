@@ -22,6 +22,7 @@ mod route_file;
 #[cfg(test)]
 pub(crate) mod stub;
 
+pub use management_api::OPERATION;
 pub use route_file::RouteFile;
 
 /// How often the set is read again in one attempt because another service changed it in between.

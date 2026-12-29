@@ -24,6 +24,7 @@ use iam_infrastructure::{
 };
 use shared_domain::Clock;
 use shared_infrastructure::id::UuidV7Generator;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use self::loki_transport::HyperLokiTransport;
 use super::pipeline::PipelineAccessLog;
@@ -213,7 +214,9 @@ fn join_writer(handle: Option<JoinHandle<()>>) {
 }
 
 fn log_writer_panicked() {
-    tracing::error!("the access log writer panicked");
+    let failure =
+        DependencyFailure::of_kind("access_log.write", Dependency::Process, ErrorKind::Panic);
+    log_failure!(ERROR, failure, "the access log writer panicked");
 }
 
 fn writer_panicked(handle: Option<JoinHandle<()>>) -> bool {

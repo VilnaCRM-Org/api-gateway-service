@@ -149,6 +149,7 @@ fn own_ports(proc_root: &Path) -> io::Result<HashSet<u16>> {
     let sockets = own_sockets(&own.join("fd"))?;
     let mut table = fs::read_to_string(own.join("net/tcp"))?;
     // A kernel without IPv6 has no such table.
+    // log-policy: a kernel without IPv6 has no such file
     table.push_str(&fs::read_to_string(own.join("net/tcp6")).unwrap_or_default());
     Ok(table
         .lines()
@@ -162,6 +163,7 @@ fn own_ports(proc_root: &Path) -> io::Result<HashSet<u16>> {
 fn own_sockets(directory: &Path) -> io::Result<HashSet<String>> {
     Ok(fs::read_dir(directory)?
         .filter_map(Result::ok)
+        // log-policy: a descriptor may close while the list is read
         .filter_map(|entry| fs::read_link(entry.path()).ok())
         .filter_map(|target| {
             target

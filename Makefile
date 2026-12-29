@@ -59,6 +59,7 @@ context ?=
 MUTANTS_SHARD ?=
 MUTANTS_IN_PLACE ?=
 ARCH_ARGS ?=
+LOG_POLICY_ARGS ?=
 DENY_ARGS ?=
 BATS_PATH ?= tests/CLI/bats
 BATS_ARGS ?=
@@ -219,8 +220,9 @@ static-analysis-sarif: ## Write the lint findings as SARIF to target/sarif/clipp
 complexity: ## Check the complexity limits of production code
 	$(EXEC) $(COMPLEXITY_CMD)
 
-architecture: ## Check layer and bounded-context boundaries
+architecture: ## Check layer and bounded-context boundaries and the log statements
 	$(EXEC) $(ARCH_CMD)
+	$(EXEC) $(LOG_POLICY_CMD)
 
 validate-configuration: ## Check protected configuration files and required directories against base_ref
 	$(EXEC) $(CONFIG_GUARD_CMD)

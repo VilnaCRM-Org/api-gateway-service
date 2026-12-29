@@ -40,6 +40,9 @@ tests:
           content: { name: DATABASE_WAIT_TIMEOUT, value: 60s }
       - contains:
           path: spec.template.spec.containers[0].env
+          content: { name: DEPLOYMENT_ENVIRONMENT, value: prod }
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: { name: RES_OPTIONS, value: 'ndots:3 timeout:1 attempts:3' }
       - contains:
           path: spec.template.spec.containers[0].env

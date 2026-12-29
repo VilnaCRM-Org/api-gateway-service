@@ -116,6 +116,49 @@ pub(crate) fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
+/// The log entries of a command that is no server: every line of standard error is one.
+pub(crate) fn entries(output: &Output) -> Vec<Value> {
+    json_lines(&stderr(output))
+}
+
+/// Every line of `text` as JSON.
+pub(crate) fn json_lines(text: &str) -> Vec<Value> {
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// The `(variable, reason)` pairs of the entries `invalid configuration`.
+pub(crate) fn problems(entries: &[Value]) -> Vec<(&str, &str)> {
+    entries
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry["message"], "invalid configuration", "{entry}");
+            assert_eq!(entry["error.kind"], "configuration", "{entry}");
+            let text = |name: &str| entry[name].as_str().unwrap();
+            (text("variable"), text("reason"))
+        })
+        .collect()
+}
+
+/// What the log entries of a command say, one line each: `<variable>: <reason>` for a setting,
+/// `<message>: <cause>` for any other failure and the message alone for the rest.
+pub(crate) fn said(output: &Output) -> String {
+    entries(output)
+        .iter()
+        .filter(|entry| entry["target"] != "audit")
+        .map(|entry| {
+            let text = |name: &str| entry[name].as_str();
+            let message = text("message").unwrap();
+            let subject = text("variable").unwrap_or(message);
+            text("error").or_else(|| text("reason")).map_or_else(
+                || format!("{message}\n"),
+                |cause| format!("{subject}: {cause}\n"),
+            )
+        })
+        .collect()
+}
+
 /// The URL of the database a `#[sqlx::test]` gave the test: its name from the server, the rest
 /// from `DATABASE_URL`.
 pub(crate) async fn database_url(pool: &sqlx::PgPool) -> String {
@@ -123,10 +166,7 @@ pub(crate) async fn database_url(pool: &sqlx::PgPool) -> String {
         .fetch_one(pool)
         .await
         .unwrap();
-    let base = from_environment("DATABASE_URL")
-        .expect("DATABASE_URL is not set; run the tests through `make`")
-        .into_string()
-        .unwrap();
+    let base = stack_variable("DATABASE_URL");
     let (server, _database) = base.rsplit_once('/').unwrap();
     format!("{server}/{name}")
 }

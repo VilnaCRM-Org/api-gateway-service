@@ -20,6 +20,7 @@ use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{BootClock, PolicyLogProbe, ProbeError, STATE_PARTITION};
 use krafka::consumer::{Consumer, IsolationLevel};
 use krafka::{BrokerInfo, KrafkaError, PartitionInfo, TopicInfo};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tracing::instrument::WithSubscriber as _;
 use tracing::subscriber::NoSubscriber;
 
@@ -256,31 +257,39 @@ async fn open_consumer(settings: &KafkaSettings) -> Result<Consumer, KrafkaError
         .await
 }
 
+fn log_no_reader(error: &KrafkaError) {
+    let failure = DependencyFailure::caused_by("kafka.connect", Dependency::MessageBroker, error)
+        .or_kind(ErrorKind::Unavailable);
+    log_failure!(
+        WARN,
+        failure,
+        "a reader of the freshness probe could not connect"
+    );
+}
+
 /// A fresh reader that knows its seeds and nothing else of the cluster.
 ///
 /// `connect` learns every broker of the cluster, and krafka may send a later Metadata request to
 /// any broker it knows; it asks the seeds only when it knows none. `rebootstrap` drops that view
 /// (after a random delay of up to 500 ms), so the next request can only go to a seed.
-async fn seeded_reader(settings: &KafkaSettings) -> Option<Consumer> {
-    let kafka = builder(settings, authenticated(settings))
-        .connect()
-        .await
-        .ok()?;
-    let consumer = kafka.consumer_without_group().build().await.ok()?;
+async fn seeded_reader(settings: &KafkaSettings) -> Result<Consumer, KrafkaError> {
+    let kafka = builder(settings, authenticated(settings)).connect().await?;
+    let consumer = kafka.consumer_without_group().build().await?;
     // krafka warns about every rebootstrap; this one is routine, several times a second.
     kafka
         .rebootstrap()
         .with_subscriber(NoSubscriber::default())
         .await;
     drop(kafka);
-    Some(consumer)
+    Ok(consumer)
 }
 
 /// Asks the one broker `settings` name for the metadata of the state topic: the request for the
 /// topic is the first one of a reader that knows that broker only. A broker that does not answer,
 /// or does not describe a routable state partition, gives no view.
 async fn ask_broker(settings: KafkaSettings) -> Option<Leadership> {
-    let consumer = seeded_reader(&settings).await?;
+    let reader = seeded_reader(&settings).await;
+    let consumer = reader.map_err(|error| log_no_reader(&error)).ok()?;
     let metadata = consumer.fetch_metadata(Some(&settings.policy_topic)).await;
     report_close(consumer.close().await);
     drop(consumer);
@@ -299,7 +308,12 @@ fn report_close(closed: Result<(), KrafkaError>) {
 }
 
 fn log_unclosed(error: &KrafkaError) {
-    tracing::warn!(%error, "a reader of the freshness probe did not close cleanly");
+    let failure = DependencyFailure::caused_by("kafka.close", Dependency::MessageBroker, error);
+    log_failure!(
+        WARN,
+        failure,
+        "a reader of the freshness probe did not close cleanly"
+    );
 }
 
 #[cfg(test)]

@@ -5,7 +5,9 @@ use std::error::Error as StdError;
 
 use http_body_util::LengthLimitError;
 use hyper_util::client::legacy::Error as ClientError;
-use iam_domain::{Delivery, ForwardError};
+use iam_domain::{Delivery, ForwardError, UpstreamTarget};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
+use tokio::time::Instant;
 
 use super::ConnectTimedOut;
 
@@ -17,6 +19,9 @@ const REFUSED_STREAM: &str =
 /// What the HTTP/2 library says of a stream that the server's graceful GOAWAY (`NO_ERROR`) left
 /// above its last stream id: the server never began it.
 const GOAWAY_ABOVE_LAST_STREAM: &str = "connection error received: not a result of an error";
+
+/// The operation of a forwarded request in the log.
+const FORWARD: &str = "upstream.forward";
 
 /// The verdict on a failed attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +58,62 @@ impl Classified {
             connect: false,
         }
     }
+}
+
+/// What a failure of the forwarder is in the log.
+const fn kind_of(error: ForwardError) -> ErrorKind {
+    match error {
+        ForwardError::ConnectTimeout | ForwardError::ResponseTimeout => ErrorKind::Timeout,
+        ForwardError::Overloaded => ErrorKind::Overloaded,
+        ForwardError::BodyTooLarge => ErrorKind::Rejected,
+        ForwardError::NotSent | ForwardError::NoEndpoint | ForwardError::Upstream => {
+            ErrorKind::Unavailable
+        }
+    }
+}
+
+/// Which attempt of a request failed: its upstream, its number from 1 and how long it took.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Attempt<'a> {
+    pub(super) target: &'a UpstreamTarget,
+    pub(super) number: u32,
+    pub(super) started: Instant,
+}
+
+/// Logs why an attempt brought no answer. A body above the limit is the fault of the client and is
+/// answered with 413.
+pub(super) fn log_attempt(attempt: Attempt<'_>, cause: &ClientError, verdict: Classified) {
+    if verdict.error == ForwardError::BodyTooLarge {
+        return;
+    }
+    let failure = DependencyFailure::caused_by(FORWARD, Dependency::Upstream, cause)
+        .or_kind(kind_of(verdict.error));
+    write_attempt(attempt, failure);
+}
+
+/// Logs an attempt whose answer did not start within the limit.
+pub(super) fn log_late(attempt: Attempt<'_>) {
+    let kind = kind_of(ForwardError::ResponseTimeout);
+    write_attempt(
+        attempt,
+        DependencyFailure::of_kind(FORWARD, Dependency::Upstream, kind),
+    );
+}
+
+fn write_attempt(attempt: Attempt<'_>, failure: DependencyFailure) {
+    let failure = failure
+        .after(attempt.started.elapsed())
+        .on_attempt(attempt.number);
+    let target_service = attempt.target.service();
+    log_failure!(WARN, failure, "an upstream did not answer"; %target_service);
+}
+
+/// Logs a request that ended before an attempt could answer it, and passes its error on.
+pub(super) fn unattempted(target: &UpstreamTarget, error: ForwardError) -> ForwardError {
+    let failure = DependencyFailure::of_kind(FORWARD, Dependency::Upstream, kind_of(error));
+    let (target_service, reason) = (target.service(), error);
+    log_failure!(WARN, failure, "a request could not be forwarded"; %target_service, %reason);
+    error
 }
 
 /// The verdict on `error`, which the client returned for a request.

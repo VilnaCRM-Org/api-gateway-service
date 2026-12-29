@@ -11,6 +11,7 @@ use iam_infrastructure::{
     PgOutboxStore, RelayMode, SessionGuard,
 };
 use shared_infrastructure::persistence::{PostgresSettings, connect_lazy};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::{Notify, watch};
 
 use super::anti_entropy::AntiEntropyAdapters;
@@ -173,11 +174,14 @@ async fn next_notification(
 }
 
 fn log_connect_failed(error: &RepositoryError) {
-    tracing::warn!(error = %error, "the outbox listener could not connect");
+    let failure = DependencyFailure::caused_by("outbox.listen", Dependency::Database, error);
+    log_failure!(WARN, failure, "the outbox listener could not connect");
 }
 
 fn log_connection_lost(error: &RepositoryError) {
-    tracing::warn!(error = %error, "the outbox listener lost its connection");
+    let failure = DependencyFailure::caused_by("outbox.listen", Dependency::Database, error)
+        .or_kind(ErrorKind::ConnectionLost);
+    log_failure!(WARN, failure, "the outbox listener lost its connection");
 }
 
 /// Waits for [`RECONNECT_DELAY`], or less when the service stops.

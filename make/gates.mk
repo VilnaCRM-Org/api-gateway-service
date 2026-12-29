@@ -5,6 +5,7 @@ LINT_ALL_CMD     = cargo clippy --locked --workspace --all-targets --all-feature
 LINT_RUSTDOC_CMD = env RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
 COMPLEXITY_CMD   = cargo clippy --locked --workspace --lib --bins --all-features -- -A warnings -D clippy::cognitive_complexity -D clippy::too_many_lines -D clippy::excessive_nesting -D clippy::too_many_arguments
 ARCH_CMD         = cargo xtask arch $(ARCH_ARGS)
+LOG_POLICY_CMD   = cargo xtask log-policy $(LOG_POLICY_ARGS)
 CONFIG_GUARD_CMD = cargo xtask config-guard --base $(base_ref)
 MANIFEST_CMD     = cargo metadata --locked --format-version 1 > /dev/null
 HACK_CMD         = cargo hack check --workspace --each-feature --locked

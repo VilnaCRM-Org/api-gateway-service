@@ -294,7 +294,7 @@ fn half_a_login_or_an_unusable_name_is_a_problem(
 ) {
     let mut args = valid();
     args.access_log_query.query_username = name.map(str::to_owned);
-    args.access_log_query.query_password = password.map(str::to_owned);
+    args.access_log_query.query_password = password.and_then(some);
 
     let problems = problems(args);
 

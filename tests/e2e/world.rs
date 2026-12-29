@@ -190,7 +190,7 @@ fn kafka_servers() -> String {
 
 /// Connection options of the server of `DATABASE_URL`.
 fn server_options() -> PgConnectOptions {
-    PgConnectOptions::from_str(&base_config().database.url).expect("valid database URL")
+    PgConnectOptions::from_str(base_config().database.url.expose()).expect("valid database URL")
 }
 
 /// A connection to the server of `DATABASE_URL`, used to create and drop databases.
@@ -1199,7 +1199,7 @@ impl AppWorld {
     /// specifications are registered and the supervisor of the per-replica tasks runs.
     async fn prepare(&mut self, database: &str) {
         let mut config = base_config();
-        config.database.url = url_with_database(database);
+        config.database.url = url_with_database(database).into();
         config.kafka.events_topic = self.events_topic_name();
         let mut adapters = Adapters::connect(&config).expect("production wiring");
         // The anti-entropy task does not run for a scenario, so the relay is not gated on its
@@ -1282,7 +1282,7 @@ impl AppWorld {
     async fn config(&mut self) -> Config {
         let url = self.database_url().await;
         let mut config = base_config();
-        config.database.url = url;
+        config.database.url = url.into();
         config.kafka.events_topic = self.events_topic_name();
         if let Some(path) = &self.key_file {
             config.tokens.public_keys_file.clone_from(path);
@@ -1556,7 +1556,7 @@ impl AppWorld {
 /// The URL of database `name` on the server of `DATABASE_URL`: the path segment is replaced.
 fn url_with_database(name: &str) -> String {
     let url = base_config().database.url;
-    let (server, database) = url.rsplit_once('/').expect("a database name");
+    let (server, database) = url.expose().rsplit_once('/').expect("a database name");
     let query = database
         .split_once('?')
         .map_or_else(String::new, |(_, query)| format!("?{query}"));

@@ -12,6 +12,7 @@ use iam_domain::{
 use jsonwebtoken::dangerous::insecure_decode;
 use serde::Deserialize;
 use shared_domain::Clock;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use super::caching_token_repository::digest;
 
@@ -127,7 +128,10 @@ impl ServiceAccountTokenRepository {
             .status(&identity)
             .await
             .map_err(|error| {
-                tracing::warn!(error = %error, "the revocation state cannot be read");
+                let failure =
+                    DependencyFailure::caused_by("revocation.read", Dependency::Process, &error)
+                        .or_kind(ErrorKind::Unavailable);
+                log_failure!(WARN, failure, "the revocation state cannot be read");
                 TokenRejection::Unavailable
             })?;
         RevocationRule::check(&identity, &status)?;

@@ -6,6 +6,8 @@ use std::time::SystemTime;
 
 use iam_domain::{AccessAggregate, AccessEntry, AccessLane, AccessLogSink, AccessRecord};
 use serde_json::{Map, Value, json};
+use shared_logging::scrub::clean;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 /// Writes every entry as one line of JSON to its writer, stdout by default.
 ///
@@ -64,7 +66,8 @@ impl<W: Write + Send + std::fmt::Debug> AccessLogSink for StdoutAccessLogSink<W>
 }
 
 fn log_not_written(error: &std::io::Error) {
-    tracing::warn!(error = %error, "an access log entry could not be written");
+    let failure = DependencyFailure::caused_by("access_log.write", Dependency::FileSystem, error);
+    log_failure!(WARN, failure, "an access log entry could not be written");
 }
 
 /// The JSON line of `entry`, without the line break.
@@ -93,8 +96,8 @@ fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
         "occurred_at".to_owned(),
         json!(unix_micros(record.occurred_at)),
     );
-    fields.insert("method".to_owned(), json!(record.method));
-    fields.insert("host".to_owned(), json!(record.host));
+    fields.insert("method".to_owned(), json!(clean(&record.method)));
+    fields.insert("host".to_owned(), json!(clean(&record.host)));
     fields.insert(
         "route_id".to_owned(),
         json!(record.route_id.map(|id| id.to_string())),
@@ -121,12 +124,8 @@ fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
         json!(record.project_id.map(|id| id.to_string())),
     );
     fields.insert("policy_version".to_owned(), json!(record.policy_version));
-    fields.insert(
-        "credential_digest_prefix".to_owned(),
-        json!(record.credential_digest_prefix),
-    );
-    if let Some(client) = record.client_address {
-        fields.insert("client_address".to_owned(), json!(client));
+    if let Some(client) = record.client_network {
+        fields.insert("client_network".to_owned(), json!(client.to_string()));
     }
     Value::Object(fields)
 }

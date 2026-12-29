@@ -198,18 +198,12 @@ fn a_gap_within_the_ready_bound_after_the_proof_still_counts_for_the_verdict() {
 }
 
 #[test]
-fn a_refused_proof_says_when_it_was_taken() {
+fn a_refused_proof_is_logged() {
     let (log, _guard) = LogRecorder::install();
-    let (_state, clock) = state();
-    let proof = proof_at(&clock);
-    super::log_refused(&proof);
+    super::log_refused();
 
     assert_eq!(
         entries(&log),
-        [format!(
-            "DEBUG a proof taken before the last invalidation or watchdog gap was not attached \
-             taken_at={:?}",
-            proof.taken_at
-        )]
+        ["DEBUG a proof taken before the last invalidation or watchdog gap was not attached"]
     );
 }

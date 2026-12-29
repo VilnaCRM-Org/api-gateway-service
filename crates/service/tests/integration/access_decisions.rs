@@ -121,8 +121,7 @@ fn record(subject: &str, occurred_at: SystemTime) -> AccessRecord {
         denied: Vec::new(),
         project_id: None,
         policy_version: None,
-        credential_digest_prefix: None,
-        client_address: None,
+        client_network: None,
     }
 }
 

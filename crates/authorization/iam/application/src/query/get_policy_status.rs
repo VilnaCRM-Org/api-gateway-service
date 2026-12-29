@@ -16,6 +16,7 @@ use iam_domain::{
     PublishedHead, UserEventLagReader,
 };
 use shared_domain::{Clock, Query, QueryHandler};
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use crate::error::IamError;
 
@@ -167,12 +168,23 @@ async fn observe(
 }
 
 fn unreadable_lag(error: &KafkaMetadataUnavailable) -> IamError {
-    tracing::warn!(%error, "the consumer lag of the User service events cannot be read");
+    let failure = DependencyFailure::caused_by("kafka.read_lag", Dependency::MessageBroker, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the consumer lag of the User service events cannot be read"
+    );
     IamError::PropagationUnavailable
 }
 
 fn unreadable_pods(error: &PodListError) -> IamError {
-    tracing::warn!(%error, "the gateway pods cannot be listed for the policy status");
+    let failure =
+        DependencyFailure::caused_by("kubernetes.list_pods", Dependency::Kubernetes, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the gateway pods cannot be listed for the policy status"
+    );
     IamError::PropagationUnavailable
 }
 

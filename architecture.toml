@@ -20,10 +20,21 @@ dev_external = ["proptest", "rstest", "tokio"]
 forbidden_transitive = ["axum", "hyper", "reqwest", "sqlx", "tokio"]
 
 [[layer]]
+# What every other layer needs to write a log line safely: the scrubber, the failure entry and the
+# log format. It knows no domain and no client library.
+name = "logging"
+crates = ["*-logging"]
+directory = "logging"
+depends_on = ["logging"]
+external = ["regex", "serde_json", "tracing", "tracing-subscriber"]
+dev_external = ["rstest"]
+forbidden_transitive = ["axum", "hyper", "krafka", "reqwest", "sqlx", "tokio"]
+
+[[layer]]
 name = "application"
 crates = ["*-application"]
 directory = "application"
-depends_on = ["domain", "application"]
+depends_on = ["domain", "logging", "application"]
 dev_depends_on = ["test-support"]
 external = [
     "async-graphql",
@@ -47,7 +58,7 @@ forbidden_transitive = ["moka", "sqlx"]
 name = "infrastructure"
 crates = ["*-infrastructure"]
 directory = "infrastructure"
-depends_on = ["domain", "infrastructure"]
+depends_on = ["domain", "logging", "infrastructure"]
 dev_depends_on = ["test-support"]
 external = [
     "arc-swap",
@@ -81,7 +92,7 @@ forbidden_transitive = ["async-graphql", "axum", "utoipa"]
 [[layer]]
 name = "composition-root"
 crates = ["service"]
-depends_on = ["domain", "application", "infrastructure"]
+depends_on = ["domain", "logging", "application", "infrastructure"]
 dev_depends_on = ["test-support"]
 external = ["*"]
 
@@ -95,7 +106,14 @@ external = ["async-trait", "fake", "rand", "tracing", "uuid"]
 [[layer]]
 name = "e2e"
 crates = ["e2e-tests"]
-depends_on = ["domain", "application", "infrastructure", "composition-root", "test-support"]
+depends_on = [
+    "domain",
+    "logging",
+    "application",
+    "infrastructure",
+    "composition-root",
+    "test-support",
+]
 external = ["*"]
 
 [[layer]]

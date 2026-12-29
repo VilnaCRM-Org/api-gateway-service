@@ -97,7 +97,7 @@ impl Metrics {
     /// It looks only at events that carry a `metric` field, so it costs the other events nothing,
     /// and it has a filter of its own: the level filter of the log does not apply to it.
     #[must_use]
-    pub fn layer<S>(self: &Arc<Self>) -> impl Layer<S> + Send + Sync + 'static
+    pub fn layer<S>(self: &Arc<Self>) -> impl Layer<S> + Send + Sync + 'static + use<S>
     where
         S: Subscriber + for<'span> LookupSpan<'span>,
     {

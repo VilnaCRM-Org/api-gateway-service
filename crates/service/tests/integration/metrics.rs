@@ -105,7 +105,11 @@ fn emit_every_metric() {
         host = "docs.example.com",
         "above the cap"
     );
-    tracing::debug!(metric = "proxy_header_refused_total", "refused");
+    tracing::debug!(
+        metric = "proxy_header_refused_total",
+        reason = "untrusted_peer",
+        "refused"
+    );
     tracing::error!(metric = "tls_reload_failures_total", "not reloaded");
     tracing::info!(
         metric = "iam_gateway_supergraph_file_writes_total",
@@ -193,7 +197,7 @@ const EXPECTED: [&str; 40] = [
     "gateway_docs_builds_total 1",
     "gateway_docs_bytes 2048",
     "gateway_docs_unavailable_total 1",
-    "proxy_header_refused_total 1",
+    "proxy_header_refused_total{reason=\"untrusted_peer\"} 1",
     "tls_reload_failures_total 1",
     "iam_gateway_supergraph_file_writes_total{outcome=\"written\"} 1",
     "iam_gateway_supergraph_info{hash=\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"} 1",

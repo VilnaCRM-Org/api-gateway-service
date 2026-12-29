@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use health_check_domain::{Dependency, HealthProbe, HealthReport, ProbeFailure, ProbeFailureCause};
-use shared_domain::error_chain;
+use shared_logging::{self as logging, DependencyFailure, ErrorKind, log_failure};
 
 /// Probes every registered dependency and reports the ones that failed.
 #[derive(Debug)]
@@ -41,13 +41,30 @@ impl HealthService {
             dependency: probe.dependency(),
             cause,
         };
-        log_failure(failure.dependency, &error_chain(&failure.cause));
+        log_failed(&failure);
         Some(failure)
     }
 }
 
-fn log_failure(dependency: Dependency, cause: &str) {
-    tracing::warn!(dependency = dependency.identifier(), cause = %cause, "health probe failed");
+/// What the probe of `dependency` asked, in the words of the log.
+const fn probed(dependency: Dependency) -> logging::Dependency {
+    match dependency {
+        Dependency::Database => logging::Dependency::Database,
+        Dependency::Cache => logging::Dependency::Cache,
+        Dependency::MessageBroker => logging::Dependency::MessageBroker,
+        Dependency::AccessLogStore => logging::Dependency::LogStore,
+    }
+}
+
+fn log_failed(failure: &ProbeFailure) {
+    let kind = match failure.cause {
+        ProbeFailureCause::TimedOut(_) => ErrorKind::Timeout,
+        ProbeFailureCause::Failed(_) => ErrorKind::Unavailable,
+    };
+    let failure =
+        DependencyFailure::caused_by("health.probe", probed(failure.dependency), &failure.cause)
+            .or_kind(kind);
+    log_failure!(WARN, failure, "health probe failed");
 }
 
 #[cfg(test)]

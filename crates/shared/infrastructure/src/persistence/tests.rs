@@ -31,7 +31,7 @@ fn a_statement_timeout_above_the_maximum_is_lowered_to_it() {
 #[tokio::test]
 async fn an_unparsable_url_is_rejected_without_network_access() {
     let settings = PostgresSettings {
-        url: "not a url".to_owned(),
+        url: "not a url".to_owned().into(),
         max_connections: 1,
         acquire_timeout: Duration::from_millis(100),
         statement_timeout: Duration::from_secs(1),
@@ -46,7 +46,7 @@ async fn an_unparsable_url_is_rejected_without_network_access() {
 #[tokio::test]
 async fn a_valid_url_gives_a_pool_that_has_not_connected() {
     let settings = PostgresSettings {
-        url: "postgres://app:unused@127.0.0.1:1/app".to_owned(),
+        url: "postgres://app:unused@127.0.0.1:1/app".to_owned().into(),
         max_connections: 3,
         acquire_timeout: Duration::from_millis(100),
         statement_timeout: Duration::from_secs(1),
@@ -66,7 +66,7 @@ async fn a_valid_url_gives_a_pool_that_has_not_connected() {
 #[tokio::test]
 async fn an_idle_connection_is_kept_for_a_whole_lifetime_and_sqlx_never_retires_one_by_age() {
     let settings = PostgresSettings {
-        url: "postgres://app:unused@127.0.0.1:1/app".to_owned(),
+        url: "postgres://app:unused@127.0.0.1:1/app".to_owned().into(),
         max_connections: 3,
         acquire_timeout: Duration::from_millis(100),
         statement_timeout: Duration::from_secs(1),
@@ -85,7 +85,7 @@ async fn an_idle_connection_is_kept_for_a_whole_lifetime_and_sqlx_never_retires_
 #[tokio::test]
 async fn a_pool_keeps_a_warm_floor_below_its_maximum_without_opening_it_up_front() {
     let settings = |max_connections| PostgresSettings {
-        url: "postgres://app:unused@127.0.0.1:1/app".to_owned(),
+        url: "postgres://app:unused@127.0.0.1:1/app".to_owned().into(),
         max_connections,
         acquire_timeout: Duration::from_millis(100),
         statement_timeout: Duration::from_secs(1),
@@ -115,7 +115,7 @@ fn the_warm_floor_always_leaves_a_connection_of_the_maximum_free() {
 #[tokio::test]
 async fn a_shortened_lifetime_is_kept_and_never_drops_below_the_minimum() {
     let settings = |max_lifetime| PostgresSettings {
-        url: "postgres://app:unused@127.0.0.1:1/app".to_owned(),
+        url: "postgres://app:unused@127.0.0.1:1/app".to_owned().into(),
         max_connections: 3,
         acquire_timeout: Duration::from_millis(100),
         statement_timeout: Duration::from_secs(1),

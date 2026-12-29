@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use iam_domain::{DecisionReason, Rng, SampleRate};
 use test_support::clock::FixedClock;
-use test_support::request_digester::FakeRequestDigester;
 
 use super::{Scenario, batch, permissions, query, scenario, single};
 use crate::access_log::{
@@ -31,7 +30,6 @@ fn recorded() -> (Scenario, AccessLogReceiver) {
     let log = Arc::new(DecisionAccessLog::new(
         Arc::new(recorder),
         Arc::new(FixedClock::at(std::time::SystemTime::UNIX_EPOCH)),
-        Arc::new(FakeRequestDigester),
     ));
     let Scenario {
         single,
@@ -67,7 +65,6 @@ async fn a_single_check_leaves_one_record_with_the_decision_id_of_its_response()
         Some(VALIDATION_TEMPLATE)
     );
     assert_eq!(item.lane, iam_domain::AccessLane::Audit);
-    assert!(item.record.credential_digest_prefix.is_some());
     assert!(!format!("{:?}", item.record).contains("expired\""));
 }
 
@@ -83,7 +80,7 @@ async fn a_check_that_cannot_be_decided_is_recorded_as_unavailable() {
 }
 
 #[tokio::test]
-async fn every_item_of_a_batch_leaves_a_record_and_a_malformed_one_has_no_digest() {
+async fn every_item_of_a_batch_leaves_a_record_and_a_malformed_one_says_so() {
     let (scenario, receiver) = recorded();
     let checks = vec![
         BatchCheck::Valid(query("expired", permissions(), None)),
@@ -108,5 +105,4 @@ async fn every_item_of_a_batch_leaves_a_record_and_a_malformed_one_has_no_digest
         Some(BATCH_VALIDATION_TEMPLATE)
     );
     assert_eq!(second.record.reason, DecisionReason::MalformedOperation);
-    assert!(second.record.credential_digest_prefix.is_none());
 }

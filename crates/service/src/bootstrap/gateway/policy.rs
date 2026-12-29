@@ -35,6 +35,7 @@ use iam_infrastructure::{
 };
 use shared_domain::Clock;
 use shared_infrastructure::clock::SystemClock;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::{oneshot, watch};
 
 use super::apply_thread::{ApplyError, ApplyThread};
@@ -561,30 +562,45 @@ fn log_incomplete(trailing: i64) {
 }
 
 fn log_not_started(error: &StartError) {
-    tracing::error!(%error, "the gateway bootstrap failed");
+    let failure =
+        DependencyFailure::caused_by("policy.bootstrap", Dependency::MessageBroker, error);
+    log_failure!(ERROR, failure, "the gateway bootstrap failed");
 }
 
 fn log_bootstrap_retry(failures: u32, delay: Duration) {
     let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
     let message = "the bootstrap failed; the pod stays not ready and tries again after the delay";
-    tracing::warn!(failures, delay_ms, "{message}");
+    tracing::warn!(attempts = failures, delay_ms, "{message}");
 }
 
 fn log_topic_broken(violations: &str) {
     let message = "the state topic breaks a configuration rule; the gateway does not start until \
                    it passes";
-    tracing::error!(violations, "{message}");
+    let failure = DependencyFailure::of_kind(
+        "kafka.check_topics",
+        Dependency::MessageBroker,
+        ErrorKind::Configuration,
+    );
+    log_failure!(ERROR, failure, message; violations);
 }
 
 fn log_topic_unreadable(error: &iam_domain::KafkaInspectionError) {
-    tracing::error!(%error, "the state topic cannot be inspected; the gateway does not start yet");
+    let failure =
+        DependencyFailure::caused_by("kafka.inspect_topics", Dependency::MessageBroker, error);
+    log_failure!(
+        ERROR,
+        failure,
+        "the state topic cannot be inspected; the gateway does not start yet"
+    );
 }
 
 fn log_fenced(cause: &FenceCause) {
     let metric = "policy_fenced";
     let message = "the policy tail fenced itself; the pod keeps its last verified snapshot and \
                    rebootstraps";
-    tracing::error!(metric, %cause, "{message}");
+    let failure = DependencyFailure::caused_by("policy.follow", Dependency::MessageBroker, cause)
+        .or_kind(ErrorKind::InvariantBroken);
+    log_failure!(ERROR, failure, message; metric);
 }
 
 fn log_rebootstrap_delay(delay: Duration) {
@@ -593,7 +609,13 @@ fn log_rebootstrap_delay(delay: Duration) {
 }
 
 fn log_tail_died() {
-    tracing::error!("the policy tail task died; the gateway exits");
+    let failure =
+        DependencyFailure::of_kind("policy.follow", Dependency::Process, ErrorKind::Panic);
+    log_failure!(
+        ERROR,
+        failure,
+        "the policy tail task died; the gateway exits"
+    );
 }
 
 #[cfg(test)]

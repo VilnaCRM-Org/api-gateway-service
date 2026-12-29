@@ -51,7 +51,7 @@ async fn send(config: &Config, request: Request<Body>) -> (StatusCode, Value) {
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn health_is_204_through_the_real_probes(pool: sqlx::PgPool) {
     let mut config = config();
-    config.database.url = database_url(&pool).await;
+    config.database.url = database_url(&pool).await.into();
 
     let health = Request::get("/api/health").body(Body::empty()).unwrap();
 
@@ -61,7 +61,7 @@ async fn health_is_204_through_the_real_probes(pool: sqlx::PgPool) {
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn a_resource_created_through_one_instance_is_read_through_another(pool: sqlx::PgPool) {
     let mut config = config();
-    config.database.url = database_url(&pool).await;
+    config.database.url = database_url(&pool).await.into();
     let create = Request::post("/api/example_api_resources")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
@@ -84,7 +84,7 @@ async fn a_resource_created_through_one_instance_is_read_through_another(pool: s
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn the_production_wiring_reads_the_seeded_policy_epoch(pool: sqlx::PgPool) {
     let mut config = config();
-    config.database.url = database_url(&pool).await;
+    config.database.url = database_url(&pool).await.into();
     let adapters = Adapters::connect(&config).unwrap();
 
     let epoch = adapters.policy_epochs.current().await.unwrap();
@@ -97,7 +97,7 @@ async fn the_production_wiring_reads_policy_data_with_the_seeded_policy_version(
     pool: sqlx::PgPool,
 ) {
     let mut config = config();
-    config.database.url = database_url(&pool).await;
+    config.database.url = database_url(&pool).await.into();
     let adapters = Adapters::connect(&config).unwrap();
     let subject = SubjectRef::service(ServiceName::new("orders").unwrap());
 
@@ -114,7 +114,7 @@ async fn the_production_wiring_reads_policy_data_with_the_seeded_policy_version(
 #[sqlx::test(migrator = "shared_infrastructure::persistence::MIGRATOR")]
 async fn the_production_wiring_appends_to_the_security_audit_chain(pool: sqlx::PgPool) {
     let mut config = config();
-    config.database.url = database_url(&pool).await;
+    config.database.url = database_url(&pool).await.into();
     let adapters = Adapters::connect(&config).unwrap();
     let event = security_audit_event(&mut TestRng::from_env());
 
@@ -141,7 +141,7 @@ async fn connect_makes_no_network_access_and_orders_the_probes() {
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut config = config();
-    config.database.url = format!("postgres://app:unused@127.0.0.1:{port}/app");
+    config.database.url = format!("postgres://app:unused@127.0.0.1:{port}/app").into();
 
     let adapters = Adapters::connect(&config).unwrap();
 

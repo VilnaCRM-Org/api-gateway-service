@@ -46,7 +46,9 @@ use iam_domain::{
 };
 use sha2::{Digest as _, Sha256};
 use shared_application::http::Problem;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::watch;
+use tokio::task::JoinError;
 
 use self::encoding::Encoding;
 use self::viewer::DocsPath;
@@ -388,7 +390,9 @@ impl DocsCatalog {
 
 fn log_oversized(host: &RouteHost, max_bytes: usize) {
     let message = "the merged OpenAPI document is above the size cap and is not served";
-    tracing::error!(metric = UNAVAILABLE_METRIC, %host, max_bytes, "{message}");
+    let failure =
+        DependencyFailure::of_kind("docs.build", Dependency::Process, ErrorKind::Overloaded);
+    log_failure!(ERROR, failure, message; metric = UNAVAILABLE_METRIC, host = %host, max_bytes);
 }
 
 fn log_compression() {
@@ -407,7 +411,9 @@ fn log_unresolved(host: &RouteHost, unresolved: &BTreeMap<ServiceName, BTreeSet<
 fn warn_unresolved(host: &RouteHost, service: &ServiceName, references: &BTreeSet<String>) {
     let message = "the OpenAPI document of a service holds references the merged document leaves \
                    unresolved";
-    tracing::warn!(%host, %service, ?references, "{message}");
+    let names = references.iter().map(String::as_str).collect::<Vec<_>>();
+    let references = names.join(" ");
+    tracing::warn!(%host, target_service = %service, references, "{message}");
 }
 
 /// How a route exposes the operations it covers.
@@ -419,9 +425,15 @@ const fn access_of(route: &RouteState) -> OperationAccess {
     }
 }
 
+fn log_not_refreshed(error: &JoinError) {
+    let failure = DependencyFailure::caused_by("docs.refresh", Dependency::Process, error)
+        .or_kind(ErrorKind::Panic);
+    log_failure!(ERROR, failure, "the documents were not built again");
+}
+
 fn log_not_json(service: &ServiceName) {
     let message = "the published OpenAPI document of a service is not JSON and is left out";
-    tracing::warn!(%service, "{message}");
+    tracing::warn!(target_service = %service, "{message}");
 }
 
 /// The published documents of `snapshot` that are JSON, in service order; a document that is not
@@ -573,9 +585,10 @@ async fn refresh_published(
     };
     let version = snapshot.version();
     let catalog = Arc::clone(catalog);
-    tokio::task::spawn_blocking(move || catalog.refresh(snapshot.as_ref()))
-        .await
-        .unwrap_or_default();
+    let refreshed = tokio::task::spawn_blocking(move || catalog.refresh(snapshot.as_ref())).await;
+    refreshed
+        .as_ref()
+        .map_or_else(log_not_refreshed, |_built| ());
     version
 }
 
