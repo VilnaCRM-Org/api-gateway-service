@@ -48,14 +48,24 @@ const PERSONAL_NAMES: [&str; 10] = [
     "user_name",
 ];
 
-/// The last word of a name that is about personal data or a credential and holds none.
-const NEUTRAL_ENDS: [&str; 8] = [
+/// The words that name what a client sent or is answered, which can hold any of it.
+const REQUEST_WORDS: [&str; 7] = [
+    "body", "header", "headers", "payload", "problem", "uri", "url",
+];
+
+/// The last word of a name that is about such a value and holds none.
+const NEUTRAL_ENDS: [&str; 13] = [
+    "_bytes",
     "_count",
     "_file",
     "_kind",
+    "_length",
     "_lifetime",
+    "_limit",
     "_namespace",
     "_path",
+    "_size",
+    "_timeout",
     "_ttl",
     "_type",
 ];
@@ -92,9 +102,19 @@ pub(super) fn names_personal_data(name: &str) -> bool {
                 .strip_suffix(part)
                 .is_some_and(|rest| rest.ends_with('_'))
     };
-    !NEUTRAL_ENDS.iter().any(|end| name.ends_with(end))
+    !is_neutral(name)
         && (name.split('_').any(|word| PERSONAL_WORDS.contains(&word))
             || PERSONAL_NAMES.iter().any(|part| is_part(part)))
+}
+
+/// Whether personal data, a credential or a part of a request goes by `name`.
+pub(super) fn names_client_data(name: &str) -> bool {
+    names_personal_data(name)
+        || (!is_neutral(name) && name.split('_').any(|word| REQUEST_WORDS.contains(&word)))
+}
+
+fn is_neutral(name: &str) -> bool {
+    NEUTRAL_ENDS.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether `value` is a name, or a copy or a text of one: every call in it hands its value on.

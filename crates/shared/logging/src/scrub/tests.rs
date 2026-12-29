@@ -2,7 +2,9 @@ use std::borrow::Cow;
 
 use rstest::rstest;
 
-use super::{MAX_TEXT, REDACTED, Replacement, Scrubber, clean, scrub, scrub_with};
+use super::{
+    MAX_SCRUBBED, MAX_TEXT, REDACTED, Replacement, Scrubber, clean, scrub, scrub_with, start_of,
+};
 
 #[rstest]
 // The user and the password of a URL.
@@ -213,6 +215,45 @@ fn a_long_text_is_scrubbed_before_it_is_cut() {
     // The address begins before the end and would have lost its domain by a cut first.
     let text = format!("{} john@example.com", "a".repeat(MAX_TEXT - 6));
     assert!(!clean(&text).contains("john"));
+}
+
+/// A client chooses the length of some texts, so the patterns may not see all of one.
+#[test]
+fn the_patterns_read_a_bounded_part_of_a_text() {
+    let long = "unknown field `x` ".repeat(100_000);
+
+    let start = start_of(&long, MAX_SCRUBBED).unwrap();
+
+    assert_eq!(start.chars().count(), MAX_SCRUBBED);
+    assert_eq!(clean(&long), "unknown field [REDACTED]…");
+    assert_eq!(start_of("ab", 2), None);
+}
+
+#[rstest]
+// The last word may be half a credential.
+#[case::address("a {} john.hunter@example.com", "hunter")]
+#[case::phone("{} +1 202 555 0123", "+1")]
+// Without its end, no rule tells how long a repeated value is.
+#[case::type_error("{} invalid type: string `a`b hunter2 ` c, expected u8", "hunter")]
+#[case::field("{} unknown field `a`b hunter2 `, expected x", "hunter")]
+#[case::number("{} Value \"a hunter2 b\" is out of range", "hunter")]
+#[case::json("{} Token \"a hunter2 b\" is invalid", "hunter")]
+fn a_cut_leaves_no_part_of_a_value(#[case] text: &str, #[case] secret: &str) {
+    // Every place that the cut can have in the last 60 characters.
+    for shift in 0..60 {
+        let filler = "+ ".repeat(MAX_SCRUBBED.saturating_sub(shift) / 2);
+        // The filler goes away with the words before it, so that the end is what is written.
+        let head = format!("password: \"{filler}\" ");
+        let text = format!("{}{}", text.replace("{}", &head), " end".repeat(20));
+
+        assert!(!clean(&text).contains(secret), "{shift}: {}", clean(&text));
+    }
+}
+
+#[test]
+fn a_long_text_of_one_word_is_not_written() {
+    assert_eq!(clean(&"a".repeat(MAX_SCRUBBED + 1)), "…");
+    assert_eq!(clean(&format!("a b{}", "c".repeat(MAX_SCRUBBED))), "a …");
 }
 
 #[test]

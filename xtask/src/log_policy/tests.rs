@@ -127,6 +127,7 @@ fn every_rule_says_what_to_do() {
         (Rule::Renamed, "keep the name"),
         (Rule::ReadableSecret, "shared_logging::Sensitive"),
         (Rule::Instrument, "skip_all"),
+        (Rule::DirectOutput, "a log macro"),
         (Rule::LostCause, "// log-policy: "),
         (Rule::DebugLevel, "development"),
     ];

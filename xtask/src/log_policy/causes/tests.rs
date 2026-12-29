@@ -4,23 +4,26 @@ use super::*;
 
 /// Every dropped cause of `source`, at any depth.
 fn dropped(source: &str) -> Vec<String> {
-    walk(source.parse().unwrap(), false)
+    walk(source.parse().unwrap(), &mut Names::default(), false)
 }
 
-fn walk(tokens: TokenStream, awaited: bool) -> Vec<String> {
+fn walk(tokens: TokenStream, names: &mut Names, awaited: bool) -> Vec<String> {
     let tokens: Vec<_> = tokens.into_iter().collect();
     let mut found = Vec::new();
+    names.open();
     for (index, token) in tokens.iter().enumerate() {
-        found.extend(dropped_at(&tokens, index, awaited));
+        names.learn(&tokens, index);
+        found.extend(dropped_at((&tokens, names), index, awaited));
         if let TokenTree::Group(group) = token {
             let inside = if group.delimiter() == Delimiter::Brace {
                 matches_a_call(&tokens, index)
             } else {
                 awaited
             };
-            found.extend(walk(group.stream(), inside));
+            found.extend(walk(group.stream(), names, inside));
         }
     }
+    names.close();
     found
 }
 
@@ -53,6 +56,12 @@ fn walk(tokens: TokenStream, awaited: bool) -> Vec<String> {
 #[case::drop("drop(load().await)", "drop")]
 #[case::is_err("if load().await.is_err() { x() }", "is_err")]
 #[case::is_ok("load().await.is_ok()", "is_ok")]
+#[case::later("let r = load().await; r.ok()", "ok")]
+#[case::later_file("let r = File::open(path); r.map(id).ok()", "ok")]
+#[case::mutable("let mut r = load().await; r.ok()", "ok")]
+#[case::shadowed("let r = load().await; let r = r.ok();", "ok")]
+#[case::later_map_err("let r = load().await; r.map_err(|_e| Gone)?", "map_err")]
+#[case::inner_block("let r = load().await; { r.ok() }", "ok")]
 #[case::deep("fn a() { if b { load().await.ok() } }", "ok")]
 fn a_dropped_cause_is_found(#[case] source: &str, #[case] by: &str) {
     assert_eq!(dropped(source), [by]);
@@ -89,12 +98,21 @@ fn a_dropped_cause_is_found(#[case] source: &str, #[case] by: &str) {
 #[case::dropped_value("drop(guard)")]
 #[case::dropped_answer("drop(load().await?)")]
 #[case::method("list.drop(load().await)")]
+#[case::later_value("let r = load().await?; r.ok()")]
+#[case::later_field("let r = load().await.rows; r.ok()")]
+#[case::later_member("let r = load().await; list.r.ok()")]
+#[case::later_check("let r = load().await; let r = r?; r.ok()")]
+#[case::later_other("let r = load().await; let r = parse(text); r.ok()")]
+#[case::other_name("let r = load().await; let s = s.trim(); s.ok()")]
+#[case::other_block("{ let r = load().await; } r.ok()")]
+#[case::later_look("let r = load().await; if r.is_err() { stop() } r")]
+#[case::later_handled("let r = load().await; match r { Ok(x) => x, Err(error) => wrap(error) }")]
 fn a_kept_cause_is_no_finding(#[case] source: &str) {
     assert_eq!(dropped(source), Vec::<String>::new());
 }
 
 #[test]
 fn nothing_is_dropped_after_the_last_token() {
-    assert_eq!(dropped_at(&[], 1, true), None);
+    assert_eq!(dropped_at((&[], &Names::default()), 1, true), None);
     assert!(!matches_a_call(&[], 1));
 }

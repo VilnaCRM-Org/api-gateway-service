@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 
 use super::names::{Names, Origin, is_constant_path};
-use super::values::{any_name, holes, names_an_error, names_personal_data};
+use super::values::{
+    any_name, holes, is_a_copy, names_an_error, names_client_data, names_personal_data,
+};
 use super::{Finding, Rule};
 
 /// The macros that write an entry.
@@ -255,7 +257,8 @@ impl Statement<'_> {
             || (is_short && comes_from(Origin::Error))
             || self.takes(value, Origin::Error, names_an_error);
         let is_personal = (is_short && comes_from(Origin::Personal))
-            || self.takes(value, Origin::Personal, names_personal_data);
+            || self.takes(value, Origin::Personal, names_personal_data)
+            || (is_a_copy(value) && any_name(value, &names_client_data));
         if is_error {
             self.report(Rule::RawError, name);
         } else if !self.context.fields.contains(name) {

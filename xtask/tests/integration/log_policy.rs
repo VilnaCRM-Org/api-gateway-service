@@ -95,7 +95,17 @@ fn a_statement_that_logs_a_whole_request_is_refused() {
 #[case::personal_value(
     "personal",
     r#"fn a() { tracing::info!(reason = %user.email, "done"); }"#,
-    "the name of personal data or of a credential"
+    "the name of personal data, of a credential"
+)]
+#[case::request_part(
+    "request-part",
+    r#"fn a() { tracing::info!(reason = %problem, "refused"); }"#,
+    "of a part of a request"
+)]
+#[case::direct_output(
+    "output",
+    "fn a() { std::io::stdout().write_all(text); }",
+    "write through a log macro"
 )]
 #[case::renamed_macro(
     "renamed",

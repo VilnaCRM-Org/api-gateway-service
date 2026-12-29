@@ -8,6 +8,7 @@
 mod causes;
 mod files;
 mod names;
+mod output;
 mod secrets;
 mod source;
 mod statement;
@@ -73,7 +74,7 @@ pub(crate) enum Rule {
     UnknownField,
     /// The message holds a value.
     MessageValue,
-    /// A field takes personal data or a credential.
+    /// A field takes personal data, a credential or a part of a request.
     PersonalValue,
     /// `#[instrument]` records the arguments or the result of a function.
     Instrument,
@@ -81,6 +82,8 @@ pub(crate) enum Rule {
     Renamed,
     /// A derived `Debug` shows a credential or personal data.
     ReadableSecret,
+    /// A text goes to the standard output or error without the log layer.
+    DirectOutput,
     /// The cause of a failed call is dropped.
     LostCause,
     /// A deployment switches on `debug` or `trace`.
@@ -105,7 +108,7 @@ impl Rule {
                 "a message is a literal, a constant or a &'static str: put the value into a listed field"
             }
             Self::PersonalValue => {
-                "the value goes by the name of personal data or of a credential: do not log it"
+                "the value goes by the name of personal data, of a credential or of a part of a request: do not log it"
             }
             Self::Instrument => {
                 "#[instrument] logs arguments and results: write skip_all and listed fields, never ret or err"
@@ -113,6 +116,9 @@ impl Rule {
             Self::Renamed => "keep the name of a log macro, or this gate does not see its calls",
             Self::ReadableSecret => {
                 "derived Debug output shows this field: wrap its type in shared_logging::Sensitive, or say why above it: // log-policy: <reason>"
+            }
+            Self::DirectOutput => {
+                "write through a log macro: only the log layer lists the fields and scrubs the texts"
             }
             Self::LostCause => {
                 "the cause is dropped: log it with log_failure!, pass it on, or say why above the call: // log-policy: <reason>"

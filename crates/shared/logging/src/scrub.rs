@@ -20,6 +20,10 @@ pub const REDACTED: &str = "[REDACTED]";
 /// at 16 KiB, and a piece of a line is no JSON.
 pub const MAX_TEXT: usize = 2_000;
 
+/// The longest text that the patterns read, in characters: a client chooses some texts, and the
+/// patterns take time for each character. Twice [`MAX_TEXT`], because a scrubbed text is mostly shorter.
+const MAX_SCRUBBED: usize = 4_000;
+
 /// How the match of a pattern is replaced.
 #[derive(Debug, Clone, Copy)]
 enum Replacement {
@@ -44,7 +48,7 @@ macro_rules! secret_name {
 }
 
 /// The patterns in the order in which they are applied: what holds other forms comes first.
-const RULES: [(&str, Replacement); 19] = [
+const RULES: [(&str, Replacement); 21] = [
     // A private key, up to its end or the end of the text.
     (
         "(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
@@ -105,14 +109,24 @@ const RULES: [(&str, Replacement); 19] = [
         r"\beyJ[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)*",
         Replacement::Template(REDACTED),
     ),
-    // What a decoder of JSON repeats: `invalid type: string "x"` and ``unknown variant `x` ``.
+    // What a decoder of JSON repeats: `invalid type: string "x"` and ``unknown variant `x` ``. The
+    // end that may be missing has a rule of its own: as an alternative of one rule, it would be
+    // looked for again after every match, in quadratic time.
     (
-        r#"(?s)(?P<text>\binvalid (?:type|value): [a-z ]+)(?:"(?:[^"\\]|\\.)*"?|`.*`(?P<rest>, expected)|`[^`]*`?)"#,
+        r"(?s)(?P<text>\binvalid (?:type|value): [a-z ]+)`.*`(?P<rest>, expected)",
         Replacement::Template("${text}[REDACTED]${rest}"),
     ),
     (
-        r"(?s)(?P<text>\bunknown (?:variant|field) )`(?:.*`(?P<rest>, (?:expected|there are))|[^`]*`?)",
+        r#"(?s)(?P<text>\binvalid (?:type|value): [a-z ]+)(?:"(?:[^"\\]|\\.)*"?|`[^`]*`?)"#,
+        Replacement::Template("${text}[REDACTED]"),
+    ),
+    (
+        r"(?s)(?P<text>\bunknown (?:variant|field) )`.*`(?P<rest>, (?:expected|there are))",
         Replacement::Template("${text}[REDACTED]${rest}"),
+    ),
+    (
+        r"(?P<text>\bunknown (?:variant|field) )`[^`]*`?",
+        Replacement::Template("${text}[REDACTED]"),
     ),
     // A row or a value that PostgreSQL repeats in its message, up to the end of the text.
     (
@@ -141,6 +155,21 @@ const RULES: [(&str, Replacement); 19] = [
     (
         r"(?P<address>\b\d{1,3}(?:\.\d{1,3}){3}\b)(?P<prefix>/24\b)?",
         Replacement::Computed(network_of_v4),
+    ),
+];
+
+/// The patterns that a text needs because it was cut: these forms are known by their end, or have
+/// spaces in them.
+const CUT_RULES: [(&str, Replacement); 2] = [
+    // A value that a decoder repeats.
+    (
+        r#"(?s)(?P<text>\binvalid (?:type|value): |\bunknown (?:variant|field) |\b(?i:value) "|\bToken ").*"#,
+        Replacement::Template("${text}[REDACTED]"),
+    ),
+    // The start of a phone number.
+    (
+        r"(?:\+|%2[Bb])\d[\d ().-]*$",
+        Replacement::Template(REDACTED),
     ),
 ];
 
@@ -181,9 +210,11 @@ impl Scrubber {
 
 static SCRUBBER: LazyLock<Option<Scrubber>> = LazyLock::new(|| Scrubber::compile(&RULES).ok());
 
+static CUT_SCRUBBER: LazyLock<Option<Scrubber>> =
+    LazyLock::new(|| Scrubber::compile(&CUT_RULES).ok());
+
 /// `text` with every credential and every piece of personal data that has a known form replaced.
-#[must_use]
-pub fn scrub(text: &str) -> Cow<'_, str> {
+fn scrub(text: &str) -> Cow<'_, str> {
     scrub_with(SCRUBBER.as_ref(), text)
 }
 
@@ -192,15 +223,31 @@ fn scrub_with<'text>(scrubber: Option<&Scrubber>, text: &'text str) -> Cow<'text
     scrubber.map_or(Cow::Borrowed(REDACTED), |scrubber| scrubber.scrub(text))
 }
 
-/// `text` scrubbed, then shortened to [`MAX_TEXT`] characters. The order matters: a credential that
-/// is cut first may have no known form any more.
+/// `text` with every known form replaced, shortened to [`MAX_TEXT`] characters.
+///
+/// The patterns read at most `MAX_SCRUBBED` characters. A credential that is cut may have no known
+/// form any more, so the cut takes the whole last word, and a value that a decoder repeats goes away
+/// up to the cut.
 #[must_use]
 pub fn clean(text: &str) -> String {
-    let scrubbed = scrub(text);
-    match scrubbed.char_indices().nth(MAX_TEXT) {
-        Some((end, _)) => format!("{}…", scrubbed.get(..end).unwrap_or_default()),
-        None => scrubbed.into_owned(),
-    }
+    let Some(start) = start_of(text, MAX_SCRUBBED) else {
+        return shortened(&scrub(text));
+    };
+    let words = start.trim_end_matches(|character: char| !character.is_whitespace());
+    let kept = scrub_with(CUT_SCRUBBER.as_ref(), words);
+    let scrubbed = scrub(&kept);
+    start_of(&scrubbed, MAX_TEXT)
+        .map_or_else(|| format!("{scrubbed}…"), |start| format!("{start}…"))
+}
+
+fn shortened(text: &str) -> String {
+    start_of(text, MAX_TEXT).map_or_else(|| text.to_owned(), |start| format!("{start}…"))
+}
+
+/// The first `limit` characters of a longer `text`; `None` when it is not longer.
+fn start_of(text: &str, limit: usize) -> Option<&str> {
+    let (end, _) = text.char_indices().nth(limit)?;
+    text.get(..end)
 }
 
 /// The network of an IPv4 address: its first three bytes.

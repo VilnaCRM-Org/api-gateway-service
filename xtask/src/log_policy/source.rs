@@ -6,7 +6,7 @@ use proc_macro2::{Delimiter, Group, LexError, TokenStream, TokenTree};
 
 use super::names::Names;
 use super::statement::{self, Context, Kind, is_sign, text_of};
-use super::{Finding, Rule, causes, secrets};
+use super::{Finding, Rule, causes, output, secrets};
 
 /// The start of the comment that keeps a dropped cause.
 const WAIVER: &str = "// log-policy: ";
@@ -57,6 +57,7 @@ impl Walk<'_> {
             self.secrets(from);
             self.renamed(from);
             self.record(from);
+            self.output(&tokens, index);
             self.cause(&tokens, index, awaited);
             if let Some(TokenTree::Group(group)) = from.first() {
                 self.group(group, &tokens, index, awaited);
@@ -212,11 +213,19 @@ impl Walk<'_> {
         self.found.extend(found);
     }
 
+    /// `stdout().write_all(…)`: the text would pass neither the list of fields nor the scrubber.
+    fn output(&mut self, tokens: &[TokenTree], index: usize) {
+        if let Some((line, subject)) = output::written_at(tokens, &self.names, index) {
+            self.found
+                .push(Finding::new(line, Rule::DirectOutput, subject));
+        }
+    }
+
     fn cause(&mut self, tokens: &[TokenTree], index: usize, awaited: bool) {
         if !self.loses_causes {
             return;
         }
-        let Some(subject) = causes::dropped_at(tokens, index, awaited) else {
+        let Some(subject) = causes::dropped_at((tokens, &self.names), index, awaited) else {
             return;
         };
         let line = tokens

@@ -68,11 +68,16 @@ fn any_other_text_is_not_fixed(#[case] source: &str) {
 #[case::copy_of_a_copy("let one = error.to_string(); let text = &one;", Origin::Error)]
 #[case::personal("let text = user.email.clone();", Origin::Personal)]
 #[case::personal_copy("let one = user.email; let text = one.as_str();", Origin::Personal)]
+#[case::request("let text = request.uri();", Origin::Other)]
+#[case::part_of_a_request("let text = payload.to_string();", Origin::Personal)]
+#[case::result("let text = load().await;", Origin::Result)]
+#[case::output("let mut text = std::io::stdout();", Origin::Output)]
+#[case::mutable_copy("let mut text = error.to_string();", Origin::Error)]
 #[case::answer("let text = kind_of(&error);", Origin::Other)]
 #[case::method("let text = token.kind();", Origin::Other)]
 #[case::decided("let text = if email { a } else { b };", Origin::Other)]
 #[case::matched("let text = match error { _ => a };", Origin::Other)]
-#[case::awaited("let text = token.await;", Origin::Other)]
+#[case::awaited("let text = token.await;", Origin::Result)]
 fn a_copy_keeps_what_it_came_from(#[case] source: &str, #[case] expected: Origin) {
     assert_eq!(origin(source, "text"), Some(expected));
 }

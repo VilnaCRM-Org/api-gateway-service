@@ -199,7 +199,7 @@ enum Flow {
 #[derive(Debug)]
 struct Init {
     authorization: Option<Sensitive<String>>,
-    payload: Option<Map<String, Value>>,
+    payload: Option<Sensitive<Map<String, Value>>>,
 }
 
 /// What the connection knows once its client is authenticated and allowed.
@@ -289,7 +289,8 @@ impl Session {
         let authorization = init.authorization.as_ref();
         let authorization = authorization.map(|token| token.expose().as_str());
         let admission = self.admit(authorization).await?;
-        let mut upstream = self.connect(&admission, init.payload.as_ref()).await?;
+        let members = init.payload.as_ref().map(Sensitive::expose);
+        let mut upstream = self.connect(&admission, members).await?;
         let ack = self.acknowledge(&mut upstream).await?;
         let streams = self.pipeline.streams.as_ref().ok_or(UNAVAILABLE)?;
         let connection = streams

@@ -33,6 +33,6 @@ A failure is logged once, by the code that knows the cause, and can be found by 
 
 The gate reads tokens and knows no types: it follows a name inside one function and judges a value by its name.
 
-The scrubber knows patterns. It cannot recognise a name of a person or a phone number without a country code, so the field list and the fixed messages carry that part. A panic text with a value in it is not logged; its location is.
+The scrubber knows patterns. A client chooses the length of some texts, so the patterns read the first 4,000 characters only, and the cut removes the whole last word. It cannot recognise a name of a person or a phone number without a country code, so the field list and the fixed messages carry that part. A panic text with a value in it is not logged; its location is.
 
 Alternatives rejected: scrubbing in the log collector only, because the text has left the process by then; a hash of the address or the e-mail, because the input can be guessed; and an error text without its cause.

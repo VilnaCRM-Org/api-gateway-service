@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use proc_macro2::{Delimiter, TokenTree};
 
 use super::statement::is_sign;
-use super::values::{self, names_an_error, names_personal_data};
+use super::values::{self, names_an_error, names_client_data};
+use super::{causes, output};
 
 /// The macros of the compiler whose text is part of the source.
 const FIXED_MACROS: [&str; 3] = ["concat", "stringify", "env"];
@@ -20,8 +21,12 @@ pub(super) enum Origin {
     Fixed,
     /// The text or a copy of an error.
     Error,
-    /// The text or a copy of personal data or of a credential.
+    /// The text or a copy of personal data, of a credential or of a part of a request.
     Personal,
+    /// The result of a call of a dependency, which may hold an error.
+    Result,
+    /// The standard output or the standard error of the process.
+    Output,
     /// Anything else.
     Other,
 }
@@ -88,16 +93,36 @@ impl Names {
         let value = after
             .get(bound.len().saturating_add(1)..)
             .map_or_default(|value| until(value, |token| is_sign(token, ';')));
+        let (bound, is_mutable) = match bound {
+            [first, name @ ..] if is_word(first, "mut") => (name, true),
+            _ => (bound, false),
+        };
         match typed(bound) {
             ([TokenTree::Ident(name)], kind) => {
+                let name = name.to_string();
                 let origin = if is_static_text(kind) {
                     Origin::Fixed
                 } else {
-                    self.origin_of(value)
+                    self.origin_of_let(&name, value, is_mutable)
                 };
-                self.set(name.to_string(), origin);
+                self.set(name, origin);
             }
             (pattern, _) => self.hide(pattern),
+        }
+    }
+
+    fn origin_of_let(&self, name: &str, value: &[TokenTree], is_mutable: bool) -> Origin {
+        let is_shadow =
+            matches!(value, [first, dot, ..] if is_word(first, name) && is_sign(dot, '.'));
+        // `let r = r.ok();` still drops what `r` was, and the walk reads the method after this.
+        if is_shadow && self.origin(name) == Some(Origin::Result) {
+            return Origin::Result;
+        }
+        let origin = self.origin_of(value);
+        if is_mutable && origin == Origin::Fixed {
+            Origin::Other
+        } else {
+            origin
         }
     }
 
@@ -157,6 +182,10 @@ impl Names {
     fn origin_of(&self, value: &[TokenTree]) -> Origin {
         if self.is_fixed(value) {
             Origin::Fixed
+        } else if causes::is_a_result(value) {
+            Origin::Result
+        } else if output::is_output(value) {
+            Origin::Output
         } else if !values::is_a_copy(value) {
             Origin::Other
         } else if values::any_name(value, &|name| {
@@ -164,7 +193,7 @@ impl Names {
         }) {
             Origin::Error
         } else if values::any_name(value, &|name| {
-            names_personal_data(name) || self.origin(name) == Some(Origin::Personal)
+            names_client_data(name) || self.origin(name) == Some(Origin::Personal)
         }) {
             Origin::Personal
         } else {

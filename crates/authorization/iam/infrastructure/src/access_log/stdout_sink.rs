@@ -4,10 +4,15 @@ use std::io::{Stdout, Write};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
-use iam_domain::{AccessAggregate, AccessEntry, AccessLane, AccessLogSink, AccessRecord};
+use iam_domain::{
+    AccessAggregate, AccessEntry, AccessLane, AccessLogSink, AccessRecord, RouteHost,
+};
 use serde_json::{Map, Value, json};
 use shared_logging::scrub::clean;
 use shared_logging::{Dependency, DependencyFailure, log_failure};
+
+/// What stands for a host header that is no name of a host.
+const NO_HOST: &str = "invalid";
 
 /// Writes every entry as one line of JSON to its writer, stdout by default.
 ///
@@ -84,6 +89,12 @@ pub(super) fn entry_value(lane: AccessLane, entry: &AccessEntry) -> Value {
     }
 }
 
+/// The host that a client asked for. It writes this header as it likes, so what is no name of a host
+/// is left out.
+fn host_text(host: &str) -> String {
+    RouteHost::new(host).map_or_else(|_invalid| NO_HOST.to_owned(), |host| clean(host.as_str()))
+}
+
 fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
     let mut fields = Map::new();
     fields.insert("kind".to_owned(), json!("record"));
@@ -97,7 +108,7 @@ fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
         json!(unix_micros(record.occurred_at)),
     );
     fields.insert("method".to_owned(), json!(clean(&record.method)));
-    fields.insert("host".to_owned(), json!(clean(&record.host)));
+    fields.insert("host".to_owned(), json!(host_text(&record.host)));
     fields.insert(
         "route_id".to_owned(),
         json!(record.route_id.map(|id| id.to_string())),

@@ -293,7 +293,7 @@ pub enum ClientMessage {
         /// The `authorization` member of the payload, when it is a string.
         authorization: Option<Sensitive<String>>,
         /// The payload without `authorization`; `None` when the message carries none.
-        payload: Option<Map<String, Value>>,
+        payload: Option<Sensitive<Map<String, Value>>>,
     },
     /// `ping`.
     Ping,
@@ -374,7 +374,7 @@ fn init_of(payload: Option<&RawValue>) -> Result<ClientMessage, Malformed> {
     let authorization = take_authorization(&mut members);
     Ok(ClientMessage::Init {
         authorization,
-        payload: Some(members),
+        payload: Some(Sensitive::new(members)),
     })
 }
 

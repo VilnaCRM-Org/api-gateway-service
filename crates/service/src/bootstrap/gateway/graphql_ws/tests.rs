@@ -159,16 +159,20 @@ fn connection_init_splits_the_token_from_the_rest_of_its_payload() {
         "payload": { "authorization": "Bearer abc", "tenant": "acme" },
     });
 
+    let decoded = decode(Protocol::Transport, &message).unwrap();
+    let shown = format!("{decoded:?}");
+    assert!(!shown.contains("abc") && !shown.contains("acme"), "{shown}");
     let ClientMessage::Init {
         authorization,
         payload,
-    } = decode(Protocol::Transport, &message).unwrap()
+    } = decoded
     else {
         panic!("not an init");
     };
 
     assert_eq!(authorization, Some(Sensitive::new("Bearer abc".to_owned())));
     let payload = payload.unwrap();
+    let payload = payload.expose();
     assert_eq!(payload.len(), 1);
     assert_eq!(payload["tenant"], "acme");
 }
@@ -514,6 +518,7 @@ fn connection_init_strips_every_case_of_the_authorization_member() {
 
     assert!(authorization.is_some());
     let payload = payload.unwrap();
+    let payload = payload.expose();
     assert_eq!(payload.len(), 1);
     assert_eq!(payload["tenant"], "acme");
 }
@@ -592,7 +597,7 @@ fn connection_init_strips_the_nested_authorization_of_the_headers_object() {
 
     assert_eq!(authorization, None);
     assert_eq!(
-        Value::Object(payload.unwrap()),
+        Value::Object(payload.unwrap().expose().clone()),
         json!({ "Headers": { "X-Tenant": "acme" }, "tenant": "acme" })
     );
 }

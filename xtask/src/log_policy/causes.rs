@@ -2,6 +2,7 @@
 
 use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 
+use super::names::{Names, Origin};
 use super::statement::is_sign;
 
 /// The words that mark a call of a dependency: an awaited one or one of the standard library.
@@ -20,20 +21,28 @@ const DROPPING: [&str; 6] = [
     "is_ok",
 ];
 
+/// The ones of them that only look at the result: the error is still there afterwards.
+const LOOKING: [&str; 2] = ["is_err", "is_ok"];
+
 /// The methods that hand the error to a closure.
 const HANDLING: [&str; 4] = ["map_err", "unwrap_or_else", "or_else", "map_or_else"];
 
 /// The method, the pattern or the call at `index` that drops the error of a call, `awaited` when the tokens
-/// are the arms of a `match` on such a call.
-pub(super) fn dropped_at(tokens: &[TokenTree], index: usize, awaited: bool) -> Option<String> {
+/// are the arms of a `match` on such a call. A method that takes a result by the name that `names`
+/// knows drops its error for good; what only looks at the result (`is_err`, `match`) does not.
+pub(super) fn dropped_at(
+    (tokens, names): (&[TokenTree], &Names),
+    index: usize,
+    awaited: bool,
+) -> Option<String> {
     let (before, from) = tokens.split_at_checked(index)?;
-    dropped_by_a_method(before, from)
+    dropped_by_a_method(before, from, names)
         .or_else(|| dropped_by_a_pattern(from, awaited))
         .or_else(|| dropped_whole(before, from))
 }
 
 /// `.ok()`, `.map_err(|_error| …)` and the like.
-fn dropped_by_a_method(before: &[TokenTree], from: &[TokenTree]) -> Option<String> {
+fn dropped_by_a_method(before: &[TokenTree], from: &[TokenTree], names: &Names) -> Option<String> {
     match from {
         [
             dot,
@@ -41,7 +50,9 @@ fn dropped_by_a_method(before: &[TokenTree], from: &[TokenTree]) -> Option<Strin
             TokenTree::Group(arguments),
             ..,
         ] if is_sign(dot, '.') && drops(&method.to_string(), arguments.stream()) => {
-            calls(link(before)).then(|| method.to_string())
+            let taken = link(before);
+            let is_taken = !LOOKING.iter().any(|looking| method == looking);
+            (calls(taken) || (is_taken && names_a_result(taken, names))).then(|| method.to_string())
         }
         _ => None,
     }
@@ -111,6 +122,28 @@ pub(super) fn matches_a_call(tokens: &[TokenTree], index: usize) -> bool {
     start
         .and_then(|start| before.get(start..))
         .is_some_and(|between| !between.iter().any(ends_a_statement) && calls(between))
+}
+
+/// Whether `value` is the result of a call as it came back: neither `?` nor a method took it.
+pub(super) fn is_a_result(value: &[TokenTree]) -> bool {
+    let call = value.iter().rposition(is_a_call);
+    call.and_then(|call| value.get(call..))
+        .is_some_and(|after| {
+            !after
+                .iter()
+                .any(|token| is_sign(token, '?') || is_sign(token, '.'))
+        })
+}
+
+/// Whether a name in `tokens` stands for the result of a call.
+fn names_a_result(tokens: &[TokenTree], names: &Names) -> bool {
+    let mut is_a_member = false;
+    tokens.iter().any(|token| {
+        let is_free = !std::mem::replace(&mut is_a_member, is_sign(token, '.'));
+        is_free
+            && matches!(token, TokenTree::Ident(name)
+                if names.origin(&name.to_string()) == Some(Origin::Result))
+    })
 }
 
 fn ends_a_statement(token: &TokenTree) -> bool {
@@ -194,9 +227,11 @@ fn scrutinee(after: &[TokenTree]) -> &[TokenTree] {
 }
 
 fn calls(tokens: &[TokenTree]) -> bool {
-    tokens.iter().any(
-        |token| matches!(token, TokenTree::Ident(word) if CALLS.iter().any(|call| word == call)),
-    )
+    tokens.iter().any(is_a_call)
+}
+
+fn is_a_call(token: &TokenTree) -> bool {
+    matches!(token, TokenTree::Ident(word) if CALLS.iter().any(|call| word == call))
 }
 
 #[cfg(test)]

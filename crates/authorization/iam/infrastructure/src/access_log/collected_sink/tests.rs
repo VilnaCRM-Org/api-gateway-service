@@ -42,7 +42,7 @@ fn record() -> AccessRecord {
             .checked_add(Duration::from_micros(1_500))
             .unwrap(),
         method: "GET".to_owned(),
-        host: "api.example.test:8443".to_owned(),
+        host: "api.example.test".to_owned(),
         route_id: Some(uuid(2)),
         route_template: Some("/api/orders/{id}".to_owned()),
         status: 403,
@@ -79,7 +79,7 @@ fn a_line_has_every_value_of_the_decision_in_its_plain_form() {
             "decision_id": uuid(1).to_string(),
             "occurred_at": 1_500,
             "method": "GET",
-            "host": "api.example.test|8443",
+            "host": "api.example.test",
             "route_id": uuid(2).to_string(),
             "route_template": "/api/orders/{id}",
             "status": 403,
@@ -103,19 +103,18 @@ fn a_line_has_every_value_of_the_decision_in_its_plain_form() {
 }
 
 /// Texts that a rule of the collector would cut, up to the end of the line for some of them.
-/// The host comes from the client, so a credential or an address in it is redacted before; a
-/// permission key comes from the catalogue.
+/// The host comes from the client, so a text that is no name of a host is left out; a permission
+/// key comes from the catalogue.
 #[rstest]
-#[case::a_secret("token=[x", "token__REDACTED_", "token__x")]
-#[case::a_header("cookie: a", "cookie|~_REDACTED_", "cookie|~a")]
-#[case::a_login("bearer 0123456789", "bearer~_REDACTED_", "bearer~0123456789")]
-#[case::a_quoted_text("password \"x\\", "password~_x_", "password~_x_")]
-#[case::a_mail("a@b.example", "_REDACTED_", "a_b.example")]
-#[case::the_two_stand_ins("a|b~c", "a_b_c", "a_b_c")]
-#[case::another_script("köln\n", "k_ln_", "k_ln_")]
+#[case::a_secret("token=[x", "token__x")]
+#[case::a_header("cookie: a", "cookie|~a")]
+#[case::a_login("bearer 0123456789", "bearer~0123456789")]
+#[case::a_quoted_text("password \"x\\", "password~_x_")]
+#[case::a_mail("a@b.example", "a_b.example")]
+#[case::the_two_stand_ins("a|b~c", "a_b_c")]
+#[case::another_script("köln\n", "k_ln_")]
 fn a_value_holds_nothing_that_a_rule_of_the_collector_looks_for(
     #[case] value: &str,
-    #[case] host: &str,
     #[case] denied: &str,
 ) {
     let line = line(AccessRecord {
@@ -124,7 +123,7 @@ fn a_value_holds_nothing_that_a_rule_of_the_collector_looks_for(
         ..record()
     });
 
-    assert_eq!(line["host"], host);
+    assert_eq!(line["host"], "invalid");
     assert_eq!(line["denied"], json!([denied]));
 }
 
@@ -139,7 +138,7 @@ fn a_permission_key_is_read_back_as_it_was() {
 fn a_long_value_and_a_long_list_are_cut() {
     let of = |keys: usize| {
         line(AccessRecord {
-            host: "h".repeat(201),
+            host: ["h"; 101].join("."),
             denied: (0..keys).map(|key| format!("k{key}")).collect(),
             ..record()
         })
@@ -147,7 +146,7 @@ fn a_long_value_and_a_long_list_are_cut() {
 
     let (all, cut) = (of(32), of(35));
 
-    assert_eq!(all["host"], "h".repeat(200));
+    assert_eq!(all["host"], "h.".repeat(100));
     assert_eq!(all["denied"].as_array().unwrap().len(), 32);
     assert_eq!(all["denied"][31], "k31");
     assert_eq!(cut["denied"].as_array().unwrap().len(), 33);
