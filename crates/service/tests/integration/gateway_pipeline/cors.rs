@@ -1,7 +1,10 @@
 //! CORS preflights and the CSRF rule (Story 10.12, FR-89) through the pipeline: a preflight is
 //! answered before authentication and never reaches the forwarder, allowed origins get the exact
 //! `Access-Control-Allow-Origin` and `Vary: Origin`, and a cookie-authenticated unsafe request or
-//! WebSocket upgrade from another site is refused 403 `csrf_rejected`.
+//! WebSocket upgrade from another site is refused 403 `csrf_rejected`. A pod that is not proven fresh
+//! still tells the pages of allowed origins that it is 503 `iam_stale`.
+
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, COOKIE, ORIGIN, REFERER, VARY};
@@ -19,7 +22,7 @@ use test_support::route::{route, route_draft};
 use test_support::seed::TestRng;
 use test_support::upstream::{upstream, upstream_forwarding};
 
-use super::{GOOD, Gateway, HOST, ROLE, USER, entry, gateway_over, problem_type, send};
+use super::{GOOD, Gateway, HARD_BOUND, HOST, ROLE, USER, entry, gateway_over, problem_type, send};
 
 const CRM: &str = "https://crm.example.test";
 const SITE: &str = "https://example.test";
@@ -379,4 +382,116 @@ async fn a_cookie_authenticated_get_is_not_checked() {
         .unwrap();
 
     assert_eq!(send(&gateway, request).await.status(), StatusCode::OK);
+}
+
+/// [`gateway`] with a proof that is one millisecond too old, and the snapshot still published.
+fn stale_gateway() -> Gateway {
+    let gateway = gateway();
+    gateway.clock.advance(HARD_BOUND.saturating_add(Duration::from_millis(1)));
+    gateway
+}
+
+fn get(path: &str, origin: Option<&str>) -> Request<Body> {
+    let mut builder = Request::get(path)
+        .header("host", HOST)
+        .header(AUTHORIZATION, format!("Bearer {GOOD}"));
+    if let Some(origin) = origin {
+        builder = builder.header(ORIGIN, origin);
+    }
+    builder.body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn a_page_of_an_allowed_origin_can_read_the_503_of_a_pod_that_is_not_fresh() {
+    let gateway = stale_gateway();
+
+    let response = send(&gateway, get("/api/users/1", Some(CRM))).await;
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&response, "access-control-allow-origin"), Some(CRM));
+    assert_eq!(
+        header(&response, "access-control-allow-credentials"),
+        Some("true")
+    );
+    assert_eq!(header(&response, VARY.as_str()), Some("Origin"));
+    assert_eq!(header(&response, "retry-after"), Some("1"));
+    assert_eq!(problem_type(response).await, "/problems/iam_stale");
+    assert_eq!(gateway.forwarder.seen(), []);
+    assert_eq!(gateway.view.loads(), 1);
+}
+
+#[rstest]
+#[case::foreign_origin("/api/users/1", Some(EVIL))]
+#[case::origin_of_another_route("/api/users/1", Some(SITE))]
+#[case::no_origin("/api/users/1", None)]
+#[case::route_without_a_policy("/api/plain", Some(CRM))]
+#[case::no_route("/nothing", Some(CRM))]
+#[case::malformed_path("/api/%2e%2e/users", Some(CRM))]
+#[tokio::test]
+async fn the_503_of_a_pod_that_is_not_fresh_names_no_other_origin(
+    #[case] path: &str,
+    #[case] origin: Option<&str>,
+) {
+    let gateway = stale_gateway();
+
+    let response = send(&gateway, get(path, origin)).await;
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&response, "access-control-allow-origin"), None);
+    assert_eq!(header(&response, "access-control-allow-credentials"), None);
+    assert_eq!(problem_type(response).await, "/problems/iam_stale");
+    assert_eq!(gateway.forwarder.seen(), []);
+}
+
+#[tokio::test]
+async fn a_pod_that_is_not_fresh_answers_an_allowed_preflight_that_no_browser_may_keep() {
+    let gateway = stale_gateway();
+
+    let response = send(&gateway, preflight("/api/users", CRM, "POST")).await;
+    let request = send(&gateway, cookie_post("/api/users", Some(CRM), None)).await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(header(&response, "access-control-allow-origin"), Some(CRM));
+    assert_eq!(
+        header(&response, "access-control-allow-methods"),
+        Some("GET, POST")
+    );
+    assert_eq!(header(&response, "access-control-max-age"), Some("0"));
+    assert_eq!(request.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&request, "access-control-allow-origin"), Some(CRM));
+    assert_eq!(gateway.forwarder.seen(), []);
+}
+
+#[rstest]
+#[case::foreign_origin("/api/users", EVIL, "POST")]
+#[case::origin_of_another_route("/api/users", SITE, "POST")]
+#[case::method_outside_the_policy("/api/users", CRM, "DELETE")]
+#[case::route_without_a_policy("/api/plain", CRM, "GET")]
+#[case::no_route("/nothing", CRM, "GET")]
+#[case::method_the_gateway_does_not_know("/api/users", CRM, "BREW")]
+#[tokio::test]
+async fn a_pod_that_is_not_fresh_refuses_every_other_preflight_with_its_503(
+    #[case] path: &str,
+    #[case] origin: &str,
+    #[case] method: &str,
+) {
+    let gateway = stale_gateway();
+
+    let response = send(&gateway, preflight(path, origin, method)).await;
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&response, "access-control-allow-origin"), None);
+    assert_eq!(problem_type(response).await, "/problems/iam_stale");
+    assert_eq!(gateway.forwarder.seen(), []);
+}
+
+#[tokio::test]
+async fn a_pod_without_any_snapshot_knows_no_allowed_origin() {
+    let gateway = gateway_over(CountingPolicyView::empty(), false);
+
+    let response = send(&gateway, get("/api/users/1", Some(CRM))).await;
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&response, "access-control-allow-origin"), None);
+    assert_eq!(problem_type(response).await, "/problems/iam_stale");
 }

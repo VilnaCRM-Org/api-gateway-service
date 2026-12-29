@@ -53,6 +53,7 @@ mod service_principal;
 mod smuggling;
 pub(crate) mod test_traffic;
 pub(crate) mod tracing;
+mod user_service_routes;
 
 const HOST: &str = "api.example.test";
 const USER: &str = "3d9b7c1e-5a2f-4e8d-b6c0-9f1e2d3c4b5a";

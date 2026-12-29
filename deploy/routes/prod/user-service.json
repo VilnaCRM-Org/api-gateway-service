@@ -82,7 +82,7 @@
       "pathPattern": "/api/auth/social/{provider}",
       "service": "user-service",
       "upstream": "user-service",
-      "anonymous": false,
+      "anonymous": true,
       "enforcement": "enforce",
       "bodyLimitBytes": 1024,
       "requestTimeoutMs": 30000,
@@ -94,12 +94,19 @@
       "pathPattern": "/api/auth/social/{provider}/callback",
       "service": "user-service",
       "upstream": "user-service",
-      "anonymous": false,
+      "anonymous": true,
       "enforcement": "enforce",
       "bodyLimitBytes": 1024,
       "requestTimeoutMs": 30000,
       "idleTimeoutMs": 60000,
-      "retryPolicy": "none"
+      "retryPolicy": "none",
+      "cors": {
+        "origins": ["https://app.vilnacrm.com"],
+        "methods": ["GET"],
+        "headers": ["Accept", "Authorization", "Content-Type", "X-Correlation-Id", "X-Request-Id"],
+        "allowCredentials": true,
+        "maxAgeSeconds": 3600
+      }
     },
     {
       "methods": ["GET"],
