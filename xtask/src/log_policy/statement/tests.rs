@@ -65,6 +65,7 @@ fn a_safe_statement_breaks_no_rule(#[case] source: &str) {
 )]
 #[case::error_level(r#"error!(count, "x")"#, Rule::ErrorLevel, "error!")]
 #[case::error_event(r#"event!(Level::ERROR, "x")"#, Rule::ErrorLevel, "event!")]
+#[case::argument_in_parentheses(r#"info!("{}", (count))"#, Rule::MessageValue, "message")]
 #[case::unknown(r#"info!(email = %address, "x")"#, Rule::UnknownField, "email")]
 #[case::unknown_path(r#"info!(url.path = path, "x")"#, Rule::UnknownField, "url.path")]
 #[case::unknown_short(r#"info!(user, "x")"#, Rule::UnknownField, "user")]
@@ -75,6 +76,7 @@ fn a_safe_statement_breaks_no_rule(#[case] source: &str) {
 #[case::second_value(r#"info!("{READY} for {name}")"#, Rule::MessageValue, "message")]
 #[case::argument(r#"info!("for {}", name)"#, Rule::MessageValue, "name")]
 #[case::message_from_a_number("info!(3)", Rule::MessageValue, "message")]
+#[case::message_from_a_sum(r#"info!("x", 1 + count)"#, Rule::MessageValue, "message")]
 #[case::message_from_a_call(r#"info!("x", text(1))"#, Rule::MessageValue, "message")]
 #[case::failure_message(
     r#"log_failure!(WARN, failure, "for {name}")"#,

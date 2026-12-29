@@ -8,6 +8,7 @@ use super::*;
 #[case::empty("const COMMON: &[&str] = &[];", Some(vec![]))]
 #[case::other("const X: &[&str] = &[\"x\"];", None)]
 #[case::no_array("const COMMON: usize = 3;", None)]
+#[case::other_brackets("const COMMON: usize = (3);", None)]
 fn the_names_of_a_list_are_read_from_the_source(
     #[case] source: &str,
     #[case] names: Option<Vec<&str>>,

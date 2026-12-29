@@ -44,7 +44,7 @@ impl Walk<'_> {
         let mut index = 0_usize;
         while let Some(from) = tokens.get(index..).filter(|from| !from.is_empty()) {
             if is_test(from) {
-                index = index.saturating_add(item(from));
+                index = index.saturating_add(end_of_item(from)).saturating_add(1);
                 continue;
             }
             self.statement(from);
@@ -163,14 +163,14 @@ fn is_test(from: &[TokenTree]) -> bool {
     is_sign(hash, '#') && (source == "test" || source == "cfg(test)")
 }
 
-/// How many tokens the item has, up to its body or its `;`.
-fn item(from: &[TokenTree]) -> usize {
+/// The position of the last token of the item: its body or its `;`.
+fn end_of_item(from: &[TokenTree]) -> usize {
     from.iter()
         .position(|token| {
             is_sign(token, ';')
                 || matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace)
         })
-        .map_or(from.len(), |end| end.saturating_add(1))
+        .unwrap_or(from.len())
 }
 
 #[cfg(test)]

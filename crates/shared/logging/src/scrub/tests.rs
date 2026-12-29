@@ -90,6 +90,7 @@ use super::{MAX_TEXT, REDACTED, Replacement, Scrubber, clean, scrub, scrub_with}
 #[case("peer 2001:db8:1:2::9 left", "peer 2001:db8:1::/48 left")]
 #[case("[2001:db8:1:2::9]:443", "[2001:db8:1::/48]:443")]
 #[case("2001:db8:1:2::9: refused", "2001:db8:1::/48: refused")]
+#[case("2001:db8:1:2:: left", "2001:db8:1::/48 left")]
 #[case("2001:db8:1::/48", "2001:db8:1::/48")]
 #[case("::ffff:203.0.113.9", "203.0.113.0/24")]
 #[case("on [::1]:80 and [::]:81", "on [::1]:80 and [::]:81")]

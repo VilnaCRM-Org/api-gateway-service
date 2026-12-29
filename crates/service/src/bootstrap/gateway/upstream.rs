@@ -525,9 +525,8 @@ impl HyperUpstreamForwarder {
         } = shared;
         let in_flight = InFlight::enter(self.slot(endpoint));
         let key = in_flight.key();
-        let request = template
-            .request(in_flight.slot(), payload.body())
-            .map_err(|error| Failure::unsent(unattempted(target, error)))?;
+        let built = template.request(in_flight.slot(), payload.body());
+        let request = built.map_err(|error| Failure::unsent(unattempted(target, error)))?;
         self.registry.count_request(target);
         self.zones
             .attempted(self.endpoints.own_zone().as_ref(), endpoint.zone());
