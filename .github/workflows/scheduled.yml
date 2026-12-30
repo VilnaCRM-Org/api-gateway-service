@@ -211,7 +211,7 @@ jobs:
           cache-save-if: false
 
       - name: Install cargo-mutants
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
@@ -274,13 +274,13 @@ jobs:
           cache-save-if: ${{ github.ref == 'refs/heads/main' && matrix.index == 1 }}
 
       - name: Install the cargo tools
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
           fallback: none
 
       - name: Install sqlx-cli
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: sqlx-cli@0.9.0
           fallback: cargo-binstall
@@ -392,7 +392,7 @@ jobs:
           cache: false
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-deny@0.20.2
           fallback: none
@@ -513,7 +513,7 @@ jobs:
 
       - name: Install clippy-sarif
         if: ${{ steps.publish.outputs.publish == 'true' && matrix.language == 'rust' }}
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: clippy-sarif@0.8.0
           fallback: cargo-binstall
@@ -671,11 +671,11 @@ jobs:
           # exact key hit, and the entry of the old key holds no build of that selection.
           cache-shared-key: ${{ matrix.group == 'tests' && 'bats-tests-in-place' || format('bats-{0}', matrix.group) }}
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-nextest@0.9.151,cargo-llvm-cov@0.9.1,cargo-mutants@27.1.0,cargo-deny@0.20.2,cargo-shear@1.14.0,cargo-hack@0.6.46,taplo@0.10.0,typos@1.52.0,zizmor@1.32.0
           fallback: none
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: sqlx-cli@0.9.0,clippy-sarif@0.8.0,cocogitto@7.0.0
           fallback: cargo-binstall
