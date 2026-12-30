@@ -1,4 +1,4 @@
-use iam_domain::ProbeError;
+use iam_domain::{ConfigGates, ProbeError};
 use krafka::KrafkaError;
 use krafka::error::ErrorCode;
 
@@ -11,10 +11,23 @@ const LEADER: Leadership = Leadership {
 
 #[test]
 fn a_majority_of_the_replicas_must_answer() {
-    assert_eq!(quorum_needed(1), 1);
-    assert_eq!(quorum_needed(2), 2);
-    assert_eq!(quorum_needed(3), 2);
-    assert_eq!(quorum_needed(5), 3);
+    let needed = [1, 2, 3, 5].map(|replicas| quorum_needed(replicas, ConfigGates::Relaxed));
+
+    assert_eq!(needed, [1, 2, 2, 3]);
+}
+
+#[test]
+fn under_the_gates_of_a_single_broker_every_replica_must_answer() {
+    let needed = [0, 1, 2, 3].map(|replicas| quorum_needed(replicas, ConfigGates::SingleBroker));
+
+    assert_eq!(needed, [1, 1, 2, 3]);
+}
+
+#[test]
+fn under_enforced_gates_no_two_replicas_can_be_missed_together() {
+    let needed = [1, 2, 3, 4, 5, 6].map(|replicas| quorum_needed(replicas, ConfigGates::Enforce));
+
+    assert_eq!(needed, [1, 2, 2, 3, 4, 5]);
 }
 
 #[test]

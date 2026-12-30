@@ -61,6 +61,12 @@ capacity:
 
 vilna-service:
   replicas: 1
+  # A Job after each sync signs up, signs in and asks for accounts through this gateway. A failed one fails the sync.
+  # Test only: the library refuses it in another namespace (docs/helm-chart.md, "The gateway check").
+  gatewayCheck:
+    enabled: true
+    host: api.vilnacrmtest.com
+    origin: https://app.vilnacrmtest.com
   priorityClassName: vilna-test
   resources:
     requests: { cpu: 100m, memory: 128Mi }

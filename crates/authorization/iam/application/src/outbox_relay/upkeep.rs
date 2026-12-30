@@ -1,7 +1,7 @@
 //! The work of the relay that runs beside its batches (story 1.3 of #23): the check of the topic
 //! configuration and the cleanup of old published rows. Both run only while this replica leads
-//! the relay, each in a task of its own, so neither a slow inspection on a new Kafka connection
-//! nor a long cleanup holds back the batch that publishes a newly committed row.
+//! the relay, each in a task of its own, so neither a slow inspection of the Kafka cluster nor
+//! a long cleanup holds back the batch that publishes a newly committed row.
 
 use std::sync::Arc;
 use std::time::Duration;

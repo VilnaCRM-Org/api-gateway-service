@@ -75,12 +75,29 @@ canary:
 {{- end -}}
 {{- if .Values.serviceAccounts.enabled -}}
 {{- range $name, $principal := .Values.serviceAccounts.principals -}}
+{{- $sites := list -}}
 {{- range $host := dig "routes" "hosts" list $principal -}}
 {{- if not (has $host $gateway.httpRoute.hostnames) -}}
 {{- fail (printf "api-gateway: the reviewed host %s of %s is no host of this release (vilna-service.httpRoute.hostnames)" $host $name) -}}
 {{- end -}}
+{{- $sites = append $sites (regexReplaceAll "^[^.]+\\." $host "") -}}
 {{- if eq $host $.Values.bootstrap.iamHost -}}
 {{- fail (printf "api-gateway: bootstrap.iamHost takes every route of %s, so %s cannot have routes there" $host $name) -}}
+{{- end -}}
+{{- end -}}
+{{- $origins := dig "routes" "origins" list $principal -}}
+{{- range $more := dig "routes" "operationOrigins" dict $principal -}}
+{{- $origins = concat $origins $more -}}
+{{- end -}}
+{{- range $origin := $origins -}}
+{{- $own := false -}}
+{{- range $site := $sites -}}
+{{- if or (eq $origin (printf "https://%s" $site)) (hasSuffix (printf ".%s" $site) $origin) -}}
+{{- $own = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $own -}}
+{{- fail (printf "api-gateway: the origin %s of %s is not on the site of its hosts (%s)" $origin $name (join ", " $sites)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -136,6 +153,23 @@ them. The platform knows the service there under its repository name.
 {{- end -}}
 {{- end -}}
 
+{{/*
+iam-control with the settings that a pod of a release from before "Settings of a revision" (docs/helm-chart.md) can
+read. Such a pod reads the ConfigMap when it starts, also after this release aborted, and stops at a field that it
+does not know. So the reviewed routes here have only the fields of the first release. Args: the context of iam-control.
+*/}}
+{{- define "api-gateway.controlBefore" -}}
+{{- $v := deepCopy .v -}}
+{{- with $v.config.SERVICE_ACCOUNT_ROUTES -}}
+{{- $routes := dict -}}
+{{- range $name, $reviewed := fromJson . -}}
+{{- $_ := set $routes $name (pick $reviewed "hosts" "pathPrefixes" "anonymous" "origins" "upstream") -}}
+{{- end -}}
+{{- $_ := set $v.config "SERVICE_ACCOUNT_ROUTES" (toJson $routes) -}}
+{{- end -}}
+{{- toYaml (dict "v" $v) -}}
+{{- end -}}
+
 {{- define "api-gateway.workloads" -}}
 {{- include "api-gateway.validate" . -}}
 {{- $gateway := dict "root" . "v" (include "api-gateway.gateway" . | fromYaml) -}}
@@ -146,10 +180,13 @@ them. The platform knows the service there under its repository name.
 {{- range $component := list "vilna-service.serviceaccount" "vilna-service.configmap" "vilna-service.service" "vilna-service.canaryservice" "api-gateway.services" "vilna-service.httproute" "vilna-service.loadroute" "api-gateway.endpointslices" "vilna-service.analysistemplates" "vilna-service.loadscript" "vilna-service.loadtemplate" "vilna-service.loadcronjob" "api-gateway.gatewayRollout" "vilna-service.hpa" "vilna-service.pdb" -}}
 {{- $docs = append $docs (include $component $gateway | trim) -}}
 {{- end -}}
-{{- range $component := list "vilna-service.serviceaccount" "vilna-service.configmap" "vilna-service.service" "api-gateway.controlRollout" "vilna-service.pdb" -}}
+{{- $docs = append $docs (include "vilna-service.configmap" (include "api-gateway.controlBefore" $control | fromYaml | merge (dict "root" .)) | trim) -}}
+{{- range $component := list "vilna-service.serviceaccount" "vilna-service.service" "api-gateway.controlRollout" "vilna-service.pdb" -}}
 {{- $docs = append $docs (include $component $control | trim) -}}
 {{- end -}}
 {{- $docs = append $docs (include "api-gateway.jobs" $control | trim) -}}
+{{- /* The PostSync check through iam-gateway, only where values-test.yaml enables it. */ -}}
+{{- $docs = append $docs (include "vilna-service.gatewaycheck" $gateway | trim) -}}
 {{- if .Values.platformGrants.monitoring -}}
 {{- $docs = append $docs (include "api-gateway.servicemonitor" (dict "ctx" $gateway "port" "probe") | trim) -}}
 {{- $docs = append $docs (include "api-gateway.servicemonitor" (dict "ctx" $control "port" "http") | trim) -}}

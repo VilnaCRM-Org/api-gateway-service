@@ -1,7 +1,7 @@
 //! The krafka implementation of the cluster reads: `DescribeConfigs`, `DescribeTopics`,
 //! `DescribeAcls` and the negative probe of the fallback recorded by Story 1.3.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use krafka::admin::{
@@ -45,6 +45,7 @@ impl ClusterConnector for KrafkaConnector {
         Ok(Arc::new(KrafkaCluster {
             kafka,
             settings: self.settings.clone(),
+            probe: Mutex::new(None),
         }))
     }
 }
@@ -54,11 +55,28 @@ impl ClusterConnector for KrafkaConnector {
 struct KrafkaCluster {
     kafka: Kafka,
     settings: KafkaSettings,
+    /// The connection of the negative probe, open from its first use on.
+    probe: Mutex<Option<Kafka>>,
 }
 
 impl KrafkaCluster {
     fn admin(&self) -> AdminClient {
         admin_of(&self.kafka, &self.settings)
+    }
+
+    /// The connection of the negative probe with `security`, opened on its first use.
+    async fn probe_kafka(&self, security: Option<AuthConfig>) -> Result<Kafka, KrafkaError> {
+        let open = self.probe().clone();
+        if let Some(kafka) = open {
+            return Ok(kafka);
+        }
+        let kafka = builder(&self.settings, security).connect().await?;
+        *self.probe() = Some(kafka.clone());
+        Ok(kafka)
+    }
+
+    fn probe(&self) -> std::sync::MutexGuard<'_, Option<Kafka>> {
+        self.probe.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The entries `DescribeConfigs` returns for `resource`; none when the topic does not exist.
@@ -143,7 +161,7 @@ impl ClusterReader for KrafkaCluster {
             ProbeLink::Anonymous => None,
             ProbeLink::Authenticated(security) => Some(*security),
         };
-        let kafka = builder(&self.settings, security).connect().await?;
+        let kafka = self.probe_kafka(security).await?;
         let described = admin_of(&kafka, &self.settings)
             .describe_topics([topic], DescribeTopicsOptions::default())
             .await?;

@@ -4,6 +4,48 @@ templates:
 set:
   vilna-service.image.digest: sha256:abababababababababababababababababababababababababababababababab
 tests:
+  - it: gives each revision of iam-control its own settings
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
+      # A pod of the old version that starts after an aborted rollout must not read the settings of the new one.
+      - notExists: { path: 'spec.template.spec.containers[0].envFrom' }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: APP_PORT, value: '8081' }
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name == "SERVICE_ACCOUNT_ROUTES")].value
+          pattern: '"operationOrigins":{"POST /api/graphql"'
+
+  - it: keeps the ConfigMap of iam-control readable for a pod of the release before
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "ConfigMap")].metadata.name'
+      value: iam-control
+    asserts:
+      # Such a pod reads it when it starts, also after an aborted rollout, and stops at a field that it does not know.
+      - notMatchRegex: { path: data.SERVICE_ACCOUNT_ROUTES, pattern: operationOrigins }
+      - matchRegex:
+          path: data.SERVICE_ACCOUNT_ROUTES
+          pattern: '^{"user-service":{"anonymous":\[[^]]+\],"hosts":\[[^]]+\],"origins":\[[^]]+\],"pathPrefixes":\[[^]]+\],"upstream":{[^}]+}}}$'
+      - equal: { path: data.APP_PORT, value: '8081' }
+
+  - it: gives each revision of iam-gateway its own settings
+    values: [../values-prod.yaml]
+    release: { name: api-gateway, namespace: api-gateway }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-gateway
+    asserts:
+      - notExists: { path: 'spec.template.spec.containers[0].envFrom' }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: TOKEN_MEMO_CAPACITY, value: '50000' }
+
   - it: connects iam-control to the read-write database of prod as the runtime login
     values: [../values-prod.yaml]
     release: { name: api-gateway, namespace: api-gateway }
@@ -285,8 +327,16 @@ tests:
       - matchRegex:
           path: data.SERVICE_ACCOUNT_ROUTES
           pattern: '^{"user-service":{"anonymous":\["DELETE /api/users/{id}/avatar","GET /api/health".*"hosts":\["api.vilnacrmtest.com"\].*"upstream":{"forwardCredentials":true,"port":8080,"service":"user-service-web"}}}$'
+
+  - it: admits the website of test for GraphQL only
+    values: [../values-test.yaml]
+    release: { name: api-gateway, namespace: api-gateway-test }
+    documentSelector:
+      path: '$[?(@.kind == "Rollout")].metadata.name'
+      value: iam-control
+    asserts:
       - matchRegex:
-          path: data.SERVICE_ACCOUNT_ROUTES
+          path: spec.template.spec.containers[0].env[?(@.name == "SERVICE_ACCOUNT_ROUTES")].value
           pattern: '"operationOrigins":{"POST /api/graphql":\["https://vilnacrmtest.com","https://www.vilnacrmtest.com"\]},"origins":\["https://app.vilnacrmtest.com"\]'
 
   - it: lets iam-gateway print its access log and push it nowhere

@@ -85,6 +85,10 @@ for document in documents:
         listed = document["data"].get("KUBERNETES_SECRETS")
     if document["kind"] == "Job":
         pod = document["spec"]["template"]["spec"]
+        # The check through the gateway has no account and no token, so it reads no Secret.
+        if document["metadata"]["labels"].get("app.kubernetes.io/component") == "gateway-check":
+            assert "serviceAccountName" not in pod and pod["automountServiceAccountToken"] is False
+            continue
         name, listed = pod["serviceAccountName"], {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}["KUBERNETES_SECRETS"]
     for entry in listed.split(",") if listed else []:
         print(name, entry.split("=")[1].split("/")[0])
