@@ -20,4 +20,4 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-diff.yml@036cfaf8e260906fcd76efee54c4fb06645e1bb3 # v0.83.0
+    uses: VilnaCRM-Org/bootstrap-infrastructure/.github/workflows/service-diff.yml@51d0484c43950a166ed83a3004a3ca99aae7c073 # v0.88.0
