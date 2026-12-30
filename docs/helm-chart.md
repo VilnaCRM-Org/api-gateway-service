@@ -127,6 +127,10 @@ The network of a new pod can come some seconds after its container, so both Jobs
 
 Every container of the service sets `RES_OPTIONS` to `ndots:3 timeout:1 attempts:3`. The resolver of glibc sends a lost DNS packet again after 5 seconds by default, which is longer than the time limit of a connection to PostgreSQL (2 seconds) or Valkey (1.5 seconds). Short names such as `pg-rw.databases.svc` still go through the search domains.
 
+## The gateway check
+
+In test only, a PostSync Job `iam-gateway-gateway-check-<hash>` signs up, signs in and asks for accounts through `iam-gateway`, after the release is healthy. A failed Job fails the sync, so the release cannot go to prod. It comes from the library chart (`vilna-service.gatewayCheck`, from version 0.15.0), and `api-gateway.workloads` includes it. `values-prod.yaml` does not set it, and the library refuses it outside a `-test` namespace. The platform must list the egress classes `gateway-check` and `mail` for the service before the first release with it. The steps and the way to switch it off are in [gateway-check.md](https://github.com/VilnaCRM-Org/bootstrap-infrastructure/blob/main/docs/gateway-check.md) of the platform.
+
 ## The first administrator
 
 `bootstrap.adminUserId` names them. Its default is nobody, and the Job refuses it. Empty, as in test and prod until [the first person has signed up](platform.md#the-first-administrator), the Job names no administrator (`--without-admin`) and does the rest. `bootstrap.iamHost` is empty by default: then the management API has no public name.
