@@ -34,7 +34,7 @@ use tracing_subscriber::{Layer, Registry};
 use super::viewer::DocsPath;
 use super::{
     BUILDS_METRIC, BYTES_METRIC, DocsCatalog, MAX_DOCUMENT_BYTES, PREBUILD_TASK,
-    TYPE_DOCS_UNAVAILABLE, UNAVAILABLE_METRIC,
+    TYPE_DOCS_UNAVAILABLE, UNAVAILABLE_METRIC, log_not_refreshed,
 };
 use crate::bootstrap::{TaskMode, TaskSupervisor};
 
@@ -921,6 +921,9 @@ fn the_events_of_the_merged_documents_name_their_metric_and_values() {
             Level::ERROR,
             "the merged OpenAPI document is above the size cap and is not served".to_owned(),
             vec![
+                ("operation".to_owned(), "docs.build".to_owned()),
+                ("dependency".to_owned(), "process".to_owned()),
+                ("error.kind".to_owned(), "overloaded".to_owned()),
                 ("metric".to_owned(), UNAVAILABLE_METRIC.to_owned()),
                 ("host".to_owned(), "api.example.test".to_owned()),
                 ("max_bytes".to_owned(), "10".to_owned()),
@@ -934,7 +937,7 @@ fn the_events_of_the_merged_documents_name_their_metric_and_values() {
         (
             Level::WARN,
             "the published OpenAPI document of a service is not JSON and is left out".to_owned(),
-            vec![("service".to_owned(), "core".to_owned())],
+            vec![("target_service".to_owned(), "core".to_owned())],
         ),
     ];
     assert_eq!(lines, expected);
@@ -962,9 +965,22 @@ fn the_references_a_service_leaves_unresolved_are_named() {
             .to_owned(),
         vec![
             ("host".to_owned(), "api.example.test".to_owned()),
-            ("service".to_owned(), "core".to_owned()),
-            ("references".to_owned(), "{\"#/x\"}".to_owned()),
+            ("target_service".to_owned(), "core".to_owned()),
+            ("references".to_owned(), "#/x".to_owned()),
         ],
     )];
     assert_eq!(lines, expected);
+}
+
+#[tokio::test]
+async fn a_build_that_panicked_is_logged_with_its_kind() {
+    let panicked = tokio::spawn(async { panic!("stub build panic") }).await;
+    let (recorder, _guard) = LogRecorder::install();
+
+    log_not_refreshed(&panicked.unwrap_err());
+
+    let lines = recorder.lines();
+    assert_eq!(lines[0].level, Level::ERROR);
+    assert_eq!(lines[0].field("operation"), Some("docs.refresh"));
+    assert_eq!(lines[0].field("error.kind"), Some("panic"));
 }

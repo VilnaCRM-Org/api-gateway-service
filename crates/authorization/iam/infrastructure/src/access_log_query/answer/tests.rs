@@ -33,8 +33,7 @@ fn record(n: u128) -> AccessRecord {
         denied: vec!["user:read".to_owned()],
         project_id: None,
         policy_version: Some(7),
-        credential_digest_prefix: Some("deadbeef".to_owned()),
-        client_address: None,
+        client_network: None,
     }
 }
 
@@ -76,9 +75,9 @@ fn a_line_of_the_audit_sink_is_read_back_into_the_record_it_was_written_from() {
 }
 
 #[test]
-fn the_client_address_of_a_line_is_read_back() {
+fn the_client_network_of_a_line_is_read_back() {
     let mut written = record(1);
-    written.client_address = Some(std::net::IpAddr::from([203, 0, 113, 7]));
+    written.client_network = Some(std::net::IpAddr::from([203, 0, 113, 7]).into());
 
     let entries = entries_of(&answer(&[vec![(1, line_of(&written))]])).unwrap();
 

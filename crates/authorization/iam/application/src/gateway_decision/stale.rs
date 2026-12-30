@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use iam_domain::{Credential, DecisionOutcome};
+use iam_domain::DecisionOutcome;
 use shared_domain::{Query, QueryHandler};
 use tokio::time::Instant;
 
@@ -72,7 +72,6 @@ impl StaleValidateAccessQueryHandler {
             self.access_log.as_deref(),
             &Recorded {
                 template: VALIDATION_TEMPLATE,
-                credential: &query.credential,
                 check: Some(&query.check),
                 outcome: &outcome,
                 trace: &DecisionTrace::default(),
@@ -128,17 +127,16 @@ impl StaleValidateAccessBatchQueryHandler {
         let started = Instant::now();
         let BatchCheck::Valid(query) = item else {
             let outcome = self.decisions.malformed();
-            self.record_item(&Credential::new(String::new()), None, &outcome, started);
+            self.record_item(None, &outcome, started);
             return outcome;
         };
         let outcome = self.decisions.unavailable();
-        self.record_item(&query.credential, Some(&query.check), &outcome, started);
+        self.record_item(Some(&query.check), &outcome, started);
         outcome
     }
 
     fn record_item(
         &self,
-        credential: &Credential,
         check: Option<&iam_domain::AccessCheck>,
         outcome: &DecisionOutcome,
         started: Instant,
@@ -147,7 +145,6 @@ impl StaleValidateAccessBatchQueryHandler {
             self.access_log.as_deref(),
             &Recorded {
                 template: BATCH_VALIDATION_TEMPLATE,
-                credential,
                 check,
                 outcome,
                 trace: &DecisionTrace::default(),

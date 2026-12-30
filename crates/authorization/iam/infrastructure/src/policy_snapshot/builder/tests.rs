@@ -753,5 +753,5 @@ fn a_host_that_is_isolated_is_an_error_that_names_the_host_and_the_conflict() {
         "the routes of a host do not compile; the host is isolated and denies"
     );
     assert_eq!(isolated[0].field("host"), Some("api.example.com"));
-    assert!(isolated[0].field("conflict").is_some());
+    assert!(isolated[0].field("error").is_some());
 }

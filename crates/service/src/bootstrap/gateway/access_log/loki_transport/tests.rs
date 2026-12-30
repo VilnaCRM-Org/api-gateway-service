@@ -5,9 +5,10 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::routing::post;
 use iam_infrastructure::LokiTransport as _;
+use test_support::log::LogRecorder;
 use tokio::net::TcpListener;
 
-use super::HyperLokiTransport;
+use super::{HyperLokiTransport, MAX_ANSWER};
 
 type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
 
@@ -106,6 +107,33 @@ async fn a_refused_connection_does_not_acknowledge() {
     let transport = HyperLokiTransport::new(uri, "tenant-7").unwrap();
 
     assert!(!push_from_a_thread(transport, "{}"));
+}
+
+/// An answer that is too long is no confirmation, and the log says what was wrong with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_cannot_be_read_does_not_acknowledge_and_is_logged() {
+    let listener = bind().await;
+    let address = listener.local_addr().unwrap();
+    let long = "a".repeat(MAX_ANSWER + 1);
+    let app = Router::new().route("/", post(|| std::future::ready(long)));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let uri = format!("http://{address}/").parse().unwrap();
+    let transport = HyperLokiTransport::new(uri, "tenant-7").unwrap();
+
+    let (acknowledged, lines) = std::thread::spawn(move || {
+        let (recorder, _guard) = LogRecorder::install();
+        (transport.push("{}"), recorder.lines())
+    })
+    .join()
+    .unwrap();
+
+    assert!(!acknowledged);
+    let failures: Vec<_> = lines
+        .iter()
+        .filter(|line| line.field("operation") == Some("access_log.push"))
+        .map(|line| line.field("error"))
+        .collect();
+    assert_eq!(failures, [Some("length limit exceeded")]);
 }
 
 #[test]

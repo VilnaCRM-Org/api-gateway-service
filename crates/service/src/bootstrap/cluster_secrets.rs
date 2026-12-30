@@ -53,7 +53,7 @@ pub fn resolve<A: SecretSettings>(
     for slot in args.slots() {
         let value = values.iter().find(|(name, _)| *name == slot.variable);
         if let Some((_, value)) = value {
-            *slot.value = Some(value.clone());
+            *slot.value = Some(value.clone().into());
         }
     }
     Ok(())
@@ -119,6 +119,7 @@ async fn read(
     };
     // The limit is around the loop, so the loop needs no end of its own.
     let left = patience.total.saturating_sub(started.elapsed());
+    // log-policy: the answer of the last attempt, or its silence, is returned below
     let _in_time = tokio::time::timeout(left, requests).await;
     last
 }

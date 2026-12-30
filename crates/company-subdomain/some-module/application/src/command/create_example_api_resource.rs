@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use shared_domain::{
     AggregateRoot as _, Clock, Command, CommandHandler, EventBus, SubscriberFailure, Uuid,
-    UuidGenerator, error_chain,
+    UuidGenerator,
 };
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 use some_module_domain::{
     ExampleApiResource, ExampleApiResourceDescription, ExampleApiResourceId,
     ExampleApiResourceName, ExampleApiResourceRepository, RepositoryError,
@@ -94,9 +95,7 @@ impl CreateExampleApiResourceHandler {
     /// command, because the resource is already stored.
     async fn publish(&self, resource: &mut ExampleApiResource) {
         if let Err(error) = self.event_bus.publish(resource.pull_domain_events()).await {
-            for failure in &error.failures {
-                log_publication_failure(failure, &error_chain(&*failure.source));
-            }
+            error.failures.iter().for_each(log_publication_failure);
         }
     }
 }
@@ -111,8 +110,10 @@ impl CommandHandler<CreateExampleApiResource> for CreateExampleApiResourceHandle
     }
 }
 
-fn log_publication_failure(failure: &SubscriberFailure, error: &str) {
-    tracing::error!(event_name = failure.event_name, event_id = %failure.event_id, error = %error, "event publication failed");
+fn log_publication_failure(refusal: &SubscriberFailure) {
+    let failure =
+        DependencyFailure::caused_by("event.publish", Dependency::Process, &*refusal.source);
+    log_failure!(ERROR, failure, "event publication failed"; event_name = refusal.event_name, event_id = %refusal.event_id);
 }
 
 #[cfg(test)]

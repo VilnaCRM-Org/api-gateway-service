@@ -42,7 +42,7 @@ fn record() -> AccessRecord {
             .checked_add(Duration::from_micros(1_500))
             .unwrap(),
         method: "GET".to_owned(),
-        host: "api.example.test:8443".to_owned(),
+        host: "api.example.test".to_owned(),
         route_id: Some(uuid(2)),
         route_template: Some("/api/orders/{id}".to_owned()),
         status: 403,
@@ -60,8 +60,7 @@ fn record() -> AccessRecord {
         denied: vec!["rest:orders:GET /api/orders/{}".to_owned()],
         project_id: None,
         policy_version: Some(42),
-        credential_digest_prefix: Some("0a1b2c3d".to_owned()),
-        client_address: Some(IpAddr::from([203, 0, 113, 7])),
+        client_network: Some(IpAddr::from([203, 0, 113, 7]).into()),
     }
 }
 
@@ -80,7 +79,7 @@ fn a_line_has_every_value_of_the_decision_in_its_plain_form() {
             "decision_id": uuid(1).to_string(),
             "occurred_at": 1_500,
             "method": "GET",
-            "host": "api.example.test|8443",
+            "host": "api.example.test",
             "route_id": uuid(2).to_string(),
             "route_template": "/api/orders/{id}",
             "status": 403,
@@ -98,13 +97,14 @@ fn a_line_has_every_value_of_the_decision_in_its_plain_form() {
             "denied": ["rest|orders|GET~/api/orders/{}"],
             "project_id": null,
             "policy_version": 42,
-            "caller_digest": "0a1b2c3d",
-            "client_address": "203.0.113.7",
+            "client_network": "203.0.113.0/24",
         })
     );
 }
 
 /// Texts that a rule of the collector would cut, up to the end of the line for some of them.
+/// The host comes from the client, so a text that is no name of a host is left out; a permission
+/// key comes from the catalogue.
 #[rstest]
 #[case::a_secret("token=[x", "token__x")]
 #[case::a_header("cookie: a", "cookie|~a")]
@@ -115,7 +115,7 @@ fn a_line_has_every_value_of_the_decision_in_its_plain_form() {
 #[case::another_script("köln\n", "k_ln_")]
 fn a_value_holds_nothing_that_a_rule_of_the_collector_looks_for(
     #[case] value: &str,
-    #[case] expected: &str,
+    #[case] denied: &str,
 ) {
     let line = line(AccessRecord {
         host: value.to_owned(),
@@ -123,8 +123,8 @@ fn a_value_holds_nothing_that_a_rule_of_the_collector_looks_for(
         ..record()
     });
 
-    assert_eq!(line["host"], expected);
-    assert_eq!(line["denied"], json!([expected]));
+    assert_eq!(line["host"], "invalid");
+    assert_eq!(line["denied"], json!([denied]));
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_permission_key_is_read_back_as_it_was() {
 fn a_long_value_and_a_long_list_are_cut() {
     let of = |keys: usize| {
         line(AccessRecord {
-            host: "h".repeat(201),
+            host: ["h"; 101].join("."),
             denied: (0..keys).map(|key| format!("k{key}")).collect(),
             ..record()
         })
@@ -146,7 +146,7 @@ fn a_long_value_and_a_long_list_are_cut() {
 
     let (all, cut) = (of(32), of(35));
 
-    assert_eq!(all["host"], "h".repeat(200));
+    assert_eq!(all["host"], "h.".repeat(100));
     assert_eq!(all["denied"].as_array().unwrap().len(), 32);
     assert_eq!(all["denied"][31], "k31");
     assert_eq!(cut["denied"].as_array().unwrap().len(), 33);

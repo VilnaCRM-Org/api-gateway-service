@@ -10,6 +10,7 @@ use iam_domain::{
     RoleId, RouteHost, RouteId, RouteMatcher, RouteParts, RouteState, RouteTableCompiler,
     ServiceName, StateKey, StateRecordCodec, SubgraphBindings, SubjectRef,
 };
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use super::{HostRoutes, Working, supergraph_records};
 use crate::content_hasher::Sha256ContentHasher;
@@ -194,7 +195,13 @@ impl Applier {
                     .compiler
                     .compile(&host, &parts)
                     .unwrap_or_else(|conflict| {
-                        tracing::error!(%host, %conflict, "{ISOLATED_HOST}");
+                        let failure = DependencyFailure::caused_by(
+                            "policy.compile_routes",
+                            Dependency::Process,
+                            &conflict,
+                        )
+                        .or_kind(ErrorKind::Conflict);
+                        log_failure!(ERROR, failure, ISOLATED_HOST; host = %host);
                         Box::new(IsolatedHost)
                     });
                 (

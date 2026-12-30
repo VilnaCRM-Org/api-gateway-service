@@ -118,14 +118,14 @@ async fn a_str_panic_is_the_500_problem_and_its_message_is_logged() {
 }
 
 #[tokio::test]
-async fn a_string_panic_is_the_500_problem_and_its_message_is_logged() {
+async fn a_formatted_panic_is_the_500_problem_and_its_values_are_not_logged() {
     let (recorder, _guard) = LogRecorder::install();
 
     assert_internal_problem(panic_response(Box::new("bang".to_owned()))).await;
 
     assert_eq!(
         recorder.lines().first().unwrap().field("error"),
-        Some("a request handler panicked: bang")
+        Some("a request handler panicked: a message with values, which is not logged")
     );
 }
 
@@ -137,6 +137,6 @@ async fn a_panic_with_another_payload_is_the_500_problem() {
 
     assert_eq!(
         recorder.lines().first().unwrap().field("error"),
-        Some("a request handler panicked: the panic payload is not text")
+        Some("a request handler panicked: a message with values, which is not logged")
     );
 }

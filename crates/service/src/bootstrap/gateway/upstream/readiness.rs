@@ -9,6 +9,8 @@
 use axum::http::uri::PathAndQuery;
 use axum::http::{Method, Uri};
 use http_body_util::{BodyExt as _, Limited};
+use hyper_util::client::legacy::Error;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use super::payload::Payload;
 use super::{ClientKey, HyperUpstreamForwarder, UNLIMITED_IDLE, absolute, authority_of};
@@ -35,8 +37,9 @@ pub(super) async fn router_ready(forwarder: &HyperUpstreamForwarder, path: &Path
         connect_ms: READINESS_CONNECT_MS,
         idle: UNLIMITED_IDLE,
     });
-    let Ok(response) = client.request(request).await else {
-        return false;
+    let response = match client.request(request).await {
+        Ok(response) => response,
+        Err(error) => return unanswered(&error),
     };
     let ready = response.status().is_success();
     drop(
@@ -45,6 +48,13 @@ pub(super) async fn router_ready(forwarder: &HyperUpstreamForwarder, path: &Path
             .await,
     );
     ready
+}
+
+fn unanswered(error: &Error) -> bool {
+    let failure = DependencyFailure::caused_by("router.ready", Dependency::Upstream, error)
+        .or_kind(ErrorKind::Unavailable);
+    log_failure!(WARN, failure, "the federation router is not ready");
+    false
 }
 
 /// The absolute URI of `path` on the router of `forwarder`; `None` without a router.

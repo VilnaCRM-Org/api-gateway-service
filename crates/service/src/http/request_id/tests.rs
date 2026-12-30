@@ -4,7 +4,6 @@ use axum::http::{HeaderValue, Request};
 use axum::middleware::from_fn;
 use axum::routing::get;
 use rstest::rstest;
-use shared_domain::Uuid;
 use tower::{ServiceBuilder, ServiceExt as _};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 
@@ -38,46 +37,40 @@ async fn echoed(value: Option<&[u8]>) -> String {
         .to_owned()
 }
 
+const LOWER: &str = "0190f2a8-7b3c-4d4e-8f10-1234567890ab";
+const UPPER: &str = "0190F2A8-7B3C-7D4E-8F10-1234567890AB";
+
 #[rstest]
-#[case::mixed(b"abc-123_x.y".to_vec())]
-#[case::longest(vec![b'a'; 128])]
-#[case::one_character(b"7".to_vec())]
+#[case::lower(LOWER)]
+#[case::upper(UPPER)]
 #[tokio::test]
-async fn echoes_an_acceptable_id_unchanged(#[case] value: Vec<u8>) {
-    assert_eq!(echoed(Some(&value)).await.as_bytes(), value.as_slice());
+async fn echoes_a_uuid_unchanged(#[case] value: &str) {
+    assert_eq!(echoed(Some(value.as_bytes())).await, value);
 }
 
 #[rstest]
-#[case::too_long(vec![b'a'; 129])]
-#[case::space_and_bang(b"bad value!".to_vec())]
+#[case::a_word(b"abc-123_x.y".to_vec())]
+#[case::an_email_without_its_sign(b"john.doe-example.com".to_vec())]
+#[case::a_text_of_the_same_length(vec![b'a'; 36])]
+#[case::no_hyphens(LOWER.replace('-', "").into_bytes())]
+#[case::braces(format!("{{{LOWER}}}").into_bytes())]
+#[case::urn(format!("urn:uuid:{LOWER}").into_bytes())]
+#[case::a_letter_too_many(format!("{LOWER}a").into_bytes())]
+#[case::no_hex_digit(LOWER.replace('a', "g").into_bytes())]
 #[case::empty(Vec::new())]
-#[case::slash(b"a/b".to_vec())]
-#[case::non_ascii("\u{e9}t\u{e9}".as_bytes().to_vec())]
+#[case::non_ascii("\u{e9}".repeat(18).into_bytes())]
+#[case::no_text(vec![0xff; 36])]
 #[tokio::test]
-async fn replaces_an_unacceptable_id_with_a_uuid(#[case] value: Vec<u8>) {
+async fn replaces_anything_else_with_a_uuid(#[case] value: Vec<u8>) {
     let id = echoed(Some(&value)).await;
 
     assert_ne!(id.as_bytes(), value.as_slice());
-    assert!(Uuid::parse(&id).is_ok(), "{id} is not a UUID");
+    assert!(is_acceptable(id.as_bytes()), "{id} is not a UUID");
 }
 
 #[tokio::test]
 async fn generates_a_uuid_when_the_header_is_absent() {
     let id = echoed(None).await;
 
-    assert!(Uuid::parse(&id).is_ok(), "{id} is not a UUID");
-}
-
-#[test]
-fn accepts_exactly_the_documented_pattern() {
-    assert!(is_acceptable(b"A.z-0_9"));
-    assert!(is_acceptable(&[b'a'; 128]));
-    assert!(!is_acceptable(b""));
-    assert!(!is_acceptable(&[b'a'; 129]));
-    assert!(!is_acceptable(b"a b"));
-    assert!(!is_acceptable(b"a:b"));
-    assert!(!is_acceptable(b"a{b"));
-    assert!(!is_acceptable(b"a`b"));
-    assert!(!is_acceptable(b"a@b"));
-    assert!(!is_acceptable(b"a[b"));
+    assert!(is_acceptable(id.as_bytes()), "{id} is not a UUID");
 }

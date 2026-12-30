@@ -65,6 +65,7 @@ pub struct TokenResolutionResponse {
     pub subject_kind: Option<String>,
     /// The User service session of the token, when it names one.
     #[serde(skip_serializing_if = "Option::is_none")]
+    // log-policy: a member of the public contract; no log line takes a Debug form
     pub session_id: Option<String>,
     /// The roles claim of the token as issued.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -4,8 +4,15 @@ use std::io::{Stdout, Write};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
-use iam_domain::{AccessAggregate, AccessEntry, AccessLane, AccessLogSink, AccessRecord};
+use iam_domain::{
+    AccessAggregate, AccessEntry, AccessLane, AccessLogSink, AccessRecord, RouteHost,
+};
 use serde_json::{Map, Value, json};
+use shared_logging::scrub::clean;
+use shared_logging::{Dependency, DependencyFailure, log_failure};
+
+/// What stands for a host header that is no name of a host.
+const NO_HOST: &str = "invalid";
 
 /// Writes every entry as one line of JSON to its writer, stdout by default.
 ///
@@ -64,7 +71,8 @@ impl<W: Write + Send + std::fmt::Debug> AccessLogSink for StdoutAccessLogSink<W>
 }
 
 fn log_not_written(error: &std::io::Error) {
-    tracing::warn!(error = %error, "an access log entry could not be written");
+    let failure = DependencyFailure::caused_by("access_log.write", Dependency::FileSystem, error);
+    log_failure!(WARN, failure, "an access log entry could not be written");
 }
 
 /// The JSON line of `entry`, without the line break.
@@ -81,6 +89,12 @@ pub(super) fn entry_value(lane: AccessLane, entry: &AccessEntry) -> Value {
     }
 }
 
+/// The host that a client asked for. It writes this header as it likes, so what is no name of a host
+/// is left out.
+fn host_text(host: &str) -> String {
+    RouteHost::new(host).map_or_else(|_invalid| NO_HOST.to_owned(), |host| clean(host.as_str()))
+}
+
 fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
     let mut fields = Map::new();
     fields.insert("kind".to_owned(), json!("record"));
@@ -93,8 +107,8 @@ fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
         "occurred_at".to_owned(),
         json!(unix_micros(record.occurred_at)),
     );
-    fields.insert("method".to_owned(), json!(record.method));
-    fields.insert("host".to_owned(), json!(record.host));
+    fields.insert("method".to_owned(), json!(clean(&record.method)));
+    fields.insert("host".to_owned(), json!(host_text(&record.host)));
     fields.insert(
         "route_id".to_owned(),
         json!(record.route_id.map(|id| id.to_string())),
@@ -106,7 +120,10 @@ fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
     fields.insert("latency_us".to_owned(), json!(record.latency_us));
     fields.insert("bytes_in".to_owned(), json!(record.bytes_in));
     fields.insert("bytes_out".to_owned(), json!(record.bytes_out));
-    fields.insert("request_id".to_owned(), json!(record.request_id));
+    fields.insert(
+        "request_id".to_owned(),
+        json!(record.request_id.as_deref().map(clean)),
+    );
     fields.insert("subject_id".to_owned(), json!(record.subject_id));
     fields.insert(
         "subject_kind".to_owned(),
@@ -121,12 +138,8 @@ fn record_json(lane: AccessLane, record: &AccessRecord) -> Value {
         json!(record.project_id.map(|id| id.to_string())),
     );
     fields.insert("policy_version".to_owned(), json!(record.policy_version));
-    fields.insert(
-        "credential_digest_prefix".to_owned(),
-        json!(record.credential_digest_prefix),
-    );
-    if let Some(client) = record.client_address {
-        fields.insert("client_address".to_owned(), json!(client));
+    if let Some(client) = record.client_network {
+        fields.insert("client_network".to_owned(), json!(client.to_string()));
     }
     Value::Object(fields)
 }

@@ -48,7 +48,8 @@ impl<W: Write + Send + std::fmt::Debug> AccessLogSink for ArchiveLineSink<W> {
 
 /// The archive line of `entry`, without the line break.
 ///
-/// It holds no path, no host and no digest. The collector drops a field that its contract does not
+/// It holds no path and no host. The contract takes an address, so the line has the first address of
+/// the network of the client, which names nobody. The collector drops a field that its contract does not
 /// name, which today are `decision_id`, `route_id`, `status` and `count`.
 #[must_use]
 pub fn archive_line(lane: AccessLane, entry: &AccessEntry) -> String {
@@ -71,7 +72,9 @@ pub fn archive_line(lane: AccessLane, entry: &AccessEntry) -> String {
             put_some(
                 &mut fields,
                 "source_address",
-                record.client_address.map(|address| address.to_string()),
+                record
+                    .client_network
+                    .map(|network| network.first_address().to_string()),
             );
         }
         AccessEntry::Aggregate(aggregate) => {

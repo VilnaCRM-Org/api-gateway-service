@@ -58,7 +58,10 @@ async fn a_read_that_fails_is_a_failed_read_with_its_error() {
 
     let input = read(&log, 0, 10).await;
 
-    assert_eq!(reason(input), "the state topic cannot be read");
+    assert_eq!(
+        reason(input),
+        "the state topic cannot be read: the topic is gone"
+    );
 }
 
 #[tokio::test]

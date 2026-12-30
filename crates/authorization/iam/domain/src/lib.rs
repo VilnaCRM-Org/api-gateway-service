@@ -364,6 +364,7 @@ pub use value_object::audit_target::AuditTarget;
 pub use value_object::boot_instant::BootInstant;
 pub use value_object::canonical_path::CanonicalPath;
 pub use value_object::change_statement::ChangeStatement;
+pub use value_object::client_network::{ClientNetwork, InvalidClientNetwork};
 pub use value_object::content_hash::ContentHash;
 pub use value_object::coordinate_set::CoordinateSet;
 pub use value_object::credential::Credential;

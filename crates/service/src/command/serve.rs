@@ -7,19 +7,18 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use shared_domain::BoxError;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::bootstrap::{self, Adapters, TaskMode, TaskStop, TaskSupervisor};
+use crate::command::database;
 use crate::config::{AppEnv, Config, ConfigErrors, ConfigProblem};
 use crate::telemetry;
 
 /// Time the runtime gets to drop what is left after a forced shutdown.
 pub(super) const FORCED_EXIT_LIMIT: Duration = Duration::from_secs(1);
-
-/// Level filter of the report of an invalid configuration: `LOG_LEVEL` is not known then.
-const REPORT_LOG_LEVEL: &str = "info";
 
 /// How the server stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +71,8 @@ pub(super) fn log_signal(name: &str) {
 }
 
 pub(super) fn log_forced(grace_period: Duration) {
-    tracing::warn!(?grace_period, "grace period elapsed, forcing shutdown");
+    let grace_period_ms = u64::try_from(grace_period.as_millis()).unwrap_or(u64::MAX);
+    tracing::warn!(grace_period_ms, "grace period elapsed, forcing shutdown");
 }
 
 pub(super) fn log_stopped() {
@@ -80,15 +80,24 @@ pub(super) fn log_stopped() {
 }
 
 fn log_invalid(problem: &ConfigProblem) {
-    tracing::error!(variable = problem.variable, reason = %problem.reason, "invalid configuration");
+    let failure = DependencyFailure::of_kind(
+        "configuration.load",
+        Dependency::Process,
+        ErrorKind::Configuration,
+    );
+    let (variable, reason) = (problem.variable, problem.reason.as_str());
+    log_failure!(ERROR, failure, "invalid configuration"; variable, reason);
 }
 
 fn log_failed(error: &BoxError) {
-    tracing::error!(error = %error, "serve failed");
+    let failure =
+        DependencyFailure::caused_by("service.serve", Dependency::Process, error.as_ref());
+    log_failure!(ERROR, failure, "serve failed");
 }
 
 /// Completes when the stop flag is set; the graceful shutdown of the server waits for it.
 pub(super) async fn stopped(mut stopping: watch::Receiver<bool>) {
+    // log-policy: a flag without a sender means the same: stop
     drop(stopping.wait_for(|stopping| *stopping).await);
 }
 
@@ -130,12 +139,16 @@ async fn drain(
 
 /// Wires the application, registers IAM's own specifications, binds, starts the per-replica tasks,
 /// serves and drains. The registration is the first contact with the database; it fails the start
-/// when the database cannot be reached. A replica that cannot bind its listener starts no task, so
+/// when the database cannot be reached, and the entry `serve failed` names the cause. A replica that cannot bind its listener starts no task, so
 /// it never leads a singleton task such as the outbox relay.
 async fn serve(config: &Config) -> Result<Shutdown, BoxError> {
     let signals = Signals::install()?;
     let adapters = Adapters::connect(config)?;
-    bootstrap::register_iam_specs(&adapters).await?;
+    if let Err(error) = bootstrap::register_iam_specs(&adapters).await {
+        // The pool only says that its wait is over: one direct connection names the cause.
+        database::connect_once(&config.database).await?;
+        return Err(error.into());
+    }
     let listener = bind(config).await?;
     let addr = listener.local_addr()?;
     let (stop, stopping) = watch::channel(false);
@@ -175,15 +188,16 @@ pub fn run(config: &Config) -> ExitCode {
     }
 }
 
-fn report(errors: &ConfigErrors) -> Result<(), BoxError> {
-    telemetry::init(REPORT_LOG_LEVEL, std::io::stdout)?;
-    errors.problems().iter().for_each(log_invalid);
-    Ok(())
+/// Reports an invalid configuration as one JSON entry per problem on standard output, where the log
+/// of a server is, and returns 2.
+pub fn reject(errors: &ConfigErrors) -> ExitCode {
+    telemetry::init_server();
+    report(errors)
 }
 
-/// Reports an invalid configuration as one JSON entry per problem and returns 2.
-pub fn reject(errors: &ConfigErrors) -> ExitCode {
-    drop(report(errors));
+/// Writes one entry per problem and returns 2.
+pub(crate) fn report(errors: &ConfigErrors) -> ExitCode {
+    errors.problems().iter().for_each(log_invalid);
     ExitCode::from(crate::command::REJECTED)
 }
 

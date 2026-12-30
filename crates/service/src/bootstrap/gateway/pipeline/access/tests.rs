@@ -96,10 +96,6 @@ fn a_record_carries_the_request_the_verdict_and_the_response_and_none_of_the_sec
     assert_eq!(record.decision, AccessDecision::Deny);
     assert_eq!(record.denied, ["k"]);
     assert_eq!(record.occurred_at, now());
-    assert_eq!(
-        record.credential_digest_prefix.as_ref().map(String::len),
-        Some(8)
-    );
     let text = format!("{record:?}");
     for (index, secret) in ["a.b.c", "cookie-secret", "424242", "hunter2"]
         .iter()
@@ -113,11 +109,14 @@ fn a_record_carries_the_request_the_verdict_and_the_response_and_none_of_the_sec
 }
 
 #[test]
-fn a_record_names_the_client_only_when_the_gateway_reads_it_from_the_edge_proxy() {
+fn a_record_names_the_network_of_the_client_only_when_the_gateway_reads_it_from_the_edge_proxy() {
     let (step, receiver) = step();
     let client = ClientAddress::from(std::net::IpAddr::from([203, 0, 113, 7]));
 
-    for (address, expected) in [(client, None), (client.recorded(), Some(client.ip()))] {
+    for (address, expected) in [
+        (client, None),
+        (client.recorded(), Some(client.ip().into())),
+    ] {
         let mut request = request();
         request.extensions.insert(address);
         step.finish(
@@ -126,7 +125,7 @@ fn a_record_names_the_client_only_when_the_gateway_reads_it_from_the_edge_proxy(
             (Decision::Deny, DecisionReason::PermissionMissing),
             &response(StatusCode::FORBIDDEN, None),
         );
-        assert_eq!(receiver.try_next().unwrap().record.client_address, expected);
+        assert_eq!(receiver.try_next().unwrap().record.client_network, expected);
     }
 }
 

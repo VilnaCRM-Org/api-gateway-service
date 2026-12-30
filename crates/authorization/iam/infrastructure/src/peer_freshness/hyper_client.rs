@@ -17,6 +17,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use iam_domain::{PeerFreshnessReader, PeerObservation, PolicyVersion, UpstreamEndpoint};
 use serde::Deserialize;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 /// How long the connection to a peer may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
@@ -60,17 +61,29 @@ impl HyperPeerFreshnessClient {
 
     async fn fetch(&self, peer: &UpstreamEndpoint) -> Option<PeerObservation> {
         let request = Request::get(peer_uri(peer)?).body(Empty::new()).ok()?;
-        let response = self.client.request(request).await.ok()?;
+        let response = self
+            .client
+            .request(request)
+            .await
+            .map_err(|error| log_unanswered(&error))
+            .ok()?;
         if response.status() != StatusCode::OK {
             return None;
         }
         let body = Limited::new(response.into_body(), MAX_BODY)
             .collect()
             .await
+            .map_err(|error| log_unanswered(error.as_ref()))
             .ok()?
             .to_bytes();
         parse(&body)
     }
+}
+
+fn log_unanswered(error: &(dyn std::error::Error + 'static)) {
+    let failure = DependencyFailure::caused_by("freshness.ask_peer", Dependency::Upstream, error)
+        .or_kind(ErrorKind::Unavailable);
+    log_failure!(WARN, failure, "a gateway pod did not say how fresh it is");
 }
 
 /// `http://<address>:<port>/internal/freshness`, with an IPv6 address in brackets.

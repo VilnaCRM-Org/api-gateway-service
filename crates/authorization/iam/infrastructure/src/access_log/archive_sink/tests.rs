@@ -44,8 +44,7 @@ fn record() -> AccessRecord {
         denied: vec!["rest:orders:GET /api/orders/{}".to_owned()],
         project_id: None,
         policy_version: Some(42),
-        credential_digest_prefix: Some("0a1b2c3d".to_owned()),
-        client_address: Some(IpAddr::from([203, 0, 113, 7])),
+        client_network: Some(IpAddr::from([203, 0, 113, 7]).into()),
     }
 }
 
@@ -77,7 +76,7 @@ fn a_decision_has_the_fields_of_the_contract_and_no_path_host_or_digest() {
             "operation": "GET",
             "user_id": USER,
             "trace_id": "0190f2a87b3c4d4e8f101234567890ab",
-            "source_address": "203.0.113.7",
+            "source_address": "203.0.113.0",
             "decision_id": uuid(1).to_string(),
             "route_id": uuid(2).to_string(),
             "status": 403,

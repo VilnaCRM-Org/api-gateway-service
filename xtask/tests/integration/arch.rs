@@ -28,7 +28,7 @@ fn the_real_workspace_satisfies_its_architecture_model() {
         .strip_prefix("architecture: ok. All ")
         .and_then(|rest| {
             rest.strip_suffix(
-                " crate(s) are assigned to exactly one layer (7 layer(s)); 0 violation(s)\n",
+                " crate(s) are assigned to exactly one layer (8 layer(s)); 0 violation(s)\n",
             )
         })
         .unwrap_or_else(|| panic!("{}", run.stdout));

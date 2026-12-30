@@ -58,7 +58,7 @@ use test_support::upstream::FakeUpstreamRepository;
 use test_support::user_role::FakeUserRoleRepository;
 use tower::ServiceExt as _;
 
-const REQUEST_ID: &str = "panic-test-1";
+const REQUEST_ID: &str = "0190f2a8-7b3c-4d4e-8f10-1234567890ab";
 
 /// An in-memory log sink that the test reads back.
 #[derive(Debug, Clone, Default)]
@@ -82,7 +82,7 @@ fn config() -> Config {
     let Command::Serve(mut args) = Cli::parse_from(["service", "serve"]).command else {
         panic!("`serve` arguments expected");
     };
-    args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned());
+    args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned().into());
     args.tokens.public_keys_file = Some(DEVELOPMENT_PUBLIC_KEYS_FILE.to_owned());
     Config::from_args(args).unwrap()
 }

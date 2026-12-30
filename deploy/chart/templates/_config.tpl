@@ -24,6 +24,7 @@ ndots:3 timeout:1 attempts:3
 {{- define "api-gateway.gatewayConfig" -}}
 {{- $v := index .Values "vilna-service" -}}
 APP_ENV: prod
+DEPLOYMENT_ENVIRONMENT: {{ .Values.deploymentEnvironment | quote }}
 RES_OPTIONS: {{ include "api-gateway.resolverOptions" . | quote }}
 TOKIO_WORKER_THREADS: {{ .Values.gateway.workerThreads | quote }}
 TOKEN_MEMO_CAPACITY: {{ int .Values.tokenMemoCapacity | quote }}
@@ -60,6 +61,7 @@ GATEWAY_TEST_TRAFFIC_FILE: /etc/service/test-traffic/rules.json
 {{/* What `serve` needs and the bootstrap Job needs too, because it loads the same configuration. */}}
 {{- define "api-gateway.controlCommon" -}}
 APP_ENV: prod
+DEPLOYMENT_ENVIRONMENT: {{ .Values.deploymentEnvironment | quote }}
 RES_OPTIONS: {{ include "api-gateway.resolverOptions" . | quote }}
 JWT_PUBLIC_KEYS_FILE: /etc/service/jwt/jwt-public-keys.pem
 IAM_NAMESPACE: {{ .Release.Namespace | quote }}

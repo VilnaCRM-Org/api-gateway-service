@@ -280,10 +280,10 @@ pub static CATALOGUE: [Spec; 40] = [
     ),
     counter(
         "proxy_header_refused_total",
-        "Client addresses named by a peer of the public listener, in the client-address header or in a Proxy Protocol header, that the gateway refused.",
+        "Client addresses named by a peer of the public listener, in the client-address header or in a Proxy Protocol header, that the gateway refused, by reason.",
         Plane::Gateway,
         None,
-        &[],
+        &["reason"],
     ),
     counter(
         "tls_reload_failures_total",

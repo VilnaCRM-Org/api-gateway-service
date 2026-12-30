@@ -13,7 +13,7 @@ mod latency;
 mod token_verify;
 
 use std::env;
-use std::io::{self, Write as _};
+use std::io::{self, Write};
 
 use criterion::Criterion;
 
@@ -50,16 +50,24 @@ fn main() -> Result<(), SpikeError> {
 
     // `cargo bench` passes `--bench`; `cargo test --benches` and `--list` do not, and only check.
     if env::args().any(|argument| argument == "--bench") {
-        let mut out = io::stdout().lock();
-        writeln!(out, "host CPU model: {}", latency::cpu_model())?;
-        writeln!(
-            out,
-            "figures measured on this host only; they are not gate values"
-        )?;
-        tokens.report(&mut out)?;
-        corpus.report(&mut out)?;
+        report(&mut io::stdout().lock(), &tokens, &corpus)?;
     }
     Ok(())
+}
+
+/// Writes the figures that Criterion does not measure.
+fn report(
+    out: &mut impl Write,
+    tokens: &token_verify::Fixture,
+    corpus: &graphql_parse::Corpus,
+) -> Result<(), SpikeError> {
+    writeln!(out, "host CPU model: {}", latency::cpu_model())?;
+    writeln!(
+        out,
+        "figures measured on this host only; they are not gate values"
+    )?;
+    tokens.report(out)?;
+    corpus.report(out)
 }
 
 /// Criterion's benchmarks of every case, configured from the command line.

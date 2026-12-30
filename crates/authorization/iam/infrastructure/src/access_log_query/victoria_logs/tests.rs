@@ -101,8 +101,7 @@ async fn an_entry_is_the_record_that_the_gateway_printed() {
         ("denied", "[\"a|b\",\"c\"]".to_owned()),
         ("project_id", id(9).to_string()),
         ("policy_version", "12".to_owned()),
-        ("caller_digest", "0a1b".to_owned()),
-        ("client_address", "203.0.x.x".to_owned()),
+        ("client_network", "203.0.113.0/24".to_owned()),
     ] {
         full.insert(format!("r.{name}"), json!(value));
     }
@@ -137,8 +136,7 @@ async fn an_entry_is_the_record_that_the_gateway_printed() {
         denied: Vec::new(),
         project_id: None,
         policy_version: None,
-        credential_digest_prefix: None,
-        client_address: None,
+        client_network: None,
     };
     assert_eq!(found[1].record, bare);
     assert_eq!(
@@ -160,10 +158,21 @@ async fn an_entry_is_the_record_that_the_gateway_printed() {
             denied: vec!["a:b".to_owned(), "c".to_owned()],
             project_id: Some(id(9)),
             policy_version: Some(12),
-            credential_digest_prefix: Some("0a1b".to_owned()),
+            client_network: Some(std::net::IpAddr::from([203, 0, 113, 7]).into()),
             ..bare
         }
     );
+}
+
+#[tokio::test]
+async fn a_network_that_the_collector_shortened_is_left_out() {
+    let mut shortened = fields(1, 0);
+    shortened.insert("r.client_network".to_owned(), json!("203.0.x.x/24"));
+    let transport = ScriptedTransport::answering(vec![Ok(answer(&[shortened]))]);
+
+    let found = adapter(&transport).search(&search(None, 5)).await.unwrap();
+
+    assert_eq!(found[0].record.client_network, None);
 }
 
 #[tokio::test]

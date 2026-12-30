@@ -115,8 +115,7 @@ fn decision(subject: &str, status: u16, offset: u64) -> AccessRecord {
         denied: vec!["user:read".to_owned()],
         project_id: None,
         policy_version: Some(7),
-        credential_digest_prefix: Some("deadbeef".to_owned()),
-        client_address: None,
+        client_network: None,
     }
 }
 

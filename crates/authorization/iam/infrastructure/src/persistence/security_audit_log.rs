@@ -19,6 +19,9 @@ use chain_walk::{ChainWalk, Link};
 
 mod chain_walk;
 
+/// The type of a target whose id is the id of a session.
+const SESSION_TARGET: &str = "session_revocation";
+
 /// The message of the `tracing` event of an appended record.
 const AUDIT_MESSAGE: &str = "security audit event";
 
@@ -408,6 +411,9 @@ fn link(
 
 /// Emits the record as one `tracing` event with target `audit`; the JSON log layer of the service
 /// renders it as one JSON object.
+///
+/// The texts that an operator or a caller writes (the reason, the summaries, the idempotency key)
+/// and the id of a revoked session stay in the table: the sequence number and the hash find them.
 pub fn emit(record: &StoredSecurityAuditEvent) {
     let event = record.event();
     let parts = event.parts();
@@ -418,19 +424,19 @@ pub fn emit(record: &StoredSecurityAuditEvent) {
     let caller_service = optional(parts.caller_service.as_ref().map(ServiceName::as_str));
     let action = parts.action.as_str();
     let target_type = parts.target.target_type();
-    let target_id = parts.target.target_id();
+    let target_id = match target_type {
+        // The id of a session is as good as a name of the person who holds it.
+        SESSION_TARGET => "",
+        _ => parts.target.target_id(),
+    };
     let scope = parts.scope.as_ref().map_or_default(ToString::to_string);
-    let before_summary = optional(parts.before.as_ref().map(AuditSummary::as_str));
-    let after_summary = optional(parts.after.as_ref().map(AuditSummary::as_str));
-    let idempotency_key = optional(parts.idempotency_key.as_ref().map(IdempotencyKey::as_str));
     let outcome = parts.outcome.as_str();
-    let reason = optional(parts.reason.as_ref().map(AuditReason::as_str));
     let policy_version = parts
         .policy_version
         .map_or_default(|version| version.value().to_string());
     let request_id = optional(parts.request_id.as_ref().map(RequestId::as_str));
     let hash = record.hash();
-    tracing::info!(target: "audit", event_name = "iam.security_audit.recorded", seq, %id, occurred_at_micros, %actor, caller_service, action, target_type, target_id, %scope, before_summary, after_summary, idempotency_key, outcome, reason, %policy_version, request_id, %hash, "{AUDIT_MESSAGE}");
+    tracing::info!(target: "audit", event_name = "iam.security_audit.recorded", seq, event_id = %id, occurred_at_micros, %actor, caller_service, action, target_type, target_id, %scope, outcome, %policy_version, request_id, %hash, "{AUDIT_MESSAGE}");
 }
 
 /// The text of an optional value, empty when it is absent.

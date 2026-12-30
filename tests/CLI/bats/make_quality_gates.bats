@@ -152,6 +152,13 @@ FIXTURES="${BATS_TEST_DIRNAME}/fixtures"
   assert_output --partial '] Error 1'
 }
 
+@test "G4: architecture rejects a log statement with Debug output" {
+  plant_append crates/service/src/telemetry/fields.rs "${FIXTURES}/logged_debug_output.rs.txt"
+  run make --no-print-directory architecture
+  assert_failure
+  assert_output --partial 'a Debug value can hold anything'
+}
+
 # --- G5, G6, G8: manifest, configuration, unused dependencies ----------------------------------------------
 
 @test "G5: validate-manifest fails when the workspace version changes without a lock update" {

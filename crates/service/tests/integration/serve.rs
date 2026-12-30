@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use crate::support::{DEAD_DATABASE_URL, Scratch, Server, database_url, serve, stack_with};
 
-const REQUEST_ID: &str = "serve-test-1";
+const REQUEST_ID: &str = "0190f2a8-7b3c-4d4e-8f10-1234567890ab";
 
 mod faults;
 
@@ -85,7 +85,8 @@ async fn a_request_sequence_is_logged_as_json_with_the_request_id(pool: PgPool) 
     assert_eq!((ping.status, ping.body.as_str()), (200, "pong"));
     assert_eq!(health.status, 204);
     assert!(
-        ping.head.contains("x-request-id: serve-test-1"),
+        ping.head
+            .contains("x-request-id: 0190f2a8-7b3c-4d4e-8f10-1234567890ab"),
         "{}",
         ping.head
     );
@@ -247,7 +248,7 @@ async fn a_connection_open_at_the_end_of_the_grace_period_forces_exit_status_1(p
     let last = finished.lines.last().unwrap();
     assert_eq!(last["message"], "grace period elapsed, forcing shutdown");
     assert_eq!(last["level"], "WARN");
-    assert_eq!(last["grace_period"], "1s");
+    assert_eq!(last["grace_period_ms"], 1_000);
     assert!(!finished.messages().contains(&"stopped"));
     assert!(
         read.is_err() || rest.is_empty(),
@@ -415,6 +416,8 @@ async fn entries_of_other_libraries_during_a_request_carry_the_request_id(pool: 
     // The Kafka client and the HTTP client of the access log store probe write their connection
     // entries from tasks of their own, outside any span of the service; only the service's entries
     // are this test's subject.
+    // Only a development environment may log below `info`.
+    owned.push(("APP_ENV", "dev".to_owned()));
     owned.push(("LOG_LEVEL", "debug,krafka=warn,hyper_util=warn".to_owned()));
     let server = serve(&scratch, &as_pairs(&owned));
 

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iam_domain::{AccessCheck, Credential, DecisionOutcome, RequestDigester};
+use iam_domain::{AccessCheck, DecisionOutcome};
 use shared_domain::Clock;
 
 use super::facts::{
@@ -24,16 +24,11 @@ pub const VALIDATION_TEMPLATE: &str = "/api/access-validations";
 /// The route template of one check of a batch.
 pub const BATCH_VALIDATION_TEMPLATE: &str = "/api/access-validations/batch";
 
-/// How many bytes of the digest make the 8 hexadecimal characters of the prefix.
-const PREFIX_BYTES: usize = 4;
-
 /// One check of the decision API, as the access log sees it.
 #[derive(Debug, Clone, Copy)]
 pub struct DecisionCall<'call> {
     /// The route template: [`VALIDATION_TEMPLATE`] or [`BATCH_VALIDATION_TEMPLATE`].
     pub template: &'static str,
-    /// The credential that was checked.
-    pub credential: &'call Credential,
     /// What the check named, for the project it concerns.
     pub check: Option<&'call AccessCheck>,
     /// The decision body.
@@ -49,23 +44,13 @@ pub struct DecisionCall<'call> {
 pub struct DecisionAccessLog {
     recorder: Arc<AccessRecorder>,
     clock: Arc<dyn Clock>,
-    digester: Arc<dyn RequestDigester>,
 }
 
 impl DecisionAccessLog {
-    /// A log over `recorder`; records are stamped with `clock` and the credential digest prefix is
-    /// taken with `digester`.
+    /// A log over `recorder`; records are stamped with `clock`.
     #[must_use]
-    pub fn new(
-        recorder: Arc<AccessRecorder>,
-        clock: Arc<dyn Clock>,
-        digester: Arc<dyn RequestDigester>,
-    ) -> Self {
-        Self {
-            recorder,
-            clock,
-            digester,
-        }
+    pub fn new(recorder: Arc<AccessRecorder>, clock: Arc<dyn Clock>) -> Self {
+        Self { recorder, clock }
     }
 
     /// Records one check. The call never waits and never fails.
@@ -79,8 +64,7 @@ impl DecisionAccessLog {
                 host: DECISION_API_HOST.to_owned(),
                 request_id: None,
                 bytes_in: 0,
-                credential_digest_prefix: self.digest_prefix(call.credential),
-                client_address: None,
+                client_network: None,
             },
             route: Some(RouteFacts {
                 id: None,
@@ -108,23 +92,6 @@ impl DecisionAccessLog {
                 latency_us: u64::try_from(call.latency.as_micros()).unwrap_or(u64::MAX),
             },
         });
-    }
-
-    /// The first 8 hexadecimal characters of the digest of the credential; none for a blank one.
-    fn digest_prefix(&self, credential: &Credential) -> Option<String> {
-        if credential.is_blank() {
-            return None;
-        }
-        let digest = self.digester.digest(credential.expose());
-        Some(
-            digest
-                .as_bytes()
-                .iter()
-                .take(PREFIX_BYTES)
-                .flat_map(|byte| [byte >> 4, byte & 0x0f])
-                .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
-                .collect(),
-        )
     }
 }
 

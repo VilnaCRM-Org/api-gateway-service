@@ -22,7 +22,7 @@ use tracing_subscriber::{Layer, Registry};
 
 use crate::support::{Scratch, database_url, serve, stack_with};
 
-const REQUEST_ID: &str = "metrics-test-1";
+const REQUEST_ID: &str = "0190f2a8-7b3c-4d4e-8f10-1234567890ab";
 const TEXT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// Hands every event to the log recorder of the tests, as the recorder would see it alone.
@@ -105,7 +105,11 @@ fn emit_every_metric() {
         host = "docs.example.com",
         "above the cap"
     );
-    tracing::debug!(metric = "proxy_header_refused_total", "refused");
+    tracing::debug!(
+        metric = "proxy_header_refused_total",
+        reason = "untrusted_peer",
+        "refused"
+    );
     tracing::error!(metric = "tls_reload_failures_total", "not reloaded");
     tracing::info!(
         metric = "iam_gateway_supergraph_file_writes_total",
@@ -193,7 +197,7 @@ const EXPECTED: [&str; 40] = [
     "gateway_docs_builds_total 1",
     "gateway_docs_bytes 2048",
     "gateway_docs_unavailable_total 1",
-    "proxy_header_refused_total 1",
+    "proxy_header_refused_total{reason=\"untrusted_peer\"} 1",
     "tls_reload_failures_total 1",
     "iam_gateway_supergraph_file_writes_total{outcome=\"written\"} 1",
     "iam_gateway_supergraph_info{hash=\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"} 1",
@@ -289,7 +293,8 @@ async fn an_iam_request_keeps_its_request_id_json_log_and_span_beside_the_metric
 
     assert_eq!(iam.status, 401, "{}", iam.body);
     assert!(
-        iam.head.contains("x-request-id: metrics-test-1"),
+        iam.head
+            .contains("x-request-id: 0190f2a8-7b3c-4d4e-8f10-1234567890ab"),
         "{}",
         iam.head
     );

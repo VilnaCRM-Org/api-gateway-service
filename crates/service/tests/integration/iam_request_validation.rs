@@ -37,7 +37,7 @@ const ADMINISTRATOR: &str = "user-service";
 async fn app(pool: &PgPool, name: &str) -> (Router, String) {
     let key = TestKey::generate();
     let mut config = config(name, &key);
-    config.database.url = database_url(pool).await;
+    config.database.url = database_url(pool).await.into();
     let clock: Arc<dyn Clock> = Arc::new(FixedClock::at(
         SystemTime::UNIX_EPOCH
             .checked_add(Duration::from_secs(NOW))

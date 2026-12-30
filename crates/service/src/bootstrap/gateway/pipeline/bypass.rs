@@ -82,6 +82,17 @@ enum Unfollowable {
     InvalidPath,
 }
 
+impl Unfollowable {
+    /// The word of the reason in the log.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownUpstream => "unknown_upstream",
+            Self::OtherService => "other_service",
+            Self::InvalidPath => "invalid_path",
+        }
+    }
+}
+
 /// The subgraphs whose fallback to the router was logged on the newest policy version a request
 /// was decided on, so a broken binding is logged once per subgraph and version rather than on
 /// every request. A request decided on an older version logs nothing.
@@ -175,7 +186,8 @@ fn fell_back(bypass: &BypassTarget, reason: Unfollowable) {
     let upstream_id = bypass.binding.upstream_id;
     let message = "the binding of a bypassed subgraph cannot be followed: the operation goes to the \
                    router";
-    tracing::warn!(subgraph, %upstream_id, path, ?reason, "{message}");
+    let reason = reason.as_str();
+    tracing::warn!(subgraph, %upstream_id, upstream_path = path, reason, "{message}");
 }
 
 /// The target over the bound upstream and the request target of the bound path, or why the

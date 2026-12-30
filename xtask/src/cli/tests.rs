@@ -369,7 +369,7 @@ fn the_approval_flag_parses_bare_and_with_a_value() {
         let args = ["xtask", "config-guard"].iter().chain(extra);
         Cli::try_parse_from(args).map(|cli| match cli.command {
             Command::ConfigGuard(guard) => Some(guard.approved),
-            Command::Arch(_) | Command::NewContext(_) => None,
+            Command::Arch(_) | Command::LogPolicy(_) | Command::NewContext(_) => None,
         })
     };
 
@@ -389,4 +389,45 @@ fn the_approval_flag_parses_bare_and_with_a_value() {
         Some(Some(true)),
         "the bare flag does not swallow the next option"
     );
+}
+
+#[test]
+fn the_log_policy_is_checked_below_the_given_root() {
+    let nowhere = run(&["xtask", "log-policy", "--root", "/no/such/workspace"]);
+
+    assert_eq!(nowhere.code, ExitCode::from(2));
+    assert_eq!(nowhere.stdout, "");
+    assert!(
+        nowhere
+            .stderr
+            .starts_with("log policy could not run: cannot read /no/such/workspace/"),
+        "{}",
+        nowhere.stderr
+    );
+}
+
+#[test]
+fn a_workspace_that_logs_a_request_exits_with_status_one_and_a_clean_one_with_zero() {
+    let root = std::env::temp_dir().join(format!("xtask-cli-log-policy-{}", std::process::id()));
+    let fields = "const COMMON: &[&str] = &[];\nconst SERVICE: &[&str] = &[];";
+    let write = |name: &str, text: &str| {
+        let path = root.join("crates").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("shared/logging/src/fields.rs", fields);
+    write("service/src/telemetry/fields.rs", fields);
+    let path = root.display().to_string();
+
+    let clean = run(&["xtask", "log-policy", "--root", &path]);
+    write(
+        "service/src/lib.rs",
+        "fn a() { tracing::info!(request = ?request, \"received\"); }",
+    );
+    let leaking = run(&["xtask", "log-policy", "--root", &path]);
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!(clean.code, ExitCode::SUCCESS, "{}", clean.stdout);
+    assert_eq!(leaking.code, ExitCode::FAILURE, "{}", leaking.stdout);
+    assert!(leaking.stdout.contains("violation"), "{}", leaking.stdout);
 }

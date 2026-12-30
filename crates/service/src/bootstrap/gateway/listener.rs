@@ -18,6 +18,7 @@ use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::serve::{Listener, ListenerExt as _, TapIo};
+use iam_domain::ClientNetwork;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::crypto::aws_lc_rs::sign::any_supported_type;
@@ -26,6 +27,7 @@ use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use shared_application::http::Problem;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
@@ -272,6 +274,7 @@ fn settle(
 
 /// Completes when the stop flag is set.
 async fn stopped(mut stopping: watch::Receiver<bool>) {
+    // log-policy: a flag without a sender means the same: stop
     drop(stopping.wait_for(|stopping| *stopping).await);
 }
 
@@ -414,6 +417,7 @@ async fn handshake(
         return;
     };
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+        // log-policy: the receiver is gone only when the service stops
         Ok(Ok(secured)) => drop(sender.send((secured, peer)).await),
         Ok(Err(error)) => log_handshake_failed(peer, &error),
         Err(_elapsed) => log_handshake_timed_out(peer),
@@ -466,12 +470,18 @@ fn log_reloaded() {
 fn log_rejected(error: &CertificateError) {
     let metric = RELOAD_FAILURES_METRIC;
     let message = "gateway certificate reload failed, the last valid pair stays in force";
-    tracing::error!(metric, %error, "{message}");
+    let failure =
+        DependencyFailure::caused_by("tls.reload_certificate", Dependency::FileSystem, error)
+            .or_kind(ErrorKind::InvalidData);
+    log_failure!(ERROR, failure, message; metric);
 }
 
 fn log_reload_failed(error: &tokio::task::JoinError) {
     let metric = RELOAD_FAILURES_METRIC;
-    tracing::error!(metric, %error, "gateway certificate reload task failed");
+    let failure =
+        DependencyFailure::caused_by("tls.reload_certificate", Dependency::Process, error)
+            .or_kind(ErrorKind::Panic);
+    log_failure!(ERROR, failure, "gateway certificate reload task failed"; metric);
 }
 
 fn log_no_delay(result: io::Result<()>) {
@@ -481,19 +491,23 @@ fn log_no_delay(result: io::Result<()>) {
 }
 
 fn log_no_delay_failed(error: &io::Error) {
-    tracing::debug!(error = %error, "TCP_NODELAY could not be set on an accepted socket");
+    let reason = error.kind();
+    tracing::debug!(%reason, "TCP_NODELAY could not be set on an accepted socket");
 }
 
 fn log_accept_failed(error: &io::Error) {
-    tracing::warn!(error = %error, "accepting a connection failed");
+    let failure = DependencyFailure::caused_by("connection.accept", Dependency::Client, error);
+    log_failure!(WARN, failure, "accepting a connection failed");
 }
 
 fn log_handshake_failed(peer: SocketAddr, error: &io::Error) {
-    tracing::debug!(%peer, error = %error, "TLS handshake failed");
+    let (peer_network, reason) = (ClientNetwork::from(peer.ip()), error.kind());
+    tracing::debug!(%peer_network, %reason, "TLS handshake failed");
 }
 
 fn log_handshake_timed_out(peer: SocketAddr) {
-    tracing::debug!(%peer, "TLS handshake timed out");
+    let peer_network = ClientNetwork::from(peer.ip());
+    tracing::debug!(%peer_network, "TLS handshake timed out");
 }
 
 #[cfg(test)]

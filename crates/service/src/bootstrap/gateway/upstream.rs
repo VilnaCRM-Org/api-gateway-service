@@ -102,7 +102,7 @@ use iam_domain::{
 use tokio::time::Instant;
 use tower::Service;
 
-use self::failure::{Classified, classify};
+use self::failure::{Attempt, Classified, classify, log_attempt, log_late, unattempted};
 pub use self::observe::Accepted;
 use self::observe::{Residence, ZoneTally};
 use self::payload::{Payload, ReplayBody};
@@ -115,7 +115,7 @@ use crate::bootstrap::gateway::streams::StreamHandle;
 
 mod failure;
 mod observe;
-mod payload;
+pub(super) mod payload;
 mod readiness;
 mod registry;
 mod relay;
@@ -470,7 +470,8 @@ impl HyperUpstreamForwarder {
         // The body is read under the deadline and before the permit is taken: a client that
         // trickles it neither holds a slot of the upstream nor outlasts the request timeout.
         let buffering = Payload::prepare(body, target.body_limit(), buffers(&target, &parts));
-        let payload = within(deadline, buffering).await??;
+        let read = within(deadline, buffering).await;
+        let payload = read.map_err(payload::unread_in_time)??;
         let permit = self.registry.admit(&target)?;
         let template = Template::of(parts, &target, protocol_of(&target, self.transport));
         let shared = Shared {
@@ -480,7 +481,9 @@ impl HyperUpstreamForwarder {
         };
         let written = Instant::now();
         let attempts = self.attempts(shared);
-        let answered = within(deadline, attempts).await??;
+        let answered = within(deadline, attempts)
+            .await
+            .map_err(|late| unattempted(&target, late))??;
         let residence = Residence::answered(accepted, written);
         Ok(guarded(
             relayed(answered, deadline, permit, residence),
@@ -490,15 +493,17 @@ impl HyperUpstreamForwarder {
 
     /// The first attempt and, when the rules allow it, one retry on another endpoint.
     async fn attempts(&self, shared: Shared<'_>) -> Result<Answered, ForwardError> {
-        let first = self.choose(shared.target, None)?;
-        let failure = match self.attempt(shared, &first).await {
+        let first = self
+            .choose(shared.target, None)
+            .map_err(|none| unattempted(shared.target, none))?;
+        let failure = match self.attempt(shared, &first, 1).await {
             Ok(answered) => return Ok(answered),
             Err(failure) => failure,
         };
         let Some(second) = self.alternative(shared, failure, &first) else {
             return Err(failure.error);
         };
-        self.attempt(shared, &second)
+        self.attempt(shared, &second, 2)
             .await
             .map_err(|failed| failed.error)
     }
@@ -508,6 +513,7 @@ impl HyperUpstreamForwarder {
         &self,
         shared: Shared<'_>,
         endpoint: &UpstreamEndpoint,
+        number: u32,
     ) -> Result<Answered, Failure> {
         let Shared {
             target,
@@ -516,25 +522,36 @@ impl HyperUpstreamForwarder {
         } = shared;
         let in_flight = InFlight::enter(self.slot(endpoint));
         let key = in_flight.key();
-        let request = template
-            .request(in_flight.slot(), payload.body())
-            .map_err(Failure::unsent)?;
+        let built = template.request(in_flight.slot(), payload.body());
+        let request = built.map_err(|error| Failure::unsent(unattempted(target, error)))?;
         self.registry.count_request(target);
         self.zones
             .attempted(self.endpoints.own_zone().as_ref(), endpoint.zone());
         let wait = Duration::from_millis(u64::from(target.headers_timeout_ms()));
         let sent = Instant::now();
+        let attempt = Attempt {
+            target,
+            number,
+            started: sent,
+        };
         match tokio::time::timeout(wait, self.client(target).request(request)).await {
             Ok(Ok(answered)) => {
                 observe::round_trip(endpoint.zone(), sent.elapsed());
                 self.settle(target, key, answered.status().is_server_error());
                 Ok(answered)
             }
-            Ok(Err(error)) => Err(self.failed(target, key, classify(&error))),
-            Err(_elapsed) => Err(Failure {
-                error: ForwardError::ResponseTimeout,
-                delivery: Delivery::MaybeSent,
-            }),
+            Ok(Err(error)) => {
+                let verdict = classify(&error);
+                log_attempt(attempt, &error, verdict);
+                Err(self.failed(target, key, verdict))
+            }
+            Err(_elapsed) => {
+                log_late(attempt);
+                Err(Failure {
+                    error: ForwardError::ResponseTimeout,
+                    delivery: Delivery::MaybeSent,
+                })
+            }
         }
     }
 

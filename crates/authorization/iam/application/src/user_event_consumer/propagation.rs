@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iam_domain::{FenceOutcome, PolicyVersion, PropagationStore};
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 use tokio::time::Instant;
 
 use super::RevocationFence;
@@ -98,11 +99,22 @@ fn log_unpublished(version: PolicyVersion) {
 }
 
 fn log_unreadable(error: &iam_domain::RepositoryError) {
-    tracing::warn!(error = %error, "the published offset of a policy version could not be read");
+    let failure = DependencyFailure::caused_by("policy.read_offset", Dependency::Database, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the published offset of a policy version could not be read"
+    );
 }
 
 fn log_fence_failed(error: &iam_domain::PodListError) {
-    tracing::warn!(error = %error, "the gateway pods could not be listed for a user event revocation");
+    let failure =
+        DependencyFailure::caused_by("kubernetes.list_pods", Dependency::Kubernetes, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the gateway pods could not be listed for a user event revocation"
+    );
 }
 
 #[cfg(test)]

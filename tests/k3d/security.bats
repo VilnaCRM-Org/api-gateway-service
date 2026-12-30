@@ -174,10 +174,10 @@ EOF
   done
 }
 
-# address_of <request id>: the client address in the access record, from the log store. The collector keeps the network.
+# address_of <request id>: the network of the client in the access record, from the log store, as the collector left it.
 address_of() {
   kubectl get --raw "/api/v1/namespaces/logs/services/victoria-logs:9428/proxy/select/logsql/query?query=_msg%3A%22${1}%22" |
-    jq --raw-output --arg id "$1" '._msg | fromjson? | select(.request_id == $id) | .client_address // empty'
+    jq --raw-output --arg id "$1" '._msg | fromjson? | select(.request_id == $id) | .client_network // empty'
 }
 recorded() { [ -n "$(address_of "$1")" ]; }
 
@@ -194,13 +194,13 @@ print(urllib.request.urlopen(call, timeout=20).headers["x-request-id"])' "$reade
   other="$(request_id '')"
   eventually 40 recorded "$other"
   eventually 10 recorded "$id"
-  assert_equal "$(address_of "$id")" 203.0.x.x
+  assert_equal "$(address_of "$id")" 203.0.x.x/24
   # The header is believed from the edge, so nobody but the tunnel may talk to the edge.
   assert_equal "$(reach stub-test deployment/verify-stub traefik.edge.svc 80)" closed
   assert_equal "$(reach "$NAMESPACE" pod/probe traefik.edge.svc 80)" closed
   assert_equal "$(reach cloudflared deployment/tunnel traefik.edge.svc 80)" open
   # X-Forwarded-For and Forwarded of the client say nothing: without the header the address is that of the edge.
-  assert_equal "$(address_of "$other")" "$(kubectl --namespace edge get pod --selector app.kubernetes.io/name=traefik --output jsonpath='{.items[0].status.podIP}' | cut -d. -f1,2).x.x"
+  assert_equal "$(address_of "$other")" "$(kubectl --namespace edge get pod --selector app.kubernetes.io/name=traefik --output jsonpath='{.items[0].status.podIP}' | cut -d. -f1,2).x.x/24"
 }
 
 @test "iam-control finds a decision of the gateway in the log store" {
@@ -227,7 +227,7 @@ call = urllib.request.Request("http://traefik.edge.svc/v1/items", headers={"Host
 try: urllib.request.urlopen(call, timeout=20)
 except urllib.error.HTTPError: pass' "$(token verify-stranger)"
   archived() { k logs --selector app.kubernetes.io/name=iam-gateway --container iam-gateway --tail=-1 | jq --raw-input --compact-output 'fromjson? | select(.audit_event?)'; }
-  denied() { archived | jq --exit-status --slurp 'any(.audit_event == "audit.decision" and .outcome == "deny" and .source_address == "203.0.113.7")' >/dev/null; }
+  denied() { archived | jq --exit-status --slurp 'any(.audit_event == "audit.decision" and .outcome == "deny" and .source_address == "203.0.113.0")' >/dev/null; }
   eventually 20 denied
   lines="$(archived)"
   # What does not match would be dropped by the collector without a word.

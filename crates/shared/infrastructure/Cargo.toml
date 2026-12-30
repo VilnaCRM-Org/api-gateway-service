@@ -12,6 +12,7 @@ repository.workspace = true
 async-trait.workspace = true
 moka.workspace = true
 shared-domain.workspace = true
+shared-logging.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 uuid = { workspace = true, features = ["v7"] }

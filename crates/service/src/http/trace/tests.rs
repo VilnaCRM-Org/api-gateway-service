@@ -142,7 +142,7 @@ async fn completed(path: &str, request_id: &'static str) -> Vec<Entry> {
 
 #[tokio::test]
 async fn logs_one_access_line_for_a_matched_route() {
-    let entries = completed("/items/7?secret=1", "req-1").await;
+    let entries = completed("/items/7?secret=1", "0190f2a8-7b3c-4d4e-8f10-1234567890a1").await;
 
     assert_eq!(entries.len(), 1);
     let entry = &entries[0];
@@ -152,21 +152,26 @@ async fn logs_one_access_line_for_a_matched_route() {
     assert_eq!(entry.span_name.as_deref(), Some("http.request"));
     assert_eq!(value(&entry.span_fields, "http.request.method"), "GET");
     assert_eq!(value(&entry.span_fields, "http.route"), "/items/{id}");
-    assert_eq!(value(&entry.span_fields, "url.path"), "/items/7");
-    assert_eq!(value(&entry.span_fields, "request_id"), "req-1");
+    assert!(!entry.span_fields.iter().any(|(name, _)| name == "url.path"));
+    assert_eq!(
+        value(&entry.span_fields, "request_id"),
+        "0190f2a8-7b3c-4d4e-8f10-1234567890a1"
+    );
 }
 
 #[tokio::test]
 async fn logs_one_access_line_for_an_unmatched_path() {
-    let entries = completed("/nowhere", "req-2").await;
+    let entries = completed("/nowhere", "0190f2a8-7b3c-4d4e-8f10-1234567890a2").await;
 
     assert_eq!(entries.len(), 1);
     let entry = &entries[0];
     assert_eq!(value(&entry.fields, "http.response.status_code"), "404");
     assert_eq!(entry.span_name.as_deref(), Some("http.request"));
     assert_eq!(value(&entry.span_fields, "http.route"), "unmatched");
-    assert_eq!(value(&entry.span_fields, "url.path"), "/nowhere");
-    assert_eq!(value(&entry.span_fields, "request_id"), "req-2");
+    assert_eq!(
+        value(&entry.span_fields, "request_id"),
+        "0190f2a8-7b3c-4d4e-8f10-1234567890a2"
+    );
 }
 
 #[tokio::test]

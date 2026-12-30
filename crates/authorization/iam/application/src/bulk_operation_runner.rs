@@ -16,6 +16,7 @@ use iam_domain::{
     SingletonTask,
 };
 use shared_domain::{BoxError, Clock, UuidGenerator};
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use crate::singleton_loop::{SingletonInterval, SingletonLoop, SingletonWork};
 
@@ -143,7 +144,16 @@ impl BulkOperationRunner {
 
 /// Logs that the propagation outcome of a committed chunk could not be stored.
 fn log_not_stored(error: &RepositoryError) {
-    tracing::warn!(%error, "the propagation outcome of a bulk chunk was not stored");
+    let failure = DependencyFailure::caused_by(
+        "bulk_operation.save_propagation",
+        Dependency::Database,
+        error,
+    );
+    log_failure!(
+        WARN,
+        failure,
+        "the propagation outcome of a bulk chunk was not stored"
+    );
 }
 
 #[async_trait::async_trait]

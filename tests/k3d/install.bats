@@ -20,7 +20,8 @@ revisions() { k get rollouts --output jsonpath='{range .items[*]}{.metadata.name
   pods="$(k get pods --selector 'app.kubernetes.io/name in (iam-gateway, iam-control)' --output name | sort)"
   run scripts/ci/k3d.sh install --values tests/k3d/values.yaml
   assert_success
-  assert_output --partial 'applied 0 migration(s)'
+  assert_output --partial '"message":"applied the pending migrations"'
+  assert_output --partial '"count":0'
   assert_equal "$(content)" "$before"
   assert_equal "$(k get pods --selector 'app.kubernetes.io/name in (iam-gateway, iam-control)' --output name | sort)" "$pods"
 }

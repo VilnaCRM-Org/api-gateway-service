@@ -8,6 +8,7 @@ use iam_domain::{
     TokenIdentity, TokenMemo, TokenRejection, TokenRepository,
 };
 use sha2::{Digest as _, Sha256};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use self::memo_tally::MemoTally;
 
@@ -91,7 +92,7 @@ impl CachingTokenRepository {
         &self,
         credential: &Credential,
     ) -> Result<TokenIdentity, TokenRejection> {
-        let digest = logged_digest(credential);
+        let digest = digest(credential);
         if let Some(rejection) = self.memo.rejection(&digest).await {
             return Err(rejection);
         }
@@ -110,7 +111,10 @@ impl CachingTokenRepository {
         identity: &TokenIdentity,
     ) -> Result<(), TokenRejection> {
         let status = revocations.status(identity).await.map_err(|error| {
-            tracing::warn!(error = %error, "the revocation state cannot be read");
+            let failure =
+                DependencyFailure::caused_by("revocation.read", Dependency::Process, &error)
+                    .or_kind(ErrorKind::Unavailable);
+            log_failure!(WARN, failure, "the revocation state cannot be read");
             TokenRejection::Unavailable
         })?;
         RevocationRule::check(identity, &status)
@@ -122,13 +126,6 @@ impl CachingTokenRepository {
             self.memo.flush().await;
         }
     }
-}
-
-/// The digest of the credential, logged in place of the credential.
-fn logged_digest(credential: &Credential) -> CredentialDigest {
-    let digest = digest(credential);
-    tracing::debug!(credential = ?digest, "resolving an access token");
-    digest
 }
 
 /// The SHA-256 digest of the raw credential, the only form a memo key holds.

@@ -350,6 +350,12 @@ async fn audit_streams(push_url: &Uri, request_id: &str, start_ns: u128) -> Vec<
         .unwrap_or_default()
 }
 
+/// A request id that no other run has.
+fn request_id(started_ns: u128, number: u128) -> String {
+    let value = started_ns.saturating_mul(10).saturating_add(number);
+    sqlx::types::Uuid::from_u128(value).to_string()
+}
+
 fn request_with_id(path: &str, token: &str, id: &str) -> Request<Body> {
     Request::get(path)
         .header("host", HOST)
@@ -368,7 +374,6 @@ async fn the_compose_loki_returns_each_audit_record_once_with_its_labels_and_non
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let unique = format!("audit-it-{started_ns}");
     let stdout = SharedStdout::default();
     let loki = LokiPushAccessLogSink::start(
         LokiSinkSettings {
@@ -397,8 +402,8 @@ async fn the_compose_loki_returns_each_audit_record_once_with_its_labels_and_non
     )
     .unwrap();
     let router = pipeline_router(&clock, &access);
-    let allowed = format!("{unique}-allowed");
-    let denied = format!("{unique}-denied");
+    let allowed = request_id(started_ns, 1);
+    let denied = request_id(started_ns, 2);
 
     let first = router
         .clone()
@@ -415,7 +420,7 @@ async fn the_compose_loki_returns_each_audit_record_once_with_its_labels_and_non
         .oneshot(request_with_id(
             "/api/users/1",
             GOOD,
-            &format!("{unique}-ordinary"),
+            &request_id(started_ns, 3),
         ))
         .await
         .unwrap();
@@ -468,5 +473,5 @@ async fn the_compose_loki_returns_each_audit_record_once_with_its_labels_and_non
     }
     let written = stdout.text();
     assert!(!written.contains("\"lane\":\"audit\""), "{written}");
-    assert!(written.contains(&format!("{unique}-ordinary")));
+    assert!(written.contains(&request_id(started_ns, 3)));
 }

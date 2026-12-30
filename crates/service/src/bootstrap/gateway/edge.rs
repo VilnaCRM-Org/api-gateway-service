@@ -305,13 +305,13 @@ impl Edge {
     {
         let trusted = &self.client_address.trusted;
         if !trusted.is_empty() && !trusted.contains(peer.ip()) {
-            count_refused(peer.ip(), "untrusted peer");
+            count_refused(peer.ip(), "untrusted_peer");
             return None;
         }
         match proxy::read_header_within(io, self.limits.header_read_timeout).await {
             Ok(client) => Some(client.unwrap_or(peer)),
             Err(error) => {
-                count_refused(peer.ip(), &error.to_string());
+                count_refused(peer.ip(), error.reason());
                 None
             }
         }

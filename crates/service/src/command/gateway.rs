@@ -21,6 +21,7 @@ use iam_application::{
 use iam_domain::{PolicyView, ReadyPeers, Rng};
 use rustls::ServerConfig;
 use shared_domain::{BoxError, Clock};
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{oneshot, watch};
@@ -542,7 +543,9 @@ fn log_runtime(runtime: &Runtime) {
 }
 
 fn log_failed(error: &BoxError) {
-    tracing::error!(error = %error, "gateway failed");
+    let failure =
+        DependencyFailure::caused_by("gateway.serve", Dependency::Process, error.as_ref());
+    log_failure!(ERROR, failure, "gateway failed");
 }
 
 /// Waits for the servers and for the tasks within the grace period; the stop flag is set.
@@ -575,6 +578,7 @@ struct ApplyThreadDied;
 
 /// Completes when the apply thread dies; a thread that ends cleanly never completes it.
 async fn apply_thread_died(death: oneshot::Receiver<()>) {
+    // log-policy: a sender that is gone means that the thread ended as it should
     if death.await.is_err() {
         std::future::pending::<()>().await;
     }

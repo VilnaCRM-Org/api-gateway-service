@@ -5,6 +5,7 @@
   "additionalProperties": false,
   "required": [
     "platformGrants",
+    "deploymentEnvironment",
     "freshnessHardBound",
     "gateway",
     "tokenMemoCapacity",
@@ -40,6 +41,9 @@
           "type": "boolean"
         }
       }
+    },
+    "deploymentEnvironment": {
+      "enum": ["test", "prod"]
     },
     "freshnessHardBound": {
       "type": "string",

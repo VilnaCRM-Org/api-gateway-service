@@ -8,11 +8,13 @@ use some_module_application::http::SomeModuleState;
 pub mod authentication;
 pub mod authorization;
 pub mod docs;
+pub mod method;
 pub mod ping;
 pub mod request_id;
 pub mod router;
 pub mod security_headers;
 pub mod trace;
+pub mod trace_context;
 pub mod write_mode;
 
 /// The state of the whole application: one field per bounded context, each extracted with

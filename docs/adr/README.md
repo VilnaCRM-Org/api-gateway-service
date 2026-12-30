@@ -46,5 +46,6 @@ These records explain why the structure of the template is what it is. Each one 
 | [0040](0040-plain-http-behind-the-platform-edge.md) | Plain HTTP behind the platform edge: `GATEWAY_PLAIN_HTTP` | Kubernetes stories 16.3 and 16.5; amends 0028 |
 | [0041](0041-secrets-through-the-kubernetes-api.md) | Secrets in a namespace of their own, read through the Kubernetes API | Kubernetes epic 16, owner decision of 2026-12-26; amends 0040 |
 | [0042](0042-test-traffic-in-the-gateway.md) | Test traffic in the gateway: tokens by digest, the new version of a service and the writes of the QA agents (proposed) | Platform stories S37.5, S37.8 and S37.17 |
+| [0043](0043-safe-logging.md) | Safe logs that explain a failure: one format, a scrubber, the network of a client and the checks in CI | owner decision of 2026-12-28; amends 0038 |
 
 A downstream service keeps its own records in this directory next to the twelve of the template, the twenty of the IAM gateway (0013 to 0032), those of the gateway's cross-service features (0033 and 0034) and those of its Kubernetes platform (0035 onwards). To add one, copy the form of an existing record, number it with the next free four-digit prefix and add a row to the table above.

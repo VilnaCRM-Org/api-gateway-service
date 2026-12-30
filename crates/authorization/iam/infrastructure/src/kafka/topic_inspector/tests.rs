@@ -325,7 +325,7 @@ async fn an_unreachable_cluster_is_unavailable_and_the_cause_is_logged() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].message, "the Kafka cluster could not be inspected");
     assert_eq!(lines[0].field("topic"), Some(TOPIC));
-    assert_eq!(lines[0].field("cause"), Some("connection refused"));
+    assert_eq!(lines[0].field("error"), Some("connection refused"));
 }
 
 #[tokio::test]

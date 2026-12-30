@@ -158,13 +158,13 @@ async fn each_failure_is_logged_once_at_warn_with_its_dependency_and_cause() {
     assert_eq!(lines[0].message, "health probe failed");
     assert_eq!(lines[0].field("dependency"), Some("database"));
     assert_eq!(
-        lines[0].field("cause"),
+        lines[0].field("error"),
         Some("probe failed: stub probe failure")
     );
     assert_eq!(lines[1].level, Level::WARN);
     assert_eq!(lines[1].message, "health probe failed");
     assert_eq!(lines[1].field("dependency"), Some("message_broker"));
-    assert_eq!(lines[1].field("cause"), Some("probe timed out after 3s"));
+    assert_eq!(lines[1].field("error"), Some("probe timed out after 3s"));
 }
 
 #[tokio::test]
@@ -221,7 +221,29 @@ async fn the_log_holds_the_whole_error_chain_of_a_failed_probe() {
     let lines = recorder.lines();
     assert_eq!(lines.len(), 1);
     assert_eq!(
-        lines[0].field("cause"),
+        lines[0].field("error"),
         Some("probe failed: dispatch failure: connection refused")
     );
+}
+
+#[tokio::test]
+async fn every_dependency_has_its_word_in_the_log() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    let _report = service(vec![
+        StubProbe::failing(Dependency::Database),
+        StubProbe::failing(Dependency::Cache),
+        StubProbe::failing(Dependency::MessageBroker),
+        StubProbe::failing(Dependency::AccessLogStore),
+    ])
+    .check()
+    .await;
+
+    let words: Vec<_> = recorder
+        .lines()
+        .iter()
+        .map(|line| line.field("dependency").map(str::to_owned))
+        .collect();
+    let expected = ["database", "cache", "message_broker", "log_store"];
+    assert_eq!(words, expected.map(|word| Some(word.to_owned())));
 }

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{LeaderBatch, Leadership, SingletonLeadership, SingletonTask};
 use shared_domain::{BoxError, Clock};
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 use tokio::sync::{Notify, watch};
 use tracing::Instrument as _;
 
@@ -321,8 +322,9 @@ impl SingletonLoop {
     }
 }
 
-fn log_unavailable(task: &str, error: &dyn std::error::Error) {
-    tracing::warn!(task, error = %error, "singleton leadership storage failed");
+fn log_unavailable(task: &str, error: &(dyn std::error::Error + 'static)) {
+    let failure = DependencyFailure::caused_by("singleton.lead", Dependency::Database, error);
+    log_failure!(WARN, failure, "singleton leadership storage failed"; task);
 }
 
 fn log_released(task: &str, failures: u32) {
@@ -331,7 +333,9 @@ fn log_released(task: &str, failures: u32) {
 }
 
 fn log_rolled_back(task: &str, error: &BoxError) {
-    tracing::warn!(task, error = %error, "singleton batch rolled back");
+    let failure =
+        DependencyFailure::caused_by("singleton.run_batch", Dependency::Database, error.as_ref());
+    log_failure!(WARN, failure, "singleton batch rolled back"; task);
 }
 
 #[cfg(test)]

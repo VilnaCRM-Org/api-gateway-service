@@ -271,14 +271,14 @@ fn encode_version(version: &str) -> String {
 
 /// Reads the body until it holds a complete line, then returns every complete line it holds.
 ///
-/// A stream that ends without a line returns none; a stream that fails returns the lines that
-/// arrived before the failure, or the failure when there are none.
+/// A stream that ends without a line returns none; a stream that fails before a line returns the
+/// failure.
 async fn read_lines(mut body: Incoming) -> Result<Vec<Vec<u8>>, BoxError> {
     let mut buffer: Vec<u8> = Vec::new();
     loop {
         match body.frame().await {
-            Some(Err(error)) if !buffer.contains(&b'\n') => return Err(error.into()),
-            None | Some(Err(_)) => break,
+            Some(Err(error)) => return Err(error.into()),
+            None => break,
             Some(Ok(frame)) => {
                 // A frame other than data, such as trailers, adds nothing.
                 buffer.extend_from_slice(&frame.into_data().unwrap_or_default());

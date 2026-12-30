@@ -159,8 +159,7 @@ fn record_of(facts: AccessFacts, kind: AccessDecision) -> AccessRecord {
         denied: verdict.denied,
         project_id: verdict.project_id,
         policy_version: verdict.policy_version,
-        credential_digest_prefix: request.credential_digest_prefix,
-        client_address: request.client_address,
+        client_network: request.client_network,
     }
 }
 

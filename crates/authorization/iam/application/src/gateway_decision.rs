@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use iam_domain::{AccessCheck, AccessTarget, Credential, DecisionOutcome, TokenRepository};
+use iam_domain::{AccessCheck, AccessTarget, DecisionOutcome, TokenRepository};
 use shared_domain::QueryHandler;
 use tokio::time::Instant;
 
@@ -117,7 +117,6 @@ impl GatewayValidateAccessQueryHandler {
             self.access_log.as_deref(),
             &Recorded {
                 template: VALIDATION_TEMPLATE,
-                credential: &query.credential,
                 check: Some(&query.check),
                 outcome: &outcome,
                 trace: &trace,
@@ -202,12 +201,10 @@ impl GatewayValidateAccessBatchQueryHandler {
         let started = Instant::now();
         let BatchCheck::Valid(query) = item else {
             let outcome = self.decisions.malformed();
-            let blank = Credential::new(String::new());
             record(
                 self.access_log.as_deref(),
                 &Recorded {
                     template: BATCH_VALIDATION_TEMPLATE,
-                    credential: &blank,
                     check: None,
                     outcome: &outcome,
                     trace: &DecisionTrace::default(),
@@ -227,7 +224,6 @@ impl GatewayValidateAccessBatchQueryHandler {
             self.access_log.as_deref(),
             &Recorded {
                 template: BATCH_VALIDATION_TEMPLATE,
-                credential: &query.credential,
                 check: Some(&query.check),
                 outcome: &outcome,
                 trace: &trace,
@@ -251,7 +247,6 @@ impl QueryHandler<ValidateAccessBatchQuery> for GatewayValidateAccessBatchQueryH
 /// What one check of the decision API leaves for the access log.
 struct Recorded<'check> {
     template: &'static str,
-    credential: &'check Credential,
     check: Option<&'check AccessCheck>,
     outcome: &'check DecisionOutcome,
     trace: &'check DecisionTrace,
@@ -262,7 +257,6 @@ fn record(log: Option<&DecisionAccessLog>, recorded: &Recorded<'_>, started: Ins
     if let Some(log) = log {
         log.record(&DecisionCall {
             template: recorded.template,
-            credential: recorded.credential,
             check: recorded.check,
             outcome: recorded.outcome,
             trace: recorded.trace,

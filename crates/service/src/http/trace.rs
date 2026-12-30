@@ -9,15 +9,17 @@ use axum::extract::{MatchedPath, Request};
 use axum::http::Response;
 use tracing::Span;
 
+use crate::http::method::method_name;
 use crate::http::request_id::REQUEST_ID_HEADER;
+use crate::http::trace_context::inbound_trace_id;
 
 /// Route recorded for a request that matched no route.
 const UNMATCHED: &str = "unmatched";
 
-/// Opens the span `http.request` with the method, the route template (or `unmatched`), the path
-/// and the request id.
+/// Opens the span `http.request` with the method, the route template (or `unmatched`), the request
+/// id and the trace id of the caller.
 ///
-/// No other header is recorded.
+/// The path is no field, because a client chooses it, and no other header is recorded.
 #[must_use]
 pub fn make_span(request: &Request) -> Span {
     let route = request
@@ -29,14 +31,13 @@ pub fn make_span(request: &Request) -> Span {
         .get(&REQUEST_ID_HEADER)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    let method = request.method().as_str();
-    let path = request.uri().path();
+    let method = method_name(request.method());
     tracing::info_span!(
         "http.request",
         http.request.method = method,
         http.route = route,
-        url.path = path,
         request_id,
+        trace_id = inbound_trace_id(request.headers()),
     )
 }
 

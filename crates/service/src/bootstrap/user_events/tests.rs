@@ -14,13 +14,13 @@ fn config(user_events: UserEventsArgs) -> Config {
         user_events,
         ..ServeArgs::default()
     };
-    args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned());
+    args.database.url = Some("postgres://app:unused@127.0.0.1:1/app".to_owned().into());
     args.access_log_query.loki_query_url = Some("http://127.0.0.1:1".to_owned());
     args.tokens.public_keys_file = Some(DEVELOPMENT_PUBLIC_KEYS_FILE.to_owned());
     args.kafka = KafkaArgs {
         bootstrap_servers: Some("127.0.0.1:1".to_owned()),
         sasl_username: Some("iam-control".to_owned()),
-        sasl_password: Some("unused".to_owned()),
+        sasl_password: Some("unused".to_owned().into()),
         ..KafkaArgs::default()
     };
     Config::from_args(args).unwrap()

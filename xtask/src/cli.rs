@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::{arch, config_guard, scaffold};
+use crate::{arch, config_guard, log_policy, scaffold};
 
 /// Exit status of a command that could not run, as opposed to one that found violations.
 const COULD_NOT_RUN: u8 = 2;
@@ -30,6 +30,8 @@ enum Command {
     Arch(ArchArgs),
     /// Check the protected configuration against a base ref, or list the protected items
     ConfigGuard(GuardArgs),
+    /// Check what the log statements may hold and which causes the code drops
+    LogPolicy(LogPolicyArgs),
     /// Create the three layer crates of a bounded context and register them in the workspace
     NewContext(NewContextArgs),
 }
@@ -78,6 +80,13 @@ fn approval(value: &str) -> Result<bool, String> {
 }
 
 #[derive(Debug, Args)]
+struct LogPolicyArgs {
+    /// The root of the workspace to check
+    #[arg(long, value_name = "DIRECTORY", default_value = ".")]
+    root: PathBuf,
+}
+
+#[derive(Debug, Args)]
 struct NewContextArgs {
     /// The group directory below `crates/`, in kebab-case
     group: String,
@@ -114,6 +123,7 @@ fn execute(command: Command, stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
     match command {
         Command::Arch(args) => architecture(args, stdout, stderr),
         Command::ConfigGuard(args) => guard(&args, stdout, stderr),
+        Command::LogPolicy(args) => log_statements(&args, stdout, stderr),
         Command::NewContext(args) => new_context(&args, stdout, stderr),
     }
 }
@@ -166,6 +176,27 @@ fn guard(args: &GuardArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> Ex
         }
         Err(failure) => finish(
             writeln!(stderr, "configuration guard could not run: {failure}"),
+            ExitCode::from(COULD_NOT_RUN),
+        ),
+    }
+}
+
+fn log_statements(
+    args: &LogPolicyArgs,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    match log_policy::run(&args.root) {
+        Ok(outcome) => {
+            let code = if outcome.clean {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+            finish(writeln!(stdout, "{}", outcome.report), code)
+        }
+        Err(failure) => finish(
+            writeln!(stderr, "log policy could not run: {failure}"),
             ExitCode::from(COULD_NOT_RUN),
         ),
     }

@@ -79,7 +79,7 @@ async fn config(pool: &PgPool, topics: &Topics, consumer: bool) -> Config {
         panic!("`serve` arguments expected");
     };
     let mut config = Config::from_args(args).unwrap();
-    config.database.url = database_url(pool).await;
+    config.database.url = database_url(pool).await.into();
     // `DATABASE_LISTEN_URL` falls back to `DATABASE_URL`, which `serve` read from the environment
     // before the URL of this test's database replaced it: without this line the relay listens on
     // another database, never hears the commits of the consumer and only polls (story 1.6 of #23).

@@ -27,7 +27,9 @@ use hyper::body::{Frame, SizeHint};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
+use iam_domain::ClientNetwork;
 use shared_domain::BoxError;
+use shared_logging::failure::scrubbed_chain;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tower::util::MapRequest;
@@ -253,11 +255,13 @@ fn layered(router: Router) -> Router {
 
 /// Completes when the stop flag is set or its sender is gone.
 async fn stopped(mut stopping: watch::Receiver<bool>) {
+    // log-policy: a flag without a sender means the same: stop
     drop(stopping.wait_for(|stopping| *stopping).await);
 }
 
 /// Completes when the pod starts to shed; never when its flag is gone.
 async fn shed(shedding: &mut watch::Receiver<bool>) {
+    // log-policy: a flag without a sender is never set, which is no failure
     if shedding.wait_for(|shedding| *shedding).await.is_err() {
         std::future::pending::<()>().await;
     }
@@ -282,8 +286,10 @@ fn log_ended(result: &Result<(), BoxError>) {
     }
 }
 
+/// A client that goes away is routine, so the entry is for development only.
 fn log_failed(error: &BoxError) {
-    tracing::debug!(%error, "a connection ended with an error");
+    let reason = scrubbed_chain(error.as_ref());
+    tracing::debug!(reason, "a connection ended with an error");
 }
 
 /// Completes when the connection must end because of its age or, unless it is one of the edge
@@ -338,7 +344,8 @@ where
 }
 
 fn log_refused(peer: SocketAddr) {
-    tracing::debug!(%peer, "connection refused: the client address holds too many connections");
+    let peer_network = ClientNetwork::from(peer.ip());
+    tracing::debug!(%peer_network, "connection refused: the client address holds too many connections");
 }
 
 /// Admits one accepted connection and serves it: the Proxy Protocol header is read first when

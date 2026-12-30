@@ -13,6 +13,7 @@ async-graphql.workspace = true
 axum.workspace = true
 serde.workspace = true
 shared-domain.workspace = true
+shared-logging.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 utoipa.workspace = true

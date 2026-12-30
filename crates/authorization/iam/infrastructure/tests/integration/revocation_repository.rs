@@ -360,7 +360,7 @@ async fn the_check_constraint_rejects_a_second_global_cutoff_row(pool: PgPool) {
 #[tokio::test]
 async fn an_unreachable_database_makes_every_call_unavailable() {
     let settings = PostgresSettings {
-        url: DEAD_DATABASE_URL.to_owned(),
+        url: DEAD_DATABASE_URL.to_owned().into(),
         max_connections: 1,
         acquire_timeout: Duration::from_millis(200),
         statement_timeout: Duration::from_secs(1),

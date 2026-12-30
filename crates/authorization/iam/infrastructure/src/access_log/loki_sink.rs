@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use iam_domain::{AccessEntry, AccessLane, AccessLogSink};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use self::payload::{PendingLine, pending_of, push_body};
 
@@ -214,7 +215,9 @@ impl LokiPushAccessLogSink {
 }
 
 fn log_worker_panicked() {
-    tracing::error!("the access log Loki worker panicked");
+    let failure =
+        DependencyFailure::of_kind("access_log.push", Dependency::LogStore, ErrorKind::Panic);
+    log_failure!(ERROR, failure, "the access log Loki worker panicked");
 }
 
 impl AccessLogSink for LokiPushAccessLogSink {

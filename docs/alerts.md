@@ -93,7 +93,7 @@ Follow [Valkey degraded](operations.md#valkey-degraded).
 
 **Warning, 5 minutes.** A peer named a client address that the gateway did not take: the peer is not trusted, or the value is not one plain address. The gateway then limits and counts the request under the address of the peer, so clients share one limit. Only possible while `clientAddress.header` is set.
 
-1. With `LOG_LEVEL=debug` the log line `a client address named by a peer was refused` names the peer and the reason in `refusal`.
+1. Read the label `reason` of `proxy_header_refused_total`: `untrusted_peer`, `repeated_header`, `not_one_address`, or what is wrong with a Proxy Protocol header (`unreadable_header`, `no_signature`, `unknown_command`, `unknown_family`, `invalid_length`, `timeout`).
 2. Check that the edge still passes the header on, and that `clientAddress.trustedCidrs` holds nothing but the edge.
 
 ## The dashboard

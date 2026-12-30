@@ -589,7 +589,7 @@ fn a_mismatch_is_logged_with_its_shard_and_both_hashes() {
     assert_eq!(lines[0].field("metric"), Some("policy_derived_mismatch"));
     assert_eq!(lines[0].field("shard"), Some("9"));
     assert_eq!(
-        lines[0].field("rebuilt"),
+        lines[0].field("rebuilt_hash"),
         Some(PolicyDigestValue::ZERO.to_hex().as_str())
     );
 }

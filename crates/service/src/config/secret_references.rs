@@ -4,6 +4,8 @@
 //! The Secrets lie in a namespace of their own, where no pod can mount them. The values take the
 //! place of variables that are not set, before the configuration is validated.
 
+use shared_logging::Sensitive;
+
 use super::{Collector, ConfigErrors};
 use crate::cli::{GatewayArgs, MigrateArgs, SecretArgs, ServeArgs};
 
@@ -24,6 +26,7 @@ pub struct SecretReference {
     /// The variable that takes the value.
     pub variable: &'static str,
     /// The name of the Secret.
+    // log-policy: the name of a Secret, never its value
     pub secret: String,
     /// The key in the Secret.
     pub key: String,
@@ -44,13 +47,13 @@ pub struct Slot<'args> {
     /// The name of its variable.
     pub variable: &'static str,
     /// Where the value goes.
-    pub value: &'args mut Option<String>,
+    pub value: &'args mut Option<Sensitive<String>>,
     /// What stands for it when it is not read.
     pub stand_in: &'static str,
 }
 
 impl<'args> Slot<'args> {
-    const fn text(variable: &'static str, value: &'args mut Option<String>) -> Self {
+    const fn text(variable: &'static str, value: &'args mut Option<Sensitive<String>>) -> Self {
         Self {
             variable,
             value,
@@ -177,7 +180,7 @@ pub fn stand_in_for_secrets<A: SecretSettings>(args: &mut A) -> Result<(), Confi
             .iter()
             .any(|reference| reference.variable == slot.variable)
         {
-            *slot.value = Some(slot.stand_in.to_owned());
+            *slot.value = Some(slot.stand_in.to_owned().into());
         }
     }
     Ok(())

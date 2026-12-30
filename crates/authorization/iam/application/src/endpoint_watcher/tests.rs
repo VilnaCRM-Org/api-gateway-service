@@ -390,12 +390,16 @@ fn a_failed_discovery_call_names_the_service_and_the_call() {
         namespace: "services".to_owned(),
         service: "crm".to_owned(),
     };
-    super::log_failure(&target, "list", &EndpointWatchError::Expired);
+    super::log_call_failed(
+        &target,
+        "kubernetes.list_endpoints",
+        &EndpointWatchError::Expired,
+    );
 
     assert_eq!(
         entries(&log),
         [
-            "WARN endpoint discovery call failed; the last known endpoints stay in force target_service=services/crm call=list error=the watch resource version expired",
+            "WARN endpoint discovery call failed; the last known endpoints stay in force operation=kubernetes.list_endpoints dependency=kubernetes error.kind=other error=the watch resource version expired target_service=services/crm",
         ]
     );
 }

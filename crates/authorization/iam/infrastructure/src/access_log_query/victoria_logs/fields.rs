@@ -10,7 +10,7 @@ use std::str::FromStr;
 use iam_domain::{AccessLogEntry, AccessLogQueryError};
 
 use super::logsql::PREFIX;
-use crate::access_log::collected_sink::{DIGEST_FIELD, restored};
+use crate::access_log::collected_sink::restored;
 use crate::access_log_query::answer::{Line, record_of};
 
 const NANOS_PER_MICRO: u64 = 1_000;
@@ -91,9 +91,7 @@ impl Fields {
                 .collect(),
             project_id: self.text("project_id"),
             policy_version: self.optional("policy_version").ok()?,
-            credential_digest_prefix: self.text(DIGEST_FIELD),
-            // The collector keeps the network only, such as `203.0.x.x`, which is no address.
-            client_address: self.required("client_address"),
+            client_network: self.text("client_network"),
         })
     }
 }

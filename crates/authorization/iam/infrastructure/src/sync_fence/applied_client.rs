@@ -15,6 +15,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use iam_domain::{AppliedPoller, AppliedRequest, GatewayPod, PodAnswer};
 use serde::Deserialize;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 /// How long the connection to a pod may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
@@ -64,17 +65,34 @@ impl HyperAppliedPoller {
         }) else {
             return unanswered;
         };
-        let Ok(response) = self.client.request(request).await else {
-            return unanswered;
+        let response = match self.client.request(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                log_unanswered(&error);
+                return unanswered;
+            }
         };
         if response.status() != StatusCode::OK {
             return unanswered;
         }
-        let Ok(body) = Limited::new(response.into_body(), MAX_BODY).collect().await else {
-            return unanswered;
-        };
-        parse(&body.to_bytes())
+        match Limited::new(response.into_body(), MAX_BODY).collect().await {
+            Ok(body) => parse(&body.to_bytes()),
+            Err(error) => {
+                log_unanswered(error.as_ref());
+                unanswered
+            }
+        }
     }
+}
+
+fn log_unanswered(error: &(dyn std::error::Error + 'static)) {
+    let failure = DependencyFailure::caused_by("policy.ask_applied", Dependency::Upstream, error)
+        .or_kind(ErrorKind::Unavailable);
+    log_failure!(
+        WARN,
+        failure,
+        "a gateway pod did not say which policy it applied"
+    );
 }
 
 /// `http://<address>:<port>/internal/policy/applied?atLeast=V&offset=O&wait=T`, with an IPv6

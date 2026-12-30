@@ -19,6 +19,8 @@ use iam_domain::{AccessLogQuery, AccessLogQueryError};
 use iam_infrastructure::{
     LokiAccessLogQuery, LokiQueryTransport, LokiResponse, VictoriaLogsAccessLogQuery,
 };
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
+use tokio::time::error::Elapsed;
 
 use super::gateway::access_log::LOKI_APP_LABEL;
 use crate::config::{AccessLogQuerySettings, AppEnv, DecisionSource, env_label};
@@ -115,12 +117,12 @@ impl HyperLokiQueryTransport {
             .client
             .request(request)
             .await
-            .map_err(|_error| AccessLogQueryError::Unavailable)?;
+            .map_err(|error| unavailable(&error))?;
         let status = response.status().as_u16();
         let body = Limited::new(response.into_body(), MAX_ANSWER)
             .collect()
             .await
-            .map_err(|_error| AccessLogQueryError::Unavailable)?
+            .map_err(|error| unavailable(error.as_ref()))?
             .to_bytes();
         Ok(LokiResponse {
             status,
@@ -134,8 +136,26 @@ impl LokiQueryTransport for HyperLokiQueryTransport {
     async fn get(&self, url: &str) -> Result<LokiResponse, AccessLogQueryError> {
         tokio::time::timeout(self.timeout, self.fetch(url))
             .await
-            .unwrap_or(Err(AccessLogQueryError::Timeout))
+            .unwrap_or_else(|elapsed| Err(late(&elapsed, self.timeout)))
     }
+}
+
+/// The operation of a query in the log. The query is not logged: it may name a person.
+const QUERY: &str = "access_log.query";
+
+fn unavailable(error: &(dyn std::error::Error + 'static)) -> AccessLogQueryError {
+    let failure = DependencyFailure::caused_by(QUERY, Dependency::LogStore, error)
+        .or_kind(ErrorKind::Unavailable);
+    log_failure!(WARN, failure, "the access log store did not answer");
+    AccessLogQueryError::Unavailable
+}
+
+fn late(elapsed: &Elapsed, limit: Duration) -> AccessLogQueryError {
+    let failure = DependencyFailure::caused_by(QUERY, Dependency::LogStore, elapsed)
+        .or_kind(ErrorKind::Timeout)
+        .after(limit);
+    log_failure!(WARN, failure, "the access log store did not answer");
+    AccessLogQueryError::Timeout
 }
 
 /// The name of the container of the gateway in the chart; the log collector labels its lines with it.

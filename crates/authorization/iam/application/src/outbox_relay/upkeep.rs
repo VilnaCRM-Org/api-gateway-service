@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use iam_domain::{KafkaTopicInspector, OutboxStore, RepositoryError};
 use shared_domain::{BoxError, Clock};
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 use tokio::sync::watch;
 
 use super::{OutboxRelaySettings, TopicVerdict, judge};
@@ -153,15 +154,22 @@ async fn pause(period: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
 }
 
 fn log_inspection_failed(error: &BoxError) {
-    tracing::warn!(error = %error, "the Kafka topics could not be inspected");
+    let failure = DependencyFailure::caused_by(
+        "kafka.inspect_topics",
+        Dependency::MessageBroker,
+        error.as_ref(),
+    );
+    log_failure!(WARN, failure, "the Kafka topics could not be inspected");
 }
 
 fn log_cleanup_failed(error: &RepositoryError) {
-    tracing::warn!(error = %error, "published outbox rows could not be deleted");
+    let failure =
+        DependencyFailure::caused_by("outbox.delete_published", Dependency::Database, error);
+    log_failure!(WARN, failure, "published outbox rows could not be deleted");
 }
 
 fn log_deleted(deleted: u64) {
-    tracing::debug!(deleted, "published outbox rows deleted");
+    tracing::debug!(count = deleted, "published outbox rows deleted");
 }
 
 #[cfg(test)]

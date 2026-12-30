@@ -10,10 +10,11 @@ use iam_domain::{
     AccessToken, AccessTokenParts, AccessTokenVerifier, Credential, ServiceName, SessionId,
     SubjectId, TokenId, TokenLifetimeRule, TokenRejection, TokenTimes,
 };
-use jsonwebtoken::errors::ErrorKind;
+use jsonwebtoken::errors::ErrorKind as TokenErrorKind;
 use jsonwebtoken::{Algorithm, Header, TokenData, Validation, decode, decode_header};
 use serde::Deserialize;
 use shared_domain::{Clock, Uuid};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use crate::token::jwt_key_set::{JwtKeyFileError, JwtKeySet};
 
@@ -64,6 +65,7 @@ struct Fingerprint {
 
 impl Fingerprint {
     fn of(path: &Path) -> Option<Self> {
+        // log-policy: the reload that follows a changed fingerprint logs why the file cannot be read
         std::fs::metadata(path).ok().map(|metadata| Self {
             modified: metadata.modified().ok(),
             length: metadata.len(),
@@ -233,7 +235,7 @@ impl JwtAccessTokenVerifier {
         for key in keys.newest_first() {
             match decode::<Claims>(token, key, &self.validation) {
                 Ok(data) => return Ok(data),
-                Err(error) if matches!(error.kind(), ErrorKind::InvalidSignature) => {}
+                Err(error) if matches!(error.kind(), TokenErrorKind::InvalidSignature) => {}
                 Err(_error) => return Err(TokenRejection::Invalid),
             }
         }
@@ -252,7 +254,7 @@ impl AccessTokenVerifier for JwtAccessTokenVerifier {
 }
 
 fn log_reload(keys: &JwtKeySet) {
-    tracing::info!(keys = keys.len(), "reloaded the JWT public keys");
+    tracing::info!(count = keys.len(), "reloaded the JWT public keys");
 }
 
 /// Logged when a changed key file is refused.
@@ -260,7 +262,9 @@ const FAILED_RELOAD: &str =
     "the JWT public key file cannot be reloaded; the last valid key set stays in force";
 
 fn log_failed_reload(error: &JwtKeyFileError) {
-    tracing::error!(%error, "{FAILED_RELOAD}");
+    let failure = DependencyFailure::caused_by("jwt_keys.reload", Dependency::FileSystem, error)
+        .or_kind(ErrorKind::InvalidData);
+    log_failure!(ERROR, failure, FAILED_RELOAD);
 }
 
 fn watch_loop(verifier: &Weak<JwtAccessTokenVerifier>, interval: Duration) {

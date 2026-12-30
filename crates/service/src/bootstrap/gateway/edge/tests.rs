@@ -267,12 +267,13 @@ async fn every_refused_proxy_header_is_counted() {
     client_behind("10.42.0.0/16", ip(1), b"").await;
     client_behind("192.0.2.0/24", ip(1), b"").await;
 
-    let counted = log
+    let counted: Vec<_> = log
         .lines()
         .iter()
         .filter(|line| line.field("metric") == Some("proxy_header_refused_total"))
-        .count();
-    assert_eq!(counted, 2);
+        .map(|line| line.field("reason").unwrap().to_owned())
+        .collect();
+    assert_eq!(counted, ["untrusted_peer", "unreadable_header"]);
 }
 
 #[tokio::test(start_paused = true)]

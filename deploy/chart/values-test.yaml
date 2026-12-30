@@ -1,3 +1,5 @@
+deploymentEnvironment: test
+
 # One broker, so the gate level made for it (ADR 0037).
 kafka:
   bootstrapServers: kafka.kafka-test.svc:9093

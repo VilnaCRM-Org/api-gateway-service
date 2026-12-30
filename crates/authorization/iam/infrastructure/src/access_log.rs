@@ -7,14 +7,12 @@
 
 pub mod archive_sink;
 pub mod collected_sink;
-pub mod credential_digest;
 pub mod lane_split_sink;
 pub mod loki_sink;
 pub mod stdout_sink;
 
 pub use archive_sink::{ArchiveLineSink, archive_line};
 pub use collected_sink::{CollectedLineSink, collected_line};
-pub use credential_digest::credential_digest_prefix;
 pub use lane_split_sink::LaneSplitSink;
 pub use loki_sink::{BATCH_BYTES, LokiPushAccessLogSink, LokiSinkSettings, LokiTransport};
 pub use stdout_sink::{StdoutAccessLogSink, render_entry};

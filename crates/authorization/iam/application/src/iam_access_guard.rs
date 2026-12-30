@@ -14,6 +14,7 @@ use iam_domain::{
     PermissionsTarget, RequestId, RestTarget, ServiceName, SubjectId, SubjectRef,
 };
 use shared_domain::CommandBus;
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 
 use crate::access_decision_service::AccessDecisionService;
 use crate::command::record_rejected_attempt::RecordRejectedAttemptCommand;
@@ -294,11 +295,19 @@ impl IamAccessGuard {
 }
 
 fn log_undescribed(error: InvalidIamValue) {
-    tracing::error!(error = %error, "a refused IAM request could not be described");
+    let failure =
+        DependencyFailure::caused_by("audit.describe_refusal", Dependency::Process, &error)
+            .or_kind(ErrorKind::InvalidData);
+    log_failure!(
+        ERROR,
+        failure,
+        "a refused IAM request could not be described"
+    );
 }
 
-fn log_not_offered<E: std::fmt::Display>(error: &E) {
-    tracing::warn!(error = %error, "a refused IAM request could not be offered");
+fn log_not_offered(error: &(dyn std::error::Error + 'static)) {
+    let failure = DependencyFailure::caused_by("audit.offer_refusal", Dependency::Process, error);
+    log_failure!(WARN, failure, "a refused IAM request could not be offered");
 }
 
 /// The subject that the caller's token proved.

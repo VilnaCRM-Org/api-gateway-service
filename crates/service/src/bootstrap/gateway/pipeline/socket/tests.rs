@@ -205,7 +205,7 @@ fn principal() -> Principal {
 fn admission() -> Admission {
     Admission {
         principal: principal(),
-        token: "token".to_owned(),
+        token: Sensitive::new("token".to_owned()),
         target: UpstreamTarget::new(
             UpstreamName::new("orders").unwrap(),
             RouteId::from_uuid(Uuid::parse("00000000-0000-0000-0000-000000000001").unwrap()),
@@ -840,4 +840,21 @@ async fn the_upstream_request_carries_the_client_address_only_when_the_handshake
 
     assert!(carried.extensions().get::<ClientAddress>().is_some());
     assert!(bare.extensions().get::<ClientAddress>().is_none());
+}
+
+#[tokio::test]
+async fn a_message_that_the_upstream_cannot_take_is_logged_and_the_client_may_try_again() {
+    let (recorder, _guard) = test_support::log::LogRecorder::install();
+    let mut gone = Box::pin(futures_util::sink::unfold(
+        (),
+        async |(), _message: Message| Err::<(), _>(WsError::ConnectionClosed),
+    ));
+
+    let pushed = push(&mut gone, Message::Text("{}".into())).await;
+
+    assert_eq!(pushed, Err(UNAVAILABLE));
+    let lines = recorder.lines();
+    assert_eq!(lines[0].level, tracing::Level::WARN);
+    assert_eq!(lines[0].field("operation"), Some("subscription.send"));
+    assert_eq!(lines[0].field("error.kind"), Some("connection_lost"));
 }

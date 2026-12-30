@@ -3,6 +3,7 @@
 mod arch;
 mod cli;
 mod config_guard;
+mod log_policy;
 mod scaffold;
 
 use std::io;

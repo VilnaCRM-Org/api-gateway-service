@@ -23,6 +23,7 @@ use iam_domain::{
     SingletonTask,
 };
 use shared_domain::{BoxError, Clock};
+use shared_logging::{Dependency, DependencyFailure, ErrorKind, log_failure};
 use tokio::sync::{Notify, watch};
 
 use crate::anti_entropy::{AntiEntropyChecker, CheckRequest, TopicAheadHold};
@@ -166,7 +167,12 @@ pub struct OutboxRelay {
 
 fn log_misconfiguration(violations: &str) {
     let message = "the Kafka topics are misconfigured: nothing is published";
-    tracing::error!(violations, "{message}");
+    let failure = DependencyFailure::of_kind(
+        "kafka.check_topics",
+        Dependency::MessageBroker,
+        ErrorKind::Configuration,
+    );
+    log_failure!(ERROR, failure, message; violations);
 }
 
 fn log_held_back() {
@@ -186,7 +192,12 @@ fn log_oldest_unpublished(seconds: f64) {
 }
 
 fn log_backlog_unreadable(error: &RepositoryError) {
-    tracing::warn!(error = %error, "the age of the oldest unpublished outbox row cannot be read");
+    let failure = DependencyFailure::caused_by("outbox.read_backlog", Dependency::Database, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the age of the oldest unpublished outbox row cannot be read"
+    );
 }
 
 /// The metric event `relay_published_offset`: the highest offset of the batch that was marked.

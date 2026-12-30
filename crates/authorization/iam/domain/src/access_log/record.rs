@@ -1,19 +1,19 @@
 //! The access record of one gateway decision (FR-50, architecture section 12.1).
 
-use std::net::IpAddr;
 use std::time::SystemTime;
 
 use shared_domain::Uuid;
 
 use super::kinds::AccessDecision;
+use crate::value_object::client_network::ClientNetwork;
 use crate::value_object::decision_reason::DecisionReason;
 use crate::value_object::subject::SubjectKind;
 
 /// One gateway decision as it is logged.
 ///
 /// The record holds identifiers and low-cardinality names only: the route template and never the
-/// concrete path, a digest prefix and never the credential, and no cookie, no header and no
-/// GraphQL document (NFR-20).
+/// concrete path, the network and never the address of the client, and nothing of a credential, a
+/// cookie, a header or a GraphQL document (NFR-20, ADR 0043).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessRecord {
     /// The id of the decision, a UUID v7.
@@ -60,8 +60,7 @@ pub struct AccessRecord {
     pub project_id: Option<Uuid>,
     /// The version of the policy snapshot that decided.
     pub policy_version: Option<i64>,
-    /// The first 8 hexadecimal characters of the SHA-256 digest of the credential.
-    pub credential_digest_prefix: Option<String>,
-    /// The client address that the edge proxy named; absent unless the gateway is set to read it.
-    pub client_address: Option<IpAddr>,
+    /// The network of the client address that the edge proxy named; absent unless the gateway is
+    /// set to read it.
+    pub client_network: Option<ClientNetwork>,
 }

@@ -213,7 +213,7 @@ async fn a_recent_record_missing_at_its_offset_is_published_again() {
     assert_eq!(rig.store.republished(), vec![uuid(1)]);
     assert_eq!(rig.counters.repairs_total(), 1);
     let entry = format!(
-        "WARN a lost or stale record is published again key={OTHER} \
+        "WARN a lost or stale record is published again state_key={OTHER} \
          metric=anti_entropy_repairs_total"
     );
     assert!(entries(&log).contains(&entry), "{:?}", entries(&log));
@@ -426,7 +426,7 @@ async fn a_lost_record_whose_row_is_gone_is_an_alert() {
         "anti-entropy alert: follow the runbook in docs/operations.md"
     );
     assert_eq!(alert.field("metric"), Some("anti_entropy_repairs_total"));
-    assert!(alert.field("alert").is_some() && alert.field("runbook").is_some());
+    assert!(alert.field("error").is_some() && alert.field("runbook").is_some());
 }
 
 #[tokio::test]

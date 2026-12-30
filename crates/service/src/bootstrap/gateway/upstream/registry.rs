@@ -14,7 +14,32 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use iam_domain::{EndpointHealth, ForwardError, OutlierRule, RetryBudget, UpstreamTarget};
 use tokio::time::Instant;
 
+use super::failure::log_refused;
 use super::shared::SharedMap;
+
+/// The least time between two log lines about refused requests of one upstream.
+const REFUSAL_INTERVAL_MS: u64 = 1_000;
+
+/// The refused requests of one upstream that no log line has counted yet. An overloaded upstream
+/// refuses thousands of requests a second, and a line for each would bury every other entry.
+#[derive(Debug, Default)]
+struct Refusals {
+    count: u64,
+    next_line_ms: u64,
+}
+
+impl Refusals {
+    /// Counts one more refused request at `now_ms`. The first one is logged at once; the others are
+    /// logged with the first one after the interval. Returns the number of the line that is due.
+    const fn counted(&mut self, now_ms: u64) -> Option<u64> {
+        self.count = self.count.saturating_add(1);
+        if now_ms < self.next_line_ms {
+            return None;
+        }
+        self.next_line_ms = now_ms.saturating_add(REFUSAL_INTERVAL_MS);
+        Some(std::mem::replace(&mut self.count, 0))
+    }
+}
 
 /// The counters of one upstream: a request takes the lock of its own upstream only, never one
 /// that other upstreams share.
@@ -22,6 +47,7 @@ use super::shared::SharedMap;
 struct UpstreamState {
     in_flight: AtomicU32,
     budget: Mutex<RetryBudget>,
+    refusals: Mutex<Refusals>,
 }
 
 /// The upstreams and endpoints that the forwarder has served.
@@ -58,7 +84,8 @@ impl Registry {
     }
 
     /// Admits one more request to the upstream of `target`, or fails at once with
-    /// [`ForwardError::Overloaded`] when its `concurrencyLimit` is reached.
+    /// [`ForwardError::Overloaded`] when its `concurrencyLimit` is reached, which is logged at most
+    /// once a second.
     pub(super) fn admit(&self, target: &UpstreamTarget) -> Result<Permit, ForwardError> {
         let state = self.state(target);
         let limit = target.concurrency_limit();
@@ -69,10 +96,13 @@ impl Registry {
             })
             .is_ok();
         if admitted {
-            Ok(Permit { state })
-        } else {
-            Err(ForwardError::Overloaded)
+            return Ok(Permit { state });
         }
+        let due = lock(&state.refusals).counted(self.now_ms());
+        if let Some(count) = due {
+            log_refused(target, count);
+        }
+        Err(ForwardError::Overloaded)
     }
 
     /// Counts a request that is sent to the upstream of `target`, a retry included.
@@ -148,6 +178,7 @@ impl Registry {
             let state = UpstreamState {
                 in_flight: AtomicU32::new(0),
                 budget: Mutex::new(RetryBudget::new(target.retry_budget_percent())),
+                refusals: Mutex::new(Refusals::default()),
             };
             (Box::from(name.as_ref()), state)
         })

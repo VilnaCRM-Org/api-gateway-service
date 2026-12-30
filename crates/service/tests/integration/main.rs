@@ -59,6 +59,10 @@ mod iam_bootstrap;
 #[cfg(test)]
 mod iam_request_validation;
 #[cfg(test)]
+mod log_leaks;
+#[cfg(test)]
+mod log_markers;
+#[cfg(test)]
 mod maintenance;
 #[cfg(test)]
 mod metrics;

@@ -22,7 +22,7 @@ async fn a_healthy_database_passes() {
 async fn an_unreachable_database_fails_within_the_acquire_timeout_plus_one_second() {
     let acquire_timeout = Duration::from_millis(500);
     let settings = PostgresSettings {
-        url: support::DEAD_DATABASE_URL.to_owned(),
+        url: support::DEAD_DATABASE_URL.to_owned().into(),
         acquire_timeout,
         ..support::postgres_settings()
     };

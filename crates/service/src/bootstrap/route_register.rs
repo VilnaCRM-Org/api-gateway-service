@@ -22,6 +22,7 @@ mod route_file;
 #[cfg(test)]
 pub(crate) mod stub;
 
+pub use management_api::OPERATION;
 pub use route_file::RouteFile;
 
 /// How often the set is read again in one attempt because another service changed it in between.
@@ -125,7 +126,7 @@ pub async fn register(
     };
     // The limit is around the loop, so the loop needs no end of its own.
     let outcome = tokio::time::timeout(patience.total, attempts).await;
-    outcome.unwrap_or(Err(RegisterError::TimedOut(patience.total, last)))
+    outcome.map_err(|_elapsed| RegisterError::TimedOut(patience.total, last))?
 }
 
 /// One run of the command.

@@ -171,7 +171,7 @@ async fn the_goodbye_and_the_end_of_a_stream_are_logged() {
     assert!(text.contains("a WebSocket stream was closed"), "{text}");
     assert!(text.contains("delivered=true"), "{text}");
     assert!(text.contains("to_client=4"), "{text}");
-    assert!(text.contains("connection reset"), "{text}");
+    assert!(text.contains("reason=other error"), "{text}");
     let mut everything = Vec::new();
     browser.read_to_end(&mut everything).await.unwrap();
     assert_eq!(everything, close_frame(1013));

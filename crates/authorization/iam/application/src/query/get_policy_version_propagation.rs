@@ -10,6 +10,7 @@ use iam_domain::{
     BootClock, FenceOutcome, InvalidIamValue, PodListError, PolicyVersion, PropagationStore,
 };
 use shared_domain::{Query, QueryHandler};
+use shared_logging::{Dependency, DependencyFailure, log_failure};
 
 use crate::error::IamError;
 use crate::sync_fence_coordinator::SyncFenceCoordinator;
@@ -94,7 +95,13 @@ fn not_published() -> IamError {
 }
 
 fn unreadable_pods(error: &PodListError) -> IamError {
-    tracing::warn!(%error, "the gateway pods cannot be listed for the propagation wait");
+    let failure =
+        DependencyFailure::caused_by("kubernetes.list_pods", Dependency::Kubernetes, error);
+    log_failure!(
+        WARN,
+        failure,
+        "the gateway pods cannot be listed for the propagation wait"
+    );
     IamError::PropagationUnavailable
 }
 

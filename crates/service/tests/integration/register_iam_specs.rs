@@ -31,7 +31,7 @@ fn config(database_url: String) -> Config {
         panic!("`serve` arguments expected");
     };
     let mut config = Config::from_args(args).unwrap();
-    config.database.url = database_url;
+    config.database.url = database_url.into();
     config.database.acquire_timeout = Duration::from_secs(30);
     config
 }

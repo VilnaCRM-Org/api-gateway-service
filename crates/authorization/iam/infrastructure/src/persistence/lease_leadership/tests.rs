@@ -36,7 +36,7 @@ fn a_lease_connection_that_did_not_close_cleanly_is_logged_as_a_warning() {
     );
     assert_eq!(
         lines[0].field("error"),
-        Some("the repository is unavailable")
+        Some("the repository is unavailable: reset")
     );
 }
 
@@ -90,7 +90,7 @@ fn a_refused_session_is_an_error_with_the_key_and_the_reason() {
     );
     assert_eq!(lines[0].field("lease_key"), Some("42"));
     assert_eq!(
-        lines[0].field("reason"),
+        lines[0].field("error"),
         Some(SessionRefusal::Changed.to_string().as_str())
     );
 }

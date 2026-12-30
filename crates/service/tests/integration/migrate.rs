@@ -1,13 +1,17 @@
 //! `service migrate` and `service migrate revert` against a database of its own.
 
 use std::fs::File;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
+use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool};
 use tokio::time::Instant;
 
-use crate::support::{DEAD_DATABASE_URL, Scratch, database_url, silent_listener, stderr, stdout};
+use crate::support::{
+    DEAD_DATABASE_URL, Scratch, database_url, entries, problems, said, silent_listener, stderr,
+    stdout,
+};
 
 const TABLE_EXISTS: &str = "SELECT to_regclass('example_api_resources') IS NOT NULL";
 /// The embedded migrations, oldest first: the version and what the migration creates, a table
@@ -124,9 +128,39 @@ fn applied(applied: usize) -> Vec<bool> {
     (0..MIGRATIONS.len()).map(|index| index < applied).collect()
 }
 
-/// What `service migrate` prints when it applies every embedded migration.
+/// What `service migrate` logs when it applies every embedded migration.
 fn all_applied() -> String {
-    format!("applied {} migration(s)\n", MIGRATIONS.len())
+    format!("applied the pending migrations: {}", MIGRATIONS.len())
+}
+
+/// The message of the one entry of a migration that succeeded, with its number.
+fn done(output: &Output) -> String {
+    let entries = entries(output);
+    assert_eq!(stdout(output), "");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["level"], "INFO");
+    let message = entries[0]["message"].as_str().unwrap();
+    ["count", "version"]
+        .iter()
+        .filter_map(|name| entries[0][name].as_i64())
+        .fold(message.to_owned(), |text, value| format!("{text}: {value}"))
+}
+
+/// Checks that `lines` are one entry per failed attempt and then the failure of the command.
+fn assert_waited_then_failed(lines: &[Value], attempts: usize, kind: &str) {
+    assert_eq!(lines.len(), attempts.saturating_add(1), "{lines:?}");
+    for (line, number) in lines.iter().zip(1..=attempts) {
+        assert_eq!(line["message"], "waiting for database", "{line}");
+        assert_eq!(line["operation"], "database.connect", "{line}");
+        assert_eq!(line["dependency"], "database", "{line}");
+        assert_eq!(line["error.kind"], kind, "{line}");
+        assert_eq!(line["attempt"], number, "{line}");
+        assert!(line["duration_ms"].is_u64(), "{line}");
+    }
+    let last = &lines[attempts];
+    assert_eq!(last["message"], "command failed", "{last}");
+    assert_eq!(last["operation"], "database.migrate", "{last}");
+    assert_eq!(last["error.kind"], kind, "{last}");
 }
 
 #[sqlx::test(migrations = false)]
@@ -139,12 +173,10 @@ async fn migrate_applies_once_and_changes_nothing_the_second_time(pool: PgPool) 
     let second = scratch.run(&["migrate"], &[("DATABASE_URL", &url)]);
 
     assert!(first.status.success());
-    assert_eq!(stdout(&first), all_applied());
-    assert_eq!(stderr(&first), "");
+    assert_eq!(done(&first), all_applied());
     assert_eq!(tables_after_first, applied(MIGRATIONS.len()));
     assert!(second.status.success());
-    assert_eq!(stdout(&second), "applied 0 migration(s)\n");
-    assert_eq!(stderr(&second), "");
+    assert_eq!(done(&second), "applied the pending migrations: 0");
     assert_eq!(tables(&pool).await, applied(MIGRATIONS.len()));
 }
 
@@ -159,17 +191,19 @@ async fn revert_removes_the_newest_table_first_and_migrate_creates_all_again(poo
         let reverted = scratch.run(&["migrate", "revert"], &variables);
 
         assert!(reverted.status.success(), "{version}");
-        assert_eq!(stdout(&reverted), format!("reverted {version}\n"));
-        assert_eq!(stderr(&reverted), "");
+        assert_eq!(
+            done(&reverted),
+            format!("reverted the migration: {version}")
+        );
         assert_eq!(tables(&pool).await, applied(remaining), "{version}");
     }
     let nothing = scratch.run(&["migrate", "revert"], &variables);
     let again = scratch.run(&["migrate"], &variables);
 
     assert!(nothing.status.success());
-    assert_eq!(stdout(&nothing), "nothing to revert\n");
+    assert_eq!(done(&nothing), "nothing to revert");
     assert!(again.status.success());
-    assert_eq!(stdout(&again), all_applied());
+    assert_eq!(done(&again), all_applied());
     assert_eq!(tables(&pool).await, applied(MIGRATIONS.len()));
 }
 
@@ -217,7 +251,7 @@ async fn migrate_gives_the_runtime_role_its_rights_and_takes_back_all_others(poo
     assert_eq!(before, [false; 5]);
     for run in &runs {
         assert!(run.status.success(), "{}", stderr(run));
-        assert_eq!(stdout(run), "applied 0 migration(s)\n");
+        assert_eq!(done(run), "applied the pending migrations: 0");
     }
     for (relation, expected) in [
         ("iam_roles", [true, true, true, true, false]),
@@ -264,9 +298,12 @@ async fn migrate_refuses_a_runtime_role_that_owns_the_tables_or_does_not_exist(p
             &[("DATABASE_URL", &url), ("DATABASE_RUNTIME_ROLE", role)],
         );
 
-        let log = stderr(&output);
+        let log = said(&output);
         assert_eq!(output.status.code(), Some(1), "{log}");
-        assert!(log.starts_with("error: ") && log.contains(reason), "{log}");
+        assert!(
+            log.starts_with("command failed: ") && log.contains(reason),
+            "{log}"
+        );
         assert_eq!(rights(&pool, &owner, "iam_roles").await, [true; 5]);
     }
 }
@@ -292,7 +329,10 @@ async fn revert_one(
         "{version}: {}",
         stderr(&reverted)
     );
-    assert_eq!(stdout(&reverted), format!("reverted {version}\n"));
+    assert_eq!(
+        done(&reverted),
+        format!("reverted the migration: {version}")
+    );
     schema_snapshot(pool).await
 }
 
@@ -360,7 +400,7 @@ async fn revert_on_a_database_that_was_never_migrated_has_nothing_to_revert(pool
     let output = Scratch::new().run(&["migrate", "revert"], &[("DATABASE_URL", &url)]);
 
     assert!(output.status.success());
-    assert_eq!(stdout(&output), "nothing to revert\n");
+    assert_eq!(done(&output), "nothing to revert");
     assert!(!table_exists(&pool).await);
 }
 
@@ -378,23 +418,13 @@ fn an_unreachable_database_is_retried_once_per_second_and_then_fails() {
     );
 
     let elapsed = started.elapsed();
-    let log = stderr(&output);
-    let lines: Vec<&str> = log.lines().collect();
+    let lines = entries(&output);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(stdout(&output), "");
-    assert_eq!(lines.len(), 3, "{log}");
+    assert_waited_then_failed(&lines, 2, "connection_refused");
     assert!(
-        lines[0].starts_with("waiting for database (attempt 1): "),
-        "{log}"
-    );
-    assert!(
-        lines[1].starts_with("waiting for database (attempt 2): "),
-        "{log}"
-    );
-    assert!(lines[2].starts_with("error: "), "{log}");
-    assert!(
-        !log.contains("unused"),
-        "the password is not printed: {log}"
+        !stderr(&output).contains("unused"),
+        "the password is not printed: {lines:?}"
     );
     assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
     assert!(elapsed < Duration::from_secs(2) + MARGIN, "{elapsed:?}");
@@ -415,11 +445,10 @@ async fn a_refused_login_ends_the_wait_at_once(pool: PgPool) {
         &[("DATABASE_URL", &wrong), ("DATABASE_WAIT_TIMEOUT", "30s")],
     );
 
-    let log = stderr(&output);
-    assert_eq!(output.status.code(), Some(1), "{log}");
-    assert_eq!(log.lines().count(), 2, "{log}");
-    assert!(log.contains("\nerror: "), "{log}");
-    assert!(started.elapsed() < Duration::from_secs(10), "{log}");
+    let lines = entries(&output);
+    assert_eq!(output.status.code(), Some(1), "{lines:?}");
+    assert_waited_then_failed(&lines, 1, "authentication");
+    assert!(started.elapsed() < Duration::from_secs(10), "{lines:?}");
 }
 
 #[test]
@@ -432,13 +461,8 @@ fn a_wait_shorter_than_a_second_still_makes_one_attempt() {
         ],
     );
 
-    let log = stderr(&output);
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(log.lines().count(), 2, "{log}");
-    assert!(
-        log.starts_with("waiting for database (attempt 1): "),
-        "{log}"
-    );
+    assert_waited_then_failed(&entries(&output), 1, "connection_refused");
 }
 
 #[test]
@@ -446,20 +470,15 @@ fn a_database_that_accepts_but_never_answers_is_a_failed_attempt_after_the_acqui
     let (log, status, _elapsed) = migrate_against_a_silent_database("1s", "300ms");
 
     assert_eq!(status, Some(1));
-    assert_eq!(log.lines().count(), 2, "{log}");
-    assert!(
-        log.starts_with("waiting for database (attempt 1): "),
-        "{log}"
-    );
-    assert!(
-        log.contains("the connection attempt timed out\nerror: "),
-        "{log}"
-    );
+    assert_waited_then_failed(&log, 1, "timeout");
 }
 
 /// Runs `service migrate` against a listener that never answers, and returns the log, the status
 /// and the time the whole command took.
-fn migrate_against_a_silent_database(wait: &str, acquire: &str) -> (String, Option<i32>, Duration) {
+fn migrate_against_a_silent_database(
+    wait: &str,
+    acquire: &str,
+) -> (Vec<Value>, Option<i32>, Duration) {
     let listener = silent_listener();
     let url = format!(
         "postgres://app:unused@127.0.0.1:{}/app",
@@ -476,7 +495,7 @@ fn migrate_against_a_silent_database(wait: &str, acquire: &str) -> (String, Opti
         ],
     );
 
-    (stderr(&output), output.status.code(), started.elapsed())
+    (entries(&output), output.status.code(), started.elapsed())
 }
 
 #[test]
@@ -485,11 +504,7 @@ fn an_attempt_is_cut_at_the_time_left_of_the_wait() {
     let (log, status, elapsed) = migrate_against_a_silent_database("1500ms", "10s");
 
     assert_eq!(status, Some(1));
-    assert_eq!(log.lines().count(), 2, "{log}");
-    assert!(
-        log.starts_with("waiting for database (attempt 1): "),
-        "{log}"
-    );
+    assert_waited_then_failed(&log, 1, "timeout");
     assert!(elapsed >= Duration::from_millis(1500), "{elapsed:?}");
     assert!(
         elapsed < Duration::from_millis(1500) + MARGIN,
@@ -502,8 +517,7 @@ fn the_whole_wait_ends_within_the_timeout_and_no_attempt_starts_after_it() {
     let (log, status, elapsed) = migrate_against_a_silent_database("2500ms", "2s");
 
     assert_eq!(status, Some(1));
-    assert_eq!(log.lines().count(), 2, "{log}");
-    assert!(log.contains("timed out\nerror: "), "{log}");
+    assert_waited_then_failed(&log, 1, "timeout");
     assert!(elapsed >= Duration::from_millis(2500), "{elapsed:?}");
     assert!(
         elapsed < Duration::from_millis(2500) + MARGIN,
@@ -516,9 +530,7 @@ fn a_silent_database_is_attempted_again_while_time_is_left() {
     let (log, status, elapsed) = migrate_against_a_silent_database("3s", "1s");
 
     assert_eq!(status, Some(1));
-    assert_eq!(log.lines().count(), 3, "{log}");
-    assert!(log.contains("(attempt 2): "), "{log}");
-    assert!(log.contains("timed out\nerror: "), "{log}");
+    assert_waited_then_failed(&log, 2, "timeout");
     assert!(
         elapsed < Duration::from_secs(3) + MARGIN,
         "the wait ran past the timeout: {elapsed:?}"
@@ -531,7 +543,10 @@ fn a_missing_database_url_is_named_and_rejected() {
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), "DATABASE_URL: is required\n");
+    assert_eq!(
+        problems(&entries(&output)),
+        [("DATABASE_URL", "is required")]
+    );
 }
 
 #[test]
@@ -546,12 +561,12 @@ fn an_invalid_wait_timeout_is_named_and_rejected() {
 
     assert_eq!(output.status.code(), Some(2));
     let log = stderr(&output);
-    assert!(log.starts_with("DATABASE_WAIT_TIMEOUT: "), "{log}");
+    assert_eq!(problems(&entries(&output))[0].0, "DATABASE_WAIT_TIMEOUT");
     assert!(!log.contains("soon"), "the value is not echoed: {log}");
 }
 
 #[test]
-fn a_report_that_cannot_be_written_fails_with_status_1() {
+fn a_log_that_cannot_be_written_changes_no_exit_status() {
     let scratch = Scratch::new();
     let mut command = scratch.service(&["migrate"], &[]);
     command.stderr(Stdio::from(
@@ -560,5 +575,5 @@ fn a_report_that_cannot_be_written_fails_with_status_1() {
 
     let status = command.status().unwrap();
 
-    assert_eq!(status.code(), Some(1));
+    assert_eq!(status.code(), Some(2));
 }

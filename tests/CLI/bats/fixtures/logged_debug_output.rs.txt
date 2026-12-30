@@ -1,0 +1,4 @@
+
+fn planted_debug_output(request: &str) {
+    tracing::warn!(?request, "refused");
+}

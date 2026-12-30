@@ -93,7 +93,7 @@ pub(super) fn write(
     if synthetic {
         return Ok(());
     }
-    tracing::warn!(%service, "a write of the QA agents outside a synthetic tenant was refused");
+    tracing::warn!(target_service = %service, "a write of the QA agents outside a synthetic tenant was refused");
     Err(Refusal::SyntheticTenant)
 }
 

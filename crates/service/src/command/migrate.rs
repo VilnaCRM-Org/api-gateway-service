@@ -1,87 +1,94 @@
 //! `service migrate` and `service migrate revert`: wait for the database, then apply every pending
-//! migration or revert the most recently applied one. Output is plain text.
+//! migration or revert the most recently applied one. It runs as a Job, so everything it says is a
+//! log entry.
 
 use std::error::Error;
-use std::io::{self, Write};
 use std::process::ExitCode;
 
 use shared_infrastructure::persistence::{MIGRATOR, connect_lazy};
+use shared_logging::Dependency;
 use sqlx::migrate::Migrate as _;
 use sqlx::{Connection as _, PgConnection, PgPool};
 
 use crate::cli::{MigrateAction, MigrateArgs};
 use crate::command::database::{Wait, wait_for_database};
-use crate::command::{self, REJECTED};
-use crate::config::{ConfigErrors, MigrateSettings};
+use crate::command::{self, serve};
+use crate::config::MigrateSettings;
+use crate::telemetry;
 
 /// Reads the role from the setting `service.runtime_role` of its transaction.
 const RUNTIME_RIGHTS: &str = include_str!("migrate/runtime_rights.sql");
 
-/// Applies the pending migrations (`applied <n> migration(s)`) or, with the action `revert`,
-/// reverts the most recent one (`reverted <version>` or `nothing to revert`).
+/// Applies the pending migrations or, with the action `revert`, reverts the most recent one.
+///
+/// The entry is `applied the pending migrations` with their `count`, `reverted the migration` with
+/// its `version`, or `nothing to revert`.
 ///
 /// With `DATABASE_RUNTIME_ROLE` the first also sets the rights of that role on the tables.
 ///
-/// Returns 0 on success, 1 when the database stays unreachable, refuses the login or a migration fails (the error is
-/// printed as `error: <message>`) and 2 for an invalid configuration, which is reported as one
-/// line `<VARIABLE>: <reason>` per problem.
-pub fn run(args: MigrateArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
+/// Returns 0 on success, 1 when the database stays unreachable, refuses the login or a migration
+/// fails (the entry `command failed` says why) and 2 for an invalid configuration, which is one
+/// entry `invalid configuration` per problem.
+pub fn run(args: MigrateArgs) -> ExitCode {
+    telemetry::init_command();
     let action = args.action;
     let settings = command::with_secrets(args).and_then(|args| MigrateSettings::from_args(&args));
-    let outcome = match settings {
-        Ok(settings) => execute(&settings, action, stdout, stderr).map_err(Failure::Run),
-        Err(errors) => Err(Failure::Rejected(errors)),
+    let settings = match settings {
+        Ok(settings) => settings,
+        Err(errors) => return serve::report(&errors),
     };
-    match outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(Failure::Run(error)) => command::failure(&*error, stderr),
-        Err(Failure::Rejected(errors)) => reject(&errors, stderr)
-            .map_or_else(|error| command::failure(&error, stderr), |()| rejected()),
+    match execute(&settings, action) {
+        Ok(done) => {
+            log_done(done);
+            ExitCode::SUCCESS
+        }
+        Err(error) => command::failure("database.migrate", Dependency::Database, &*error),
     }
 }
 
-enum Failure {
-    Run(Box<dyn Error>),
-    Rejected(ConfigErrors),
+/// What the command did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Done {
+    /// So many migrations were pending.
+    Applied(usize),
+    /// The migration of this version is not applied any more.
+    Reverted(i64),
+    /// No migration was applied.
+    Nothing,
 }
 
-fn rejected() -> ExitCode {
-    ExitCode::from(REJECTED)
+fn log_done(done: Done) {
+    let message = match done {
+        Done::Applied(_) => "applied the pending migrations",
+        Done::Reverted(_) => "reverted the migration",
+        Done::Nothing => "nothing to revert",
+    };
+    let (count, version) = match done {
+        Done::Applied(count) => (Some(count), None),
+        Done::Reverted(version) => (None, Some(version)),
+        Done::Nothing => (None, None),
+    };
+    tracing::info!(count, version, "{message}");
 }
 
-fn reject(errors: &ConfigErrors, stderr: &mut dyn Write) -> io::Result<()> {
-    for problem in errors.problems() {
-        writeln!(stderr, "{}: {}", problem.variable, problem.reason)?;
-    }
-    Ok(())
-}
-
+/// Waits for the database, does the action and says what was done.
 fn execute(
     settings: &MigrateSettings,
     action: Option<MigrateAction>,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> Result<(), Box<dyn Error>> {
-    // The report goes through `dyn Write` values that cannot cross threads, so the asynchronous
-    // parts are small futures driven one at a time and every line is written between them.
+) -> Result<Done, Box<dyn Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let _entered = runtime.enter();
     let pool = connect_lazy(&settings.database)?;
     let wait = Wait::new(settings.wait_timeout, settings.database.acquire_timeout);
-    wait_for_database(&runtime, &pool, wait, stderr)?;
-    match action {
-        None => {
-            let applied = runtime.block_on(apply(&pool, settings.runtime_role.as_deref()))?;
-            writeln!(stdout, "applied {applied} migration(s)")?;
-        }
-        Some(MigrateAction::Revert) => match runtime.block_on(revert(&pool))? {
-            Some(version) => writeln!(stdout, "reverted {version}")?,
-            None => writeln!(stdout, "nothing to revert")?,
-        },
-    }
-    Ok(())
+    wait_for_database(&runtime, &pool, wait)?;
+    Ok(match action {
+        None => Done::Applied(runtime.block_on(apply(&pool, settings.runtime_role.as_deref()))?),
+        Some(MigrateAction::Revert) => runtime
+            .block_on(revert(&pool))?
+            .map_or(Done::Nothing, Done::Reverted),
+    })
 }
 
 /// Applies every pending migration, sets the rights of the runtime role, and returns how many were applied.

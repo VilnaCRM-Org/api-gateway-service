@@ -12,8 +12,11 @@ use test_support::boot_clock::FakeBootClock;
 use test_support::ready_peers::FakeReadyPeers;
 
 use super::{
-    GOOD, INVALID, OTHER, OTHER_USER, Wiring, pod_with, request, route_policy_with_burst, send,
-    snapshot,
+    GOOD, HOST, INVALID, OTHER, OTHER_USER, Wiring, pod_with, request, route_policy_with_burst,
+    send, snapshot,
+};
+use crate::log_leaks::{
+    CACHE_PASSWORD, OwnLog, assert_failed, assert_safe_and_clear, personal_request,
 };
 
 /// An address that nothing listens on.
@@ -57,4 +60,25 @@ async fn a_valkey_that_was_never_reachable_leaves_the_local_limiter_and_the_auth
         assert_eq!(refused, StatusCode::UNAUTHORIZED);
         clock.advance(Duration::from_millis(50));
     }
+}
+
+#[tokio::test]
+async fn a_valkey_that_is_away_is_logged_with_its_cause_and_without_its_password() {
+    let log = OwnLog::install();
+    let snapshot = snapshot(&[route_policy_with_burst(3_000, 3_000)]);
+    let url = format!("redis://:{CACHE_PASSWORD}@127.0.0.1:1");
+    let wiring = Wiring {
+        store_timeout: Duration::from_secs(5),
+        ..Wiring::live()
+    };
+    let pod = pod_with(&url, &snapshot, false, wiring).await;
+
+    let status = send(&pod, personal_request(HOST, "/api/limited/1", GOOD))
+        .await
+        .status();
+
+    let lines = log.lines();
+    assert_eq!(status, StatusCode::OK);
+    assert_safe_and_clear(&lines);
+    assert_failed(&lines, ("rate_limit.check", "cache", "connection_refused"));
 }

@@ -246,6 +246,7 @@ tests:
       value: iam-gateway
     asserts:
       - equal: { path: data.APP_ENV, value: prod }
+      - equal: { path: data.DEPLOYMENT_ENVIRONMENT, value: prod }
       - equal: { path: data.KAFKA_CONFIG_GATES, value: enforce }
       - equal: { path: data.KAFKA_SECURITY_PROTOCOL, value: SASL_SSL }
       - equal: { path: data.FRESHNESS_HARD_BOUND, value: 15s }
@@ -258,6 +259,7 @@ tests:
       value: iam-control
     asserts:
       - equal: { path: data.APP_ENV, value: prod }
+      - equal: { path: data.DEPLOYMENT_ENVIRONMENT, value: prod }
       - equal: { path: data.KAFKA_CONFIG_GATES, value: enforce }
       - equal: { path: data.KAFKA_SECURITY_PROTOCOL, value: SASL_SSL }
       - equal: { path: data.FRESHNESS_HARD_BOUND, value: 15s }
@@ -282,6 +284,7 @@ tests:
       value: iam-gateway
     asserts:
       - equal: { path: data.APP_ENV, value: prod }
+      - equal: { path: data.DEPLOYMENT_ENVIRONMENT, value: test }
       - equal: { path: data.KAFKA_CONFIG_GATES, value: single-broker }
       - equal: { path: data.KAFKA_SECURITY_PROTOCOL, value: SASL_SSL }
       - equal: { path: data.FRESHNESS_HARD_BOUND, value: 15s }
@@ -294,6 +297,7 @@ tests:
       value: iam-control
     asserts:
       - equal: { path: data.APP_ENV, value: prod }
+      - equal: { path: data.DEPLOYMENT_ENVIRONMENT, value: test }
       - equal: { path: data.KAFKA_CONFIG_GATES, value: single-broker }
       - equal: { path: data.KAFKA_SECURITY_PROTOCOL, value: SASL_SSL }
       - equal: { path: data.FRESHNESS_HARD_BOUND, value: 15s }

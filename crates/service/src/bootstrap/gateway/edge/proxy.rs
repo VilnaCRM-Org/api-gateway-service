@@ -50,6 +50,21 @@ pub enum ProxyHeaderError {
     Timeout,
 }
 
+impl ProxyHeaderError {
+    /// Why the header does not count, as one word for a metric label.
+    #[must_use]
+    pub const fn reason(&self) -> &'static str {
+        match self {
+            Self::Read(_) => "unreadable_header",
+            Self::Signature => "no_signature",
+            Self::Command => "unknown_command",
+            Self::Family => "unknown_family",
+            Self::Length => "invalid_length",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
 /// What the fixed 16 bytes announce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Prefix {
@@ -147,7 +162,7 @@ where
 {
     tokio::time::timeout(limit, read_header(reader))
         .await
-        .unwrap_or(Err(ProxyHeaderError::Timeout))
+        .map_err(|_elapsed| ProxyHeaderError::Timeout)?
 }
 
 #[cfg(test)]

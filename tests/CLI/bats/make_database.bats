@@ -71,7 +71,8 @@ schema() {
   before="$(dev_sql 'select version, checksum from _sqlx_migrations order by version')"
   run make --no-print-directory migrate
   assert_success
-  assert_output --partial 'applied 0 migration(s)'
+  assert_output --partial '"message":"applied the pending migrations"'
+  assert_output --partial '"count":0'
   after="$(dev_sql 'select version, checksum from _sqlx_migrations order by version')"
   [[ -n "${before}" ]]
   [[ "${before}" == "${after}" ]]
@@ -89,7 +90,8 @@ schema() {
   [[ "${before}" != "${rolled_back}" ]]
   run make --no-print-directory migrate
   assert_success
-  assert_output --partial 'applied 1 migration(s)'
+  assert_output --partial '"message":"applied the pending migrations"'
+  assert_output --partial '"count":1'
   after="$(schema)"
   [[ -n "${before}" ]]
   [[ "${before}" == "${after}" ]]

@@ -203,6 +203,7 @@ pub struct TokenResolutionObject {
     /// `user` or `service`.
     pub subject_kind: Option<String>,
     /// The User service session of the token, when it names one.
+    // log-policy: a member of the public contract; no log line takes a Debug form
     pub session_id: Option<String>,
     /// The roles claim of the token as issued.
     pub roles: Option<Vec<String>>,

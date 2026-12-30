@@ -60,6 +60,7 @@ jobs:
       context: .
       dockerfile: Dockerfile
       chart: deploy/chart
+      build-args: SERVICE_REVISION=${{ github.sha }}
     # Both exist only in the environment `publish`, which admits only `main` and which the job of the
     # org workflow enters. Never create them as repository or organisation secrets: a workflow of any
     # branch could read them. GitHub hands them to a called workflow only when the caller names them.

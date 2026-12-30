@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use shared_logging::Sensitive;
 
 /// Service binary of the template: serves the API and runs the maintenance commands.
 #[derive(Debug, Parser)]
@@ -78,14 +79,14 @@ pub enum MigrateAction {
 pub struct DatabaseArgs {
     /// `postgres://` or `postgresql://` URL of the database (required).
     #[arg(long = "database-url", env = "DATABASE_URL", hide_env_values = true)]
-    pub url: Option<String>,
+    pub url: Option<Sensitive<String>>,
     /// The password of the user in `DATABASE_URL`, which must then hold none.
     #[arg(
         long = "database-password",
         env = "DATABASE_PASSWORD",
         hide_env_values = true
     )]
-    pub database_password: Option<String>,
+    pub database_password: Option<Sensitive<String>>,
     /// Upper bound of open connections, 1 to 100 (default 10).
     #[arg(
         long = "database-max-connections",
@@ -119,6 +120,7 @@ pub struct SecretArgs {
         env = "KUBERNETES_SECRETS",
         hide_env_values = true
     )]
+    // log-policy: the names of Secrets and of their keys, never a value
     pub kubernetes_secrets: Option<String>,
     /// The namespace of those Secrets (required with `KUBERNETES_SECRETS`).
     #[arg(
@@ -335,7 +337,7 @@ pub struct AccessLogQueryArgs {
         env = "ACCESS_LOG_QUERY_PASSWORD",
         hide_env_values = true
     )]
-    pub query_password: Option<String>,
+    pub query_password: Option<Sensitive<String>>,
     /// The longest time range of one access decision query, a positive duration of at most 7 days
     /// (default `24h`).
     #[arg(
@@ -367,7 +369,7 @@ pub struct AccessLogQueryArgs {
         env = "ACCESS_LOG_CURSOR_KEY",
         hide_env_values = true
     )]
-    pub cursor_key: Option<String>,
+    pub cursor_key: Option<Sensitive<String>>,
 }
 
 /// Settings of the declarative route configuration of `serve`.
@@ -455,7 +457,7 @@ pub struct RelayArgs {
         env = "DATABASE_LISTEN_URL",
         hide_env_values = true
     )]
-    pub listen_url: Option<String>,
+    pub listen_url: Option<Sensitive<String>>,
     /// The address of the pod, from the downward API; the relay leads only on a database session
     /// that comes from it (required for leadership with `APP_ENV=prod`).
     #[arg(long = "pod-ip", env = "POD_IP", hide_env_values = true)]
@@ -690,7 +692,7 @@ pub struct GatewayArgs {
         env = "KAFKA_BOOTSTRAP_SASL_PASSWORD",
         hide_env_values = true
     )]
-    pub kafka_bootstrap_sasl_password: Option<String>,
+    pub kafka_bootstrap_sasl_password: Option<Sensitive<String>>,
     /// How long one fetch of the state tail waits for records (default `100ms`, positive).
     #[arg(
         long = "kafka-fetch-max-wait",
@@ -814,7 +816,7 @@ pub struct GatewayArgs {
         env = "RATE_LIMIT_STORE_URL",
         hide_env_values = true
     )]
-    pub rate_limit_store_url: Option<String>,
+    pub rate_limit_store_url: Option<Sensitive<String>>,
     /// PEM file of the CA certificates that anchor the TLS of the shared rate counters, only with
     /// a `rediss://` or `rediss+sentinel://` URL (default: the certificate store of the host).
     #[arg(
@@ -956,7 +958,7 @@ pub struct KafkaArgs {
         env = "KAFKA_SASL_PASSWORD",
         hide_env_values = true
     )]
-    pub sasl_password: Option<String>,
+    pub sasl_password: Option<Sensitive<String>>,
     /// SASL user name of the negative probe's principal, which holds no ACL (optional, set
     /// together with the password).
     #[arg(
@@ -972,7 +974,7 @@ pub struct KafkaArgs {
         env = "KAFKA_PROBE_SASL_PASSWORD",
         hide_env_values = true
     )]
-    pub probe_sasl_password: Option<String>,
+    pub probe_sasl_password: Option<Sensitive<String>>,
     /// PEM file of the certificate authority to trust instead of the system roots.
     #[arg(long = "kafka-ca-file", env = "KAFKA_CA_FILE", hide_env_values = true)]
     pub ca_file: Option<String>,
