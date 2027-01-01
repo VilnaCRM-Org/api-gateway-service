@@ -294,7 +294,7 @@ fn digest(text: &str) -> Option<TokenDigest> {
         .as_bytes()
         .chunks(2)
         .map(|pair| match pair {
-            [high, low] => Some(nibble(*high)?.wrapping_shl(4) | nibble(*low)?),
+            [high, low] => Some(nibble(*high)?.wrapping_shl(4).wrapping_add(nibble(*low)?)),
             _ => None,
         })
         .collect::<Option<Vec<u8>>>()?;
