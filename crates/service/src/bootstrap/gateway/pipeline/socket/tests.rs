@@ -304,7 +304,7 @@ async fn a_request_that_cannot_be_upgraded_is_answered_400() {
         .header("connection", "upgrade")
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "13")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-key", format!("{}==", "A".repeat(22)))
         .header("sec-websocket-protocol", "graphql-transport-ws")
         .body(())
         .unwrap();

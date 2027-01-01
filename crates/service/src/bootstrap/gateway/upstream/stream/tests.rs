@@ -56,12 +56,17 @@ fn forwarder() -> HyperUpstreamForwarder {
     HyperUpstreamForwarder::new(directory.view(), true, Arc::new(FakeRng::seeded(7)))
 }
 
+/// A well-formed `Sec-WebSocket-Key`.
+fn sample_key() -> String {
+    format!("{}==", "A".repeat(22))
+}
+
 fn upgrade_request(upgrade: &str, stream: Option<Arc<StreamHandle>>) -> Request {
     let mut request = Request::builder()
         .uri("/ws")
         .header("connection", "keep-alive, Upgrade, X-Hop")
         .header("upgrade", upgrade)
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-key", sample_key())
         .header("sec-websocket-version", "13")
         .header("x-hop", "1")
         .header("te", "trailers")
@@ -116,7 +121,7 @@ fn the_upgrade_request_keeps_the_handshake_and_drops_the_other_hop_by_hop_header
     assert_eq!(template.headers.get(CONNECTION).unwrap(), "upgrade");
     assert_eq!(
         template.headers.get("sec-websocket-key").unwrap(),
-        "dGhlIHNhbXBsZSBub25jZQ=="
+        &sample_key()
     );
     assert_eq!(template.headers.get("sec-websocket-version").unwrap(), "13");
     // The headers a `Connection` names are removed by the header rewrite, before this template.
