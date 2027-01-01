@@ -6,6 +6,7 @@ use iam_domain::{
 };
 use shared_domain::Uuid;
 use test_support::anti_entropy::{HashDigest, TextHeadCodec};
+use test_support::log::LogRecorder;
 use test_support::policy_bootstrap_log::{
     FakePolicyBootstrapLog, by_relay, framed_head, framed_row,
 };
@@ -14,6 +15,7 @@ use super::{
     BootstrapAction, BootstrapFailure, BootstrapInput, BootstrapMachine, BootstrapOutcome,
     BootstrapPorts, BootstrapSnapshot, run_bootstrap,
 };
+use crate::log_fixtures::entries;
 
 const ROLE: &str = "role/0192f6a0-0000-7000-8000-000000000001";
 const OTHER: &str = "role/0192f6a0-0000-7000-8000-000000000002";
@@ -232,12 +234,24 @@ async fn a_record_above_the_highest_complete_head_leaves_the_pod_not_started_aft
     let mut records = first_version();
     records.push(row(3, THIRD, "c", 4, (1, 3)));
     let log = FakePolicyBootstrapLog::with(records);
+    let (recorder, _guard) = LogRecorder::install();
 
     let failure = not_started(run(&log).await);
 
     assert_eq!(failure, BootstrapFailure::VersionAboveHead { version: 4 });
     assert_eq!(log.captures(), 2, "one attempt and exactly one retry");
     assert_eq!(log.closes(), 1);
+    assert_eq!(
+        entries(&recorder),
+        [
+            "ERROR the gateway bootstrap failed; it starts again once operation=policy.bootstrap \
+             dependency=message_broker error.kind=other error=a record carries version 4, above \
+             the highest complete head policy_version=4",
+            "ERROR the gateway stays not started: the bootstrap failed twice \
+             operation=policy.bootstrap dependency=message_broker error.kind=other error=a record \
+             carries version 4, above the highest complete head policy_version=4"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -314,11 +328,21 @@ fn an_input_that_does_not_fit_the_phase_asks_for_nothing() {
 #[tokio::test]
 async fn a_topic_that_cannot_be_read_is_retried_once_and_then_not_started() {
     let log = FakePolicyBootstrapLog::with(first_version()).unavailable();
+    let (recorder, _guard) = LogRecorder::install();
 
     let failure = not_started(run(&log).await);
 
     assert!(matches!(failure, BootstrapFailure::ReadFailed(_)));
     assert_eq!(log.captures(), 2);
+    let entries = entries(&recorder);
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.contains(" operation=policy.bootstrap ")
+                && !entry.contains("policy_version")),
+        "a failed read names no version: {entries:?}"
+    );
 }
 
 #[tokio::test]

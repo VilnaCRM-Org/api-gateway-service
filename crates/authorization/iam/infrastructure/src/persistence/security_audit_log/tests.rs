@@ -256,6 +256,25 @@ fn an_emitted_record_is_one_info_event_with_target_audit_and_no_free_text() {
 }
 
 #[test]
+fn an_emitted_record_of_a_revoked_session_names_no_session() {
+    let (recorder, _guard) = LogRecorder::install();
+    let session = "0190f2a8-7b3c-7d4e-8f00-0000000000aa";
+    let stored = restore(&Row {
+        target_type: SESSION_TARGET.to_owned(),
+        target_id: session.to_owned(),
+        ..row()
+    })
+    .unwrap();
+
+    emit(&stored);
+
+    let line = recorder.lines().pop().unwrap();
+    assert_eq!(line.field("target_type"), Some("session_revocation"));
+    assert_eq!(line.field("target_id"), Some(""));
+    assert!(!line.entry().contains(session), "{line:?}");
+}
+
+#[test]
 fn an_emitted_record_writes_absent_values_as_empty_text() {
     let (recorder, _guard) = LogRecorder::install();
     let stored = restore(&sparse_row()).unwrap();

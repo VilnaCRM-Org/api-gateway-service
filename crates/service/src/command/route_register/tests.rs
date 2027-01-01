@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use test_support::log::LogRecorder;
 
@@ -31,6 +33,21 @@ fn entries(recorder: &LogRecorder) -> Vec<String> {
         .collect()
 }
 
+/// How long a run may take: against the stub it ends at once, but one that finds no gateway asks
+/// again for minutes.
+const BOUND: Duration = Duration::from_secs(10);
+
+/// The exit status and the log of a run with `args`, which must end within [`BOUND`].
+fn finished(args: RouteRegisterArgs) -> (ExitCode, Vec<String>) {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (recorder, _guard) = LogRecorder::install();
+        let status = run(&args);
+        sender.send((status, entries(&recorder)))
+    });
+    receiver.recv_timeout(BOUND).expect("the command ends")
+}
+
 /// The exit status and the log of a run against `stub` with the route file `text`.
 fn outcome(stub: &Stub, text: &str) -> (ExitCode, Vec<String>) {
     let file: PathBuf = stub.token_file.with_extension("json");
@@ -41,10 +58,9 @@ fn outcome(stub: &Stub, text: &str) -> (ExitCode, Vec<String>) {
         gateway_url: Option::from(stub.url.clone()),
         token_file: Option::from(stub.token_file.display().to_string()),
     };
-    let (recorder, _guard) = LogRecorder::install();
-    let status = run(&args);
+    let outcome = finished(args);
     std::fs::remove_file(&file).unwrap();
-    (status, entries(&recorder))
+    outcome
 }
 
 const NO_ROUTES: &str = r#"{"host": "api.example.test", "routes": []}"#;
@@ -106,10 +122,7 @@ fn a_refusal_exits_with_1_and_shows_no_token() {
 #[test]
 fn a_problem_of_the_variables_or_the_file_exits_with_2_and_sends_nothing() {
     let stub = serving(vec![empty_set()]);
-    let missing = {
-        let (recorder, _guard) = LogRecorder::install();
-        (run(&RouteRegisterArgs::default()), entries(&recorder))
-    };
+    let missing = finished(RouteRegisterArgs::default());
     let malformed = outcome(&stub, "{}");
 
     assert_eq!(missing.0, ExitCode::from(2));

@@ -103,12 +103,21 @@ async fn a_proof_of_the_probe_goes_to_the_sink() {
 }
 
 #[tokio::test]
-async fn a_failed_probe_produces_no_proof() {
+async fn a_failed_probe_is_logged_and_produces_no_proof() {
+    let (log, _guard) = LogRecorder::install();
     let rig = rig(vec![Err(ProbeError::FencedLeaderEpoch)], view_at(1));
 
     rig.prober.probe_once().await;
 
     assert_eq!(recorded(&rig.sink).len(), 0);
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN the freshness probe produced no proof operation=freshness.probe \
+             dependency=message_broker error.kind=unavailable error=the broker answered \
+             FENCED_LEADER_EPOCH"
+        ]
+    );
 }
 
 #[tokio::test]

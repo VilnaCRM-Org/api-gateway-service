@@ -273,6 +273,7 @@ async fn a_role_that_changed_meanwhile_keeps_its_grants_and_the_pass_goes_on() {
     let store =
         Arc::new(FakeMaintenanceStore::new().with_orphans(vec![orphan(ROLE, ORPHANED, 3_000)]));
     let roles = vec![role(ROLE, &[ORPHANED, KEPT])];
+    let (log, _guard) = LogRecorder::install();
 
     handler(&store, roles, Arc::new(ConflictingUnitOfWork))
         .handle(command())
@@ -281,6 +282,11 @@ async fn a_role_that_changed_meanwhile_keeps_its_grants_and_the_pass_goes_on() {
 
     assert_eq!(store.cutoffs().len(), 1);
     assert_eq!(store.anchors().len(), 1);
+    let kept = format!(
+        "DEBUG role changed during the purge; its orphaned grants wait for the next pass \
+         role_id={ROLE}"
+    );
+    assert_eq!(entries(&log)[0], kept);
 }
 
 #[tokio::test]

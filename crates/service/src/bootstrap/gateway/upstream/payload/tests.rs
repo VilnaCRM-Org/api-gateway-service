@@ -1,3 +1,5 @@
+use test_support::log::LogRecorder;
+
 use super::*;
 
 /// Reads a body to its end and returns the bytes.
@@ -48,10 +50,19 @@ impl HttpBody for Failing {
 }
 
 #[tokio::test]
-async fn a_body_that_fails_while_it_is_buffered_is_an_upstream_failure() {
+async fn a_body_that_fails_while_it_is_buffered_is_logged_as_a_failure_of_the_client() {
+    let (log, _guard) = LogRecorder::install();
+
     let outcome = Payload::prepare(Body::new(Failing), 100, true).await;
 
     assert_eq!(outcome.unwrap_err(), ForwardError::Upstream);
+    assert_eq!(
+        log.entries(),
+        [
+            "WARN the body of a request could not be read operation=request.read_body \
+             dependency=client error.kind=connection_lost error=the caller went away"
+        ]
+    );
 }
 
 #[tokio::test]

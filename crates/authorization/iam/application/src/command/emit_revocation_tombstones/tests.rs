@@ -121,6 +121,7 @@ async fn sessions_and_cutoffs_go_in_one_change_with_an_audit_record_each() {
         session("sid-2", PRUNE_AFTER + 5),
     ]));
     let unit_of_work = Arc::new(FakeIamUnitOfWork::new());
+    let (log, _guard) = LogRecorder::install();
 
     handler(&store, &unit_of_work, PRUNE_AFTER + 100)
         .handle(EmitRevocationTombstonesCommand)
@@ -155,6 +156,10 @@ async fn sessions_and_cutoffs_go_in_one_change_with_an_audit_record_each() {
         ]
     );
     assert_eq!(committed[0].parts().statements.len(), 3);
+    assert_eq!(
+        entries(&log),
+        ["DEBUG revocation tombstones committed count=3"]
+    );
 }
 
 #[tokio::test]

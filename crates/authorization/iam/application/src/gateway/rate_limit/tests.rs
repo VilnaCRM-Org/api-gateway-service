@@ -277,7 +277,8 @@ async fn a_policy_the_snapshot_lacks_and_a_key_part_the_request_lacks_are_skippe
 }
 
 #[tokio::test]
-async fn a_store_that_fails_is_replaced_by_the_local_fallback_under_the_full_limit() {
+async fn a_store_that_fails_is_logged_and_replaced_by_the_local_fallback_under_the_full_limit() {
+    let (log, _guard) = LogRecorder::install();
     let store = Arc::new(FakeRateLimitStore::failing());
     let local = Arc::new(FakeLocalRateLimiter::new());
     let (gate, _clock) = gate(Arc::<FakeRateLimitStore>::clone(&store), &local);
@@ -295,10 +296,17 @@ async fn a_store_that_fails_is_replaced_by_the_local_fallback_under_the_full_lim
         calls[0].rule,
         RateDecisionRule::new(10, Duration::from_secs(1), 0)
     );
+    assert_eq!(
+        entries(&log)[0],
+        "WARN the rate limit store could not decide operation=rate_limit.check dependency=cache \
+         error.kind=unavailable error=the rate limit store is unavailable: store is down \
+         duration_ms=0"
+    );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_store_that_does_not_answer_in_time_is_replaced_by_the_local_fallback() {
+async fn a_store_that_does_not_answer_in_time_is_logged_and_replaced_by_the_local_fallback() {
+    let (log, _guard) = LogRecorder::install();
     let local = Arc::new(FakeLocalRateLimiter::failing());
     let (gate, _clock) = gate(Arc::new(SilentStore::default()), &local);
     let snapshot = snapshot();
@@ -314,6 +322,11 @@ async fn a_store_that_does_not_answer_in_time_is_replaced_by_the_local_fallback(
         }
     );
     assert_eq!(local.fallback_calls().len(), 1);
+    assert_eq!(
+        entries(&log)[0],
+        "WARN the rate limit store could not decide operation=rate_limit.check dependency=cache \
+         error.kind=unavailable error=deadline has elapsed duration_ms=0"
+    );
 }
 
 #[test]

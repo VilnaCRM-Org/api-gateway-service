@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{BootClock as _, BootInstant, ConfigGates, PolicyLogProbe as _, ProbeError};
 use iam_infrastructure::{KafkaSecurity, KafkaSettings, KrafkaPolicyLogProbe};
 use krafka::error::ErrorCode;
@@ -47,12 +48,25 @@ async fn cluster(brokers: usize) -> FakeBroker {
     broker
 }
 
-fn probe_of(broker: &FakeBroker) -> (KrafkaPolicyLogProbe, Arc<FakeBootClock>) {
+/// How long one probe may take, far above what the brokers need.
+const BOUND: Duration = Duration::from_secs(20);
+
+/// A probe that must end within [`BOUND`]: a wait that misses its end fails the test instead of
+/// hanging it.
+struct BoundedProbe(KrafkaPolicyLogProbe);
+
+impl BoundedProbe {
+    async fn probe(&self) -> Result<FreshnessProof, ProbeError> {
+        tokio::time::timeout(BOUND, self.0.probe())
+            .await
+            .expect("the probe ends")
+    }
+}
+
+fn probe_of(broker: &FakeBroker) -> (BoundedProbe, Arc<FakeBootClock>) {
     let clock = Arc::new(FakeBootClock::starting_at(start_instant()));
-    (
-        KrafkaPolicyLogProbe::new(settings(broker), Arc::<FakeBootClock>::clone(&clock)),
-        clock,
-    )
+    let probe = KrafkaPolicyLogProbe::new(settings(broker), Arc::<FakeBootClock>::clone(&clock));
+    (BoundedProbe(probe), clock)
 }
 
 fn record(value: &'static str, partition: i32) -> Record {

@@ -46,6 +46,53 @@ fn an_event_without_a_message_has_an_empty_message() {
 }
 
 #[test]
+fn an_entry_renders_the_level_the_message_and_the_fields() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    tracing::warn!(task = "relay", failures = 3, "given up");
+    tracing::info!(target: "metrics", metric = "batches", "counted");
+    tracing::debug!(target: "metrics", metric = "batches");
+
+    assert_eq!(
+        recorder.entries(),
+        [
+            "WARN given up task=relay failures=3",
+            "INFO metrics counted metric=batches",
+            "DEBUG metrics metric=batches",
+        ]
+    );
+}
+
+#[test]
+fn a_failure_is_an_entry_that_names_its_operation() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    tracing::info!(metric = "lag", seconds = 1, "applied");
+    tracing::warn!(
+        operation = "events.poll",
+        dependency = "message_broker",
+        "no answer"
+    );
+
+    assert_eq!(
+        recorder.failures(),
+        ["WARN no answer operation=events.poll dependency=message_broker"]
+    );
+    assert_eq!(recorder.only_failure(), recorder.failures()[0]);
+}
+
+#[test]
+#[should_panic(expected = "[\"WARN first operation=a\", \"WARN second operation=b\"]")]
+fn two_failures_are_not_the_only_one() {
+    let (recorder, _guard) = LogRecorder::install();
+
+    tracing::warn!(operation = "a", "first");
+    tracing::warn!(operation = "b", "second");
+
+    let _failure = recorder.only_failure();
+}
+
+#[test]
 fn events_are_recorded_in_order() {
     let (recorder, _guard) = LogRecorder::install();
 

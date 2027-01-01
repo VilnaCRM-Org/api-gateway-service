@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use axum::http::uri::PathAndQuery;
 use iam_application::{EndpointDirectory, ZoneSource};
 use iam_domain::WatchTarget;
+use test_support::log::LogRecorder;
 use test_support::rng::FakeRng;
 use tokio::time::Instant;
 
@@ -88,11 +89,19 @@ async fn a_router_that_does_not_answer_within_500_ms_is_not_ready_after_500_ms()
     let router = FakeRouter::new(true, Duration::from_secs(5));
     let readiness = readiness(&router);
     let began = Instant::now();
+    let (log, _guard) = LogRecorder::install();
 
     let ready = readiness.is_ready().await;
 
     assert!(!ready);
     assert_eq!(began.elapsed(), ROUTER_CHECK_TIMEOUT);
+    assert_eq!(
+        log.failures(),
+        [
+            "WARN the federation router is not ready operation=router.ready dependency=upstream \
+             error.kind=timeout error=deadline has elapsed duration_ms=500"
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]

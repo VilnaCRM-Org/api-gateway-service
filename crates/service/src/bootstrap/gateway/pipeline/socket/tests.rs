@@ -33,6 +33,7 @@ use test_support::clock::FixedClock;
 use test_support::gateway_snapshot::{CountingPolicyView, GatewaySnapshot};
 use test_support::id::SequenceUuidGenerator;
 use test_support::local_rate_limiter::FakeLocalRateLimiter;
+use test_support::log::LogRecorder;
 use test_support::rate_policy::rate_policy_state;
 use test_support::ready_peers::FakeReadyPeers;
 use test_support::request_digester::FakeRequestDigester;
@@ -278,12 +279,21 @@ async fn an_operation_on_a_route_the_snapshot_no_longer_holds_is_not_permitted()
 }
 
 #[tokio::test]
-async fn a_session_whose_upgrade_never_completes_ends_quietly() {
+async fn a_session_whose_upgrade_never_completes_is_logged_and_ends() {
     let session = session(with_streams(pipeline_over(serving_view())), "/graphql");
+    let (log, _guard) = LogRecorder::install();
 
     session
         .run(hyper::upgrade::on(Request::new(Body::empty())))
         .await;
+
+    assert_eq!(
+        log.entries(),
+        [
+            "WARN the connection of a client did not upgrade operation=connection.upgrade \
+             dependency=client error.kind=connection_lost error=no upgrade available"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -844,7 +854,7 @@ async fn the_upstream_request_carries_the_client_address_only_when_the_handshake
 
 #[tokio::test]
 async fn a_message_that_the_upstream_cannot_take_is_logged_and_the_client_may_try_again() {
-    let (recorder, _guard) = test_support::log::LogRecorder::install();
+    let (recorder, _guard) = LogRecorder::install();
     let mut gone = Box::pin(futures_util::sink::unfold(
         (),
         async |(), _message: Message| Err::<(), _>(WsError::ConnectionClosed),

@@ -10,6 +10,7 @@ use iam_application::{OutboxRelayPorts, OutboxRelaySettings, TopicVerdict};
 use service::bootstrap::{OutboxRelayAdapters, forward_notifications};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use test_support::log::LogRecorder;
 use test_support::outbox_store::FakeOutboxStore;
 use test_support::policy_log_producer::FakePolicyLogProducer;
 use test_support::singleton_leadership::FakeSingletonLeadership;
@@ -44,6 +45,22 @@ fn adapters(listen_pool: PgPool) -> OutboxRelayAdapters {
         leading: Arc::new(watch::channel(false).0),
         anti_entropy: None,
     }
+}
+
+/// Waits until the log of the test has the failure `expected`, compared by its start: the text of
+/// the cause belongs to the database.
+async fn until_logged(log: &LogRecorder, expected: &str) {
+    tokio::time::timeout(DEADLINE, async {
+        while !log
+            .failures()
+            .iter()
+            .any(|entry| entry.starts_with(expected))
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_elapsed| panic!("{expected} is not in {:?}", log.failures()));
 }
 
 /// Notifies the channel until `wake` reports it, which proves that the listener holds its
@@ -122,6 +139,7 @@ async fn a_lost_connection_that_cannot_be_opened_again_keeps_the_listener_until_
     let wake = Arc::clone(&adapters.wake);
     adapters.leading.send_replace(true);
     let (stop, stopping) = watch::channel(false);
+    let (log, _guard) = LogRecorder::install();
     let handle = tokio::spawn(forward_notifications(adapters, stopping));
     wakes(&pool, &wake).await;
     // A closed pool hands out no connection, so the listener cannot open its connection again.
@@ -135,9 +153,20 @@ async fn a_lost_connection_that_cannot_be_opened_again_keeps_the_listener_until_
     .await
     .unwrap();
     until_listeners(&pool, 0).await;
+    until_logged(
+        &log,
+        "WARN the outbox listener lost its connection operation=outbox.listen dependency=database \
+         error.kind=connection_lost",
+    )
+    .await;
     // Past the reconnect delay of one second the listener tries to open its connection again,
     // fails on the closed pool and waits once more, still running.
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    until_logged(
+        &log,
+        "WARN the outbox listener could not connect operation=outbox.listen dependency=database \
+         error.kind=other",
+    )
+    .await;
     assert!(!handle.is_finished());
     stop.send_replace(true);
 

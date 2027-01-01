@@ -575,6 +575,40 @@ async fn a_proof_offered_to_the_thread_is_attached_once_the_state_covers_it() {
 }
 
 #[test]
+fn a_reclaim_that_freed_snapshots_says_how_many_and_one_that_freed_none_is_silent() {
+    let cell = Arc::new(ArcSwapPolicySnapshot::deferred());
+    let mut builder = builder(&cell);
+    let held: Vec<_> = (1..=3)
+        .map(|number| {
+            super::apply(&mut builder, empty_state(number)).unwrap();
+            cell.current().unwrap()
+        })
+        .collect();
+    let (log, _guard) = LogRecorder::install();
+
+    super::reclaim(&cell);
+    drop(held);
+    super::reclaim(&cell);
+
+    assert_eq!(
+        log.entries(),
+        ["DEBUG retired policy snapshots freed on the apply thread count=2"]
+    );
+}
+
+#[test]
+fn a_check_that_passes_is_logged_at_debug_level_with_what_it_covered() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::log_checked(3, 16);
+
+    assert_eq!(
+        log.entries(),
+        ["DEBUG derived structures match the raw records group=3 shards=16"]
+    );
+}
+
+#[test]
 fn a_mismatch_is_logged_with_its_shard_and_both_hashes() {
     let (recorder, _guard) = LogRecorder::install();
 

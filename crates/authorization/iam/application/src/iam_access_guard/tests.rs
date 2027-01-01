@@ -15,6 +15,7 @@ use shared_domain::{CommandHandler as _, Uuid};
 use test_support::bus::FakeCommandBus;
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
+use test_support::log::LogRecorder;
 use test_support::policy_epoch::seeded_policy_epoch;
 use test_support::policy_read::FakePolicyReadRepository;
 use test_support::security_audit::FakeSecurityAuditLog;
@@ -27,6 +28,7 @@ use crate::command::record_rejected_attempt::{
 };
 use crate::error::IamError;
 use crate::graphql::AsyncGraphQlSchemaParser;
+use crate::log_fixtures::entries;
 use crate::operation_rules::{OperationRule, Requirement};
 use crate::principal::Principal;
 use crate::rejected_attempt_fixtures::FakeRejectedAttemptLog;
@@ -118,15 +120,18 @@ fn repository(grants: &[&str]) -> FakePolicyReadRepository {
         .with_subject(user(), holding(grants))
 }
 
-fn guard_over(policy: impl PolicyReadRepository + 'static) -> (IamAccessGuard, Recorded) {
+fn decisions_over(policy: impl PolicyReadRepository + 'static) -> Arc<AccessDecisionService> {
     let policy: Arc<dyn PolicyReadRepository> = Arc::new(policy);
-    let decisions = AccessDecisionService::new(
+    Arc::new(AccessDecisionService::new(
         Arc::new(FakeTokenRepository::new()),
         ServiceCatalogLoader::new(Arc::clone(&policy)),
         policy,
         Arc::new(FixedClock::at(at(NOW))),
         Arc::new(SequenceUuidGenerator::starting_at(1)),
-    );
+    ))
+}
+
+fn guard_over(policy: impl PolicyReadRepository + 'static) -> (IamAccessGuard, Recorded) {
     let recorded: Recorded = Arc::default();
     let sink = Arc::clone(&recorded);
     let bus = FakeCommandBus::handling::<RecordRejectedAttemptCommand, _>(move |command| {
@@ -136,7 +141,7 @@ fn guard_over(policy: impl PolicyReadRepository + 'static) -> (IamAccessGuard, R
         Ok::<(), IamError>(())
     });
     (
-        IamAccessGuard::new(Arc::new(decisions), Arc::new(bus)),
+        IamAccessGuard::new(decisions_over(policy), Arc::new(bus)),
         recorded,
     )
 }
@@ -661,7 +666,8 @@ async fn a_service_caller_is_decided_as_its_service_subject() {
 }
 
 #[tokio::test]
-async fn a_refusal_that_cannot_be_described_is_not_offered_and_still_refused() {
+async fn a_refusal_that_cannot_be_described_is_logged_not_offered_and_still_refused() {
+    let (log, _guard) = LogRecorder::install();
     let (guard, recorded) = guard_over(repository(&["rest:iam:*"]));
     let template = "/api/caf\u{e9}";
 
@@ -671,6 +677,37 @@ async fn a_refusal_that_cannot_be_described_is_not_offered_and_still_refused() {
 
     assert!(matches!(outcome, Err(IamError::PermissionDenied)));
     assert_eq!(refusals(&recorded).len(), 0);
+    assert_eq!(
+        entries(&log),
+        [
+            "ERROR a refused IAM request could not be described operation=audit.describe_refusal \
+             dependency=process error.kind=invalid_data error=This value must contain between 1 \
+             and 255 visible ASCII characters."
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_that_cannot_be_offered_is_logged_and_still_refused() {
+    let (log, _guard) = LogRecorder::install();
+    let guard = IamAccessGuard::new(
+        decisions_over(repository(&[])),
+        Arc::new(FakeCommandBus::unregistered()),
+    );
+
+    let outcome = guard
+        .authorize(&principal(), &request("POST", ROLES, ROLES))
+        .await;
+
+    assert!(matches!(outcome, Err(IamError::PermissionDenied)));
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN a refused IAM request could not be offered operation=audit.offer_refusal \
+             dependency=process error.kind=other error=no handler is registered for \
+             `RecordRejectedAttemptCommand`"
+        ]
+    );
 }
 
 #[tokio::test]

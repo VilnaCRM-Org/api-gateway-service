@@ -7,6 +7,7 @@ use iam_domain::{
 };
 use serde_json::Value;
 use shared_domain::Uuid;
+use test_support::log::LogRecorder;
 
 use super::{BATCH_BYTES, LokiPushAccessLogSink, LokiSinkSettings, LokiTransport};
 
@@ -245,6 +246,7 @@ fn dropping_the_sink_stops_the_worker() {
 
 #[test]
 fn a_worker_that_panicked_is_logged_when_the_sink_stops_and_the_stop_returns() {
+    let (log, _guard) = LogRecorder::install();
     let transport = Arc::new(PanickingLoki::default());
     let sink = LokiPushAccessLogSink::start(
         settings(Duration::from_secs(3_600)),
@@ -261,5 +263,12 @@ fn a_worker_that_panicked_is_logged_when_the_sink_stops_and_the_stop_returns() {
             .lock()
             .unwrap_or_else(PoisonError::into_inner),
         1
+    );
+    assert_eq!(
+        log.entries(),
+        [
+            "ERROR the access log Loki worker panicked operation=access_log.push \
+             dependency=log_store error.kind=panic"
+        ]
     );
 }

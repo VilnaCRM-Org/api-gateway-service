@@ -7,6 +7,7 @@ use krafka::KrafkaError;
 use krafka::consumer::ConsumerRecord;
 use shared_domain::Clock;
 use test_support::clock::FixedClock;
+use test_support::log::LogRecorder;
 
 use super::{
     KrafkaUserEventSource, UserEventSettings, record_of, report_close, settle, source_error,
@@ -139,9 +140,19 @@ fn any_other_error_of_a_poll_is_passed_on() {
 }
 
 #[test]
-fn a_consumer_that_did_not_close_cleanly_is_reported_and_one_that_did_is_not() {
+fn a_consumer_that_did_not_close_cleanly_is_logged_and_one_that_did_is_not() {
+    let (log, _guard) = LogRecorder::install();
+
     report_close(Err(KrafkaError::timeout("consumer close")));
     report_close(Ok(()));
+
+    assert_eq!(
+        log.entries(),
+        [
+            "WARN the reader of the user events did not close cleanly operation=kafka.close \
+             dependency=message_broker error.kind=other error=operation timed out: consumer close"
+        ]
+    );
 }
 
 #[test]

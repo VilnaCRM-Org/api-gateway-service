@@ -392,6 +392,7 @@ async fn an_address_at_its_connection_limit_is_closed_without_a_byte() {
     let response = sender.send_request(request()).await.unwrap();
     response.into_body().collect().await.unwrap();
 
+    let (log, _guard) = LogRecorder::install();
     let mut second = connect(address).await;
     let mut received = Vec::new();
     timeout(LIMIT, second.read_to_end(&mut received))
@@ -400,6 +401,10 @@ async fn an_address_at_its_connection_limit_is_closed_without_a_byte() {
         .unwrap();
 
     assert_eq!(received, Vec::<u8>::new());
+    let refused = "DEBUG connection refused: the client address holds too many connections \
+                   peer_network=127.0.0.0/24";
+    let entries = log.entries();
+    assert!(entries.iter().any(|entry| entry == refused), "{entries:?}");
     stop.send_replace(true);
     timeout(LIMIT, server).await.unwrap().unwrap().unwrap();
 }

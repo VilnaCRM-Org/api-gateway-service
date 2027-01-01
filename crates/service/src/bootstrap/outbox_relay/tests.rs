@@ -4,6 +4,7 @@ use std::time::Duration;
 use iam_application::{OutboxRelayPorts, OutboxRelaySettings, TopicVerdict};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use test_support::log::LogRecorder;
 use test_support::outbox_store::FakeOutboxStore;
 use test_support::policy_log_producer::FakePolicyLogProducer;
 use test_support::singleton_leadership::FakeSingletonLeadership;
@@ -65,12 +66,21 @@ async fn a_leader_whose_connection_fails_waits_before_it_tries_again_and_ends_wi
     let adapters = adapters();
     adapters.leading.send_replace(true);
     let (stop, stopping) = watch::channel(false);
+    let (log, _guard) = LogRecorder::install();
     let handle = tokio::spawn(forward_notifications(adapters, stopping));
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     stop.send_replace(true);
 
     handle.await.unwrap();
+    assert_eq!(
+        log.failures(),
+        [
+            "WARN the outbox listener could not connect operation=outbox.listen \
+             dependency=database error.kind=other error=the repository is unavailable: pool timed \
+             out while waiting for an open connection"
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]

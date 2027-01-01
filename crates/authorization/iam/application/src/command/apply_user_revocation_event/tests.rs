@@ -10,6 +10,7 @@ use iam_domain::{
 use shared_domain::{Command as _, CommandHandler as _, Uuid};
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
+use test_support::log::LogRecorder;
 use test_support::role::role;
 use test_support::seed::TestRng;
 use test_support::token_lifetime_floor::FakeTokenLifetimeFloor;
@@ -21,6 +22,7 @@ use super::{
     ApplyUserRevocationPorts, ApplyUserRevocationSettings,
 };
 use crate::error::IamError;
+use crate::log_fixtures::entries;
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const CHANGE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ac";
@@ -332,12 +334,17 @@ async fn an_assignment_whose_role_is_gone_is_left_alone() {
 async fn an_event_that_was_applied_before_changes_nothing_and_is_not_an_error() {
     let fixture = fixture(Vec::new(), Vec::new());
     let kind = UserRevocationKind::AllSessionsRevoked;
+    let (log, _guard) = LogRecorder::install();
 
     fixture.handler.handle(command(kind.clone())).await.unwrap();
     let again = fixture.handler.handle(command(kind)).await;
 
     assert!(again.is_ok());
     assert_eq!(fixture.unit_of_work.committed().len(), 1);
+    assert_eq!(
+        entries(&log),
+        ["DEBUG a User service event that was applied before was delivered again"]
+    );
 }
 
 #[tokio::test]

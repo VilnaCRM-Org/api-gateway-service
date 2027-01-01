@@ -8,10 +8,12 @@ use iam_domain::{
 use shared_domain::Uuid;
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
+use test_support::log::LogRecorder;
 use test_support::security_audit::FakeSecurityAuditLog;
 use tokio::sync::watch;
 
 use super::{FlushOutcome, RejectedAttemptWriter};
+use crate::log_fixtures::entries;
 use crate::rejected_attempt_fixtures::FakeRejectedAttemptLog;
 
 const NOW: u64 = 1_800_000_000;
@@ -100,7 +102,8 @@ async fn a_flush_with_nothing_due_writes_nothing() {
 }
 
 #[tokio::test]
-async fn a_failed_append_puts_the_summaries_back_for_the_next_flush() {
+async fn a_failed_append_is_logged_and_puts_the_summaries_back_for_the_next_flush() {
+    let (recorder, _guard) = LogRecorder::install();
     let log = Arc::new(FakeRejectedAttemptLog::new());
     let audit = Arc::new(FakeSecurityAuditLog::failing());
     log.offer(attempt("role.create"));
@@ -112,10 +115,19 @@ async fn a_failed_append_puts_the_summaries_back_for_the_next_flush() {
     let kept = log.drain(at(NOW + 1));
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].count(), 2);
+    assert_eq!(
+        entries(&recorder),
+        [
+            "WARN rejected attempts could not be appended operation=audit.append_rejections \
+             dependency=database error.kind=other error=the repository is unavailable: in-memory \
+             security audit log failure"
+        ]
+    );
 }
 
 #[tokio::test]
-async fn a_summary_that_cannot_become_a_record_is_dropped_with_a_failed_flush() {
+async fn a_summary_that_cannot_become_a_record_is_logged_and_dropped_with_a_failed_flush() {
+    let (recorder, _guard) = LogRecorder::install();
     let log = Arc::new(FakeRejectedAttemptLog::new());
     let audit = Arc::new(FakeSecurityAuditLog::new());
     let mut refused = attempt("role.create");
@@ -128,6 +140,14 @@ async fn a_summary_that_cannot_become_a_record_is_dropped_with_a_failed_flush() 
 
     assert_eq!(outcome, FlushOutcome::Failed);
     assert_eq!(audit.recorded().len(), 0);
+    assert_eq!(
+        entries(&recorder),
+        [
+            "ERROR rejected attempts could not be recorded operation=audit.describe_rejections \
+             dependency=process error.kind=invalid_data error=This value must be a time between \
+             1970-01-01 and 294247-01-10."
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]

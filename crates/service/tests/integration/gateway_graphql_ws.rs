@@ -42,6 +42,7 @@ use test_support::boot_clock::FakeBootClock;
 use test_support::clock::ManualClock;
 use test_support::gateway_snapshot::GatewaySnapshot;
 use test_support::id::SequenceUuidGenerator;
+use test_support::log::LogRecorder;
 use test_support::rng::FakeRng;
 use test_support::route::{route, route_draft};
 use test_support::seed::TestRng;
@@ -1268,6 +1269,7 @@ async fn an_upstream_that_does_not_acknowledge_properly_is_unavailable() {
     let mut other = harness.socket(TRANSPORT, Some("erin")).await;
     let mut closing = harness.socket(TRANSPORT, Some("erin")).await;
     let mut pinging = harness.socket(TRANSPORT, Some("erin")).await;
+    let (log, _guard) = LogRecorder::install();
 
     for (socket, mode) in [
         (&mut silent, "silent"),
@@ -1284,6 +1286,15 @@ async fn an_upstream_that_does_not_acknowledge_properly_is_unavailable() {
     assert_eq!(other.closed_with().await, 1013);
     assert_eq!(closing.closed_with().await, 1013);
     assert_eq!(pinging.next_text().await["type"], "connection_ack");
+    assert_eq!(
+        log.failures(),
+        [
+            "WARN an upstream did not accept a subscription operation=subscription.acknowledge \
+             dependency=upstream error.kind=connection_lost error=WebSocket protocol error: \
+             Connection reset without closing handshake"
+        ],
+        "only the upstream that hung up failed"
+    );
 }
 
 #[tokio::test]

@@ -7,6 +7,7 @@ use iam_domain::{
 };
 use rstest::rstest;
 use shared_domain::Uuid;
+use test_support::log::LogRecorder;
 use test_support::rng::FakeRng;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -310,6 +311,7 @@ async fn an_upstream_that_never_answers_the_upgrade_ends_with_the_response_timeo
     script(listener, None);
     let registry = StreamRegistry::new(4);
     let request = upgrade_request("websocket", Some(handle(&registry)));
+    let (log, _guard) = LogRecorder::install();
 
     let outcome = forward_upgrade(
         &forwarder_at(address),
@@ -320,6 +322,18 @@ async fn an_upstream_that_never_answers_the_upgrade_ends_with_the_response_timeo
 
     assert_eq!(outcome.unwrap_err(), ForwardError::ResponseTimeout);
     assert!(registry.is_empty());
+    let failure = log.only_failure();
+    assert!(
+        failure.starts_with(
+            "WARN an upstream did not answer operation=upstream.forward dependency=upstream \
+             error.kind=timeout duration_ms="
+        ),
+        "{failure}"
+    );
+    assert!(
+        failure.ends_with(" attempt=1 target_service=vilnacrm/user-service"),
+        "{failure}"
+    );
 }
 
 #[tokio::test]
@@ -438,10 +452,18 @@ async fn a_slot_that_was_taken_before_leaves_the_upgraded_connection_alone() {
 }
 
 #[tokio::test]
-async fn an_upgrade_that_never_completes_hands_nothing_over() {
+async fn an_upgrade_that_never_completes_is_logged_and_hands_nothing_over() {
+    let (log, _guard) = LogRecorder::install();
     let (sender, receiver) = oneshot::channel();
 
     hand_over(hyper::upgrade::on(Request::new(Body::empty())), sender, ()).await;
 
     assert!(receiver.await.is_err());
+    assert_eq!(
+        log.entries(),
+        [
+            "WARN the connection to an upstream did not upgrade operation=upstream.upgrade \
+             dependency=upstream error.kind=connection_lost error=no upgrade available"
+        ]
+    );
 }

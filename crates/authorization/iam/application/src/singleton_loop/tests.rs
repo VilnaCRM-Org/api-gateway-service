@@ -67,6 +67,11 @@ impl SingletonWork for ScheduledWork {
     }
 }
 
+/// The entry of a leadership storage that failed.
+const UNAVAILABLE: &str = "WARN singleton leadership storage failed operation=singleton.lead \
+    dependency=database error.kind=other error=the repository is unavailable: the leadership \
+    storage is down task=test-task";
+
 async fn scheduled(due: Due) -> (BatchOutcome, usize, Vec<Event>) {
     let leadership = Arc::new(FakeSingletonLeadership::leading());
     let work = Arc::new(ScheduledWork {
@@ -119,7 +124,9 @@ async fn work_that_is_not_due_is_skipped_without_a_record_of_a_run() {
 }
 
 #[tokio::test]
-async fn a_failing_due_check_rolls_the_batch_back_without_running_the_work() {
+async fn a_failing_due_check_is_logged_and_rolls_the_batch_back_without_running_the_work() {
+    let (log, _guard) = LogRecorder::install();
+
     let (outcome, runs, events) = scheduled(Due::Fails).await;
 
     assert_eq!(outcome, BatchOutcome::RolledBack);
@@ -127,6 +134,13 @@ async fn a_failing_due_check_rolls_the_batch_back_without_running_the_work() {
     assert_eq!(
         events,
         [Event::Begun("test-task".to_owned()), Event::RolledBack]
+    );
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN singleton batch rolled back operation=singleton.run_batch dependency=database \
+             error.kind=other error=the due check failed task=test-task"
+        ]
     );
 }
 
@@ -213,7 +227,8 @@ async fn a_batch_without_the_lock_is_skipped_and_its_work_never_runs() {
 }
 
 #[tokio::test]
-async fn failing_work_rolls_the_batch_back_without_recording_a_run() {
+async fn failing_work_is_logged_and_rolls_the_batch_back_without_recording_a_run() {
+    let (log, _guard) = LogRecorder::install();
     let leadership = Arc::new(FakeSingletonLeadership::leading());
     let work = Arc::new(CountingWork {
         fail: true,
@@ -226,6 +241,13 @@ async fn failing_work_rolls_the_batch_back_without_recording_a_run() {
     assert_eq!(
         leadership.events(),
         [Event::Begun("test-task".to_owned()), Event::RolledBack]
+    );
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN singleton batch rolled back operation=singleton.run_batch dependency=database \
+             error.kind=other error=the work failed task=test-task"
+        ]
     );
 }
 
@@ -244,7 +266,8 @@ async fn a_run_that_cannot_be_recorded_rolls_the_batch_back() {
 }
 
 #[tokio::test]
-async fn a_commit_that_fails_is_a_failed_batch() {
+async fn a_commit_that_fails_is_logged_as_a_failed_batch() {
+    let (log, _guard) = LogRecorder::install();
     let leadership = Arc::new(FakeSingletonLeadership::new(
         &[Step::LeadFailingCommit],
         Step::Lead,
@@ -254,10 +277,12 @@ async fn a_commit_that_fails_is_a_failed_batch() {
     let outcome = singleton(&leadership, &work).run_batch().await;
 
     assert_eq!(outcome, BatchOutcome::Failed);
+    assert_eq!(entries(&log), [UNAVAILABLE]);
 }
 
 #[tokio::test]
-async fn an_unavailable_storage_is_a_failed_batch_without_work() {
+async fn an_unavailable_storage_is_logged_as_a_failed_batch_without_work() {
+    let (log, _guard) = LogRecorder::install();
     let leadership = Arc::new(FakeSingletonLeadership::new(&[], Step::Fail));
     let work = Arc::new(CountingWork::default());
 
@@ -265,6 +290,7 @@ async fn an_unavailable_storage_is_a_failed_batch_without_work() {
 
     assert_eq!(outcome, BatchOutcome::Failed);
     assert_eq!(work.runs.load(Ordering::SeqCst), 0);
+    assert_eq!(entries(&log), [UNAVAILABLE]);
 }
 
 #[tokio::test(start_paused = true)]

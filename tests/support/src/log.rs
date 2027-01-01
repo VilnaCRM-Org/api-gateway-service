@@ -29,6 +29,22 @@ impl LogLine {
             .find(|(field, _value)| field == name)
             .map(|(_field, value)| value.as_str())
     }
+
+    /// The whole event as `LEVEL [metrics ]message{ name=value}`.
+    #[must_use]
+    pub fn entry(&self) -> String {
+        let mut text = self.level.to_string();
+        if self.target == "metrics" {
+            text.push_str(" metrics");
+        }
+        if !self.message.is_empty() {
+            text = format!("{text} {}", self.message);
+        }
+        for (name, value) in &self.fields {
+            text = format!("{text} {name}={value}");
+        }
+        text
+    }
 }
 
 /// Records every event of the current thread while the guard of [`LogRecorder::install`] lives.
@@ -78,6 +94,37 @@ impl LogRecorder {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The recorded events as [`LogLine::entry`] renders them, so that a test compares a whole
+    /// event at once: a field that must not be there fails it as well.
+    #[must_use]
+    pub fn entries(&self) -> Vec<String> {
+        self.lines().iter().map(LogLine::entry).collect()
+    }
+
+    /// The entries of failed calls only, those of `log_failure!`: each names its operation, which
+    /// no entry of a client library or of a metric does.
+    #[must_use]
+    pub fn failures(&self) -> Vec<String> {
+        self.lines()
+            .iter()
+            .filter(|line| line.field("operation").is_some())
+            .map(LogLine::entry)
+            .collect()
+    }
+
+    /// The one entry of [`Self::failures`], for a test that compares a part of it: the text of a
+    /// cause can hold a port or a number of its own.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the log holds no failure or more than one.
+    #[must_use]
+    pub fn only_failure(&self) -> String {
+        let mut failures = self.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        failures.remove(0)
     }
 }
 
