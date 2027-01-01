@@ -68,7 +68,13 @@ async fn a_leader_whose_connection_fails_waits_before_it_tries_again_and_ends_wi
     let (stop, stopping) = watch::channel(false);
     let (log, _guard) = LogRecorder::install();
     let handle = tokio::spawn(forward_notifications(adapters, stopping));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while log.failures().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the failed connection was not logged in time");
 
     stop.send_replace(true);
 

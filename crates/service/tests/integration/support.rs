@@ -400,7 +400,10 @@ impl Server {
         let start = self.lines.len();
         let began = tokio::time::Instant::now();
         loop {
-            let left = MESSAGE_TIMEOUT.saturating_sub(began.elapsed());
+            // A receive with no time left would still return a line that is waiting already.
+            let Some(left) = MESSAGE_TIMEOUT.checked_sub(began.elapsed()) else {
+                panic!("{message} was not logged in time: {:?}", self.lines);
+            };
             let line = self
                 .stdout
                 .recv_timeout(LINE_TIMEOUT.min(left))

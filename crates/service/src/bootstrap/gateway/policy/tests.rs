@@ -100,18 +100,16 @@ async fn a_topic_that_cannot_be_read_is_logged_and_leaves_the_pod_not_started() 
     let (stop, mut tasks) = supervisor();
 
     let death = start_policy(&adapters, &mut tasks).unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    assert!(adapters.cell.current().is_none());
     let not_started = "ERROR the gateway bootstrap failed operation=policy.bootstrap \
                        dependency=message_broker error.kind=other error=the bootstrap failed: ";
-    let failures = log.failures();
-    assert!(
-        failures
+    eventually(|| {
+        log.failures()
             .iter()
-            .any(|failure| failure.starts_with(not_started)),
-        "{failures:?}"
-    );
+            .any(|failure| failure.starts_with(not_started))
+    })
+    .await;
+
+    assert!(adapters.cell.current().is_none());
     stop.send_replace(true);
     assert_eq!(tasks.stop(BOUND).await, crate::bootstrap::TaskStop::Drained);
     drop(death);
