@@ -292,6 +292,7 @@ async fn an_upstream_that_refuses_the_connection_leaves_the_upgrade_unsent() {
     drop(listener);
     let registry = StreamRegistry::new(4);
     let request = upgrade_request("websocket", Some(handle(&registry)));
+    let (log, _guard) = LogRecorder::install();
 
     let outcome = forward_upgrade(
         &forwarder_at(address),
@@ -302,6 +303,18 @@ async fn an_upstream_that_refuses_the_connection_leaves_the_upgrade_unsent() {
 
     assert_eq!(outcome.unwrap_err(), ForwardError::NotSent);
     assert!(registry.is_empty());
+    let failure = log.only_failure();
+    assert!(
+        failure.starts_with(
+            "WARN an upstream did not answer operation=upstream.forward dependency=upstream \
+             error.kind=connection_refused error=client error (Connect)"
+        ),
+        "{failure}"
+    );
+    assert!(
+        failure.ends_with(" attempt=1 target_service=vilnacrm/user-service"),
+        "{failure}"
+    );
 }
 
 #[tokio::test]

@@ -566,6 +566,33 @@ async fn an_allowed_connection_writes_one_allow_record_and_no_refusal_record() {
     assert!(records.try_next().is_none());
 }
 
+#[tokio::test]
+async fn an_allowed_connection_is_registered_with_its_key_and_ends_at_the_lifetime_cap() {
+    let (view, _route) = socket_view((true, false));
+    let (mut session, _records) = authenticating_session(view);
+    let cap = Duration::from_mins(10);
+    let now = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_hours(500_000))
+        .unwrap();
+    session.pipeline = session.pipeline.with_streams(Streams::bounded(
+        StreamSettings {
+            idle_timeout: Duration::from_mins(5),
+            per_subject: 4,
+        },
+        cap,
+        Arc::new(FixedClock::at(now)),
+    ));
+
+    let record = session.admit(Some(GOOD)).await.unwrap().record;
+
+    assert_eq!(record.required_keys, [ROUTE_KEY]);
+    assert_eq!(
+        record.token_expires_at,
+        now.checked_add(cap),
+        "the token lives longer"
+    );
+}
+
 async fn decide_connection(
     session: &Session,
     principal: &Principal,
@@ -628,7 +655,7 @@ async fn an_allowed_and_a_denied_operation_each_write_one_record() {
         )
         .await;
 
-    assert!(allowed.is_ok());
+    assert_eq!(allowed.unwrap().0.required_keys, [OPERATION_KEY]);
     assert_eq!(denied.err(), Some(Declined::Reply(NOT_PERMITTED)));
     let first = records.try_next().unwrap().record;
     assert_eq!(first.decision, AccessDecision::Allow);
@@ -808,7 +835,9 @@ async fn an_operation_that_cannot_be_decided_now_is_answered_cannot_decide() {
     assert_eq!(decided.err(), Some(Declined::Reply(CANNOT_DECIDE)));
 }
 
-#[tokio::test]
+/// The clock stands still: the budget starts anew every second, so on a slow machine the operations
+/// of a running clock never pass it.
+#[tokio::test(start_paused = true)]
 async fn an_operation_over_the_parse_budget_is_answered_rate_limited() {
     let (view, _route) = socket_view((true, false));
     let (session, _records) = logged_session(view, false);

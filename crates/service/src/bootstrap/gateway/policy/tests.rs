@@ -73,6 +73,7 @@ async fn a_topic_that_ends_in_an_incomplete_version_publishes_the_version_before
     );
     let adapters = adapters(FakePolicyBootstrapLog::with(vec![half_written]));
     let (stop, mut tasks) = supervisor();
+    let (log, _guard) = LogRecorder::install();
 
     let death = start_policy(&adapters, &mut tasks).unwrap();
 
@@ -81,6 +82,12 @@ async fn a_topic_that_ends_in_an_incomplete_version_publishes_the_version_before
         adapters.cell.current().unwrap().version(),
         PolicyVersion::ZERO
     );
+    eventually(|| {
+        let lines = log.lines();
+        let has = |name, value| lines.iter().any(|line| line.field(name) == Some(value));
+        has("metric", "policy_bootstrap_seconds") && has("trailing", "1")
+    })
+    .await;
     stop.send_replace(true);
     assert_eq!(tasks.stop(BOUND).await, crate::bootstrap::TaskStop::Drained);
     drop(death);

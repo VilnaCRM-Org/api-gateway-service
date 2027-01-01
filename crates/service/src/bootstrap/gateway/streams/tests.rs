@@ -6,6 +6,7 @@ use iam_domain::{BootClock as _, BootInstant, FreshnessRule, HttpMethod, PolicyV
 use test_support::boot_clock::FakeBootClock;
 use test_support::clock::FixedClock;
 use test_support::gateway_snapshot::{CountingPolicyView, GatewaySnapshot};
+use test_support::log::LogRecorder;
 
 use super::*;
 
@@ -149,11 +150,20 @@ async fn the_watch_scans_on_every_tick_and_stops_with_the_flag() {
 fn the_number_of_open_streams_is_reported_only_when_it_changes() {
     let streams = streams();
     let held = open(&streams, "user-1").unwrap();
+    let (log, _guard) = LogRecorder::install();
 
     assert_eq!(streams.report((0, 0)), (1, 0));
     assert_eq!(streams.report((1, 0)), (1, 0));
     drop(held);
     assert_eq!(streams.report((1, 0)), (0, 0));
+
+    assert_eq!(
+        log.entries(),
+        [
+            "INFO open streams metric=streams_open streams=1",
+            "INFO open streams metric=streams_open streams=0"
+        ]
+    );
 }
 
 #[test]
@@ -461,7 +471,7 @@ async fn retiring_a_pod_without_streams_returns_at_once() {
 
 #[test]
 fn the_open_subscriptions_are_logged_as_a_gauge() {
-    let (recorder, _guard) = test_support::log::LogRecorder::install();
+    let (recorder, _guard) = LogRecorder::install();
 
     log_subscriptions(3);
 

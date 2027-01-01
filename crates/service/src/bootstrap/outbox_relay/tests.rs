@@ -103,6 +103,18 @@ async fn a_pause_ends_early_when_the_service_stops() {
     assert_eq!(started.elapsed(), Duration::ZERO);
 }
 
+#[tokio::test]
+async fn the_listener_has_a_pool_of_one_connection_to_its_own_url() {
+    let mut config = Config::from_args(valid()).unwrap();
+    config.relay.listen_url = "postgres://app:secret@db-direct:6432/app".to_owned().into();
+
+    let adapters = OutboxRelayAdapters::connect(&config, &unreachable_pool()).unwrap();
+
+    let direct = adapters.listen_pool.connect_options();
+    assert_eq!((direct.get_host(), direct.get_port()), ("db-direct", 6432));
+    assert_eq!(adapters.listen_pool.options().get_max_connections(), 1);
+}
+
 #[test]
 fn only_production_needs_a_session_it_can_check() {
     let mut config = Config::from_args(valid()).unwrap();

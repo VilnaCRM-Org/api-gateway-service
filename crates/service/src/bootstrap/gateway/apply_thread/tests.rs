@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use iam_application::{
     ApplyResult, BootstrapEntry, BootstrapSnapshot, DerivedStateChecker, FenceCause,
-    FreshnessState, ProofSink as _, ReevaluationBoard, TailApplier,
+    FreshnessState, PolicyVersionBoard, ProofSink as _, ReevaluationBoard, TailApplier,
 };
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
@@ -571,6 +571,24 @@ async fn a_proof_offered_to_the_thread_is_attached_once_the_state_covers_it() {
     });
 
     wait_until(|| state.is_fresh());
+    assert!(thread.stop());
+}
+
+#[tokio::test]
+async fn a_published_version_is_announced_to_the_requests_that_wait_for_it() {
+    let cell = Arc::new(ArcSwapPolicySnapshot::deferred());
+    let versions = Arc::new(PolicyVersionBoard::new());
+    let (thread, _death) = ApplyThread::spawn_tracking(
+        builder(&cell),
+        Arc::clone(&cell),
+        None,
+        (None, Some(Arc::clone(&versions))),
+    )
+    .unwrap();
+
+    thread.install(empty_state(4)).await.unwrap();
+
+    wait_until(|| versions.published() == Some(version(4)));
     assert!(thread.stop());
 }
 
