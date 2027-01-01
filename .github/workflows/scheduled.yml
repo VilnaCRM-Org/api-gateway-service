@@ -294,10 +294,16 @@ jobs:
       # the code that changed since the last green mutation run (docs/operations.md, "Mutation runtime budget").
       - name: Run the mutation shard over the changed code
         if: ${{ env.MUTATION == 'changed' }}
+        # Each mutant changes one function of one crate, so an incremental build of that crate is enough (docs/operations.md,
+        # "Mutation runtime budget"). Set for the step only: rust-cache has every CARGO variable of the job in its key.
+        env:
+          CARGO_INCREMENTAL: '1'
         run: make mutation-tests-diff base_ref="$BASE_SHA" MUTANTS_SHARD="$SHARD" 2>&1 | tee "$RUNNER_TEMP/mutation-tests.log"
 
       - name: Run the mutation shard over the whole workspace
         if: ${{ env.MUTATION == 'all' }}
+        env:
+          CARGO_INCREMENTAL: '1'
         run: make mutation-tests MUTANTS_SHARD="$SHARD" 2>&1 | tee "$RUNNER_TEMP/mutation-tests.log"
 
       - name: Count the third-party crates compiled
