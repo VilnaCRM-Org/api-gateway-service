@@ -106,6 +106,7 @@ crates/service/tests/integration/serve/faults.rs
 crates/service/tests/integration/user_events.rs
 crates/service/tests/integration/iam_request_validation.rs
 crates/service/tests/integration/service_account_routes.rs
+crates/service/tests/integration/log_leaks.rs
 crates/service/src/bootstrap/gateway/access_log.rs
 crates/service/src/bootstrap/gateway.rs
 tests/e2e/steps.rs
