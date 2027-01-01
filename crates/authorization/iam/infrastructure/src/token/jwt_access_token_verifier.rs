@@ -10,7 +10,6 @@ use iam_domain::{
     AccessToken, AccessTokenParts, AccessTokenVerifier, Credential, ServiceName, SessionId,
     SubjectId, TokenId, TokenLifetimeRule, TokenRejection, TokenTimes,
 };
-use jsonwebtoken::errors::ErrorKind as TokenErrorKind;
 use jsonwebtoken::{Algorithm, Header, TokenData, Validation, decode, decode_header};
 use serde::Deserialize;
 use shared_domain::{Clock, Uuid};
@@ -229,17 +228,14 @@ impl JwtAccessTokenVerifier {
         access_token(claims)
     }
 
-    /// Tries the keys newest first; only a signature mismatch moves on to the next key.
+    /// Tries the keys newest first and takes the first one that accepts the token. The checks are
+    /// the same for every key and a signature fits one key only, so a token that one key refuses for
+    /// its claims is refused by all of them.
     fn decode_claims(&self, token: &str) -> Result<TokenData<Claims>, TokenRejection> {
-        let keys = self.current_keys();
-        for key in keys.newest_first() {
-            match decode::<Claims>(token, key, &self.validation) {
-                Ok(data) => return Ok(data),
-                Err(error) if matches!(error.kind(), TokenErrorKind::InvalidSignature) => {}
-                Err(_error) => return Err(TokenRejection::Invalid),
-            }
-        }
-        Err(TokenRejection::Invalid)
+        self.current_keys()
+            .newest_first()
+            .find_map(|key| decode(token, key, &self.validation).ok())
+            .ok_or(TokenRejection::Invalid)
     }
 }
 

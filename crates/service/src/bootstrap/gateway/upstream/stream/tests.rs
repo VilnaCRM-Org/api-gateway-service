@@ -7,6 +7,7 @@ use iam_domain::{
 };
 use rstest::rstest;
 use shared_domain::Uuid;
+use test_support::log::LogRecorder;
 use test_support::rng::FakeRng;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -55,12 +56,17 @@ fn forwarder() -> HyperUpstreamForwarder {
     HyperUpstreamForwarder::new(directory.view(), true, Arc::new(FakeRng::seeded(7)))
 }
 
+/// A well-formed `Sec-WebSocket-Key`.
+fn sample_key() -> String {
+    format!("{}==", "A".repeat(22))
+}
+
 fn upgrade_request(upgrade: &str, stream: Option<Arc<StreamHandle>>) -> Request {
     let mut request = Request::builder()
         .uri("/ws")
         .header("connection", "keep-alive, Upgrade, X-Hop")
         .header("upgrade", upgrade)
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-key", sample_key())
         .header("sec-websocket-version", "13")
         .header("x-hop", "1")
         .header("te", "trailers")
@@ -115,7 +121,7 @@ fn the_upgrade_request_keeps_the_handshake_and_drops_the_other_hop_by_hop_header
     assert_eq!(template.headers.get(CONNECTION).unwrap(), "upgrade");
     assert_eq!(
         template.headers.get("sec-websocket-key").unwrap(),
-        "dGhlIHNhbXBsZSBub25jZQ=="
+        &sample_key()
     );
     assert_eq!(template.headers.get("sec-websocket-version").unwrap(), "13");
     // The headers a `Connection` names are removed by the header rewrite, before this template.
@@ -291,6 +297,7 @@ async fn an_upstream_that_refuses_the_connection_leaves_the_upgrade_unsent() {
     drop(listener);
     let registry = StreamRegistry::new(4);
     let request = upgrade_request("websocket", Some(handle(&registry)));
+    let (log, _guard) = LogRecorder::install();
 
     let outcome = forward_upgrade(
         &forwarder_at(address),
@@ -301,6 +308,18 @@ async fn an_upstream_that_refuses_the_connection_leaves_the_upgrade_unsent() {
 
     assert_eq!(outcome.unwrap_err(), ForwardError::NotSent);
     assert!(registry.is_empty());
+    let failure = log.only_failure();
+    assert!(
+        failure.starts_with(
+            "WARN an upstream did not answer operation=upstream.forward dependency=upstream \
+             error.kind=connection_refused error=client error (Connect)"
+        ),
+        "{failure}"
+    );
+    assert!(
+        failure.ends_with(" attempt=1 target_service=vilnacrm/user-service"),
+        "{failure}"
+    );
 }
 
 #[tokio::test]
@@ -310,6 +329,7 @@ async fn an_upstream_that_never_answers_the_upgrade_ends_with_the_response_timeo
     script(listener, None);
     let registry = StreamRegistry::new(4);
     let request = upgrade_request("websocket", Some(handle(&registry)));
+    let (log, _guard) = LogRecorder::install();
 
     let outcome = forward_upgrade(
         &forwarder_at(address),
@@ -320,6 +340,18 @@ async fn an_upstream_that_never_answers_the_upgrade_ends_with_the_response_timeo
 
     assert_eq!(outcome.unwrap_err(), ForwardError::ResponseTimeout);
     assert!(registry.is_empty());
+    let failure = log.only_failure();
+    assert!(
+        failure.starts_with(
+            "WARN an upstream did not answer operation=upstream.forward dependency=upstream \
+             error.kind=timeout duration_ms="
+        ),
+        "{failure}"
+    );
+    assert!(
+        failure.ends_with(" attempt=1 target_service=vilnacrm/user-service"),
+        "{failure}"
+    );
 }
 
 #[tokio::test]
@@ -438,10 +470,18 @@ async fn a_slot_that_was_taken_before_leaves_the_upgraded_connection_alone() {
 }
 
 #[tokio::test]
-async fn an_upgrade_that_never_completes_hands_nothing_over() {
+async fn an_upgrade_that_never_completes_is_logged_and_hands_nothing_over() {
+    let (log, _guard) = LogRecorder::install();
     let (sender, receiver) = oneshot::channel();
 
     hand_over(hyper::upgrade::on(Request::new(Body::empty())), sender, ()).await;
 
     assert!(receiver.await.is_err());
+    assert_eq!(
+        log.entries(),
+        [
+            "WARN the connection to an upstream did not upgrade operation=upstream.upgrade \
+             dependency=upstream error.kind=connection_lost error=no upgrade available"
+        ]
+    );
 }

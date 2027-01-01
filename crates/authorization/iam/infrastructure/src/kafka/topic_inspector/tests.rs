@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use iam_domain::{
     CONTROL_PRINCIPAL, CheckSource, ConfigGates, KafkaInspectionError, KafkaTopicInspector as _,
@@ -12,6 +13,7 @@ use super::{INSPECTIONS_PER_CONNECTION, KrafkaTopicInspector};
 use crate::kafka::cluster::{
     ClusterConnector, ClusterReader, ProbeOutcome, TopicLayout, TopicSettings,
 };
+use crate::kafka::settings::{KafkaSecurity, KafkaSettings};
 
 const TOPIC: &str = "iam.policy.state.v1";
 
@@ -129,6 +131,24 @@ fn inspector<C: ClusterConnector + 'static>(
     gates: ConfigGates,
 ) -> KrafkaTopicInspector {
     KrafkaTopicInspector::with_connector(Arc::new(connector), TOPIC.to_owned(), gates)
+}
+
+/// The inspector that the gateway makes from its settings, here in front of `connector`.
+fn gateway<C: ClusterConnector + 'static>(connector: C) -> KrafkaTopicInspector {
+    KrafkaTopicInspector {
+        connector: Arc::new(connector),
+        ..KrafkaTopicInspector::for_gateway(&KafkaSettings {
+            bootstrap_servers: "127.0.0.1:1".to_owned(),
+            security: KafkaSecurity::Plaintext,
+            client_id: "iam-unit".to_owned(),
+            connect_timeout: Duration::from_millis(1),
+            request_timeout: Duration::from_millis(1),
+            retry_delay: Duration::from_millis(1),
+            gates: ConfigGates::Enforce,
+            policy_topic: TOPIC.to_owned(),
+            events_topic: "iam-events-unit".to_owned(),
+        })
+    }
 }
 
 #[tokio::test]
@@ -342,12 +362,8 @@ async fn the_gateway_judges_the_topic_and_leaves_the_acls_to_iam_control() {
     let mut cluster = Cluster::compliant();
     cluster.writers.push("User:other".to_owned());
     cluster.allow_everyone = Some("true".to_owned());
-    let gateway = KrafkaTopicInspector {
-        acl_checks: false,
-        ..inspector(cluster.clone(), ConfigGates::Enforce)
-    };
 
-    let verdict = gateway.inspect().await.unwrap();
+    let verdict = gateway(cluster).inspect().await.unwrap();
 
     assert!(verdict.passed(), "{}", verdict.describe());
     assert_eq!(verdict.allow_everyone_source(), None);
@@ -357,12 +373,8 @@ async fn the_gateway_judges_the_topic_and_leaves_the_acls_to_iam_control() {
 async fn the_gateway_still_fails_a_topic_that_breaks_a_topic_rule() {
     let mut cluster = Cluster::compliant();
     cluster.layout.partitions = 2;
-    let gateway = KrafkaTopicInspector {
-        acl_checks: false,
-        ..inspector(cluster, ConfigGates::Enforce)
-    };
 
-    let verdict = gateway.inspect().await.unwrap();
+    let verdict = gateway(cluster).inspect().await.unwrap();
 
     assert!(verdict.describe().contains("partitions"));
 }
@@ -488,17 +500,11 @@ async fn the_connection_is_opened_anew_after_its_last_inspection() {
 #[tokio::test]
 async fn the_gateway_keeps_no_connection() {
     let connections = Arc::new(AtomicUsize::new(0));
-    let gateway = KrafkaTopicInspector {
-        acl_checks: false,
-        ..inspector(
-            Counted {
-                failing: Vec::new(),
-                connections: Arc::clone(&connections),
-                inspections: Arc::default(),
-            },
-            ConfigGates::Enforce,
-        )
-    };
+    let gateway = gateway(Counted {
+        failing: Vec::new(),
+        connections: Arc::clone(&connections),
+        inspections: Arc::default(),
+    });
 
     for _ in 0..2 {
         assert!(gateway.inspect().await.is_ok());

@@ -228,3 +228,17 @@ fn a_digest_is_read_byte_by_byte() {
     assert_eq!(digest(&"0g".repeat(32)), None);
     assert_eq!(digest(&"g0".repeat(32)), None);
 }
+
+/// The bits that differ are gathered over all bytes: two bytes that differ in the same way must not
+/// cancel each other out.
+#[test]
+fn a_digest_with_the_same_change_in_two_bytes_is_not_accepted() {
+    let token = HeaderValue::from_static(VERIFY);
+    let digest: TokenDigest = Sha256::digest(VERIFY.as_bytes()).into();
+    let mut close = digest;
+    close[3] ^= 0x10;
+    close[20] ^= 0x10;
+
+    assert!(accepts(&[digest], &token));
+    assert!(!accepts(&[close], &token));
+}

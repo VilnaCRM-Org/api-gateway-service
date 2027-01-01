@@ -811,10 +811,17 @@ async fn a_lock_that_cannot_be_taken_fails_the_registration_before_anything_is_w
 #[tokio::test]
 async fn the_serve_mode_registers_the_singleton_set_with_the_maintenance_task() {
     let (stop, stopping) = watch::channel(false);
+    let (log, _guard) = LogRecorder::install();
 
     let supervisor = start_tasks(&adapters(), TaskMode::Serve, stopping);
 
     assert_eq!(supervisor.len(), 4);
+    let entries = log.entries();
+    assert_eq!(
+        entries.last().map(String::as_str),
+        Some("DEBUG tasks started mode=serve count=4"),
+        "{entries:?}"
+    );
     let set = singleton_set(&adapters());
     assert_eq!(set.len(), 3);
     assert_eq!(set[0].name(), "policy-maintenance");
@@ -944,9 +951,10 @@ async fn the_relay_and_the_anti_entropy_task_share_the_request_for_a_check() {
 }
 
 #[test]
-fn a_zero_maintenance_interval_registers_no_maintenance_task() {
+fn a_zero_maintenance_interval_is_logged_and_registers_no_maintenance_task() {
     let mut adapters = adapters();
     adapters.maintenance.interval = Duration::ZERO;
+    let (log, _guard) = LogRecorder::install();
 
     let names: Vec<_> = singleton_set(&adapters)
         .iter()
@@ -954,15 +962,33 @@ fn a_zero_maintenance_interval_registers_no_maintenance_task() {
         .collect();
 
     assert_eq!(names, ["bulk-operation-runner"]);
+    assert_eq!(
+        log.entries(),
+        [
+            "ERROR the maintenance task is not started operation=task.start dependency=process \
+             error.kind=configuration error=the singleton interval 0ns is zero or longer than 10s",
+            "ERROR the revocation tombstone task is not started operation=task.start \
+             dependency=process error.kind=configuration error=the singleton interval 0ns is zero \
+             or longer than 10s"
+        ]
+    );
 }
 
 #[tokio::test]
 async fn the_test_mode_starts_only_the_rejected_attempt_writer_and_stops_at_once() {
     let (stop, stopping) = watch::channel(false);
+    let (log, _guard) = LogRecorder::install();
 
     let supervisor = start_tasks(&adapters(), TaskMode::Test, stopping);
 
     assert_eq!(supervisor.len(), 1);
+    assert_eq!(
+        log.entries(),
+        [
+            "DEBUG task started task=rejected-attempt-writer mode=test",
+            "DEBUG tasks started mode=test count=1"
+        ]
+    );
     stop.send_replace(true);
     assert_eq!(
         supervisor.stop(Duration::from_secs(1)).await,

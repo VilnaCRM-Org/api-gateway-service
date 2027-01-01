@@ -2,6 +2,7 @@ use bytes::Bytes;
 use iam_domain::PolicyLogTailError;
 use krafka::Headers;
 use krafka::consumer::ConsumerRecord;
+use test_support::log::LogRecorder;
 
 use std::time::Duration;
 
@@ -187,9 +188,19 @@ fn a_client_error_is_an_unavailable_topic() {
 }
 
 #[test]
-fn a_close_that_fails_is_reported_and_a_clean_one_is_not() {
+fn a_close_that_fails_is_logged_and_a_clean_one_is_not() {
+    let (log, _guard) = LogRecorder::install();
+
     report_close(Err(krafka::KrafkaError::timeout("consumer close")));
     report_close(Ok(()));
+
+    assert_eq!(
+        log.entries(),
+        [
+            "WARN the reader of the state topic did not close cleanly operation=kafka.close \
+             dependency=message_broker error.kind=other error=operation timed out: consumer close"
+        ]
+    );
 }
 
 const ROLE_KEY: &str = "role/0192f6a0-0000-7000-8000-000000000001";

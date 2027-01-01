@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use iam_domain::{AppliedRequest, ContainerState, GatewayPod, PodAnswer, PolicyVersion};
+use test_support::log::LogRecorder;
 
 use super::{HyperAppliedPoller, applied_uri, parse};
 use crate::http_stub::{answering, response};
@@ -74,7 +75,8 @@ fn a_body_that_is_not_a_report_proves_nothing() {
 }
 
 #[tokio::test]
-async fn a_pod_that_cannot_be_reached_is_unanswered() {
+async fn a_pod_that_cannot_be_reached_is_logged_and_unanswered() {
+    let (log, _guard) = LogRecorder::install();
     let poller = HyperAppliedPoller::default();
     let unreachable = GatewayPod::new(
         "gw".to_owned(),
@@ -86,6 +88,14 @@ async fn a_pod_that_cannot_be_reached_is_unanswered() {
     let answer = iam_domain::AppliedPoller::poll(&poller, &unreachable, request()).await;
 
     assert_eq!(answer, PodAnswer::Unanswered { hard_bound: None });
+    let failure = log.only_failure();
+    assert!(
+        failure.starts_with(
+            "WARN a gateway pod did not say which policy it applied operation=policy.ask_applied \
+             dependency=upstream error.kind=connection_refused error=client error (Connect)"
+        ),
+        "{failure}"
+    );
     assert!(format!("{poller:?}").starts_with("HyperAppliedPoller"));
 }
 
@@ -128,10 +138,18 @@ async fn a_pod_that_answers_after_the_wait_without_the_version_is_unanswered() {
 }
 
 #[tokio::test]
-async fn an_answer_longer_than_the_report_is_unanswered() {
+async fn an_answer_longer_than_the_report_is_logged_and_unanswered() {
+    let (log, _guard) = LogRecorder::install();
     let (answer, _heads) = polled_answer(response("200 OK", &"x".repeat(5000))).await;
 
     assert_eq!(answer, PodAnswer::Unanswered { hard_bound: None });
+    assert_eq!(
+        log.failures(),
+        [
+            "WARN a gateway pod did not say which policy it applied operation=policy.ask_applied \
+             dependency=upstream error.kind=unavailable error=length limit exceeded"
+        ]
+    );
 }
 
 #[tokio::test]

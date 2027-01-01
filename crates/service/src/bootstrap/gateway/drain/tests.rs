@@ -10,6 +10,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
 use iam_application::ReadinessGate;
 use rstest::rstest;
+use test_support::log::LogRecorder;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tower::ServiceExt as _;
@@ -60,6 +61,7 @@ async fn a_loopback_peer_drains_the_pod_and_gets_the_answer_after_the_delay() {
     let pod = pod();
     let shedding = pod.gate.shedding();
     let start = Instant::now();
+    let (log, _guard) = LogRecorder::install();
 
     let response = pod.router.oneshot(request("127.0.0.1:4000")).await.unwrap();
 
@@ -70,6 +72,13 @@ async fn a_loopback_peer_drains_the_pod_and_gets_the_answer_after_the_delay() {
     assert!(*shedding.borrow());
     let body = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&body[..], b"drained");
+    assert_eq!(
+        log.entries(),
+        [
+            "INFO draining: readiness off, connections told to leave delay_ms=45000",
+            "INFO drain delay over"
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -91,6 +100,7 @@ async fn a_peer_that_is_not_loopback_gets_403_and_the_readiness_is_unchanged() {
     let pod = pod();
     let shedding = pod.gate.shedding();
     let start = Instant::now();
+    let (log, _guard) = LogRecorder::install();
 
     let response = pod.router.oneshot(request("10.0.3.7:4000")).await.unwrap();
 
@@ -103,6 +113,13 @@ async fn a_peer_that_is_not_loopback_gets_403_and_the_readiness_is_unchanged() {
     assert!(pod.gate.is_ready());
     assert!(!pod.gate.is_draining());
     assert!(!*shedding.borrow());
+    assert_eq!(
+        log.entries(),
+        [
+            "WARN a drain request from a peer that is not loopback was refused \
+             peer_network=10.0.3.0/24"
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]

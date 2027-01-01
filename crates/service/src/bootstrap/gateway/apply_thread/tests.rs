@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use iam_application::{
     ApplyResult, BootstrapEntry, BootstrapSnapshot, DerivedStateChecker, FenceCause,
-    FreshnessState, ProofSink as _, ReevaluationBoard, TailApplier,
+    FreshnessState, PolicyVersionBoard, ProofSink as _, ReevaluationBoard, TailApplier,
 };
 use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{
@@ -572,6 +572,58 @@ async fn a_proof_offered_to_the_thread_is_attached_once_the_state_covers_it() {
 
     wait_until(|| state.is_fresh());
     assert!(thread.stop());
+}
+
+#[tokio::test]
+async fn a_published_version_is_announced_to_the_requests_that_wait_for_it() {
+    let cell = Arc::new(ArcSwapPolicySnapshot::deferred());
+    let versions = Arc::new(PolicyVersionBoard::new());
+    let (thread, _death) = ApplyThread::spawn_tracking(
+        builder(&cell),
+        Arc::clone(&cell),
+        None,
+        (None, Some(Arc::clone(&versions))),
+    )
+    .unwrap();
+
+    thread.install(empty_state(4)).await.unwrap();
+
+    wait_until(|| versions.published() == Some(version(4)));
+    assert!(thread.stop());
+}
+
+#[test]
+fn a_reclaim_that_freed_snapshots_says_how_many_and_one_that_freed_none_is_silent() {
+    let cell = Arc::new(ArcSwapPolicySnapshot::deferred());
+    let mut builder = builder(&cell);
+    let held: Vec<_> = (1..=3)
+        .map(|number| {
+            super::apply(&mut builder, empty_state(number)).unwrap();
+            cell.current().unwrap()
+        })
+        .collect();
+    let (log, _guard) = LogRecorder::install();
+
+    super::reclaim(&cell);
+    drop(held);
+    super::reclaim(&cell);
+
+    assert_eq!(
+        log.entries(),
+        ["DEBUG retired policy snapshots freed on the apply thread count=2"]
+    );
+}
+
+#[test]
+fn a_check_that_passes_is_logged_at_debug_level_with_what_it_covered() {
+    let (log, _guard) = LogRecorder::install();
+
+    super::log_checked(3, 16);
+
+    assert_eq!(
+        log.entries(),
+        ["DEBUG derived structures match the raw records group=3 shards=16"]
+    );
 }
 
 #[test]

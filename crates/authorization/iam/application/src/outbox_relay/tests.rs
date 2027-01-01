@@ -190,8 +190,9 @@ async fn a_leader_that_still_holds_the_latest_epoch_does_not_take_over_again() {
 }
 
 #[tokio::test]
-async fn a_replica_that_another_relay_replaced_takes_over_again() {
+async fn a_replica_that_another_relay_replaced_takes_over_again_and_logs_each_takeover() {
     let rig = simple(vec![]);
+    let (log, _guard) = LogRecorder::install();
     run(&rig).await.unwrap();
 
     rig.store.another_relay_takes_over();
@@ -199,6 +200,15 @@ async fn a_replica_that_another_relay_replaced_takes_over_again() {
 
     assert_eq!(rig.store.takeovers(), 2);
     assert_eq!(rig.store.epoch(), 3);
+    let mut takeovers = entries(&log);
+    takeovers.retain(|entry| entry.starts_with("INFO "));
+    assert_eq!(
+        takeovers,
+        [
+            "INFO the relay took over epoch=1",
+            "INFO the relay took over epoch=3"
+        ]
+    );
 }
 
 #[tokio::test]

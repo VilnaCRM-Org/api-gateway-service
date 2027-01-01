@@ -9,6 +9,7 @@ use iam_domain::{
 use test_support::anti_entropy::{HashDigest, TextHeadCodec};
 use test_support::boot_clock::FakeBootClock;
 use test_support::clock::FixedClock;
+use test_support::log::LogRecorder;
 use test_support::policy_bootstrap_log::{FakePolicyBootstrapLog, framed_row};
 use test_support::policy_tail_log::{FakePolicyTailLog, PollStep, batch, timed};
 use test_support::rng::FakeRng;
@@ -72,6 +73,7 @@ async fn a_topic_that_ends_in_an_incomplete_version_publishes_the_version_before
     );
     let adapters = adapters(FakePolicyBootstrapLog::with(vec![half_written]));
     let (stop, mut tasks) = supervisor();
+    let (log, _guard) = LogRecorder::install();
 
     let death = start_policy(&adapters, &mut tasks).unwrap();
 
@@ -80,18 +82,32 @@ async fn a_topic_that_ends_in_an_incomplete_version_publishes_the_version_before
         adapters.cell.current().unwrap().version(),
         PolicyVersion::ZERO
     );
+    eventually(|| {
+        let lines = log.lines();
+        let has = |name, value| lines.iter().any(|line| line.field(name) == Some(value));
+        has("metric", "policy_bootstrap_seconds") && has("trailing", "1")
+    })
+    .await;
     stop.send_replace(true);
     assert_eq!(tasks.stop(BOUND).await, crate::bootstrap::TaskStop::Drained);
     drop(death);
 }
 
 #[tokio::test]
-async fn a_topic_that_cannot_be_read_leaves_the_pod_not_started() {
+async fn a_topic_that_cannot_be_read_is_logged_and_leaves_the_pod_not_started() {
+    let (log, _guard) = LogRecorder::install();
     let adapters = adapters(FakePolicyBootstrapLog::with(Vec::new()).unavailable());
     let (stop, mut tasks) = supervisor();
 
     let death = start_policy(&adapters, &mut tasks).unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let not_started = "ERROR the gateway bootstrap failed operation=policy.bootstrap \
+                       dependency=message_broker error.kind=other error=the bootstrap failed: ";
+    eventually(|| {
+        log.failures()
+            .iter()
+            .any(|failure| failure.starts_with(not_started))
+    })
+    .await;
 
     assert!(adapters.cell.current().is_none());
     stop.send_replace(true);
@@ -231,7 +247,8 @@ async fn a_fence_rebootstraps_the_pod_and_the_tail_follows_again() {
 }
 
 #[tokio::test]
-async fn a_panic_in_the_tail_task_ends_the_gateway() {
+async fn a_panic_in_the_tail_task_is_logged_and_ends_the_gateway() {
+    let (log, _guard) = LogRecorder::install();
     let adapters = following(
         adapters(FakePolicyBootstrapLog::with(Vec::new())),
         Arc::new(PanickingTail),
@@ -242,6 +259,13 @@ async fn a_panic_in_the_tail_task_ends_the_gateway() {
     let death = start_policy(&adapters, &mut tasks).unwrap();
 
     assert_eq!(tokio::time::timeout(BOUND, death).await.unwrap(), Ok(()));
+    assert_eq!(
+        log.failures(),
+        [
+            "ERROR the policy tail task died; the gateway exits operation=policy.follow \
+             dependency=process error.kind=panic"
+        ]
+    );
     stop.send_replace(true);
     tasks.stop(BOUND).await;
 }
@@ -480,11 +504,18 @@ async fn a_cluster_that_cannot_be_asked_is_asked_again_until_the_gateway_stops()
         tail.inspector = Arc::<FakeTopicInspector>::clone(&inspector);
     }
     let (stop, mut tasks) = supervisor();
+    let (log, _guard) = LogRecorder::install();
 
     let death = start_policy(&adapters, &mut tasks).unwrap();
     eventually(|| inspector.inspections() >= 2).await;
 
     assert!(adapters.cell.current().is_none());
+    assert_eq!(
+        log.failures()[0],
+        "ERROR the state topic cannot be inspected; the gateway does not start yet \
+         operation=kafka.inspect_topics dependency=message_broker error.kind=other error=the \
+         Kafka cluster is unavailable: in-memory cluster outage"
+    );
     stop.send_replace(true);
     assert_eq!(tasks.stop(BOUND).await, crate::bootstrap::TaskStop::Drained);
     drop(death);
@@ -828,7 +859,7 @@ fn the_bootstrap_backoff_doubles_from_its_start_and_stops_at_its_bound() {
 
 #[test]
 fn the_events_of_a_troubled_bootstrap_carry_their_values() {
-    let (recorder, _guard) = test_support::log::LogRecorder::install();
+    let (recorder, _guard) = LogRecorder::install();
 
     super::log_bootstrap_seconds(1.5);
     super::log_incomplete(9);

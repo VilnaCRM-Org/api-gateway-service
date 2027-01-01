@@ -4,6 +4,7 @@ use std::time::Duration;
 use iam_domain::{PolicyChange, PolicyTouch, PolicyVersion, RoleId, StateKey, SubjectRef};
 use shared_domain::Uuid;
 use test_support::gateway_snapshot::{CountingPolicyView, GatewaySnapshot};
+use test_support::log::LogRecorder;
 use test_support::policy_view::FakePolicyView;
 
 use super::*;
@@ -278,11 +279,23 @@ async fn a_global_cutoff_decides_every_stream_again() {
             .open(&user(number).to_string(), None, ROUTE, "users");
     }
 
+    let (log, _guard) = LogRecorder::install();
+
     rig.reauthorizer
         .reauthorize(change(2, &["revocation/global".to_owned()]))
         .await;
+    rig.reauthorizer
+        .reauthorize(change(3, &[subject_key(9)]))
+        .await;
 
     assert_eq!(rig.streams.decided(), vec![0, 1, 2, 3, 4]);
+    assert_eq!(
+        log.entries(),
+        [
+            "DEBUG open streams decided again version=2 everything=true",
+            "DEBUG open streams decided again version=3 everything=false"
+        ]
+    );
 }
 
 #[tokio::test]

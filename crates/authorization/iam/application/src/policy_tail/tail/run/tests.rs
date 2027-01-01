@@ -3,6 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{FramedRecord, PolicyDigestValue};
 use test_support::clock::FixedClock;
+use test_support::log::LogRecorder;
 use test_support::policy_bootstrap_log::framed_row;
 use test_support::policy_tail_log::{FakePolicyTailLog, PollStep, batch, consistent_idle, timed};
 use tokio::sync::watch;
@@ -141,7 +142,7 @@ async fn a_dead_apply_thread_ends_the_tail() {
 }
 
 #[tokio::test]
-async fn a_dropped_connection_resumes_from_the_position_in_memory() {
+async fn a_dropped_connection_is_logged_and_resumes_from_the_position_in_memory() {
     let steps = vec![
         PollStep::Batch(batch(vec![timed(row(3), None)], 0, 4)),
         PollStep::Unavailable,
@@ -150,12 +151,21 @@ async fn a_dropped_connection_resumes_from_the_position_in_memory() {
     ];
     let log = Arc::new(FakePolicyTailLog::scripted(steps, 5));
     let applier = Arc::new(ScriptedApplier::answering(Vec::new()));
+    let (recorder, _guard) = LogRecorder::install();
 
     let end = run(&log, &applier, TailMachine::new(3, 3)).await;
 
     assert_eq!(end, TailEnd::Fenced(FenceCause::Malformed { offset: 5 }));
     assert_eq!(applier.batches(), vec![vec![row(3)], vec![row(4)]]);
     assert_eq!(log.positions(), vec![3, 4, 4, 5]);
+    assert_eq!(
+        recorder.entries(),
+        [
+            "WARN the tail could not poll the state topic operation=kafka.poll_policy \
+             dependency=message_broker error.kind=other error=the state topic cannot be \
+             read: the broker is unreachable offset=4"
+        ]
+    );
 }
 
 #[tokio::test]

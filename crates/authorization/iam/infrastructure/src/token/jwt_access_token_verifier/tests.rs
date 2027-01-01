@@ -335,7 +335,13 @@ fn reload_puts_a_new_key_set_in_force_and_keeps_it_when_the_next_file_is_unparsa
 
     assert_eq!(verifier.key_set_version(), 0);
     std::fs::write(&path, key_file(&[&first, &second])).unwrap();
+    let (recorder, guard) = LogRecorder::install();
     verifier.reload().unwrap();
+    drop(guard);
+    assert_eq!(
+        recorder.entries(),
+        ["INFO reloaded the JWT public keys count=2"]
+    );
     assert_eq!(verifier.key_count(), 2);
     assert_eq!(verifier.key_set_version(), 1);
     assert!(verify(&verifier, &second.sign(&user_claims())).is_ok());

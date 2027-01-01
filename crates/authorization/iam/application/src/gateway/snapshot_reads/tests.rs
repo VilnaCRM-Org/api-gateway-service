@@ -8,8 +8,10 @@ use iam_domain::{
 };
 use shared_domain::Uuid;
 use test_support::gateway_snapshot::GatewaySnapshot;
+use test_support::log::LogRecorder;
 
 use super::{CatalogueCache, LoadedSnapshotReads};
+use crate::log_fixtures::entries;
 
 const USER: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890ab";
 const ROLE: &str = "0190f2a8-7b3c-7d4e-8f10-1234567890cd";
@@ -189,7 +191,8 @@ async fn a_catalogue_holds_the_rest_operations_of_the_entries_with_their_flags()
 }
 
 #[tokio::test]
-async fn a_duplicate_entry_is_not_kept_twice() {
+async fn a_duplicate_entry_is_logged_and_not_kept_twice() {
+    let (log, _guard) = LogRecorder::install();
     let snapshot = at(1).with_catalogue(
         service(),
         vec![
@@ -205,6 +208,14 @@ async fn a_duplicate_entry_is_not_kept_twice() {
         .unwrap();
 
     assert_eq!(operations(&catalog), ["GET /api/users"]);
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN a catalogue entry was not kept operation=catalogue.read dependency=process \
+             error.kind=invalid_data error=The operation GET /api/users is defined more than \
+             once. target_service=users"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -297,7 +308,8 @@ async fn graphql_entries_without_a_return_type_make_no_type_graph() {
 }
 
 #[tokio::test]
-async fn entries_that_do_not_make_a_valid_graph_leave_the_service_without_one() {
+async fn entries_that_do_not_make_a_valid_graph_are_logged_and_leave_the_service_without_one() {
+    let (log, _guard) = LogRecorder::install();
     let catalog = catalog_of(vec![
         typed("gql:users:Query.users", "User", &[], false),
         typed("gql:users:Query.users", "Account", &[], false),
@@ -305,6 +317,14 @@ async fn entries_that_do_not_make_a_valid_graph_leave_the_service_without_one() 
     .await;
 
     assert_eq!(catalog.type_graphs(), []);
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN a catalogue entry was not kept operation=catalogue.read dependency=process \
+             error.kind=invalid_data error=The field Query.users is defined more than once. \
+             target_service=users"
+        ]
+    );
 }
 
 #[tokio::test]

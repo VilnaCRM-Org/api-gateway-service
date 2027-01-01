@@ -33,6 +33,7 @@ use test_support::clock::FixedClock;
 use test_support::gateway_snapshot::{CountingPolicyView, GatewaySnapshot};
 use test_support::id::SequenceUuidGenerator;
 use test_support::local_rate_limiter::FakeLocalRateLimiter;
+use test_support::log::LogRecorder;
 use test_support::rate_policy::rate_policy_state;
 use test_support::ready_peers::FakeReadyPeers;
 use test_support::request_digester::FakeRequestDigester;
@@ -278,12 +279,21 @@ async fn an_operation_on_a_route_the_snapshot_no_longer_holds_is_not_permitted()
 }
 
 #[tokio::test]
-async fn a_session_whose_upgrade_never_completes_ends_quietly() {
+async fn a_session_whose_upgrade_never_completes_is_logged_and_ends() {
     let session = session(with_streams(pipeline_over(serving_view())), "/graphql");
+    let (log, _guard) = LogRecorder::install();
 
     session
         .run(hyper::upgrade::on(Request::new(Body::empty())))
         .await;
+
+    assert_eq!(
+        log.entries(),
+        [
+            "WARN the connection of a client did not upgrade operation=connection.upgrade \
+             dependency=client error.kind=connection_lost error=no upgrade available"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -294,7 +304,7 @@ async fn a_request_that_cannot_be_upgraded_is_answered_400() {
         .header("connection", "upgrade")
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "13")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-key", format!("{}==", "A".repeat(22)))
         .header("sec-websocket-protocol", "graphql-transport-ws")
         .body(())
         .unwrap();
@@ -556,6 +566,33 @@ async fn an_allowed_connection_writes_one_allow_record_and_no_refusal_record() {
     assert!(records.try_next().is_none());
 }
 
+#[tokio::test]
+async fn an_allowed_connection_is_registered_with_its_key_and_ends_at_the_lifetime_cap() {
+    let (view, _route) = socket_view((true, false));
+    let (mut session, _records) = authenticating_session(view);
+    let cap = Duration::from_mins(10);
+    let now = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_hours(500_000))
+        .unwrap();
+    session.pipeline = session.pipeline.with_streams(Streams::bounded(
+        StreamSettings {
+            idle_timeout: Duration::from_mins(5),
+            per_subject: 4,
+        },
+        cap,
+        Arc::new(FixedClock::at(now)),
+    ));
+
+    let record = session.admit(Some(GOOD)).await.unwrap().record;
+
+    assert_eq!(record.required_keys, [ROUTE_KEY]);
+    assert_eq!(
+        record.token_expires_at,
+        now.checked_add(cap),
+        "the token lives longer"
+    );
+}
+
 async fn decide_connection(
     session: &Session,
     principal: &Principal,
@@ -618,7 +655,7 @@ async fn an_allowed_and_a_denied_operation_each_write_one_record() {
         )
         .await;
 
-    assert!(allowed.is_ok());
+    assert_eq!(allowed.unwrap().0.required_keys, [OPERATION_KEY]);
     assert_eq!(denied.err(), Some(Declined::Reply(NOT_PERMITTED)));
     let first = records.try_next().unwrap().record;
     assert_eq!(first.decision, AccessDecision::Allow);
@@ -798,7 +835,9 @@ async fn an_operation_that_cannot_be_decided_now_is_answered_cannot_decide() {
     assert_eq!(decided.err(), Some(Declined::Reply(CANNOT_DECIDE)));
 }
 
-#[tokio::test]
+/// The clock stands still: the budget starts anew every second, so on a slow machine the operations
+/// of a running clock never pass it.
+#[tokio::test(start_paused = true)]
 async fn an_operation_over_the_parse_budget_is_answered_rate_limited() {
     let (view, _route) = socket_view((true, false));
     let (session, _records) = logged_session(view, false);
@@ -844,7 +883,7 @@ async fn the_upstream_request_carries_the_client_address_only_when_the_handshake
 
 #[tokio::test]
 async fn a_message_that_the_upstream_cannot_take_is_logged_and_the_client_may_try_again() {
-    let (recorder, _guard) = test_support::log::LogRecorder::install();
+    let (recorder, _guard) = LogRecorder::install();
     let mut gone = Box::pin(futures_util::sink::unfold(
         (),
         async |(), _message: Message| Err::<(), _>(WsError::ConnectionClosed),

@@ -6,6 +6,7 @@ use iam_domain::{PolicyLogError, PolicyLogRecord};
 use krafka::Headers;
 use krafka::KrafkaError;
 use krafka::error::ErrorCode;
+use test_support::log::LogRecorder;
 
 use super::{
     KrafkaPolicyLogProducer, RelayMode, TRANSACTIONAL_ID, classify, is_fenced,
@@ -118,7 +119,8 @@ fn a_producer_opens_nothing_until_it_publishes() {
 }
 
 #[test]
-fn a_fenced_abort_replaces_the_error_and_any_other_abort_keeps_it() {
+fn a_fenced_abort_replaces_the_error_and_any_other_abort_is_logged_and_keeps_it() {
+    let (log, _guard) = LogRecorder::install();
     let produce = || KrafkaError::transaction_abortable("InvalidProducerEpoch");
 
     let aborted = reported_after_abort(produce(), Ok(()));
@@ -134,6 +136,13 @@ fn a_fenced_abort_replaces_the_error_and_any_other_abort_keeps_it() {
     assert!(matches!(aborted, KrafkaError::TransactionAbortable { .. }));
     assert!(is_fenced(&fenced));
     assert!(matches!(lost, KrafkaError::TransactionAbortable { .. }));
+    assert_eq!(
+        log.entries(),
+        [
+            "WARN the relay transaction could not be aborted operation=kafka.abort_transaction \
+             dependency=message_broker error.kind=other error=broker error: RequestTimedOut - moved"
+        ]
+    );
 }
 
 #[test]

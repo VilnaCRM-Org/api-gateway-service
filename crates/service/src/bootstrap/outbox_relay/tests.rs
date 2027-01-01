@@ -4,6 +4,7 @@ use std::time::Duration;
 use iam_application::{OutboxRelayPorts, OutboxRelaySettings, TopicVerdict};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use test_support::log::LogRecorder;
 use test_support::outbox_store::FakeOutboxStore;
 use test_support::policy_log_producer::FakePolicyLogProducer;
 use test_support::singleton_leadership::FakeSingletonLeadership;
@@ -65,12 +66,27 @@ async fn a_leader_whose_connection_fails_waits_before_it_tries_again_and_ends_wi
     let adapters = adapters();
     adapters.leading.send_replace(true);
     let (stop, stopping) = watch::channel(false);
+    let (log, _guard) = LogRecorder::install();
     let handle = tokio::spawn(forward_notifications(adapters, stopping));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while log.failures().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the failed connection was not logged in time");
 
     stop.send_replace(true);
 
     handle.await.unwrap();
+    assert_eq!(
+        log.failures(),
+        [
+            "WARN the outbox listener could not connect operation=outbox.listen \
+             dependency=database error.kind=other error=the repository is unavailable: pool timed \
+             out while waiting for an open connection"
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -91,6 +107,18 @@ async fn a_pause_ends_early_when_the_service_stops() {
     pause(&mut stopping).await;
 
     assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test]
+async fn the_listener_has_a_pool_of_one_connection_to_its_own_url() {
+    let mut config = Config::from_args(valid()).unwrap();
+    config.relay.listen_url = "postgres://app:secret@db-direct:6432/app".to_owned().into();
+
+    let adapters = OutboxRelayAdapters::connect(&config, &unreachable_pool()).unwrap();
+
+    let direct = adapters.listen_pool.connect_options();
+    assert_eq!((direct.get_host(), direct.get_port()), ("db-direct", 6432));
+    assert_eq!(adapters.listen_pool.options().get_max_connections(), 1);
 }
 
 #[test]

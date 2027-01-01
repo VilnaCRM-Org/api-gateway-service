@@ -4,7 +4,17 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{Ask, Asks, first_answers, hangs};
+use super::{Ask, Asks, hangs};
+
+/// How long the answers may take. Every test that asks somebody stops the clock, so a wait that
+/// misses its end fails at once instead of hanging.
+const BOUND: Duration = Duration::from_secs(60);
+
+async fn first_answers(asks: Asks<u32>, needed: usize, late: Asks<u32>) -> (Vec<u32>, Asks<u32>) {
+    tokio::time::timeout(BOUND, super::first_answers(asks, needed, late))
+        .await
+        .expect("the wait for the answers ends")
+}
 
 fn after(millis: u64, answer: Option<u32>) -> Ask<u32> {
     Box::pin(async move {
@@ -71,9 +81,9 @@ async fn too_few_answers_are_returned_once_no_question_is_open() {
     assert!(late.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn nothing_to_ask_is_no_answer() {
-    let (answers, late) = first_answers(Asks::<u32>::new(), 2, Vec::new()).await;
+    let (answers, late) = first_answers(Vec::new(), 2, Vec::new()).await;
 
     assert_eq!(answers, Vec::<u32>::new());
     assert!(late.is_empty());

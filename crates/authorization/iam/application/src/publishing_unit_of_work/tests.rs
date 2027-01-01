@@ -3,11 +3,13 @@ use std::time::{Duration, SystemTime};
 
 use iam_domain::{DecisionEffect, IamUnitOfWork as _, PropagationOutcome, WriteMode};
 use test_support::clock::ManualClock;
+use test_support::log::LogRecorder;
 use test_support::propagation_store::FakePropagationStore;
 use test_support::seed::TestRng;
 use test_support::unit_of_work::{FakeIamUnitOfWork, iam_change};
 
 use super::PublishingUnitOfWork;
+use crate::log_fixtures::entries;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -113,7 +115,8 @@ async fn a_change_that_does_not_affect_decisions_waits_for_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_unreadable_offset_leaves_the_version_unconfirmed() {
+async fn an_unreadable_offset_leaves_the_version_unconfirmed_and_is_logged() {
+    let (log, _guard) = LogRecorder::install();
     let store = Arc::new(FakePropagationStore::failing());
     let unit = unit(FakeIamUnitOfWork::new(), &store, &clock());
     let change = iam_change(&mut TestRng::from_seed(5), DecisionEffect::Affected, 0);
@@ -123,6 +126,17 @@ async fn an_unreadable_offset_leaves_the_version_unconfirmed() {
     assert_eq!(
         receipt.propagation(),
         Some(PropagationOutcome::CommittedPending)
+    );
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN the published offset of a policy version could not be read \
+             operation=policy.read_offset dependency=database error.kind=other \
+             error=the repository is unavailable: in-memory store failure",
+            "WARN the propagation outcome of a committed change was not stored \
+             operation=policy.save_propagation dependency=database error.kind=other \
+             error=the repository is unavailable: in-memory store failure",
+        ]
     );
 }
 
@@ -231,7 +245,8 @@ mod fenced {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_pod_list_that_fails_leaves_the_write_committed_pending() {
+    async fn a_pod_list_that_fails_leaves_the_write_committed_pending_and_is_logged() {
+        let (log, _guard) = LogRecorder::install();
         let store = Arc::new(FakePropagationStore::publishing(1, 42));
         let unit = fenced_unit(&store, true);
 
@@ -240,6 +255,14 @@ mod fenced {
         assert_eq!(
             receipt.propagation(),
             Some(PropagationOutcome::CommittedPending)
+        );
+        assert_eq!(
+            entries(&log),
+            [
+                "WARN the gateway pods could not be listed; the write is not confirmed in force \
+                 operation=kubernetes.list_pods dependency=kubernetes error.kind=other \
+                 error=the gateway pods cannot be listed: the API is down"
+            ]
         );
     }
 }

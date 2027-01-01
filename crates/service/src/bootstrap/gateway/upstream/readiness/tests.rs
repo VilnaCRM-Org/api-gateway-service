@@ -4,6 +4,7 @@ use std::sync::Arc;
 use axum::http::uri::PathAndQuery;
 use iam_application::{EndpointDirectory, ZoneSource};
 use iam_domain::WatchTarget;
+use test_support::log::LogRecorder;
 use test_support::rng::FakeRng;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -76,12 +77,21 @@ async fn a_503_answer_of_the_router_is_not_ready() {
 }
 
 #[tokio::test]
-async fn a_refused_connection_is_not_ready() {
+async fn a_refused_connection_is_logged_and_not_ready() {
     let listener = loopback_listener().await;
     let address = listener.local_addr().unwrap();
     drop(listener);
+    let (log, _guard) = LogRecorder::install();
 
     assert!(!forwarder(Some(address)).router_ready(&readiness()).await);
+    let failure = log.only_failure();
+    assert!(
+        failure.starts_with(
+            "WARN the federation router is not ready operation=router.ready dependency=upstream \
+             error.kind=connection_refused error=client error (Connect)"
+        ),
+        "{failure}"
+    );
 }
 
 #[tokio::test]

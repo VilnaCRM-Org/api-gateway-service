@@ -494,7 +494,8 @@ async fn an_event_of_an_unknown_type_is_recorded_as_ignored_and_a_bad_record_as_
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_record_that_fails_is_tried_again_and_nothing_is_committed_before_it_is_applied() {
+async fn a_record_that_fails_is_logged_and_nothing_is_committed_before_it_is_applied() {
+    let (log, _guard) = LogRecorder::install();
     let source = FakeSource::with(vec![Ok(vec![revocation(1, 10), revocation(2, 11)])]);
     let rig = rig(source, FakeHandler::failing_first(1), false);
 
@@ -507,6 +508,14 @@ async fn a_record_that_fails_is_tried_again_and_nothing_is_committed_before_it_i
     run_for(consumer, Duration::from_millis(100)).await;
     assert_eq!(handler.seen().len(), 1);
     assert_eq!(source.commits(), 0);
+    assert_eq!(
+        entries(&log),
+        [
+            "WARN a user event could not be applied; it is tried again operation=user_events.apply \
+             dependency=database error.kind=other error=The IAM record conflicts with its current \
+             state."
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -607,7 +616,8 @@ async fn the_consumer_leaves_the_group_when_it_stops() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failed_poll_is_polled_again_after_the_pause() {
+async fn a_failed_poll_is_logged_and_polled_again_after_the_pause() {
+    let (log, _guard) = LogRecorder::install();
     let source = FakeSource::with(vec![Err(()), Ok(vec![revocation(1, 10)])]);
     let rig = rig(source, Arc::new(FakeHandler::default()), false);
 
@@ -621,10 +631,19 @@ async fn a_failed_poll_is_polled_again_after_the_pause() {
 
     assert_eq!(handler.seen().len(), 1);
     assert_eq!(source.commits(), 1);
+    assert_eq!(
+        log.failures(),
+        [
+            "WARN user events could not be polled operation=user_events.poll \
+             dependency=message_broker error.kind=other error=the User service event source \
+             failed: the broker is away"
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failed_commit_does_not_stop_the_consumer() {
+async fn a_failed_commit_is_logged_and_does_not_stop_the_consumer() {
+    let (log, _guard) = LogRecorder::install();
     let source = Arc::new(FakeSource {
         polls: Mutex::new(VecDeque::from([
             Ok(vec![revocation(1, 10)]),
@@ -645,6 +664,10 @@ async fn a_failed_commit_does_not_stop_the_consumer() {
 
     assert_eq!(handler.seen().len(), 2);
     assert_eq!(source.commits(), 2);
+    let not_committed = "WARN the position of the user events was not committed \
+        operation=user_events.commit dependency=message_broker error.kind=other \
+        error=the User service event source failed: the coordinator moved";
+    assert_eq!(log.failures(), [not_committed, not_committed]);
 }
 
 #[tokio::test(start_paused = true)]

@@ -9,10 +9,12 @@ use test_support::bulk_operation::{
 };
 use test_support::clock::FixedClock;
 use test_support::id::SequenceUuidGenerator;
+use test_support::log::LogRecorder;
 use test_support::singleton_leadership::FakeSingletonLeadership;
 use tokio::time::Instant;
 
 use super::{BulkOperationRunner, BulkRunnerPorts};
+use crate::log_fixtures::entries;
 use crate::singleton_loop::BatchOutcome;
 
 fn id(number: u32) -> BulkOperationId {
@@ -244,7 +246,8 @@ async fn chunks_that_were_not_fenced_leave_the_propagation_null() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_outcome_that_cannot_be_stored_does_not_stop_the_operation() {
+async fn an_outcome_that_cannot_be_stored_is_logged_and_does_not_stop_the_operation() {
+    let (log, _guard) = LogRecorder::install();
     let harness = fenced_harness(
         &[pending(1, 2_500)],
         FakeBulkOperationRepository::new().with_failing_propagation(),
@@ -257,4 +260,12 @@ async fn an_outcome_that_cannot_be_stored_does_not_stop_the_operation() {
     let operation = &harness.operations.snapshot()[0];
     assert_eq!(operation.status, BulkStatus::Completed);
     assert_eq!(operation.propagation, None);
+    let not_stored = "WARN the propagation outcome of a bulk chunk was not stored \
+        operation=bulk_operation.save_propagation dependency=database error.kind=other \
+        error=the repository is unavailable: the fake rejects propagation";
+    assert_eq!(
+        entries(&log),
+        [not_stored; 3],
+        "one for each of the three chunks"
+    );
 }

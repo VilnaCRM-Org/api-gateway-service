@@ -5,6 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use iam_application::{SingletonInterval, SingletonLoop, SingletonWork};
 use iam_domain::{LeaderBatch, SingletonLeadership, SingletonTask};
 use test_support::clock::FixedClock;
+use test_support::log::LogRecorder;
 use test_support::singleton_leadership::FakeSingletonLeadership;
 use tokio::sync::watch;
 
@@ -54,7 +55,8 @@ async fn a_task_that_ignores_the_flag_is_aborted_when_the_grace_period_ends() {
 }
 
 #[tokio::test]
-async fn a_task_that_panics_does_not_stop_the_others_from_draining() {
+async fn a_task_that_panics_is_logged_and_does_not_stop_the_others_from_draining() {
+    let (log, _guard) = LogRecorder::install();
     let (stop, stopping) = watch::channel(false);
     let mut supervisor = TaskSupervisor::new(TaskMode::Test, stopping);
     supervisor.spawn("panicking", async |_shutdown| panic!("a task failed"));
@@ -65,6 +67,13 @@ async fn a_task_that_panics_does_not_stop_the_others_from_draining() {
     stop.send_replace(true);
 
     assert_eq!(supervisor.stop(GRACE).await, TaskStop::Drained);
+    let failure = log.only_failure();
+    assert!(
+        failure.starts_with(
+            "ERROR task failed operation=task.run dependency=process error.kind=panic error=task "
+        ),
+        "{failure}"
+    );
 }
 
 /// Work that counts its batches.

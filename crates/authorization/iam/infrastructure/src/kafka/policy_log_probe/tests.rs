@@ -1,7 +1,9 @@
 use std::io;
+use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
 
+use iam_domain::freshness::proof::FreshnessProof;
 use iam_domain::{BootInstant, ConfigGates, PolicyLogProbe as _, ProbeError};
 use krafka::consumer::FetchMetadataResult;
 use krafka::error::ErrorCode;
@@ -12,9 +14,9 @@ use test_support::log::LogRecorder;
 use tokio::time::Instant;
 use tracing::Level;
 
-use super::join::{Asks, first_answers};
+use super::join::{self, Asks};
 use super::judge::{Leadership, agreed};
-use super::{KrafkaPolicyLogProbe, ask_broker, layout_of, leadership_of, report_close};
+use super::{KrafkaPolicyLogProbe, Layout, ask_broker, layout_of, leadership_of, report_close};
 use crate::kafka::settings::{KafkaSecurity, KafkaSettings};
 
 const TOPIC: &str = "iam-state-unit";
@@ -27,6 +29,41 @@ const BROKERS: i32 = 9;
 /// How often one broker is asked: a client that knew all the brokers would be answered by its
 /// seed every time with a chance of one in 3^12.
 const ASKS: usize = 12;
+
+/// How long a wait for the brokers may take, far above what any of them needs.
+const BOUND: Duration = Duration::from_secs(20);
+
+/// The end of `wait`: one that misses its end fails the test instead of hanging it.
+async fn bounded<T>(wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(BOUND, wait)
+        .await
+        .expect("the wait for the brokers ends")
+}
+
+async fn first_answers<T>(asks: Asks<T>, needed: usize, late: Asks<T>) -> (Vec<T>, Asks<T>) {
+    bounded(join::first_answers(asks, needed, late)).await
+}
+
+/// A probe whose waits for the brokers are bounded.
+struct BoundedProbe(KrafkaPolicyLogProbe);
+
+impl Deref for BoundedProbe {
+    type Target = KrafkaPolicyLogProbe;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl BoundedProbe {
+    async fn probe(&self) -> Result<FreshnessProof, ProbeError> {
+        bounded(self.0.probe()).await
+    }
+
+    async fn replica_views(&self, layout: &Layout, needed: usize) -> Vec<Leadership> {
+        bounded(self.0.replica_views(layout, needed)).await
+    }
+}
 
 /// The settings of a client that is seeded with the broker `node` only.
 fn seeded_with(broker: &FakeBroker, node: i32) -> KafkaSettings {
@@ -236,14 +273,35 @@ async fn a_broker_is_asked_for_the_state_partition_of_the_state_topic_only() {
     assert_eq!(unlisted, None);
 }
 
+#[tokio::test]
+async fn a_broker_that_gives_no_view_is_logged() {
+    let broker = FakeBroker::start_cluster(2).await.unwrap();
+    assert!(broker.create_topic(TOPIC, 1));
+    let settings = seeded_with(&broker, 1);
+    broker.crash(1);
+    let (log, _guard) = LogRecorder::install();
+
+    let view = ask_broker(settings).await;
+
+    assert_eq!(view, None);
+    let failure = log.only_failure();
+    assert!(
+        failure.starts_with(
+            "WARN a broker gave the freshness probe no view operation=kafka.metadata \
+             dependency=message_broker error.kind=connection_lost error="
+        ),
+        "{failure}"
+    );
+}
+
 /// A probe that is seeded with the broker 0 only, and its cluster of three brokers, all replicas of
 /// the state partition, which the broker 1 leads.
-async fn probed_cluster() -> (FakeBroker, KrafkaPolicyLogProbe) {
+async fn probed_cluster() -> (FakeBroker, BoundedProbe) {
     gated_cluster(ConfigGates::Relaxed).await
 }
 
 /// The same under `gates`.
-async fn gated_cluster(gates: ConfigGates) -> (FakeBroker, KrafkaPolicyLogProbe) {
+async fn gated_cluster(gates: ConfigGates) -> (FakeBroker, BoundedProbe) {
     let broker = FakeBroker::start_cluster(3).await.unwrap();
     broker.with_state(|state| {
         assert!(state.create_topic(TOPIC, 1));
@@ -258,7 +316,7 @@ async fn gated_cluster(gates: ConfigGates) -> (FakeBroker, KrafkaPolicyLogProbe)
         ..seeded_with(&broker, 0)
     };
     let probe = KrafkaPolicyLogProbe::new(settings, Arc::new(clock));
-    (broker, probe)
+    (broker, BoundedProbe(probe))
 }
 
 #[tokio::test]
@@ -356,12 +414,15 @@ async fn a_late_answer_with_an_old_epoch_does_not_reach_the_next_probe() {
     );
     assert_eq!(probe.replica_views(&layout, 2).await.len(), 2);
     // Nothing carries a late question on between two probes, so this does until it is asked.
-    while fault.hits() == 0 {
-        let late = std::mem::take(&mut *probe.late());
-        let (_none, late) = first_answers(Vec::new(), 0, late).await;
-        *probe.late() = late;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    bounded(async {
+        while fault.hits() == 0 {
+            let late = std::mem::take(&mut *probe.late());
+            let (_none, late) = first_answers(Vec::new(), 0, late).await;
+            *probe.late() = late;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
     fault.remove();
     assert!(broker.bump_leader_epoch(TOPIC, 0));
     // The old answer has arrived by the time the next probe carries its question on.
